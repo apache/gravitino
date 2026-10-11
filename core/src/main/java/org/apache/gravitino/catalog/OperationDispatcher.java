@@ -22,6 +22,7 @@ import static org.apache.gravitino.catalog.PropertiesMetadataHelpers.validatePro
 import static org.apache.gravitino.utils.NameIdentifierUtil.getCatalogIdentifier;
 
 import com.google.common.collect.Maps;
+import java.io.IOException;
 import java.util.Map;
 import java.util.function.BiFunction;
 import javax.annotation.Nullable;
@@ -415,6 +416,21 @@ public abstract class OperationDispatcher {
     // Read the capability and interpret it in one pass under the catalog ClassLoader: a connector
     // CapabilityResult can load classes of its own on the first call.
     return catalog.doWithCatalog(c -> c.capability().managedStorage(scope).supported());
+  }
+
+  /**
+   * Reads a drop target before touching the external catalog. A missing registration is allowed.
+   */
+  @Nullable
+  protected <E extends Entity & HasIdentifier> E getDropTarget(
+      NameIdentifier ident, Entity.EntityType type, Class<E> entityClass) {
+    try {
+      return store.get(ident, type, entityClass);
+    } catch (NoSuchEntityException missing) {
+      return null;
+    } catch (IOException e) {
+      throw new IllegalStateException("Cannot read the registration before dropping " + ident, e);
+    }
   }
 
   protected <E extends Entity & HasIdentifier> E getEntity(

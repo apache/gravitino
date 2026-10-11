@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.HasIdentifier;
@@ -223,7 +224,27 @@ public class ViewMetaService {
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "deleteViewByIdentifier")
   public boolean deleteView(NameIdentifier ident) {
+    return deleteView(ident, null, null);
+  }
+
+  /**
+   * Deletes a view using the observed registration as a precondition.
+   *
+   * @param ident the view name
+   * @param expectedId the expected ID, or null to accept the current ID
+   * @param expectedVersion the expected version, or null to accept the current version
+   * @return true on successful deletion
+   */
+  public boolean deleteView(
+      NameIdentifier ident, @Nullable Long expectedId, @Nullable Long expectedVersion) {
     ViewPO viewPO = getViewPOByIdentifier(ident);
+    OccWriteSupport.checkExpectedRow(
+        ident,
+        Entity.EntityType.VIEW,
+        viewPO.getViewId(),
+        viewPO.getCurrentVersion(),
+        expectedId,
+        expectedVersion);
 
     deleteViewWithVersion(ident, viewPO);
     return true;

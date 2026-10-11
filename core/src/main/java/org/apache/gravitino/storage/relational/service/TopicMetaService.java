@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.HasIdentifier;
@@ -279,7 +280,27 @@ public class TopicMetaService {
 
   @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "deleteTopic")
   public boolean deleteTopic(NameIdentifier identifier) {
+    return deleteTopic(identifier, null, null);
+  }
+
+  /**
+   * Deletes a topic using the observed registration as a precondition.
+   *
+   * @param identifier the topic name
+   * @param expectedId the expected ID, or null to accept the current ID
+   * @param expectedVersion the expected version, or null to accept the current version
+   * @return true on successful deletion
+   */
+  public boolean deleteTopic(
+      NameIdentifier identifier, @Nullable Long expectedId, @Nullable Long expectedVersion) {
     TopicPO topicPO = getTopicPOByIdentifier(identifier);
+    OccWriteSupport.checkExpectedRow(
+        identifier,
+        Entity.EntityType.TOPIC,
+        topicPO.getTopicId(),
+        topicPO.getCurrentVersion(),
+        expectedId,
+        expectedVersion);
     deleteTopicWithVersion(identifier, topicPO);
     return true;
   }

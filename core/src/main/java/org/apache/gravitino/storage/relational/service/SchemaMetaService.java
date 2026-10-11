@@ -307,7 +307,24 @@ public class SchemaMetaService {
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "deleteSchema")
   public boolean deleteSchema(NameIdentifier identifier, boolean cascade) {
-    deleteSchemaAndGet(identifier, cascade, false);
+    return deleteSchema(identifier, cascade, null, null);
+  }
+
+  /**
+   * Deletes a schema using the observed registration as a precondition.
+   *
+   * @param identifier the schema name
+   * @param cascade whether to delete descendants
+   * @param expectedId the expected ID, or null to accept the current ID
+   * @param expectedVersion the expected version, or null to accept the current version
+   * @return true on successful deletion
+   */
+  public boolean deleteSchema(
+      NameIdentifier identifier,
+      boolean cascade,
+      @Nullable Long expectedId,
+      @Nullable Long expectedVersion) {
+    deleteSchemaAndGet(identifier, cascade, false, expectedId, expectedVersion);
     return true;
   }
 
@@ -322,9 +339,25 @@ public class SchemaMetaService {
    */
   public SchemaEntity deleteSchemaAndGet(
       NameIdentifier identifier, boolean cascade, boolean cascadeFunctions) {
+    return deleteSchemaAndGet(identifier, cascade, cascadeFunctions, null, null);
+  }
+
+  private SchemaEntity deleteSchemaAndGet(
+      NameIdentifier identifier,
+      boolean cascade,
+      boolean cascadeFunctions,
+      @Nullable Long expectedId,
+      @Nullable Long expectedVersion) {
     NameIdentifierUtil.checkSchema(identifier);
 
     SchemaPO schemaPO = getSchemaPOByIdentifier(identifier);
+    OccWriteSupport.checkExpectedRow(
+        identifier,
+        Entity.EntityType.SCHEMA,
+        schemaPO.getSchemaId(),
+        schemaPO.getCurrentVersion(),
+        expectedId,
+        expectedVersion);
     SchemaEntity deletedSchema = POConverters.fromSchemaPO(schemaPO, identifier.namespace());
     Long schemaId = schemaPO.getSchemaId();
 

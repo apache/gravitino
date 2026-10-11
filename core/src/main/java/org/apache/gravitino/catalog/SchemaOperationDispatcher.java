@@ -625,7 +625,7 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
           // them). Fileset write-through secrets on cascade are cleaned via FilesetDispatcher
           // above (and FilesetCatalogOperations.dropSchema as a fallback for fileset catalogs).
           Map<String, String> schemaProperties = new HashMap<>();
-          SchemaEntity schemaEntity = getEntity(ident, SCHEMA, SchemaEntity.class);
+          SchemaEntity schemaEntity = getDropTarget(ident, SCHEMA, SchemaEntity.class);
           if (schemaEntity != null
               && schemaEntity.properties() != null
               && !schemaEntity.properties().isEmpty()) {
@@ -651,9 +651,9 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
           // A non-cascading drop preserves a missing registration because the source schema
           // may have been renamed. An explicit cascading drop also removes stale metadata.
           boolean droppedFromStore = false;
-          if (droppedFromCatalog || cascade) {
+          if ((droppedFromCatalog || cascade) && schemaEntity != null) {
             try {
-              droppedFromStore = store.delete(ident, SCHEMA, true);
+              droppedFromStore = store.delete(ident, SCHEMA, true, schemaEntity.id(), null);
             } catch (NoSuchEntityException e) {
               LOG.warn("The schema to be dropped does not exist in the store: {}", ident, e);
             } catch (OptimisticLockException e) {

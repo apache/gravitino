@@ -40,6 +40,19 @@ import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
  */
 public class OccWriteSupport {
 
+  static void checkExpectedRow(
+      NameIdentifier name,
+      Entity.EntityType type,
+      Long id,
+      Long version,
+      @Nullable Long expectedId,
+      @Nullable Long expectedVersion) {
+    if ((expectedId != null && !expectedId.equals(id))
+        || (expectedVersion != null && !expectedVersion.equals(version))) {
+      throw ExceptionUtils.concurrentModification(type, name);
+    }
+  }
+
   /**
    * The most children one versioned batch soft delete may guard. Every child adds an {@code (id = ?
    * AND current_version = ?)} term to the statement, and a long OR chain is slow to plan on MySQL

@@ -802,6 +802,15 @@ public class TestViewOperationDispatcher extends TestOperationDispatcher {
         NoSuchEntityException.class, () -> entityStore.get(viewIdent, VIEW, ViewEntity.class));
     // Dropping again returns false (underlying catalog reports missing).
     Assertions.assertFalse(viewOperationDispatcher.dropView(viewIdent));
+
+    viewOperationDispatcher.createView(
+        viewIdent, null, new Column[0], representations, null, null, ImmutableMap.of("k1", "v1"));
+    reset(entityStore);
+    doThrow(new OptimisticLockException("mock conflict"))
+        .when(entityStore)
+        .delete(any(), any(), anyBoolean(), any(), any());
+    Assertions.assertThrows(
+        OptimisticLockException.class, () -> viewOperationDispatcher.dropView(viewIdent));
   }
 
   @Test

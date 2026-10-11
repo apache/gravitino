@@ -242,7 +242,9 @@ public class ViewOperationDispatcher extends OperationDispatcher implements View
           NameIdentifier catalogIdent = getCatalogIdentifier(ident);
           boolean isManagedView = isManagedEntity(catalogIdent, Capability.Scope.VIEW);
           Optional<ViewEntity> viewEntityBeforeRename =
-              isRenameView && !isManagedView ? getViewEntityBeforeRename(ident) : Optional.empty();
+              isRenameView && !isManagedView
+                  ? getViewEntityBeforeMutation(ident)
+                  : Optional.empty();
           View alteredView =
               doWithCatalog(
                   catalogIdent,
@@ -326,13 +328,14 @@ public class ViewOperationDispatcher extends OperationDispatcher implements View
         LockType.WRITE,
         () -> {
           NameIdentifier catalogIdent = getCatalogIdentifier(ident);
+          boolean isManagedView = isManagedEntity(catalogIdent, Capability.Scope.VIEW);
+          Optional<ViewEntity> observed =
+              isManagedView ? Optional.empty() : getViewEntityBeforeMutation(ident);
           boolean droppedFromCatalog =
               doWithCatalog(
                   catalogIdent,
                   c -> c.doWithViewOps(v -> v.dropView(ident)),
                   RuntimeException.class);
-
-          boolean isManagedView = isManagedEntity(catalogIdent, Capability.Scope.VIEW);
           if (isManagedView) {
             return droppedFromCatalog;
           }
@@ -341,9 +344,9 @@ public class ViewOperationDispatcher extends OperationDispatcher implements View
           // band. Preserve the registration because deleting it after a rename would lose
           // Gravitino-only metadata. A true out-of-band drop can therefore leave a stale
           // registration that requires separate cleanup.
-          if (droppedFromCatalog) {
+          if (droppedFromCatalog && observed.isPresent()) {
             try {
-              store.delete(ident, VIEW);
+              store.delete(ident, VIEW, false, observed.get().id(), null);
             } catch (NoSuchEntityException e) {
               LOG.warn("The view to be dropped does not exist in the store: {}", ident, e);
             } catch (OptimisticLockException e) {
@@ -456,7 +459,7 @@ public class ViewOperationDispatcher extends OperationDispatcher implements View
                 catalogView.properties()));
   }
 
-  private Optional<ViewEntity> getViewEntityBeforeRename(NameIdentifier ident) {
+  private Optional<ViewEntity> getViewEntityBeforeMutation(NameIdentifier ident) {
     try {
       return Optional.of(store.get(ident, VIEW, ViewEntity.class));
     } catch (NoSuchEntityException e) {

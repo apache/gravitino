@@ -25,6 +25,8 @@ import java.util.function.Predicate;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.meta.SchemaEntity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -69,20 +71,30 @@ public final class SchemaEntityCleaner {
         schemaNames.remove(0);
       }
 
-      NameIdentifier outermostOrphan = null;
+      SchemaEntity outermostOrphan = null;
       for (String schemaName : schemaNames) {
         NameIdentifier candidate = NameIdentifier.of(schemaIdent.namespace(), schemaName);
+        SchemaEntity observed;
+        try {
+          observed = store.get(candidate, SCHEMA, SchemaEntity.class);
+        } catch (NoSuchEntityException absent) {
+          observed = null;
+        }
         if (schemaExists.test(candidate)) {
           break;
         }
-        outermostOrphan = candidate;
+        if (observed != null) {
+          outermostOrphan = observed;
+        }
       }
 
       if (outermostOrphan == null) {
         return;
       }
 
-      store.delete(outermostOrphan, SCHEMA, true);
+      store.delete(outermostOrphan.nameIdentifier(), SCHEMA, true, outermostOrphan.id(), null);
+    } catch (OptimisticLockException e) {
+      LOG.debug("The orphaned schema registration changed during cleanup", e);
     } catch (NoSuchEntityException e) {
       LOG.debug("The orphaned schema entity was already removed from the store", e);
     } catch (Exception e) {

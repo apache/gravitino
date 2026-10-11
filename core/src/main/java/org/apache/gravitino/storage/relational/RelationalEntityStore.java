@@ -416,6 +416,17 @@ public class RelationalEntityStore
   public <E extends Entity & HasIdentifier> E update(
       NameIdentifier ident, Class<E> type, Entity.EntityType entityType, Function<E, E> updater)
       throws IOException, NoSuchEntityException, EntityAlreadyExistsException {
+    return update(ident, type, entityType, updater, null);
+  }
+
+  @Override
+  public <E extends Entity & HasIdentifier> E update(
+      NameIdentifier ident,
+      Class<E> type,
+      Entity.EntityType entityType,
+      Function<E, E> updater,
+      @Nullable Long expectedId)
+      throws IOException, NoSuchEntityException, EntityAlreadyExistsException {
     // Populated inside the wrapped updater when it renames. The updater runs inside the backend
     // before a backend-owned commit, so the new name is pending before the renamed row is visible
     // to other connections. An outer session keeps both names pending until that session closes.
@@ -437,7 +448,8 @@ public class RelationalEntityStore
                 renamedTo[0] = newIdent;
               }
               return updated;
-            });
+            },
+            expectedId);
       } catch (RuntimeException re) {
         throw ExceptionUtils.lockWaitTimeoutAsConflict(re, entityType, ident);
       }
@@ -602,10 +614,21 @@ public class RelationalEntityStore
   @Override
   public boolean delete(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException {
+    return delete(ident, entityType, cascade, null, null);
+  }
+
+  @Override
+  public boolean delete(
+      NameIdentifier ident,
+      Entity.EntityType entityType,
+      boolean cascade,
+      @Nullable Long expectedId,
+      @Nullable Long expectedVersion)
+      throws IOException {
     boolean deferRelease = shouldDeferCacheRelease();
     beginOrDeferWrite(ident, entityType, deferRelease);
     try {
-      return backend.delete(ident, entityType, cascade);
+      return backend.delete(ident, entityType, cascade, expectedId, expectedVersion);
     } catch (NoSuchEntityException e) {
       return false;
     } catch (RuntimeException re) {

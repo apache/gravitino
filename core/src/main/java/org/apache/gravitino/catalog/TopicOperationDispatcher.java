@@ -258,6 +258,7 @@ public class TopicOperationDispatcher extends OperationDispatcher implements Top
         LockType.WRITE,
         () -> {
           NameIdentifier catalogIdent = getCatalogIdentifier(ident);
+          TopicEntity observed = getDropTarget(ident, TOPIC, TopicEntity.class);
           boolean droppedFromCatalog =
               doWithCatalog(
                   catalogIdent,
@@ -276,7 +277,8 @@ public class TopicOperationDispatcher extends OperationDispatcher implements Top
           // For managed topic, we should take the return value of the store operation into account.
           boolean droppedFromStore = false;
           try {
-            droppedFromStore = store.delete(ident, TOPIC);
+            droppedFromStore =
+                observed != null && store.delete(ident, TOPIC, false, observed.id(), null);
           } catch (NoSuchEntityException e) {
             LOG.warn("The topic to be dropped does not exist in the store: {}", ident, e);
           } catch (OptimisticLockException e) {

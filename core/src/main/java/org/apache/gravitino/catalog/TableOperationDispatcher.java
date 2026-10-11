@@ -327,7 +327,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                     boolean managed = isManagedEntity(catalog, Capability.Scope.TABLE);
                     Optional<TableEntity> tableEntityBeforeRename =
                         isRenameTable && !managed
-                            ? getTableEntityBeforeRename(ident)
+                            ? getTableEntityBeforeMutation(ident)
                             : Optional.empty();
                     // TableNormalizeDispatcher already normalized the changes. Normalization can
                     // depend on quoting and must not be repeated on canonical physical names.
@@ -461,13 +461,14 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
             LockType.WRITE,
             () -> {
               NameIdentifier catalogIdent = getCatalogIdentifier(ident);
+              boolean isManagedTable = isManagedEntity(catalogIdent, Capability.Scope.TABLE);
+              Optional<TableEntity> observed =
+                  isManagedTable ? Optional.empty() : getTableEntityBeforeMutation(ident);
               boolean droppedFromCatalog =
                   doWithCatalog(
                       catalogIdent,
                       c -> c.doWithTableOps(t -> t.dropTable(ident)),
                       RuntimeException.class);
-
-              boolean isManagedTable = isManagedEntity(catalogIdent, Capability.Scope.TABLE);
               if (isManagedTable) {
                 return Pair.of(droppedFromCatalog, isManagedTable);
               }
@@ -476,9 +477,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
               // out of band. Preserve the registration because deleting it after a rename would
               // lose Gravitino-only metadata. A true out-of-band drop can therefore leave a stale
               // registration that requires separate cleanup.
-              if (droppedFromCatalog) {
+              if (droppedFromCatalog && observed.isPresent()) {
                 try {
-                  store.delete(ident, TABLE);
+                  store.delete(ident, TABLE, false, observed.get().id(), null);
                 } catch (OptimisticLockException e) {
                   throw e;
                 } catch (NoSuchEntityException e) {
@@ -519,14 +520,15 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
         schemaIdentifier,
         LockType.WRITE,
         () -> {
+          boolean isManagedTable = isManagedEntity(catalogIdent, Capability.Scope.TABLE);
+          Optional<TableEntity> observed =
+              isManagedTable ? Optional.empty() : getTableEntityBeforeMutation(ident);
           boolean droppedFromCatalog =
               doWithCatalog(
                   catalogIdent,
                   c -> c.doWithTableOps(t -> t.purgeTable(ident)),
                   RuntimeException.class,
                   UnsupportedOperationException.class);
-
-          boolean isManagedTable = isManagedEntity(catalogIdent, Capability.Scope.TABLE);
           if (isManagedTable) {
             return droppedFromCatalog;
           }
@@ -535,9 +537,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
           // band. Preserve the registration because deleting it after a rename would lose
           // Gravitino-only metadata. A true out-of-band purge can therefore leave a stale
           // registration that requires separate cleanup.
-          if (droppedFromCatalog) {
+          if (droppedFromCatalog && observed.isPresent()) {
             try {
-              store.delete(ident, TABLE);
+              store.delete(ident, TABLE, false, observed.get().id(), null);
             } catch (OptimisticLockException e) {
               throw e;
             } catch (NoSuchEntityException e) {
@@ -578,7 +580,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
         .orElse(tableIdent.namespace());
   }
 
-  private Optional<TableEntity> getTableEntityBeforeRename(NameIdentifier ident) {
+  private Optional<TableEntity> getTableEntityBeforeMutation(NameIdentifier ident) {
     try {
       return Optional.of(store.get(ident, TABLE, TableEntity.class));
     } catch (NoSuchEntityException e) {

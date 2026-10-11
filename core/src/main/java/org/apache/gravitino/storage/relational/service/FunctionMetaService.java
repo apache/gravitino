@@ -31,6 +31,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.HasIdentifier;
@@ -143,7 +144,27 @@ public class FunctionMetaService {
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "deleteFunction")
   public boolean deleteFunction(NameIdentifier ident) {
+    return deleteFunction(ident, null, null);
+  }
+
+  /**
+   * Deletes a function using the observed registration as a precondition.
+   *
+   * @param ident the function name
+   * @param expectedId the expected ID, or null to accept the current ID
+   * @param expectedVersion the expected version, or null to accept the current version
+   * @return true on successful deletion
+   */
+  public boolean deleteFunction(
+      NameIdentifier ident, @Nullable Long expectedId, @Nullable Long expectedVersion) {
     FunctionPO functionPO = getFunctionPOByIdentifier(ident);
+    OccWriteSupport.checkExpectedRow(
+        ident,
+        Entity.EntityType.FUNCTION,
+        functionPO.functionId(),
+        functionPO.functionCurrentVersion().longValue(),
+        expectedId,
+        expectedVersion);
 
     deleteFunctionWithVersion(ident, functionPO);
     return true;

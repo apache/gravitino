@@ -409,7 +409,27 @@ public class TableMetaService {
 
   @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "deleteTable")
   public boolean deleteTable(NameIdentifier identifier) {
+    return deleteTable(identifier, null, null);
+  }
+
+  /**
+   * Deletes a table using the observed registration as a precondition.
+   *
+   * @param identifier the table name
+   * @param expectedId the expected ID, or null to accept the current ID
+   * @param expectedVersion the expected version, or null to accept the current version
+   * @return true on successful deletion
+   */
+  public boolean deleteTable(
+      NameIdentifier identifier, @Nullable Long expectedId, @Nullable Long expectedVersion) {
     TablePO tablePO = getTablePOByIdentifier(identifier);
+    OccWriteSupport.checkExpectedRow(
+        identifier,
+        Entity.EntityType.TABLE,
+        tablePO.getTableId(),
+        tablePO.getCurrentVersion(),
+        expectedId,
+        expectedVersion);
 
     // Delete the table row first and only if it still has the version we read. A stale drop stops
     // there, before it can remove columns, tags, policies, or any other related data.

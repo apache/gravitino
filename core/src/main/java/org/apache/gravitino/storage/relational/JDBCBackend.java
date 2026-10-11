@@ -27,6 +27,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -116,6 +117,7 @@ import org.apache.gravitino.storage.relational.service.TopicMetaService;
 import org.apache.gravitino.storage.relational.service.UserMetaService;
 import org.apache.gravitino.storage.relational.service.ViewMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
+import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.TagValue;
 import org.slf4j.Logger;
@@ -303,8 +305,27 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   public <E extends Entity & HasIdentifier> E update(
       NameIdentifier ident, Entity.EntityType entityType, Function<E, E> updater)
       throws IOException, NoSuchEntityException, EntityAlreadyExistsException {
+    return update(ident, entityType, updater, null);
+  }
+
+  @Override
+  public <E extends Entity & HasIdentifier> E update(
+      NameIdentifier ident,
+      Entity.EntityType entityType,
+      Function<E, E> updater,
+      @Nullable Long expectedId)
+      throws IOException, NoSuchEntityException, EntityAlreadyExistsException {
+    Function<E, E> guarded =
+        expectedId == null
+            ? updater
+            : observed -> {
+              if (!expectedId.equals(observed.id())) {
+                throw ExceptionUtils.concurrentModification(entityType, ident);
+              }
+              return updater.apply(observed);
+            };
     if (!BaseEntityCache.isCacheable(entityType)) {
-      return updateEntity(ident, entityType, updater);
+      return updateEntity(ident, entityType, guarded);
     }
 
     boolean transactionOwner = !SessionUtils.isInTransaction();
@@ -313,7 +334,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     }
     boolean committed = false;
     try {
-      E updatedEntity = updateEntity(ident, entityType, updater);
+      E updatedEntity = updateEntity(ident, entityType, guarded);
       EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
       if (transactionOwner) {
         SessionUtils.commitTransaction();
@@ -496,8 +517,30 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   @Override
   public boolean delete(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException {
+    return delete(ident, entityType, cascade, null, null);
+  }
+
+  @Override
+  public boolean delete(
+      NameIdentifier ident,
+      Entity.EntityType entityType,
+      boolean cascade,
+      @Nullable Long expectedId,
+      @Nullable Long expectedVersion)
+      throws IOException {
+    if ((expectedId != null || expectedVersion != null)
+        && !EnumSet.of(
+                Entity.EntityType.SCHEMA,
+                TABLE,
+                Entity.EntityType.TOPIC,
+                Entity.EntityType.VIEW,
+                Entity.EntityType.FUNCTION)
+            .contains(entityType)) {
+      throw new UnsupportedOperationException(
+          "Conditional delete is unsupported for " + entityType);
+    }
     if (!shouldRecordEntityDrop(entityType)) {
-      return deleteEntity(ident, entityType, cascade);
+      return deleteEntity(ident, entityType, cascade, expectedId, expectedVersion);
     }
 
     boolean transactionOwner = !SessionUtils.isInTransaction();
@@ -506,7 +549,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     }
     boolean committed = false;
     try {
-      boolean deleted = deleteEntity(ident, entityType, cascade);
+      boolean deleted = deleteEntity(ident, entityType, cascade, expectedId, expectedVersion);
       if (deleted) {
         EntityChangeLogWriter.append(ident, entityType, OperateType.DROP);
       }
@@ -1379,19 +1422,30 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
 
   private boolean deleteEntity(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException {
+    return deleteEntity(ident, entityType, cascade, null, null);
+  }
+
+  private boolean deleteEntity(
+      NameIdentifier ident,
+      Entity.EntityType entityType,
+      boolean cascade,
+      @Nullable Long expectedId,
+      @Nullable Long expectedVersion)
+      throws IOException {
     switch (entityType) {
       case METALAKE:
         return MetalakeMetaService.getInstance().deleteMetalake(ident, cascade);
       case CATALOG:
         return CatalogMetaService.getInstance().deleteCatalog(ident, cascade);
       case SCHEMA:
-        return SchemaMetaService.getInstance().deleteSchema(ident, cascade);
+        return SchemaMetaService.getInstance()
+            .deleteSchema(ident, cascade, expectedId, expectedVersion);
       case TABLE:
-        return TableMetaService.getInstance().deleteTable(ident);
+        return TableMetaService.getInstance().deleteTable(ident, expectedId, expectedVersion);
       case FILESET:
         return FilesetMetaService.getInstance().deleteFileset(ident);
       case TOPIC:
-        return TopicMetaService.getInstance().deleteTopic(ident);
+        return TopicMetaService.getInstance().deleteTopic(ident, expectedId, expectedVersion);
       case USER:
         return UserMetaService.getInstance().deleteUser(ident);
       case GROUP:
@@ -1409,7 +1463,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       case MODEL_VERSION:
         return ModelVersionMetaService.getInstance().deleteModelVersion(ident);
       case FUNCTION:
-        return FunctionMetaService.getInstance().deleteFunction(ident);
+        return FunctionMetaService.getInstance().deleteFunction(ident, expectedId, expectedVersion);
       case POLICY:
         return PolicyMetaService.getInstance().deletePolicy(ident);
       case JOB_TEMPLATE:
@@ -1419,7 +1473,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       case JOB:
         return JobMetaService.getInstance().deleteJob(ident);
       case VIEW:
-        return ViewMetaService.getInstance().deleteView(ident);
+        return ViewMetaService.getInstance().deleteView(ident, expectedId, expectedVersion);
       case SEMANTIC_MODEL:
         return SemanticModelMetaService.getInstance().deleteSemanticModel(ident);
       default:
