@@ -54,6 +54,8 @@ public class TestSparkJdbcTypeConverter {
         DataTypes.StringType, sparkJdbcTypeConverter.toSparkType(Types.VarCharType.of(10)));
     Assertions.assertEquals(
         DataTypes.StringType, sparkJdbcTypeConverter.toSparkType(Types.FixedCharType.of(10)));
+        DataTypes.StringType,
+        sparkJdbcTypeConverter.toSparkType(Types.VarCharType.of(10, "utf8mb4", "utf8mb4_bin")));
   }
 
   @Test

@@ -155,6 +155,12 @@ from 1 to 65535. The database can impose tighter row size and character set limi
 Existing `CHAR(0)` and `VARCHAR(0)` columns load as external types so that changing a comment
 preserves the original declaration.
 
+MySQL character columns include their effective character set and collation in the corresponding
+Gravitino `String`, `VarChar`, or `FixedChar` type. Creating or altering a MySQL table from an
+attributed character type emits `CHARACTER SET` and `COLLATE`, so these semantics survive metadata
+round trips. MySQL reports character lengths through JDBC; Gravitino does not reinterpret them as
+byte lengths.
+
 :::info
 MySQL doesn't support Gravitino `Fixed` `Struct` `List` `Map` `IntervalDay` `IntervalYear` `Union` `UUID` type.
 Meanwhile, the data types other than listed above are mapped to Gravitino **[External Type](./tables-and-views.md#external-type)** that represents an unresolvable data type.
