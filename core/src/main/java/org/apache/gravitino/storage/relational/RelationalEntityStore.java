@@ -354,6 +354,9 @@ public class RelationalEntityStore
 
   @Override
   public boolean exists(NameIdentifier ident, Entity.EntityType entityType) throws IOException {
+    if (entityType == Entity.EntityType.GLOSSARY_TERM) {
+      return backend.exists(ident, entityType);
+    }
     // Same-key lock as get/publish so a mid-publication put cannot land between the blocked check
     // and contains.
     boolean cached =
@@ -512,7 +515,7 @@ public class RelationalEntityStore
       throws NoSuchEntityException, IOException {
     // Ontology mutations use the versioned service directly. Governance reads resolve its
     // identity from the same store without retaining a pre-rename or pre-drop snapshot.
-    if (entityType == Entity.EntityType.ONTOLOGY) {
+    if (entityType == Entity.EntityType.GLOSSARY_TERM || entityType == Entity.EntityType.ONTOLOGY) {
       return backend.get(ident, entityType);
     }
     Optional<E> cached =
@@ -563,6 +566,9 @@ public class RelationalEntityStore
   @Override
   public <E extends Entity & HasIdentifier> List<E> batchGet(
       List<NameIdentifier> idents, Entity.EntityType entityType, Class<E> clazz) {
+    if (entityType == Entity.EntityType.GLOSSARY_TERM) {
+      return backend.batchGet(idents, entityType);
+    }
     List<E> allEntities = new ArrayList<>();
     List<NameIdentifier> noCacheIdents =
         idents.stream()
@@ -1084,6 +1090,9 @@ public class RelationalEntityStore
   }
 
   private <E extends Entity & HasIdentifier> void cacheIfEpochUnchanged(E entity, long epoch) {
+    if (entity.type() == Entity.EntityType.GLOSSARY_TERM) {
+      return;
+    }
     if (cache instanceof BaseEntityCache && !BaseEntityCache.isCacheable(entity.type())) {
       // Uncached entities still invoke the cache's related-invalidation hook. There is no stale
       // value to publish, and taking this entity's key lock can nest locks inside that hook.
