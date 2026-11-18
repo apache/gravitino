@@ -93,7 +93,8 @@ public interface Entity extends Serializable {
     FUNCTION,
     DOMAIN,
     ONTOLOGY,
-    ONTOLOGY_MAPPING;
+    ONTOLOGY_MAPPING,
+    GLOSSARY_TERM;
   }
 
   /**
