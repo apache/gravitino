@@ -250,6 +250,9 @@ components:
             - CREATE_ONTOLOGY
             - USE_ONTOLOGY
             - MODIFY_ONTOLOGY
+            - VIEW_DEFINITION
+            - CREATE_DEFINITION
+            - MANAGE_DEFINITIONS
           description: The name of the privilege
         condition:
           type: string
