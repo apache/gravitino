@@ -284,11 +284,12 @@ draft = domain.unpublish()
 ### Delete a Domain
 
 Only a draft domain can be deleted. Unpublish a published domain first; deleting it fails with
-HTTP 400 and `IllegalArgumentException`. Delete or detach children before deleting their parent;
-deleting a draft parent with children fails with HTTP 409 and `NonEmptyDomainException`. The status
-is checked first, so a published parent with children fails with HTTP 400. Members alone do not
-prevent deletion. The operation keeps backing tags and object assignments and returns false if
-the domain is absent.
+HTTP 400 and `IllegalArgumentException`.
+Delete or detach subdomains and remove glossary term memberships before deleting a domain.
+A term owner with `CREATE_DEFINITION` or a glossary manager with `MANAGE_DEFINITIONS` can remove
+membership from a term they can edit in a domain they can access. Domain deletion returns HTTP 409
+while any glossary term belongs to the domain, including drafts hidden from the domain manager.
+Tagged objects, backing tags and tag assignments survive deletion. An absent domain returns false.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -1012,7 +1013,7 @@ Encode metadata path parameters individually and supply query values with `--dat
 | 400         | Invalid request: invalid domain names or filters, unsupported member types, illegal hierarchy/status transition, or deleting a published domain.                                                   |
 | 403         | Insufficient permission on a published domain, a required backing tag, or a reverse-lookup object.                                                                                                 |
 | 404         | Missing metalake/domain/parent/tag/object, or a draft hidden from the caller. `DELETE` on a domain returns 404 only for a missing metalake.                                                        |
-| 409         | Duplicate domain/tag name, a tag that already backs another domain, deleting a draft parent with children, disabled metalake, or an optimistic lock conflict during domain alteration or deletion. |
+| 409         | Duplicate domain/tag name, a tag that already backs another domain, deleting a draft with children or glossary terms, disabled metalake, or an optimistic lock conflict during domain alteration or deletion. |
 | 415         | Unsupported request Content-Type; the error response uses `application/json`.                                                                                                                      |
 | 5xx         | Server failure; inspect the error response and server log.                                                                                                                                         |
 
