@@ -238,13 +238,10 @@ paths:
       summary: Delete a domain
       operationId: deleteDomain
       description: >-
-        Deletes only the domain and its parent edge. Only a draft domain can be deleted: deleting a
-        published domain fails with HTTP 400 and IllegalArgumentException; unpublish it first. The
-        backing tag, its assignments and member metadata objects remain unchanged; member objects
-        do not prevent deletion. Deletion does not cascade to subdomains: a draft domain with
-        subdomains fails with HTTP 409, NonEmptyDomainException and error code 1005. The status is checked
-        before the subdomains, so a published domain with subdomains fails with HTTP 400. Returns dropped=false if the domain is absent
-        or is a draft hidden from the caller; a hidden draft is not deleted.
+        Deleting a domain keeps its backing tag, tag assignments and tagged objects. A domain with
+        subdomains or glossary terms returns HTTP 409 (NonEmptyDomainException, code 1005).
+        Remove or detach its subdomains and clear its glossary term memberships before retrying.
+        Returns dropped=false if the domain is absent or is a draft hidden from the caller.
         Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake.
         Other permission failures return 403.
       responses:
@@ -269,7 +266,7 @@ paths:
               schema:
                 $ref: "./openapi.yaml#/components/schemas/ErrorModel"
         "409":
-          description: The metalake is disabled, the domain is a draft with subdomains, or the deletion conflicts with a concurrent update.
+          description: The metalake is disabled, the domain is a draft with subdomains or definition members, or the deletion conflicts with a concurrent update.
           content:
             application/json:
               schema:
