@@ -199,8 +199,7 @@ public interface DomainDispatcher {
    * @param name The name of the domain.
    * @return True if the domain is deleted, false if it does not exist.
    * @throws NoSuchMetalakeException If the metalake does not exist.
-   * @throws IllegalArgumentException If the domain is published.
-   * @throws NonEmptyDomainException If the domain is a draft with sub-domains.
+   * @throws NonEmptyDomainException If the domain has sub-domains or glossary terms.
    */
   boolean deleteDomain(String metalake, String name)
       throws IllegalArgumentException, NonEmptyDomainException;
