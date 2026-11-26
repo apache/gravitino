@@ -1001,10 +1001,12 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   }
 
   /**
-   * Registers an existing Iceberg table from its metadata file. Iceberg reads the file before the
-   * Glue table is created, and takes the Glue columns and location from it. The Glue table is then
-   * marked as registered, so that later changes through Gravitino touch only its Glue parameters
-   * and never write into the files it shares with the table it was registered from.
+   * Registers an existing Iceberg table from its metadata file. The request is checked against the
+   * file before anything is created in Glue, so that a request that does not match the file, or
+   * whose file cannot be read, is refused before anything is written. Iceberg takes the Glue
+   * columns and location from the file. The Glue table is then marked as registered, so that later
+   * changes through Gravitino touch only its Glue parameters and never write into the files it
+   * shares with the table it was registered from.
    */
   private GlueTable registerIcebergTable(
       NameIdentifier ident,
@@ -1034,9 +1036,28 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         GlueConstants.METADATA_LOCATION);
 
     TableIdentifier tableId = TableIdentifier.of(dbName, ident.name());
-    org.apache.iceberg.Table registered;
+
+    // Check the request against the metadata file before anything is created in Glue, as the
+    // documentation promises: a request that does not match leaves no entry to drop again.
+    org.apache.iceberg.Schema registeredSchema;
+    Map<String, String> registeredProperties;
     try {
-      registered = icebergGlueCatalog.registerTable(tableId, metadataLocation);
+      org.apache.iceberg.Table registered =
+          icebergGlueCatalog.loadStaticTable(tableId, metadataLocation);
+      // The static table reads the metadata file on first access, so read it here.
+      registeredSchema = registered.schema();
+      registeredProperties = registered.properties();
+    } catch (RuntimeException e) {
+      throw GlueExceptionConverter.toIcebergException(
+          e,
+          String.format(
+              "reading the metadata of table %s from %s", ident.name(), metadataLocation));
+    }
+    checkRegisteredColumns(columns, registeredSchema, metadataLocation);
+    checkRegisteredProperties(props, registeredProperties, metadataLocation);
+
+    try {
+      icebergGlueCatalog.registerTable(tableId, metadataLocation);
     } catch (RuntimeException e) {
       throw GlueExceptionConverter.toIcebergException(
           e, String.format("registering table %s from %s", ident.name(), metadataLocation));
@@ -1046,8 +1067,6 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     // update. A process stopped between the two leaves an unmarked table, which has to be marked by
     // hand.
     try {
-      checkRegisteredColumns(columns, registered.schema(), metadataLocation);
-      checkRegisteredProperties(props, registered.properties(), metadataLocation);
       Table raw = getRawTable(dbName, ident.name());
       Map<String, String> params = new HashMap<>(raw.parameters());
       props.forEach(params::putIfAbsent);
