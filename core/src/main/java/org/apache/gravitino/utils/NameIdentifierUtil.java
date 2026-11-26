@@ -60,7 +60,8 @@ public class NameIdentifierUtil {
   private NameIdentifierUtil() {}
 
   private static final Set<Entity.EntityType> SUPPORT_VIRTUAL_NAMESPACE_TYPES =
-      ImmutableSet.of(USER, GROUP, ROLE, TAG, POLICY, JOB, JOB_TEMPLATE, DOMAIN, ONTOLOGY, GLOSSARY_TERM);
+      ImmutableSet.of(
+          USER, GROUP, ROLE, TAG, POLICY, JOB, JOB_TEMPLATE, DOMAIN, ONTOLOGY, GLOSSARY_TERM);
 
   /**
    * Create the metalake {@link NameIdentifierUtil} with the given name.
@@ -793,6 +794,13 @@ public class NameIdentifierUtil {
             "Invalid ontology namespace: %s",
             ident.namespace());
         return MetadataObjects.of(null, ident.name(), MetadataObject.Type.ONTOLOGY);
+
+      case KNOWLEDGE_BASE_ARTICLE:
+        Namespace.check(
+            ident.namespace().length() == 1,
+            "Article identifier must contain a metalake and article name: %s",
+            ident);
+        return MetadataObjects.of(null, ident.name(), MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE);
 
       case DOMAIN:
         checkDomain(ident);
