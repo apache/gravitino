@@ -24,9 +24,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
@@ -1418,6 +1420,34 @@ class TestGlueCatalogTableOperations {
   }
 
   @Test
+  void testAlterRemovingSerdeParameterRemovesParameterOfSameName() {
+    // A serde parameter can also exist as a table parameter written by another tool. The removal
+    // has to drop both; a leftover table parameter would show again as the property.
+    Table table = nativeTable();
+    useFakeGlueTable(
+        table.toBuilder()
+            .parameters(Map.of(GlueConstants.SERDE_PARAMETER_PREFIX + "field.delim", "tab"))
+            .storageDescriptor(
+                table.storageDescriptor().toBuilder()
+                    .serdeInfo(
+                        table.storageDescriptor().serdeInfo().toBuilder()
+                            .parameters(Map.of("field.delim", ","))
+                            .build())
+                    .build())
+            .build());
+
+    ops.alterTable(
+        ALTER_IDENT,
+        TableChange.removeProperty(GlueConstants.SERDE_PARAMETER_PREFIX + "field.delim"));
+
+    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
+    verify(mockClient).updateTable(captor.capture());
+    TableInput in = captor.getValue().tableInput();
+    assertFalse(in.parameters().containsKey(GlueConstants.SERDE_PARAMETER_PREFIX + "field.delim"));
+    assertFalse(in.storageDescriptor().serdeInfo().parameters().containsKey("field.delim"));
+  }
+
+  @Test
   void testAlterRefusesChangingTableFormat() {
     useFakeGlueTable(nativeTable());
     for (TableChange change :
@@ -1477,12 +1507,161 @@ class TestGlueCatalogTableOperations {
   }
 
   @Test
+  void testAlterSettingLocationWritesOnlyTheTableDefinition() {
+    UpdateTableRequest req =
+        alterAndCapture(TableChange.setProperty(GlueConstants.LOCATION, "s3://bucket/moved"));
+
+    assertEquals("s3://bucket/moved", req.tableInput().storageDescriptor().location());
+    // The alter rewrites the table's location and nothing else: apart from reading the table, the
+    // one update is all that reaches Glue.
+    verify(mockClient, atLeastOnce()).getTable(any(GetTableRequest.class));
+    verifyNoMoreInteractions(mockClient);
+  }
+
+  @Test
+  void testAlterSetsALocationOnATableWithoutLocation() {
+    // The remedy for a table without a location: setting a path gives it one, and the alter
+    // sends nothing else to Glue but that update.
+    useFakeGlueTable(Table.builder().name("native").build());
+
+    ops.alterTable(
+        ALTER_IDENT, TableChange.setProperty(GlueConstants.LOCATION, "s3://bucket/moved"));
+
+    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
+    verify(mockClient).updateTable(captor.capture());
+    assertEquals(
+        "s3://bucket/moved", captor.getValue().tableInput().storageDescriptor().location());
+    verify(mockClient, atLeastOnce()).getTable(any(GetTableRequest.class));
+    verifyNoMoreInteractions(mockClient);
+  }
+
+  @Test
   void testAlterRefusesChangingStorageFormat() {
     useFakeGlueTable(nativeTable());
     assertThrows(
         IllegalArgumentException.class,
         () -> ops.alterTable(ALTER_IDENT, TableChange.setProperty(GlueConstants.FORMAT, "orc")));
     verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterRefusesRemovingLocation() {
+    useFakeGlueTable(nativeTable());
+
+    IllegalArgumentException error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.alterTable(ALTER_IDENT, TableChange.removeProperty(GlueConstants.LOCATION)));
+
+    assertEquals(
+        "Property location of a Glue table cannot be removed; set it to a new location instead",
+        error.getMessage());
+    // No update reaches Glue: a table without a location takes no partitions.
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterRefusesRemovingLocationTogetherWithOtherChanges() {
+    useFakeGlueTable(nativeTable());
+
+    IllegalArgumentException error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    ALTER_IDENT,
+                    TableChange.setProperty("classification", "csv"),
+                    TableChange.removeProperty(GlueConstants.LOCATION)));
+
+    assertTrue(error.getMessage().contains("cannot be removed"), error.getMessage());
+    // The whole request is refused, so the change before the removal is not applied either.
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterRefusesRemovingLocationOfATableWithoutLocation() {
+    // The refusal does not depend on the table having a location. What createTable derives is
+    // not a stored default: deriving it here could point the table at a path without its data.
+    useFakeGlueTable(Table.builder().name("native").build());
+
+    IllegalArgumentException error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.alterTable(ALTER_IDENT, TableChange.removeProperty(GlueConstants.LOCATION)));
+
+    assertTrue(error.getMessage().contains("cannot be removed"), error.getMessage());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterRefusesBlankLocation() {
+    useFakeGlueTable(nativeTable());
+
+    for (String blank : new String[] {"", "  ", "\t", "\n", null}) {
+      IllegalArgumentException error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  ops.alterTable(
+                      ALTER_IDENT, TableChange.setProperty(GlueConstants.LOCATION, blank)));
+      assertEquals(
+          "Property location of a Glue table cannot be blank; set it to a new location instead",
+          error.getMessage());
+    }
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterRefusesBlankLocationTogetherWithOtherChanges() {
+    useFakeGlueTable(nativeTable());
+
+    IllegalArgumentException error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    ALTER_IDENT,
+                    TableChange.setProperty("classification", "csv"),
+                    TableChange.setProperty(GlueConstants.LOCATION, "")));
+
+    assertTrue(error.getMessage().contains("cannot be blank"), error.getMessage());
+    // The whole request is refused, so the change before it is not applied either.
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterRefusesBlankLocationOfATableWithoutLocation() {
+    // The refusal does not depend on the table having a location. What createTable derives for a
+    // blank value is not a stored default: deriving it here could point the table at a path
+    // without its data.
+    useFakeGlueTable(Table.builder().name("native").build());
+
+    IllegalArgumentException error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.alterTable(ALTER_IDENT, TableChange.setProperty(GlueConstants.LOCATION, "")));
+
+    assertTrue(error.getMessage().contains("cannot be blank"), error.getMessage());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterDoesNotRefuseABlankSerdeName() {
+    // Only the location is protected by the blank check: another storage property may still be
+    // set to a blank value.
+    UpdateTableRequest req = alterAndCapture(TableChange.setProperty(GlueConstants.SERDE_NAME, ""));
+
+    assertEquals("", req.tableInput().storageDescriptor().serdeInfo().name());
+  }
+
+  @Test
+  void testAlterDoesNotRefuseABlankSerdeParameter() {
+    UpdateTableRequest req =
+        alterAndCapture(
+            TableChange.setProperty(GlueConstants.SERDE_PARAMETER_PREFIX + "field.delim", ""));
+
+    assertEquals(
+        "", req.tableInput().storageDescriptor().serdeInfo().parameters().get("field.delim"));
   }
 
   @Test
