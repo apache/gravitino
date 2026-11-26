@@ -23,6 +23,8 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -44,6 +46,7 @@ public final class SqlSessions {
   private static final ThreadLocal<SqlSession> sessions = new ThreadLocal<>();
   private static final ThreadLocal<AtomicInteger> sessionCount =
       ThreadLocal.withInitial(() -> new AtomicInteger(0));
+  private static final ThreadLocal<List<Runnable>> afterCommitCallbacks = new ThreadLocal<>();
 
   // Run after the session is actually closed. An inner close only decrements the count.
   private static final CopyOnWriteArrayList<Runnable> CLOSED_LISTENERS =
@@ -221,6 +224,27 @@ public final class SqlSessions {
     return sqlSession.getConnection();
   }
 
+  /**
+   * Registers a callback to execute only after the outermost active SQL session commits
+   * successfully. Callbacks are discarded on rollback or commit failure. If no session is active,
+   * the callback runs immediately.
+   *
+   * @param callback the post-commit action
+   */
+  public static void afterCommit(Runnable callback) {
+    Preconditions.checkArgument(callback != null, "callback cannot be null");
+    if (sessions.get() == null) {
+      callback.run();
+      return;
+    }
+    List<Runnable> callbacks = afterCommitCallbacks.get();
+    if (callbacks == null) {
+      callbacks = new ArrayList<>();
+      afterCommitCallbacks.set(callbacks);
+    }
+    callbacks.add(callback);
+  }
+
   private static void handleSessionClose(boolean commit, boolean rollback) {
     SqlSession sqlSession = sessions.get();
     if (sqlSession == null) {
@@ -229,9 +253,12 @@ public final class SqlSessions {
 
     int count = sessionCount.get().decrementAndGet();
     if (count == 0) {
+      List<Runnable> callbacks = afterCommitCallbacks.get();
+      boolean committed = false;
       try {
         if (commit) {
           sqlSession.commit();
+          committed = true;
         } else if (rollback) {
           // Force the JDBC rollback. A policy lifecycle hook can write on this connection without
           // going
@@ -247,7 +274,17 @@ public final class SqlSessions {
           // Ensure ThreadLocal is always cleaned up
           sessions.remove();
           sessionCount.remove();
+          afterCommitCallbacks.remove();
           notifyClosed();
+        }
+      }
+      if (committed && callbacks != null) {
+        for (Runnable callback : callbacks) {
+          try {
+            callback.run();
+          } catch (RuntimeException e) {
+            LOG.warn("After-commit callback failed", e);
+          }
         }
       }
     } else if (count < 0) {
@@ -264,6 +301,8 @@ public final class SqlSessions {
         } finally {
           sessions.remove();
           sessionCount.remove();
+          rollbackCause.remove();
+          afterCommitCallbacks.remove();
           notifyClosed();
         }
       }

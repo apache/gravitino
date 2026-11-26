@@ -354,7 +354,7 @@ public class RelationalEntityStore
 
   @Override
   public boolean exists(NameIdentifier ident, Entity.EntityType entityType) throws IOException {
-    if (entityType == Entity.EntityType.GLOSSARY_TERM) {
+    if (requiresUncachedRead(entityType)) {
       return backend.exists(ident, entityType);
     }
     // Same-key lock as get/publish so a mid-publication put cannot land between the blocked check
@@ -515,7 +515,7 @@ public class RelationalEntityStore
       throws NoSuchEntityException, IOException {
     // Ontology mutations use the versioned service directly. Governance reads resolve its
     // identity from the same store without retaining a pre-rename or pre-drop snapshot.
-    if (entityType == Entity.EntityType.GLOSSARY_TERM || entityType == Entity.EntityType.ONTOLOGY) {
+    if (requiresUncachedRead(entityType) || entityType == Entity.EntityType.ONTOLOGY) {
       return backend.get(ident, entityType);
     }
     Optional<E> cached =
@@ -566,7 +566,7 @@ public class RelationalEntityStore
   @Override
   public <E extends Entity & HasIdentifier> List<E> batchGet(
       List<NameIdentifier> idents, Entity.EntityType entityType, Class<E> clazz) {
-    if (entityType == Entity.EntityType.GLOSSARY_TERM) {
+    if (requiresUncachedRead(entityType)) {
       return backend.batchGet(idents, entityType);
     }
     List<E> allEntities = new ArrayList<>();
@@ -1027,6 +1027,12 @@ public class RelationalEntityStore
               entities.isEmpty() ? null : entities.get(0).type(),
               entities.isEmpty() ? null : entities.get(0).nameIdentifier()));
     }
+  }
+
+  // Definitions always require a store read. A transaction can see an older snapshot or its
+  // own uncommitted changes, so its reads must neither consume nor populate the shared cache.
+  private static boolean requiresUncachedRead(Entity.EntityType type) {
+    return type == Entity.EntityType.GLOSSARY_TERM || SqlSessions.hasActiveSession();
   }
 
   /** Describes a batch write by its size and its first entity, for a conflict message. */
