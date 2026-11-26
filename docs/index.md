@@ -191,6 +191,11 @@ Gravitino provides governance features to manage metadata in a unified way. See:
 * [Lance REST catalog service](./lance-rest-service.md): a guide to using Gravitino
   as a Lance REST catalog service.
 
+### Gravitino Paimon REST Catalog Service
+
+* [Paimon REST catalog service](./paimon-rest-service.md): a guide to using Gravitino
+  as an Apache Paimon REST catalog service.
+
 ### Connectors
 
 #### Trino Connector

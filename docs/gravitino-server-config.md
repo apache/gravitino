@@ -15,7 +15,8 @@ authorization on.
 
 This page covers the server itself. Catalog properties, which configure an individual catalog
 rather than the server, are covered further down. Properties for the auxiliary services live with
-those services: see [Iceberg REST Catalog Service](iceberg-rest-service.md) and
+those services: see [Iceberg REST Catalog Service](iceberg-rest-service.md),
+[Paimon REST Catalog Service](paimon-rest-service.md), and
 [Security](security/how-to-authenticate.md).
 
 ## Quick Start
@@ -713,11 +714,12 @@ no default, but the `gravitino.conf` shipped in the distribution sets it to
 
 | Configuration Item           | Description                                                                                                                  | Default Value |
 |------------------------------|------------------------------------------------------------------------------------------------------------------------------|---------------|
-| `gravitino.auxService.names` | Comma-separated auxiliary services to start. `iceberg-rest` is the Gravitino IRC server, `lance-rest` the Lance REST server. | (empty)       |
+| `gravitino.auxService.names` | Comma-separated auxiliary services to start. `iceberg-rest` is the Gravitino IRC server, `lance-rest` the Lance REST server, `paimon-rest` the Paimon REST server. | (empty)       |
 
-The rest of the IRC configuration, and the `gravitino.lance-rest.*` properties of the Lance REST
-server, are documented with those services. See
-[Iceberg REST Catalog Service](iceberg-rest-service.md).
+The rest of the IRC configuration, the `gravitino.lance-rest.*` properties of the Lance REST
+server, and the `gravitino.paimon-rest.*` properties of the Paimon REST server are documented with
+those services. See [Iceberg REST Catalog Service](iceberg-rest-service.md) and
+[Paimon REST Catalog Service](paimon-rest-service.md).
 
 #### Jobs
 
@@ -950,6 +952,8 @@ in `conf/gravitino-env.sh`.
   store at MySQL or PostgreSQL, including schema initialization and driver installation
 - [Iceberg REST Catalog Service](iceberg-rest-service.md), for the `gravitino.iceberg-rest.*`
   properties of the auxiliary service named by `gravitino.auxService.names`
+- [Paimon REST Catalog Service](paimon-rest-service.md), for the `gravitino.paimon-rest.*`
+  properties of the `paimon-rest` auxiliary service
 - [How to Authenticate](security/how-to-authenticate.md), for the `gravitino.authenticator.*`
   properties behind each value of `gravitino.authenticators`
 - [Local users and groups](security/local-users-and-groups.md), for holding users, password
