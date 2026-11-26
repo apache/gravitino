@@ -79,6 +79,7 @@ import org.apache.gravitino.server.web.rest.MetadataObjectPolicyOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectSecretOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectSemanticModelOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
+import org.apache.gravitino.server.web.rest.MetadataObjectTermOperations;
 import org.apache.gravitino.server.web.rest.MetalakeOperations;
 import org.apache.gravitino.server.web.rest.ModelOperations;
 import org.apache.gravitino.server.web.rest.OntologyMappingOperations;
@@ -146,6 +147,7 @@ public class GravitinoInterceptionService implements InterceptionService {
             TagOperations.class.getName(),
             DomainOperations.class.getName(),
             TermOperations.class.getName(),
+            MetadataObjectTermOperations.class.getName(),
             DomainMembershipOperations.class.getName(),
             MetadataObjectDomainOperations.class.getName(),
             PolicyOperations.class.getName(),
