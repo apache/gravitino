@@ -26,6 +26,7 @@ import com.codahale.metrics.annotation.Timed;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.ws.rs.DefaultValue;
@@ -43,9 +44,11 @@ import org.apache.gravitino.paimon.common.PaimonCatalogException;
 import org.apache.gravitino.paimon.common.PaimonCatalogWrapper;
 import org.apache.gravitino.paimon.service.PaimonCatalogRequest;
 import org.apache.gravitino.paimon.service.PaimonRESTUtils;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.rest.RESTApi;
 import org.apache.paimon.rest.RESTUtil;
+import org.apache.paimon.rest.exceptions.BadRequestException;
 import org.apache.paimon.rest.exceptions.NotImplementedException;
 import org.apache.paimon.rest.requests.RenameTableRequest;
 import org.apache.paimon.rest.responses.ListTablesGloballyResponse;
@@ -81,9 +84,27 @@ public class PaimonTableRenameOperations {
   @ResponseMetered(name = "table.rename", absolute = true)
   public Response renameTable(
       @Encoded @PathParam("prefix") @DefaultValue("") String rawPrefix, String body) {
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     RenameTableRequest request = PaimonRESTUtils.fromJson(body, RenameTableRequest.class);
-    wrapper.renameTable(request.getSource(), request.getDestination());
+    if (request.getSource() == null || request.getDestination() == null) {
+      throw new BadRequestException("Source and destination table identifiers must not be null.");
+    }
+    catalogs.requireTable(
+        catalogName(rawPrefix),
+        request.getSource(),
+        AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
+    if (!Objects.equals(
+        request.getSource().getDatabaseName(), request.getDestination().getDatabaseName())) {
+      catalogs.requireSchema(
+          catalogName(rawPrefix),
+          request.getDestination().getDatabaseName(),
+          AuthorizationExpressionConstants.CREATE_TABLE_AUTHORIZATION_EXPRESSION);
+    }
+    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
+    catalogs.renameTable(
+        catalogName(rawPrefix),
+        request.getSource(),
+        request.getDestination(),
+        () -> wrapper.renameTable(request.getSource(), request.getDestination()));
     return Response.ok().build();
   }
 
@@ -116,6 +137,9 @@ public class PaimonTableRenameOperations {
     List<Identifier> allTables = new ArrayList<>();
     for (String databaseName :
         PaimonRESTUtils.filterBySqlLikePattern(wrapper.listDatabases(), databaseNamePattern)) {
+      if (!catalogs.canReadSchema(catalogName(rawPrefix), databaseName)) {
+        continue;
+      }
       List<String> tableNames;
       try {
         tableNames = wrapper.listTables(databaseName);
@@ -128,7 +152,9 @@ public class PaimonTableRenameOperations {
       }
       for (String tableName :
           PaimonRESTUtils.filterBySqlLikePattern(tableNames, tableNamePattern)) {
-        allTables.add(Identifier.create(databaseName, tableName));
+        if (catalogs.canReadTable(catalogName(rawPrefix), databaseName, tableName)) {
+          allTables.add(Identifier.create(databaseName, tableName));
+        }
       }
     }
     int pageSize = PaimonRESTUtils.getMaxResults(query);
