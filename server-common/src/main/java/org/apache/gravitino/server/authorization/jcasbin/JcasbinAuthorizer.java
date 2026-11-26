@@ -321,6 +321,12 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   /** Tag-policy resolver initialized at startup; null when tag authorization is disabled. */
   @Nullable private ObjectPolicyResolver objectPolicyResolver;
 
+  /** {@inheritDoc} */
+  @Override
+  public boolean supportsResolvedTargetAuthorization() {
+    return true;
+  }
+
   @Override
   public void initialize() {
     long cacheExpirationSecs =
@@ -602,7 +608,8 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
       Principal principal,
       String metalake,
       AuthorizationRequestContext requestContext) {
-    Optional<Long> metadataId = lookups.resolveMetadataId(metadataObject, metalake, requestContext);
+    Optional<Long> metadataId =
+        lookups.resolveTargetId(metadataObject, metalake, requestContext).metadataId();
     if (!metadataId.isPresent()) {
       return false;
     }
@@ -1168,7 +1175,7 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
         String privilege,
         AuthorizationRequestContext requestContext) {
       JcasbinAuthorizationLookups.MetadataIdResolution resolution =
-          lookups.resolveMetadataIdResult(metadataObject, metalake, requestContext);
+          lookups.resolveTargetId(metadataObject, metalake, requestContext);
       if (resolution.normalizationFailed()) {
         // Failure to resolve a DENY scope must not let a parent ALLOW grant access, even when
         // the role's policies are already loaded. Missing entities retain their existing semantics.
