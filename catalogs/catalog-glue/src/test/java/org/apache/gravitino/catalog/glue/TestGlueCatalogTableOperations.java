@@ -27,10 +27,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -492,6 +494,226 @@ class TestGlueCatalogTableOperations {
     assertEquals("EXTERNAL_TABLE", req.tableInput().tableType());
     assertEquals("s3://my-bucket/path", req.tableInput().storageDescriptor().location());
     assertFalse(req.tableInput().parameters().containsKey(GlueConstants.LOCATION));
+  }
+
+  @Test
+  void testCreateHiveTableRefusesMetadataLocation() {
+    // The shape the documentation prescribes for a registration, sent to a catalog whose default
+    // format is Hive. Without the refusal an empty Hive text table would be created and the
+    // metadata location stored as a plain Glue parameter.
+    Map<String, String> props =
+        Map.of(GlueConstants.METADATA_LOCATION, "s3://my-bucket/metadata/v1.metadata.json");
+
+    IllegalArgumentException error =
+        assertThrows(IllegalArgumentException.class, () -> createHiveTable(props));
+
+    assertEquals(metadataLocationNotAllowedOnHive(), error.getMessage());
+
+    // The same with the format given explicitly.
+    Map<String, String> explicit = new HashMap<>(props);
+    explicit.put(GlueConstants.TABLE_FORMAT, GlueConstants.TABLE_FORMAT_HIVE);
+    IllegalArgumentException explicitError =
+        assertThrows(IllegalArgumentException.class, () -> createHiveTable(explicit));
+
+    assertEquals(metadataLocationNotAllowedOnHive(), explicitError.getMessage());
+
+    // The key alone makes the request a registration, so a blank value is refused the same way.
+    IllegalArgumentException blankError =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> createHiveTable(Map.of(GlueConstants.METADATA_LOCATION, "")));
+
+    assertEquals(metadataLocationNotAllowedOnHive(), blankError.getMessage());
+
+    // Nothing reaches Glue.
+    verifyNoInteractions(mockClient);
+  }
+
+  @Test
+  void testCreateHiveTableRefusesMetadataLocationBeforeTheColumnChecks() {
+    // The property is checked first. It says what is wrong with the request as a whole, a
+    // registration without the Iceberg format, before the columns are checked as those of a Hive
+    // table.
+    assertRefusedBeforeTheColumnChecks(
+        Map.of(GlueConstants.METADATA_LOCATION, "s3://my-bucket/metadata/v1.metadata.json"),
+        metadataLocationNotAllowedOnHive());
+
+    // Nothing reaches Glue.
+    verifyNoInteractions(mockClient);
+  }
+
+  @Test
+  void testCreateHiveTableRefusesTheRegisteredMarkerBeforeTheColumnChecks() {
+    // The same for the marker, whatever is wrong with the columns.
+    assertRefusedBeforeTheColumnChecks(
+        Map.of(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM, "true"),
+        registeredMarkerIsNotToBeSet());
+
+    verifyNoInteractions(mockClient);
+  }
+
+  @Test
+  void testCreateHiveTableRefusesMetadataLocationBeforeTheRegisteredMarker() {
+    // With both properties the request is a registration that lacks the Iceberg format, and that
+    // is what it is told.
+    IllegalArgumentException error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createHiveTable(
+                    Map.of(
+                        GlueConstants.METADATA_LOCATION,
+                        "s3://my-bucket/metadata/v1.metadata.json",
+                        GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                        "true")));
+
+    assertEquals(metadataLocationNotAllowedOnHive(), error.getMessage());
+    verifyNoInteractions(mockClient);
+  }
+
+  @Test
+  void testCreateHiveTableRefusesTheRegisteredMarker() {
+    // Whatever its value: the key is Gravitino's.
+    for (String value : new String[] {"true", "false", "yes"}) {
+      IllegalArgumentException error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> createHiveTable(Map.of(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM, value)));
+
+      assertEquals(registeredMarkerIsNotToBeSet(), error.getMessage());
+    }
+    verifyNoInteractions(mockClient);
+  }
+
+  @Test
+  void testCreateHiveTableKeepsANonIcebergTableType() {
+    // Only table_type=ICEBERG is refused on a Hive-format table; other values are how tables that
+    // other engines registered in Glue keep their format.
+    Map<String, String> props = Map.of(GlueConstants.TABLE_TYPE_PARAM, "DELTA");
+    ArgumentCaptor<CreateTableRequest> captor = ArgumentCaptor.forClass(CreateTableRequest.class);
+
+    createHiveTable(props);
+
+    verify(mockClient).createTable(captor.capture());
+    assertEquals(
+        "DELTA", captor.getValue().tableInput().parameters().get(GlueConstants.TABLE_TYPE_PARAM));
+  }
+
+  @Test
+  void testAlterHiveTableRefusesMetadataLocation() {
+    // createTable refuses the property on a Hive-format table, so alterTable must not be the way
+    // around that.
+    useFakeGlueTable(nativeTable());
+
+    IllegalArgumentException error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    ALTER_IDENT,
+                    TableChange.setProperty(
+                        GlueConstants.METADATA_LOCATION, "s3://bucket/metadata/v1.metadata.json")));
+
+    assertEquals(metadataLocationOnlyWhenCreatedInIcebergFormat(), error.getMessage());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterHiveTableRefusesTheRegisteredMarker() {
+    useFakeGlueTable(nativeTable());
+
+    for (String value : new String[] {"true", "false", "yes"}) {
+      IllegalArgumentException error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  ops.alterTable(
+                      ALTER_IDENT,
+                      TableChange.setProperty(
+                          GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM, value)));
+
+      assertEquals(registeredMarkerIsNotToBeSet(), error.getMessage());
+    }
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterHiveTableSendsNothingWhenALaterChangeIsRefused() {
+    // The changes of a request go out together: a valid first change does not reach Glue because
+    // a later one is refused.
+    useFakeGlueTable(nativeTable());
+
+    IllegalArgumentException error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    ALTER_IDENT,
+                    TableChange.updateComment("new comment"),
+                    TableChange.setProperty(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM, "true")));
+
+    assertEquals(registeredMarkerIsNotToBeSet(), error.getMessage());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterHiveTableRefusesToSetThePropertiesItAlreadyCarries() {
+    // A table that carries them from before can lose them, but not get them anew.
+    useFakeGlueTable(
+        nativeTable().toBuilder()
+            .parameters(
+                Map.of(
+                    GlueConstants.METADATA_LOCATION,
+                    "s3://bucket/metadata/v1.metadata.json",
+                    GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                    "true"))
+            .build());
+
+    IllegalArgumentException locationError =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    ALTER_IDENT,
+                    TableChange.setProperty(
+                        GlueConstants.METADATA_LOCATION, "s3://bucket/metadata/v2.metadata.json")));
+
+    assertEquals(metadataLocationOnlyWhenCreatedInIcebergFormat(), locationError.getMessage());
+    IllegalArgumentException markerError =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    ALTER_IDENT,
+                    TableChange.setProperty(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM, "true")));
+
+    assertEquals(registeredMarkerIsNotToBeSet(), markerError.getMessage());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterHiveTableRemovesTheTwoProperties() {
+    // A Hive-format table may carry both from before the refusal existed; they can be removed.
+    useFakeGlueTable(
+        nativeTable().toBuilder()
+            .parameters(
+                Map.of(
+                    GlueConstants.METADATA_LOCATION,
+                    "s3://bucket/metadata/v1.metadata.json",
+                    GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                    "true"))
+            .build());
+
+    ops.alterTable(
+        ALTER_IDENT,
+        TableChange.removeProperty(GlueConstants.METADATA_LOCATION),
+        TableChange.removeProperty(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
+
+    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
+    verify(mockClient).updateTable(captor.capture());
+    Map<String, String> parameters = captor.getValue().tableInput().parameters();
+    assertFalse(parameters.containsKey(GlueConstants.METADATA_LOCATION));
+    assertFalse(parameters.containsKey(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
   }
 
   @Test
@@ -1716,5 +1938,70 @@ class TestGlueCatalogTableOperations {
     assertThrows(
         OptimisticLockException.class,
         () -> ops.alterTable(ALTER_IDENT, TableChange.setProperty("k", "v")));
+  }
+
+  private static String metadataLocationNotAllowedOnHive() {
+    return String.format(
+        "Set '%s'=ICEBERG to register a table from '%s'; '%s' is not allowed on a Hive-format"
+            + " table",
+        GlueConstants.TABLE_FORMAT,
+        GlueConstants.METADATA_LOCATION,
+        GlueConstants.METADATA_LOCATION);
+  }
+
+  private static String metadataLocationOnlyWhenCreatedInIcebergFormat() {
+    return String.format(
+        "Property %s can only be given when a table is created in Iceberg format; it cannot be"
+            + " set on a Hive-format table",
+        GlueConstants.METADATA_LOCATION);
+  }
+
+  private static String registeredMarkerIsNotToBeSet() {
+    return String.format(
+        "Property %s is written by Gravitino when it registers a table; do not set it",
+        GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM);
+  }
+
+  private void createHiveTable(Map<String, String> props) {
+    createHiveTable(props, new Column[0]);
+  }
+
+  private void createHiveTable(Map<String, String> props, Column... columns) {
+    ops.createTable(
+        NameIdentifier.of("metalake", "catalog", "mydb", "mytable"),
+        columns,
+        null,
+        props,
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.NONE,
+        SortOrders.NONE,
+        Indexes.EMPTY_INDEXES);
+  }
+
+  /**
+   * Sends the properties with each of two column faults, names that Glue folds together and a NOT
+   * NULL column, and expects the given message both times: the property is reported first.
+   */
+  private void assertRefusedBeforeTheColumnChecks(Map<String, String> props, String expected) {
+    IllegalArgumentException namesError =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createHiveTable(
+                    props, col("a", Types.LongType.get()), col("A", Types.LongType.get())));
+    IllegalArgumentException notNullError =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createHiveTable(
+                    props,
+                    GlueColumn.builder()
+                        .withName("id")
+                        .withType(Types.LongType.get())
+                        .withNullable(false)
+                        .build()));
+
+    assertEquals(expected, namesError.getMessage());
+    assertEquals(expected, notNullError.getMessage());
   }
 }
