@@ -54,6 +54,8 @@ import org.apache.gravitino.cache.NoOpsCache;
 import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
+import org.apache.gravitino.kb.ArticleBody;
+import org.apache.gravitino.kb.KnowledgeBaseArticleEntity;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.DomainEntity;
@@ -169,11 +171,39 @@ public class TestRelationalEntityStore {
     Mockito.when(backend.exists(ident, type)).thenReturn(true);
     Mockito.when(backend.batchGet(List.of(ident), type)).thenReturn(List.of(entity));
     store.put(entity, false);
+    Mockito.verify(cache).invalidate(ident, type);
     Assertions.assertSame(entity, store.get(ident, type, GlossaryTermEntity.class));
     Assertions.assertTrue(store.exists(ident, type));
     Assertions.assertEquals(
         List.of(entity), store.batchGet(List.of(ident), type, GlossaryTermEntity.class));
-    Mockito.verifyNoInteractions(cache);
+    Mockito.verifyNoMoreInteractions(cache);
+  }
+
+  @Test
+  void testArticleReadsBypassEntityCache() throws Exception {
+    EntityCache cache = Mockito.mock(EntityCache.class);
+    FieldUtils.writeField(store, "cache", cache, true);
+    Entity.EntityType type = Entity.EntityType.KNOWLEDGE_BASE_ARTICLE;
+    NameIdentifier ident = NameIdentifier.of("lake", "article");
+    KnowledgeBaseArticleEntity article =
+        KnowledgeBaseArticleEntity.builder()
+            .withId(1L)
+            .withNamespace(ident.namespace())
+            .withName(ident.name())
+            .withTitle("Article")
+            .withBodyUpdate(ArticleBody.of(ArticleBody.Format.MARKDOWN, "Body"))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    Mockito.when(backend.exists(ident, type)).thenReturn(true);
+    Mockito.when(backend.get(ident, type)).thenReturn(article);
+    Mockito.when(backend.batchGet(List.of(ident), type)).thenReturn(List.of(article));
+    store.put(article, false);
+    Mockito.verify(cache).invalidate(ident, type);
+    Assertions.assertTrue(store.exists(ident, type));
+    Assertions.assertSame(article, store.get(ident, type, KnowledgeBaseArticleEntity.class));
+    Assertions.assertEquals(
+        List.of(article), store.batchGet(List.of(ident), type, KnowledgeBaseArticleEntity.class));
+    Mockito.verifyNoMoreInteractions(cache);
   }
 
   @Test
