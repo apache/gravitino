@@ -21,11 +21,13 @@ package org.apache.gravitino.catalog.glue;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -136,6 +138,38 @@ class TestGluePartitionOperations {
     assertEquals(0, ops.listPartitionNames().length);
   }
 
+  @Test
+  void testListPartitionNamesLeavesTheColumnSchemaOutOfEveryPage() {
+    // Glue's default response carries the partition column schema in every partition of every
+    // page. The names are built from the values and from the table's own partition column names,
+    // so the column schema is not asked for.
+    software.amazon.awssdk.services.glue.model.Partition p1 =
+        software.amazon.awssdk.services.glue.model.Partition.builder()
+            .values("2024-01-01", "us")
+            .build();
+    software.amazon.awssdk.services.glue.model.Partition p2 =
+        software.amazon.awssdk.services.glue.model.Partition.builder()
+            .values("2024-01-02", "eu")
+            .build();
+    when(mockClient.getPartitions(any(GetPartitionsRequest.class)))
+        .thenReturn(GetPartitionsResponse.builder().partitions(p1).nextToken("tok").build())
+        .thenReturn(GetPartitionsResponse.builder().partitions(p2).nextToken(null).build());
+    ArgumentCaptor<GetPartitionsRequest> captor =
+        ArgumentCaptor.forClass(GetPartitionsRequest.class);
+
+    String[] names = ops.listPartitionNames();
+
+    assertEquals(2, names.length);
+    assertEquals("dt=2024-01-01/region=us", names[0]);
+    assertEquals("dt=2024-01-02/region=eu", names[1]);
+    verify(mockClient, times(2)).getPartitions(captor.capture());
+    assertEquals(null, captor.getAllValues().get(0).nextToken());
+    assertEquals("tok", captor.getAllValues().get(1).nextToken());
+    for (GetPartitionsRequest request : captor.getAllValues()) {
+      assertEquals(Boolean.TRUE, request.excludeColumnSchema());
+    }
+  }
+
   // -------------------------------------------------------------------------
   // listPartitions
   // -------------------------------------------------------------------------
@@ -157,6 +191,64 @@ class TestGluePartitionOperations {
     assertEquals("dt=2024-01-01/region=us", ip.name());
     assertEquals("2024-01-01", ip.values()[0].value());
     assertEquals("us", ip.values()[1].value());
+  }
+
+  @Test
+  void testListPartitionsLeavesTheColumnSchemaOut() {
+    // The partitions are built from the values and the parameters; the column schema, which
+    // Glue would otherwise send along with every partition, is not asked for.
+    software.amazon.awssdk.services.glue.model.Partition p1 =
+        software.amazon.awssdk.services.glue.model.Partition.builder()
+            .values("2024-01-01", "us")
+            .parameters(Map.of("p", "v"))
+            .build();
+    software.amazon.awssdk.services.glue.model.Partition p2 =
+        software.amazon.awssdk.services.glue.model.Partition.builder()
+            .values("2024-01-02", "eu")
+            .build();
+    when(mockClient.getPartitions(any(GetPartitionsRequest.class)))
+        .thenReturn(GetPartitionsResponse.builder().partitions(p1).nextToken("tok").build())
+        .thenReturn(GetPartitionsResponse.builder().partitions(p2).nextToken(null).build());
+    ArgumentCaptor<GetPartitionsRequest> captor =
+        ArgumentCaptor.forClass(GetPartitionsRequest.class);
+
+    Partition[] partitions = ops.listPartitions();
+
+    assertEquals(2, partitions.length);
+    verify(mockClient, times(2)).getPartitions(captor.capture());
+    assertNull(captor.getAllValues().get(0).nextToken());
+    assertEquals("tok", captor.getAllValues().get(1).nextToken());
+    for (GetPartitionsRequest request : captor.getAllValues()) {
+      assertEquals(Boolean.TRUE, request.excludeColumnSchema());
+    }
+    IdentityPartition ip = (IdentityPartition) partitions[0];
+    assertEquals("dt=2024-01-01/region=us", ip.name());
+    assertEquals("us", ip.values()[1].value());
+    assertEquals("v", ip.properties().get("p"));
+    assertEquals("dt=2024-01-02/region=eu", ((IdentityPartition) partitions[1]).name());
+  }
+
+  @Test
+  void testListPartitionsStillNamesTheDatabaseTheTableAndTheCatalog() {
+    // Both listings build their request in one place. It still carries what it carried before
+    // the column schema was left out.
+    when(mockClient.getPartitions(any(GetPartitionsRequest.class)))
+        .thenReturn(GetPartitionsResponse.builder().build());
+    ops =
+        new GlueTableOperations(
+            mockClient, "123456789012", "mydb", "mytable", new String[] {"dt", "region"});
+    ArgumentCaptor<GetPartitionsRequest> captor =
+        ArgumentCaptor.forClass(GetPartitionsRequest.class);
+
+    ops.listPartitions();
+    ops.listPartitionNames();
+
+    verify(mockClient, times(2)).getPartitions(captor.capture());
+    for (GetPartitionsRequest request : captor.getAllValues()) {
+      assertEquals("mydb", request.databaseName());
+      assertEquals("mytable", request.tableName());
+      assertEquals("123456789012", request.catalogId());
+    }
   }
 
   // -------------------------------------------------------------------------
