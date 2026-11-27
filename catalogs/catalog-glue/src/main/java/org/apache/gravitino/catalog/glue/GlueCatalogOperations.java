@@ -1366,6 +1366,12 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     int firstPartitionColumn = columns.length - partitions.length;
     for (int i = 0; i < partitions.length; i++) {
       Transform t = partitions[i];
+      // identity(dt) sent as a function is the identity partition on dt, and is refused here when
+      // its arguments do not fit. Any other function is refused below under its own name.
+      if (t instanceof Transforms.ApplyTransform
+          && Transforms.NAME_OF_IDENTITY.equalsIgnoreCase(t.name())) {
+        t = GlueIcebergTableHelper.toTypedTransform(t);
+      }
       Preconditions.checkArgument(
           t instanceof Transforms.IdentityTransform,
           "Glue catalog only supports identity partitioning, got: %s",

@@ -1038,6 +1038,7 @@ final class GlueIcebergTableHelper {
 
   private static PartitionSpec.Builder addPartitionField(
       PartitionSpec.Builder builder, Transform transform) {
+    transform = toTypedTransform(transform);
     if (transform instanceof Transforms.IdentityTransform) {
       return builder.identity(
           String.join(DOT, ((Transforms.IdentityTransform) transform).fieldName()));
@@ -1061,6 +1062,54 @@ final class GlueIcebergTableHelper {
     }
     throw new IllegalArgumentException(
         "Iceberg supports identity, bucket, truncate, year, month, day and hour partitions");
+  }
+
+  /**
+   * The typed transform a partition written as a function stands for, such as {@code year} for
+   * {@code Transforms.apply("year", field("ts"))}. Any other transform, a function without a name
+   * or arguments included, is returned as it is. A client may send a supported partition either
+   * way. The name is read without regard to case, like the name of a sort function.
+   *
+   * @throws IllegalArgumentException if the function has one of these names and its arguments do
+   *     not fit it
+   */
+  static Transform toTypedTransform(Transform transform) {
+    if (!(transform instanceof Transforms.ApplyTransform)) {
+      return transform;
+    }
+    Transforms.ApplyTransform function = (Transforms.ApplyTransform) transform;
+    if (function.name() == null || function.arguments() == null) {
+      return transform;
+    }
+    String name = function.name().toLowerCase(Locale.ROOT);
+    Expression[] arguments = function.arguments();
+    switch (name) {
+      case Transforms.NAME_OF_IDENTITY:
+        return Transforms.identity(singleColumn(name, arguments));
+      case Transforms.NAME_OF_YEAR:
+        return Transforms.year(singleColumn(name, arguments));
+      case Transforms.NAME_OF_MONTH:
+        return Transforms.month(singleColumn(name, arguments));
+      case Transforms.NAME_OF_DAY:
+        return Transforms.day(singleColumn(name, arguments));
+      case Transforms.NAME_OF_HOUR:
+        return Transforms.hour(singleColumn(name, arguments));
+      case Transforms.NAME_OF_BUCKET:
+        Preconditions.checkArgument(
+            arguments.length == 2, "bucket takes a bucket count and a column");
+        return Transforms.bucket(getIntLiteral(arguments[0]), columnReference(arguments[1]));
+      case Transforms.NAME_OF_TRUNCATE:
+        Preconditions.checkArgument(arguments.length == 2, "truncate takes a width and a column");
+        return Transforms.truncate(getIntLiteral(arguments[0]), columnReference(arguments[1]));
+      default:
+        return transform;
+    }
+  }
+
+  /** The one column a transform is applied to, as a field name. */
+  private static String[] singleColumn(String name, Expression[] arguments) {
+    Preconditions.checkArgument(arguments.length == 1, "%s takes one column", name);
+    return columnReference(arguments[0]);
   }
 
   @VisibleForTesting
@@ -1139,9 +1188,16 @@ final class GlueIcebergTableHelper {
   }
 
   private static String getFieldName(Expression expr) {
+    return String.join(DOT, columnReference(expr));
+  }
+
+  /** The field name a column reference names, as the parts of the name. */
+  private static String[] columnReference(Expression expr) {
     Preconditions.checkArgument(
         expr instanceof NamedReference.FieldReference, "expected a column, got %s", describe(expr));
-    return String.join(DOT, ((NamedReference.FieldReference) expr).fieldName());
+    String[] fieldName = ((NamedReference.FieldReference) expr).fieldName();
+    Preconditions.checkArgument(fieldName != null, "expected a column, got %s", describe(expr));
+    return fieldName;
   }
 
   private static int getIntLiteral(Expression expr) {
@@ -1169,10 +1225,18 @@ final class GlueIcebergTableHelper {
             .collect(Collectors.joining(", ", "(", ")"));
   }
 
-  /** Renders a column reference, literal or function the way a user writes it. */
+  /**
+   * Renders a column reference, literal or function the way a user writes it, and an expression
+   * that is null or a column reference that has no name as {@code null}, so that a refusal can name
+   * it.
+   */
   private static String describe(Expression expr) {
+    if (expr == null) {
+      return "null";
+    }
     if (expr instanceof NamedReference.FieldReference) {
-      return String.join(DOT, ((NamedReference.FieldReference) expr).fieldName());
+      String[] fieldName = ((NamedReference.FieldReference) expr).fieldName();
+      return fieldName == null ? "null" : String.join(DOT, fieldName);
     }
     if (expr instanceof Literal) {
       return String.valueOf(((Literal<?>) expr).value());
@@ -1180,7 +1244,7 @@ final class GlueIcebergTableHelper {
     if (expr instanceof FunctionExpression) {
       FunctionExpression func = (FunctionExpression) expr;
       return func.functionName()
-          + Arrays.stream(func.arguments())
+          + Arrays.stream(func.arguments() == null ? new Expression[0] : func.arguments())
               .map(GlueIcebergTableHelper::describe)
               .collect(Collectors.joining(", ", "(", ")"));
     }
