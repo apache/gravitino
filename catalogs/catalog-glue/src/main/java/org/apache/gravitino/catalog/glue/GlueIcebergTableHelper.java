@@ -146,13 +146,19 @@ final class GlueIcebergTableHelper {
           GlueConstants.AWS_GLUE_API_CALL_ATTEMPT_TIMEOUT_MS,
           GlueConstants.AWS_GLUE_MAX_ATTEMPTS);
 
-  /** Table properties that Glue holds about the table, which Iceberg properties cannot shadow. */
+  /**
+   * Table properties that Glue holds about the table, which Iceberg properties cannot shadow: the
+   * table type and its format, its metadata file, whether it was registered, and its location.
+   * Iceberg writes the location of the metadata into the Glue storage descriptor when it commits; a
+   * table property named location in the metadata is not where the table is.
+   */
   private static final Set<String> GLUE_OWNED_PROPS =
       ImmutableSet.of(
           GlueConstants.TABLE_TYPE_PARAM,
           GlueConstants.TABLE_FORMAT,
           GlueConstants.METADATA_LOCATION,
-          GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM);
+          GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+          GlueConstants.LOCATION);
 
   private static final Set<String> EXCLUDED_TABLE_PROPS =
       Set.of(
@@ -289,7 +295,8 @@ final class GlueIcebergTableHelper {
 
     // Merge Iceberg table properties (stored in metadata.json) into the Gravitino properties.
     // Iceberg properties take precedence over Glue parameters for overlapping keys, except for the
-    // ones Glue holds about the table itself, such as its format and metadata file.
+    // ones Glue holds about the table itself, such as its format, its metadata file and its
+    // location.
     Map<String, String> mergedProps = new HashMap<>(table.properties());
     icebergTable
         .properties()
