@@ -1038,6 +1038,213 @@ class TestGlueCatalogTableOperations {
   }
 
   @Test
+  void testCreateRefusesBucketAndSortColumnsTheTableDoesNotHave() {
+    // The names become the table's bucket and sort columns in Glue, in lower case, so such a
+    // table would carry a column it does not have.
+    assertCreateRefused(
+        "Bucket column nope is not a column of the table",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.hash(4, NamedReference.field("a"), NamedReference.field("nope")),
+        SortOrders.NONE);
+    // Wherever the name stands in the request.
+    assertCreateRefused(
+        "Bucket column nope is not a column of the table",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.hash(4, NamedReference.field("nope"), NamedReference.field("a")),
+        SortOrders.NONE);
+    assertCreateRefused(
+        "Sort column zzz is not a column of the table",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.NONE,
+        new SortOrder[] {
+          SortOrders.ascending(NamedReference.field("a")),
+          SortOrders.ascending(NamedReference.field("zzz"))
+        });
+    assertCreateRefused(
+        "Sort column zzz is not a column of the table",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.NONE,
+        new SortOrder[] {
+          SortOrders.ascending(NamedReference.field("zzz")),
+          SortOrders.ascending(NamedReference.field("a"))
+        });
+    // A column name that is null is refused as well.
+    assertCreateRefused(
+        "Bucket column null is not a column of the table",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.hash(4, NamedReference.field((String) null)),
+        SortOrders.NONE);
+    assertCreateRefused(
+        "Sort column null is not a column of the table",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.NONE,
+        new SortOrder[] {SortOrders.ascending(NamedReference.field((String) null))});
+    // A distribution that is not none is written as the table's bucket columns whatever its
+    // strategy says, so one without a strategy is refused as well.
+    assertCreateRefused(
+        "Glue only supports hash distribution (bucketing), got: NONE",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.of(Strategy.NONE, 4, NamedReference.field("a")),
+        SortOrders.NONE);
+    assertCreateRefused(
+        "Glue only supports hash distribution (bucketing), got: NONE",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.of(Strategy.NONE, 4, FunctionExpression.of("abs", NamedReference.field("b"))),
+        SortOrders.NONE);
+    // A table without columns has no column to bucket or sort by.
+    assertCreateRefused(
+        "Bucket column a is not a column of the table",
+        new Column[0],
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.hash(4, NamedReference.field("a")),
+        SortOrders.NONE);
+    assertCreateRefused(
+        "Sort column a is not a column of the table",
+        new Column[0],
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.NONE,
+        new SortOrder[] {SortOrders.ascending(NamedReference.field("a"))});
+  }
+
+  @Test
+  void testCreateRefusesBucketAndSortColumnsOnPartitionColumns() {
+    // Glue stores partition columns apart from the storage descriptor's columns, so a bucket
+    // or sort column that names one points at a column the descriptor does not have.
+    Column[] columns = {
+      col("a", Types.StringType.get()),
+      col("b", Types.StringType.get()),
+      col("p", Types.StringType.get())
+    };
+    Transform[] partitions = {Transforms.identity("p")};
+    assertCreateRefused(
+        "Bucket column p is a partition column",
+        columns,
+        Collections.emptyMap(),
+        partitions,
+        Distributions.hash(4, NamedReference.field("p")),
+        SortOrders.NONE);
+    assertCreateRefused(
+        "Bucket column P is a partition column",
+        columns,
+        Collections.emptyMap(),
+        partitions,
+        Distributions.hash(4, NamedReference.field("P")),
+        SortOrders.NONE);
+    assertCreateRefused(
+        "Sort column p is a partition column",
+        columns,
+        Collections.emptyMap(),
+        partitions,
+        Distributions.NONE,
+        new SortOrder[] {SortOrders.ascending(NamedReference.field("p"))});
+
+    // A bucket and a sort column on data columns of the same table are taken, in any case, and the
+    // partition column goes to the partition keys only.
+    createHive(
+        columns,
+        Collections.emptyMap(),
+        partitions,
+        Distributions.hash(4, NamedReference.field("A")),
+        new SortOrder[] {SortOrders.ascending(NamedReference.field("B"))});
+    ArgumentCaptor<CreateTableRequest> captor = ArgumentCaptor.forClass(CreateTableRequest.class);
+    verify(mockClient).createTable(captor.capture());
+    StorageDescriptor sd = captor.getValue().tableInput().storageDescriptor();
+    assertEquals(List.of("a"), sd.bucketColumns());
+    assertEquals("b", sd.sortColumns().get(0).column());
+    assertEquals("p", captor.getValue().tableInput().partitionKeys().get(0).name());
+  }
+
+  @Test
+  void testCreateTakesBucketAndSortColumnsByAnyCase() {
+    // A bucket or sort column may be named in any case: the table's own columns are stored in
+    // lower case.
+    createHive(
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.hash(4, NamedReference.field("A"), NamedReference.field("B")),
+        new SortOrder[] {SortOrders.descending(NamedReference.field("C"))});
+
+    ArgumentCaptor<CreateTableRequest> captor = ArgumentCaptor.forClass(CreateTableRequest.class);
+    verify(mockClient).createTable(captor.capture());
+    StorageDescriptor sd = captor.getValue().tableInput().storageDescriptor();
+    assertEquals(List.of("a", "b"), sd.bucketColumns());
+    assertEquals("c", sd.sortColumns().get(0).column());
+  }
+
+  @Test
+  void testCreateTakesADistributionWithoutStrategyAndWithoutColumns() {
+    // The server hands the catalog a distribution like this for a table that is not bucketed:
+    // CapabilityHelpers.applyCapabilities rebuilds every distribution with Distributions.of, so it
+    // is never the NONE singleton.
+    createHive(
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.of(Strategy.NONE, 0),
+        new SortOrder[0]);
+
+    ArgumentCaptor<CreateTableRequest> captor = ArgumentCaptor.forClass(CreateTableRequest.class);
+    verify(mockClient).createTable(captor.capture());
+    StorageDescriptor sd = captor.getValue().tableInput().storageDescriptor();
+    assertEquals(Integer.valueOf(0), sd.numberOfBuckets());
+    assertTrue(sd.bucketColumns().isEmpty());
+  }
+
+  @Test
+  void testCreateMatchesBucketAndSortColumnsAsStored() {
+    // A name matches a column when both are equal in lower case, which is how both are stored.
+    // For the column U+0130 the two rules disagree: it equals "i" ignoring case, but is stored as
+    // "i" followed by U+0307.
+    Column[] columns = {col("\u0130", Types.StringType.get())};
+
+    createHive(
+        columns,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.hash(4, NamedReference.field("i\u0307")),
+        new SortOrder[] {SortOrders.ascending(NamedReference.field("i\u0307"))});
+    ArgumentCaptor<CreateTableRequest> captor = ArgumentCaptor.forClass(CreateTableRequest.class);
+    verify(mockClient).createTable(captor.capture());
+    StorageDescriptor sd = captor.getValue().tableInput().storageDescriptor();
+    assertEquals("i\u0307", sd.columns().get(0).name());
+    assertEquals(List.of("i\u0307"), sd.bucketColumns());
+    assertEquals("i\u0307", sd.sortColumns().get(0).column());
+
+    IllegalArgumentException refused =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createHive(
+                    columns,
+                    Collections.emptyMap(),
+                    Transforms.EMPTY_TRANSFORM,
+                    Distributions.hash(4, NamedReference.field("i")),
+                    SortOrders.NONE));
+    assertTrue(
+        refused.getMessage().contains("Bucket column i is not a column of the table"),
+        refused.getMessage());
+  }
+
+  @Test
   void testCreateDefaultsToTextStorage() {
     createHive(
         ABC,

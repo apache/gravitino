@@ -115,8 +115,9 @@ The Glue catalog supports [bucketed sorted tables](https://cwiki.apache.org/conf
 Although Gravitino supports several distribution strategies, AWS Glue inherently only supports a single distribution strategy (clustered by column). Therefore, the Glue catalog only supports `Hash` distribution.
 
 :::caution
-The `fieldName` specified in the `distribution` and `sortOrders` attribute must be the name of a column defined in the table.
-Only plain column references are supported, the number of buckets must be at least 1, and a sort order must use the default null ordering of its direction (`nulls_first` for ascending, `nulls_last` for descending), because Glue stores only the sort direction.
+The `fieldName` specified in the `distribution` and `sortOrders` attribute must be the name of a data column defined in the table, that is, a column that is not a partition column; on a Hive-format table a request that names another column or a partition column is refused.
+A distribution with strategy `None` and no bucket count or columns means no bucketing and is accepted; any other distribution must be `Hash` with at least one bucket and one bucket column.
+Only plain column references are supported, and a sort order must use the default null ordering of its direction (`nulls_first` for ascending, `nulls_last` for descending), because Glue stores only the sort direction.
 :::
 
 ### Table Column Types
