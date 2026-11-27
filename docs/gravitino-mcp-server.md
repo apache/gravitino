@@ -152,6 +152,12 @@ Gravitino MCP server supports the following tools, and you could export tool by 
 | `list_subdomains`                   | Retrieve immediate subdomains of a domain.                                     | `domain`         |
 | `list_domain_members`               | List directly tagged or expanded effective members of a domain.                | `domain`         |
 | `list_domains_for_metadata`         | List domains associated with a metadata leaf object.                           | `domain`         |
+| `resolve_business_term`             | Find approved terms by exact name or synonym for each input phrase.            | `glossary`       |
+| `get_term`                          | Read an approved term and its visible domains and relations.                   | `glossary`       |
+| `list_terms`                        | Browse approved terms by domain or name fragment.                              | `glossary`       |
+| `get_term_hierarchy`                | List the approved ancestors or descendants of a term.                          | `glossary`       |
+| `list_metadata_by_term`             | List the visible metadata and metric bindings of an approved term.             | `glossary`       |
+| `list_terms_for_metadata`           | List the approved terms for a metadata object.                                 | `glossary`       |
 
 ### Semantic Models
 
@@ -251,6 +257,45 @@ On a conflict, reload, reapply the edits, and retry.
 
 `drop_semantic_model` takes the model's catalog, schema, and name and returns a JSON boolean
 indicating whether it was dropped. It removes semantic metadata without deleting source tables or data.
+
+### Business glossary (read-only)
+
+Use `--include-tool-tags glossary` to expose the six glossary tools. Include
+`table` and `semantic_model` in the comma-separated list to follow column and
+metric bindings. Each glossary request uses the selected metalake and the
+effective Gravitino identity. Gravitino filters roots and relations to readable
+`APPROVED` terms and returns only visible domains and binding targets.
+
+For “net revenue from VIP active users last month”, call `resolve_business_term`
+with whole, singular business phrases. Supply `domain` when the question names one.
+
+```json
+{"words": ["net revenue", "VIP", "active user"], "domain": "Sales"}
+```
+
+The tool groups exact name and synonym matches by input phrase. Use the returned
+domains to disambiguate multiple matches, or ask the user. Ask what an unmatched
+phrase means. Verify terms discovered through generic metadata tools with
+`get_term` before using their definitions.
+
+For a column binding, pass its `catalog`, `schema` and `name` to
+`get_table_metadata_details` as `catalog_name`, `schema_name` and `table_name`.
+The `column` field identifies the column in that table. For a metric, use
+`load_semantic_model` with `catalog_name`, `schema_name` and `semantic_model_name`,
+then find `metric` in the model definition. Pass the same `metalake` to each
+tool. Follow-up reads enforce their own privileges.
+
+A match contains up to 20 visible bindings by default. When `bindings_truncated`
+is true, `list_metadata_by_term` returns all visible bindings for that term and
+accepts optional `kind` and `types` filters. If the lookup exceeds its work limit,
+retry with the same domain and `include_bindings=false` to get definitions,
+then request bindings for a selected term. If the definition-only lookup also
+exceeds the limit, narrow the query.
+
+Use `list_terms` to browse definitions by domain or name fragment,
+`get_term_hierarchy` to walk ancestors or descendants, and `list_terms_for_metadata`
+to look up definitions for an object. Tables include column terms and semantic
+models include metric terms.
 
 ### Domains (read-only)
 
