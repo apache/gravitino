@@ -1073,6 +1073,7 @@ public class NameIdentifierUtil {
       case JOB:
       case JOB_TEMPLATE:
       case GLOSSARY_TERM:
+      case KNOWLEDGE_BASE_ARTICLE:
       case DOMAIN:
       case ONTOLOGY:
         return Entity.EntityType.METALAKE;
