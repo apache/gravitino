@@ -48,6 +48,7 @@ import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.aws.AwsClientFactories;
 import org.apache.iceberg.aws.AwsClientProperties;
 import org.apache.iceberg.aws.glue.GlueCatalog;
 import org.apache.iceberg.catalog.Catalog;
@@ -70,6 +71,7 @@ import org.apache.iceberg.types.Types.StructType;
 import org.apache.iceberg.types.Types.TimeType;
 import org.apache.iceberg.types.Types.TimestampType;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.services.s3.S3Client;
 
 class TestGlueIcebergTableHelper {
 
@@ -363,6 +365,27 @@ class TestGlueIcebergTableHelper {
     assertEquals("apache", icebergProps.get("http-client.type"));
     assertEquals("2500", icebergProps.get("http-client.apache.connection-timeout-ms"));
     assertEquals("2500", icebergProps.get("http-client.apache.socket-timeout-ms"));
+  }
+
+  @Test
+  void testIcebergCatalogPropertiesBuildTheS3Client() {
+    // Iceberg builds the S3 client of the Iceberg catalog with the Apache HTTP client of the AWS
+    // SDK (`http-client.type=apache`), which the SDK modules of the catalog do not bring along.
+    // Without it on the class path, the first S3 access of an Iceberg table fails with a
+    // NoClassDefFoundError. See the comment next to the dependency in build.gradle.kts. Building
+    // the client needs no network.
+    Map<String, String> config = new HashMap<>();
+    config.put(GlueConstants.AWS_REGION, "us-east-1");
+    config.put(GlueConstants.WAREHOUSE, "s3://test-bucket/warehouse");
+    config.put(GlueConstants.AWS_ACCESS_KEY_ID, "test-access-key");
+    config.put(GlueConstants.AWS_SECRET_ACCESS_KEY, "test-secret-key");
+
+    Map<String, String> icebergProps = GlueIcebergTableHelper.buildIcebergCatalogProperties(config);
+
+    try (S3Client s3 = AwsClientFactories.from(icebergProps).s3()) {
+      assertEquals("s3", s3.serviceName());
+      assertEquals("us-east-1", s3.serviceClientConfiguration().region().id());
+    }
   }
 
   @Test
