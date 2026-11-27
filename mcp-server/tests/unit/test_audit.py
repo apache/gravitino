@@ -695,9 +695,10 @@ class TestExtractWriteTarget(unittest.TestCase):
 
         readonly_prefixes = ("get_", "list_", "load_", "metadata_type_")
         mutating_tools = {
-            name
-            for name in registered_names
-            if not name.startswith(readonly_prefixes)
+            tool.name
+            for tool in tools
+            if not tool.name.startswith(readonly_prefixes)
+            and not (tool.annotations and tool.annotations.readOnlyHint)
         }
         self.assertEqual(mutating_tools, set(audit.WRITE_TARGET_SPECS.keys()))
 
