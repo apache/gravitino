@@ -19,11 +19,13 @@
 package org.apache.gravitino.catalog.glue;
 
 import static org.apache.gravitino.catalog.glue.GlueIcebergTableHelper.fromIcebergType;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -36,6 +38,7 @@ import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.FunctionExpression;
 import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.literals.Literals;
@@ -44,8 +47,12 @@ import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.iceberg.HasTableOperations;
+import org.apache.iceberg.NullOrder;
+import org.apache.iceberg.PartitionField;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
+import org.apache.iceberg.SortDirection;
+import org.apache.iceberg.SortField;
 import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.aws.AwsClientProperties;
@@ -53,6 +60,7 @@ import org.apache.iceberg.aws.glue.GlueCatalog;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.types.Types.BooleanType;
 import org.apache.iceberg.types.Types.DateType;
@@ -526,6 +534,208 @@ class TestGlueIcebergTableHelper {
       assertEquals(1, transforms.length);
       assertEquals(Transforms.identity("id"), transforms[0]);
     }
+  }
+
+  /** A top-level field before and after a struct, and a struct field whose name contains a dot. */
+  private static Schema nestedPathSchema() {
+    StructType point =
+        StructType.of(
+            NestedField.required(3, "x", LongType.get()),
+            NestedField.required(4, "name", StringType.get()),
+            NestedField.required(5, "ts", TimestampType.withoutZone()),
+            NestedField.required(6, "d.e", DateType.get()),
+            NestedField.required(8, "ts2", TimestampType.withoutZone()),
+            NestedField.required(9, "ts3", TimestampType.withoutZone()));
+    return new Schema(
+        NestedField.required(1, "id", LongType.get()),
+        NestedField.optional(2, "point", point),
+        NestedField.required(7, "tail", LongType.get()));
+  }
+
+  /** The path of the source column among the arguments of a transform or a sort order. */
+  private static String[] sourcePath(Expression... expressions) {
+    for (Expression expression : expressions) {
+      if (expression instanceof NamedReference) {
+        return ((NamedReference) expression).fieldName();
+      }
+      if (expression instanceof FunctionExpression) {
+        String[] path = sourcePath(((FunctionExpression) expression).arguments());
+        if (path != null) {
+          return path;
+        }
+      }
+    }
+    return null;
+  }
+
+  @Test
+  void testConvertPartitionSpecReportsNestedSourcesByTheirPath() {
+    Schema schema = nestedPathSchema();
+    PartitionSpec spec =
+        PartitionSpec.builderFor(schema)
+            .identity("point.x")
+            .bucket("point.x", 8)
+            .truncate("point.name", 3)
+            .year("point.ts")
+            .month("point.ts2")
+            .day("point.d.e")
+            .hour("point.ts3")
+            .identity("id")
+            .identity("tail")
+            .build();
+
+    Transform[] transforms = GlueIcebergTableHelper.convertPartitionSpec(spec, schema);
+
+    String[][] expectedPaths = {
+      {"point", "x"},
+      {"point", "x"},
+      {"point", "name"},
+      {"point", "ts"},
+      {"point", "ts2"},
+      {"point", "d.e"},
+      {"point", "ts3"},
+      {"id"},
+      {"tail"}
+    };
+    assertEquals(expectedPaths.length, transforms.length);
+    for (int i = 0; i < expectedPaths.length; i++) {
+      assertArrayEquals(
+          expectedPaths[i], sourcePath(transforms[i].arguments()), transforms[i].name());
+    }
+  }
+
+  @Test
+  void testConvertPartitionSpecReportsUnknownTransformSourceByItsPath() {
+    Schema schema = nestedPathSchema();
+    PartitionField unknownField = mock(PartitionField.class);
+    when(unknownField.fieldId()).thenReturn(1000);
+    when(unknownField.sourceId()).thenReturn(3);
+    doReturn(org.apache.iceberg.transforms.Transforms.fromString("zzz"))
+        .when(unknownField)
+        .transform();
+    PartitionSpec spec = mock(PartitionSpec.class);
+    when(spec.fields()).thenReturn(List.of(unknownField));
+
+    Transform[] transforms = GlueIcebergTableHelper.convertPartitionSpec(spec, schema);
+
+    assertEquals(1, transforms.length);
+    assertEquals("zzz", transforms[0].name());
+    assertArrayEquals(new String[] {"point", "x"}, sourcePath(transforms[0].arguments()));
+  }
+
+  @Test
+  void testConvertPartitionSpecRefusesASourceTheSchemaDoesNotHave() {
+    Schema schema = nestedPathSchema();
+    PartitionField dangling = mock(PartitionField.class);
+    when(dangling.fieldId()).thenReturn(1000);
+    when(dangling.sourceId()).thenReturn(99);
+    doReturn(org.apache.iceberg.transforms.Transforms.identity()).when(dangling).transform();
+    PartitionSpec spec = mock(PartitionSpec.class);
+    when(spec.fields()).thenReturn(List.of(dangling));
+
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> GlueIcebergTableHelper.convertPartitionSpec(spec, schema));
+
+    assertTrue(e.getMessage().contains("99"), e.getMessage());
+  }
+
+  @Test
+  void testConvertIcebergSortOrderReportsNestedSourcesByTheirPath() {
+    Schema schema = nestedPathSchema();
+    SortOrder sortOrder =
+        SortOrder.builderFor(schema)
+            .asc("point.x")
+            .desc(Expressions.bucket("point.x", 8))
+            .asc(Expressions.truncate("point.name", 3))
+            .desc(Expressions.year("point.ts"))
+            .desc(Expressions.month("point.ts2"))
+            .desc(Expressions.day("point.d.e"))
+            .asc(Expressions.hour("point.ts3"))
+            .asc("id")
+            .asc("tail")
+            .build();
+
+    org.apache.gravitino.rel.expressions.sorts.SortOrder[] sortOrders =
+        GlueIcebergTableHelper.convertIcebergSortOrder(sortOrder, schema);
+
+    String[][] expectedPaths = {
+      {"point", "x"},
+      {"point", "x"},
+      {"point", "name"},
+      {"point", "ts"},
+      {"point", "ts2"},
+      {"point", "d.e"},
+      {"point", "ts3"},
+      {"id"},
+      {"tail"}
+    };
+    assertEquals(expectedPaths.length, sortOrders.length);
+    for (int i = 0; i < expectedPaths.length; i++) {
+      assertArrayEquals(expectedPaths[i], sourcePath(sortOrders[i].expression()));
+    }
+  }
+
+  /** A schema whose only field inside a list is named {@code l.element.x} by Iceberg. */
+  private static Schema listElementSchema() {
+    return new Schema(
+        NestedField.required(
+            1,
+            "l",
+            ListType.ofOptional(3, StructType.of(NestedField.required(4, "x", LongType.get())))));
+  }
+
+  @Test
+  void testConvertIcebergSortOrderReportsAFieldInsideAListAsBefore() {
+    Schema schema = listElementSchema();
+    SortOrder sortOrder = SortOrder.builderFor(schema).asc("l.element.x").build();
+
+    org.apache.gravitino.rel.expressions.sorts.SortOrder[] sortOrders =
+        GlueIcebergTableHelper.convertIcebergSortOrder(sortOrder, schema);
+
+    assertEquals(1, sortOrders.length);
+    assertArrayEquals(new String[] {"l.element.x"}, sourcePath(sortOrders[0].expression()));
+  }
+
+  @Test
+  void testConvertPartitionSpecReportsAFieldInsideAListAsBefore() {
+    // Iceberg refuses a partition field whose source is inside a list, so the field is mocked.
+    Schema schema = listElementSchema();
+    PartitionField inList = mock(PartitionField.class);
+    when(inList.fieldId()).thenReturn(1000);
+    when(inList.sourceId()).thenReturn(4);
+    doReturn(org.apache.iceberg.transforms.Transforms.identity()).when(inList).transform();
+    PartitionSpec spec = mock(PartitionSpec.class);
+    when(spec.fields()).thenReturn(List.of(inList));
+
+    Transform[] transforms = GlueIcebergTableHelper.convertPartitionSpec(spec, schema);
+
+    assertEquals(1, transforms.length);
+    assertArrayEquals(new String[] {"l.element.x"}, sourcePath(transforms[0].arguments()));
+  }
+
+  @Test
+  void testConvertIcebergSortOrderReportsUnknownTransformSourceByItsPath() {
+    Schema schema = nestedPathSchema();
+    SortField unknownField = mock(SortField.class);
+    when(unknownField.sourceId()).thenReturn(6);
+    doReturn(org.apache.iceberg.transforms.Transforms.fromString("zzz"))
+        .when(unknownField)
+        .transform();
+    when(unknownField.direction()).thenReturn(SortDirection.ASC);
+    when(unknownField.nullOrder()).thenReturn(NullOrder.NULLS_FIRST);
+    SortOrder sortOrder = mock(SortOrder.class);
+    when(sortOrder.schema()).thenReturn(schema);
+    when(sortOrder.fields()).thenReturn(List.of(unknownField));
+
+    org.apache.gravitino.rel.expressions.sorts.SortOrder[] sortOrders =
+        GlueIcebergTableHelper.convertIcebergSortOrder(sortOrder, schema);
+
+    assertEquals(1, sortOrders.length);
+    Expression expression = sortOrders[0].expression();
+    assertEquals("zzz", ((FunctionExpression) expression).functionName());
+    assertArrayEquals(new String[] {"point", "d.e"}, sourcePath(expression));
   }
 
   @Test

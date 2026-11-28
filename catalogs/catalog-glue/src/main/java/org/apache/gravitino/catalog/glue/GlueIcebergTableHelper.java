@@ -681,44 +681,45 @@ final class GlueIcebergTableHelper {
    *
    * <p>Fields with the {@code void} transform, which Iceberg v1 tables keep for dropped partition
    * fields, no longer partition data and are left out. A transform Gravitino has no type for is
-   * reported by its Iceberg name.
+   * reported by its Iceberg name. The source field is reported by its path from the top of the
+   * schema, so a nested field keeps its levels.
    */
   static Transform[] convertPartitionSpec(PartitionSpec spec, Schema schema) {
     PartitionSpecVisitor<Transform> visitor =
         new PartitionSpecVisitor<Transform>() {
           @Override
           public Transform identity(int fieldId, String sourceName, int sourceId) {
-            return Transforms.identity(columnName(schema, sourceId));
+            return Transforms.identity(columnPath(schema, sourceId));
           }
 
           @Override
           public Transform bucket(int fieldId, String sourceName, int sourceId, int numBuckets) {
-            return Transforms.bucket(numBuckets, new String[] {columnName(schema, sourceId)});
+            return Transforms.bucket(numBuckets, columnPath(schema, sourceId));
           }
 
           @Override
           public Transform truncate(int fieldId, String sourceName, int sourceId, int width) {
-            return Transforms.truncate(width, columnName(schema, sourceId));
+            return Transforms.truncate(width, columnPath(schema, sourceId));
           }
 
           @Override
           public Transform year(int fieldId, String sourceName, int sourceId) {
-            return Transforms.year(columnName(schema, sourceId));
+            return Transforms.year(columnPath(schema, sourceId));
           }
 
           @Override
           public Transform month(int fieldId, String sourceName, int sourceId) {
-            return Transforms.month(columnName(schema, sourceId));
+            return Transforms.month(columnPath(schema, sourceId));
           }
 
           @Override
           public Transform day(int fieldId, String sourceName, int sourceId) {
-            return Transforms.day(columnName(schema, sourceId));
+            return Transforms.day(columnPath(schema, sourceId));
           }
 
           @Override
           public Transform hour(int fieldId, String sourceName, int sourceId) {
-            return Transforms.hour(columnName(schema, sourceId));
+            return Transforms.hour(columnPath(schema, sourceId));
           }
 
           @Override
@@ -729,7 +730,7 @@ final class GlueIcebergTableHelper {
           @Override
           public Transform unknown(int fieldId, String sourceName, int sourceId, String transform) {
             return Transforms.apply(
-                transform, new Expression[] {NamedReference.field(columnName(schema, sourceId))});
+                transform, new Expression[] {NamedReference.field(columnPath(schema, sourceId))});
           }
         };
     return spec.fields().stream()
@@ -740,7 +741,8 @@ final class GlueIcebergTableHelper {
 
   /**
    * Converts an Iceberg {@link org.apache.iceberg.SortOrder} to Gravitino {@link SortOrder}s. A
-   * transform Gravitino has no function for is reported by its Iceberg name.
+   * transform Gravitino has no function for is reported by its Iceberg name. The source field is
+   * reported by its path from the top of the schema, so a nested field keeps its levels.
    */
   static SortOrder[] convertIcebergSortOrder(
       org.apache.iceberg.SortOrder iceSortOrder, Schema schema) {
@@ -840,7 +842,7 @@ final class GlueIcebergTableHelper {
           }
 
           private NamedReference column(int sourceId) {
-            return NamedReference.field(columnName(schema, sourceId));
+            return NamedReference.field(columnPath(schema, sourceId));
           }
         };
     return SortOrderVisitor.visit(iceSortOrder, visitor).toArray(new SortOrder[0]);
@@ -1198,15 +1200,41 @@ final class GlueIcebergTableHelper {
   }
 
   /**
-   * Returns the column name for the given Iceberg field ID, throwing if the field is not found in
-   * the schema.
+   * Returns the names of the fields that lead from the top of the schema to the Iceberg field with
+   * the given ID: the field and every struct it is nested in, outermost first. A top-level field is
+   * one name; a field {@code b} of a top-level struct {@code s} is {@code ["s", "b"]}. The names
+   * are read from the schema rather than split off Iceberg's dot-joined name, so a name that itself
+   * contains a dot stays one name. A field that is not reached through structs alone, as one inside
+   * a list or a map is, is reported by Iceberg's dot-joined name.
+   *
+   * @throws IllegalStateException if the schema has no field with the ID
    */
-  private static String columnName(Schema schema, int sourceId) {
-    String colName = schema.findColumnName(sourceId);
+  private static String[] columnPath(Schema schema, int fieldId) {
+    List<String> path = new ArrayList<>();
+    if (appendPath(schema.asStruct(), fieldId, path)) {
+      return path.toArray(new String[0]);
+    }
+    String name = schema.findColumnName(fieldId);
     Preconditions.checkState(
-        colName != null,
+        name != null,
         "No column found for Iceberg field ID %s; schema may be out of sync",
-        sourceId);
-    return colName;
+        fieldId);
+    return new String[] {name};
+  }
+
+  /** Appends the names on the way to the field with the given ID to {@code path}, if it is here. */
+  private static boolean appendPath(Types.StructType struct, int fieldId, List<String> path) {
+    for (Types.NestedField field : struct.fields()) {
+      path.add(field.name());
+      if (field.fieldId() == fieldId) {
+        return true;
+      }
+      if (field.type() instanceof Types.StructType
+          && appendPath((Types.StructType) field.type(), fieldId, path)) {
+        return true;
+      }
+      path.remove(path.size() - 1);
+    }
+    return false;
   }
 }

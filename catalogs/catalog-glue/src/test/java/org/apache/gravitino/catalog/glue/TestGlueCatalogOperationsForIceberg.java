@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog.glue;
 import static org.apache.gravitino.catalog.glue.GlueConstants.ICEBERG_TABLE_TYPE_VALUE;
 import static org.apache.gravitino.catalog.glue.GlueConstants.METADATA_LOCATION;
 import static org.apache.gravitino.catalog.glue.GlueConstants.TABLE_TYPE_PARAM;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,6 +40,8 @@ import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.FunctionExpression;
+import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Indexes;
@@ -50,6 +53,7 @@ import org.apache.iceberg.Table;
 import org.apache.iceberg.Transaction;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.expressions.Expressions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -170,6 +174,67 @@ class TestGlueCatalogOperationsForIceberg {
 
     verify(mockIcebergCatalog).buildTable(any(TableIdentifier.class), any(Schema.class));
     verify(mockBuilder).create();
+  }
+
+  @Test
+  void testLoadIcebergTableReportsNestedPartitionAndSortSourcesByTheirPath() {
+    org.apache.iceberg.types.Types.StructType point =
+        org.apache.iceberg.types.Types.StructType.of(
+            org.apache.iceberg.types.Types.NestedField.required(
+                3, "x", org.apache.iceberg.types.Types.LongType.get()),
+            org.apache.iceberg.types.Types.NestedField.required(
+                4, "d.e", org.apache.iceberg.types.Types.DateType.get()));
+    Schema schema =
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                1, "id", org.apache.iceberg.types.Types.LongType.get()),
+            org.apache.iceberg.types.Types.NestedField.optional(2, "point", point));
+    Table icebergTable = mock(Table.class);
+    when(icebergTable.schema()).thenReturn(schema);
+    when(icebergTable.spec())
+        .thenReturn(PartitionSpec.builderFor(schema).identity("point.x").day("point.d.e").build());
+    when(icebergTable.sortOrder())
+        .thenReturn(
+            SortOrder.builderFor(schema)
+                .asc("point.x")
+                .desc(Expressions.bucket("point.x", 8))
+                .build());
+    when(icebergTable.properties()).thenReturn(Map.of());
+    when(mockIcebergCatalog.loadStaticTable(any(TableIdentifier.class), any()))
+        .thenReturn(icebergTable);
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    software.amazon.awssdk.services.glue.model.Table.builder()
+                        .name(TABLE)
+                        .parameters(
+                            Map.of(
+                                TABLE_TYPE_PARAM,
+                                ICEBERG_TABLE_TYPE_VALUE,
+                                "metadata_location",
+                                LOCATION + "/metadata/00000.metadata.json"))
+                        .storageDescriptor(StorageDescriptor.builder().build())
+                        .build())
+                .build());
+
+    GlueTable table = ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE));
+
+    Transform[] partitioning = table.partitioning();
+    assertEquals(2, partitioning.length);
+    assertArrayEquals(
+        new String[] {"point", "x"}, ((NamedReference) partitioning[0].arguments()[0]).fieldName());
+    assertArrayEquals(
+        new String[] {"point", "d.e"},
+        ((NamedReference) partitioning[1].arguments()[0]).fieldName());
+    org.apache.gravitino.rel.expressions.sorts.SortOrder[] sortOrder = table.sortOrder();
+    assertEquals(2, sortOrder.length);
+    assertArrayEquals(
+        new String[] {"point", "x"}, ((NamedReference) sortOrder[0].expression()).fieldName());
+    assertArrayEquals(
+        new String[] {"point", "x"},
+        ((NamedReference) ((FunctionExpression) sortOrder[1].expression()).arguments()[1])
+            .fieldName());
   }
 
   // ---------------------------------------------------------------------------
