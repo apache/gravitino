@@ -451,12 +451,15 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       rejectIfView(rawGlueTable, ident, dbName);
       rejectIfFormatHidden(rawGlueTable, ident, dbName);
       GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
-      rejectDuplicateColumns(table, dbName);
+      boolean icebergTable = GlueIcebergTableHelper.isIcebergTable(rawGlueTable);
+      if (!icebergTable) {
+        rejectDuplicateColumns(table, dbName);
+      }
 
       // The Iceberg metadata is the only source of the columns, partitioning and sort order of an
       // Iceberg table; the Glue columns are a Hive-style copy. A table whose metadata cannot be
       // read is reported as an error rather than with the Glue copy.
-      if (GlueIcebergTableHelper.isIcebergTable(rawGlueTable)) {
+      if (icebergTable) {
         String metadataLocation = rawGlueTable.parameters().get(GlueConstants.METADATA_LOCATION);
         try {
           GlueIcebergTableHelper.loadTable(
@@ -469,6 +472,11 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
                   : String.format(
                       "Iceberg metadata %s of table %s", metadataLocation, ident.name()));
         }
+        // The Iceberg SDK stores in Glue the top-level columns of every schema of the
+        // metadata, so a name can occur twice there, as after a rename that differs only in
+        // case. The top-level columns of the current schema are the columns of the table; they
+        // are checked here.
+        rejectDuplicateColumns(table, dbName);
       }
 
       table.initOpsContext(glueClient, catalogId, dbName);
@@ -1307,7 +1315,10 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
 
   /**
    * Glue accepts a table whose columns share a name (Glue folds names to lower case), but such a
-   * table cannot be represented in Gravitino.
+   * table cannot be represented in Gravitino. A Hive-format table is checked on the columns Glue
+   * holds and an Iceberg table on the top-level columns of its current schema, which are the
+   * table's: the SDK stores in Glue the top-level columns of every schema of the metadata, among
+   * which a name can occur twice.
    */
   private static void rejectDuplicateColumns(GlueTable table, String dbName) {
     Set<String> names = new HashSet<>();
