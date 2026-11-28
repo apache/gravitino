@@ -48,7 +48,9 @@ import software.amazon.awssdk.services.glue.model.AlreadyExistsException;
 import software.amazon.awssdk.services.glue.model.ConcurrentModificationException;
 import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.GlueException;
+import software.amazon.awssdk.services.glue.model.InternalServiceException;
 import software.amazon.awssdk.services.glue.model.InvalidInputException;
+import software.amazon.awssdk.services.glue.model.OperationTimeoutException;
 import software.amazon.awssdk.services.glue.model.ThrottlingException;
 import software.amazon.awssdk.services.glue.model.ValidationException;
 import software.amazon.awssdk.services.s3.model.S3Exception;
@@ -146,6 +148,25 @@ final class GlueExceptionConverter {
   }
 
   /**
+   * Whether AWS Glue failed to serve the request for a reason that lies with the service rather
+   * than with the request: an internal error or an operation timeout that Glue reports, or a Glue
+   * failure that carries a status code of 500 or above. The failures that report an object as
+   * missing or as already existing, {@link EntityNotFoundException} and {@link
+   * AlreadyExistsException}, are left to the callers whatever their status.
+   *
+   * @param e the service exception raised by AWS Glue
+   * @return true if the failure is treated as a transient failure of the service
+   */
+  static boolean isTransientFailure(GlueException e) {
+    if (e instanceof InternalServiceException || e instanceof OperationTimeoutException) {
+      return true;
+    }
+    return !(e instanceof EntityNotFoundException)
+        && !(e instanceof AlreadyExistsException)
+        && e.statusCode() >= 500;
+  }
+
+  /**
    * Converts an AWS Glue SDK failure raised by a connection probe into a connection error.
    *
    * @param e the SDK failure raised by the connection probe
@@ -204,8 +225,10 @@ final class GlueExceptionConverter {
 
   /**
    * Converts the failures that do not depend on the object being operated on: missing, rejected or
-   * mis-scoped credentials, throttling, invalid input, access denial, and any other client-side SDK
-   * failure (timeouts, transport errors), which is reported as a connection failure.
+   * mis-scoped credentials, throttling, transient failures of the Glue service (internal errors,
+   * operation timeouts and other server-side statuses), invalid input, access denial, and any other
+   * client-side SDK failure (timeouts, transport errors), which is reported as a connection
+   * failure.
    *
    * @param e the SDK failure
    * @param context description of the operation context for error messages
@@ -279,6 +302,13 @@ final class GlueExceptionConverter {
     if (e instanceof AccessDeniedException) {
       return new ForbiddenException(
           e, "Glue error: %s: %s", context, awsErrorDetail(glueException));
+    }
+    if (isTransientFailure(glueException)) {
+      return new ServiceUnavailableException(
+          e,
+          "AWS Glue could not serve the request for %s; the request can be retried. AWS error: %s",
+          context,
+          awsErrorDetail(glueException));
     }
     return null;
   }

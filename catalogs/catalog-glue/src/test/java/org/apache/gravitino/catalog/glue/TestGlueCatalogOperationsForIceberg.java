@@ -36,6 +36,7 @@ import java.util.Set;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
@@ -64,6 +65,7 @@ import software.amazon.awssdk.services.glue.model.GetPartitionsRequest;
 import software.amazon.awssdk.services.glue.model.GetTableRequest;
 import software.amazon.awssdk.services.glue.model.GetTableResponse;
 import software.amazon.awssdk.services.glue.model.GlueException;
+import software.amazon.awssdk.services.glue.model.InternalServiceException;
 import software.amazon.awssdk.services.glue.model.StorageDescriptor;
 import software.amazon.awssdk.services.glue.model.UpdateTableRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
@@ -204,6 +206,30 @@ class TestGlueCatalogOperationsForIceberg {
         .addColumn("score", org.apache.iceberg.types.Types.DoubleType.get(), (String) null);
     verify(mockUpdateSchema).commit();
     verify(mockTransaction).commitTransaction();
+  }
+
+  @Test
+  void testAlterIcebergTableMapsTransientGlueFailureToServiceUnavailable() {
+    software.amazon.awssdk.services.glue.model.Table rawTable =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .parameters(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE))
+            .storageDescriptor(StorageDescriptor.builder().build())
+            .build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(rawTable).build());
+    // Iceberg's Glue catalog lets a Glue failure of the table load through as it is.
+    when(mockIcebergCatalog.loadTable(any(TableIdentifier.class)))
+        .thenThrow(InternalServiceException.builder().message("Internal service error").build());
+
+    ServiceUnavailableException ex =
+        assertThrows(
+            ServiceUnavailableException.class,
+            () ->
+                ops.alterTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.setProperty("k", "v")));
+
+    assertTrue(ex.getMessage().contains("can be retried"), ex.getMessage());
   }
 
   @Test
