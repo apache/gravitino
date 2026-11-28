@@ -20,34 +20,58 @@ package org.apache.gravitino.catalog.glue;
 
 import static org.apache.gravitino.catalog.glue.GlueConstants.ICEBERG_TABLE_TYPE_VALUE;
 import static org.apache.gravitino.catalog.glue.GlueConstants.METADATA_LOCATION;
+import static org.apache.gravitino.catalog.glue.GlueConstants.PREVIOUS_METADATA_LOCATION;
 import static org.apache.gravitino.catalog.glue.GlueConstants.TABLE_TYPE_PARAM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.sorts.SortDirection;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
+import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Types;
+import org.apache.iceberg.HasTableOperations;
 import org.apache.iceberg.PartitionSpec;
+import org.apache.iceberg.PendingUpdate;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.TableMetadata;
+import org.apache.iceberg.TableOperations;
 import org.apache.iceberg.Transaction;
+import org.apache.iceberg.UpdateProperties;
+import org.apache.iceberg.UpdateSchema;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,14 +82,19 @@ import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.Database;
 import software.amazon.awssdk.services.glue.model.DeleteTableRequest;
+import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.GetDatabaseRequest;
 import software.amazon.awssdk.services.glue.model.GetDatabaseResponse;
 import software.amazon.awssdk.services.glue.model.GetPartitionsRequest;
 import software.amazon.awssdk.services.glue.model.GetTableRequest;
 import software.amazon.awssdk.services.glue.model.GetTableResponse;
 import software.amazon.awssdk.services.glue.model.GlueException;
+import software.amazon.awssdk.services.glue.model.Order;
+import software.amazon.awssdk.services.glue.model.SerDeInfo;
 import software.amazon.awssdk.services.glue.model.StorageDescriptor;
+import software.amazon.awssdk.services.glue.model.ThrottlingException;
 import software.amazon.awssdk.services.glue.model.UpdateTableRequest;
+import software.amazon.awssdk.services.glue.model.UpdateTableResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
 class TestGlueCatalogOperationsForIceberg {
@@ -73,6 +102,10 @@ class TestGlueCatalogOperationsForIceberg {
   private static final String DB = "mydb";
   private static final String TABLE = "ice1";
   private static final String LOCATION = "s3://my-bucket/warehouse/ice1";
+  /** The location of the committed Iceberg table, other than the Glue copy's. */
+  private static final String ALTERED_LOCATION = "s3://my-bucket/warehouse/db/ice1";
+
+  private static final String METADATA_LOCATION_PLACE = LOCATION + "/metadata/00001.metadata.json";
 
   private GlueClient mockClient;
   private GlueCatalogOperations ops;
@@ -204,6 +237,1101 @@ class TestGlueCatalogOperationsForIceberg {
         .addColumn("score", org.apache.iceberg.types.Types.DoubleType.get(), (String) null);
     verify(mockUpdateSchema).commit();
     verify(mockTransaction).commitTransaction();
+  }
+
+  @Test
+  void testAlterIcebergTableReturnsItWhenTheReadBackFails() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    String previousLocation = LOCATION + "/metadata/00000.metadata.json";
+    // the key the SDK stores the superseded location under
+    assertEquals("previous_metadata_location", PREVIOUS_METADATA_LOCATION);
+    // Glue serves the table once, for the alter, and then throttles the read-back.
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    withForeignDescriptor(
+                        icebergGlueTable(
+                            Map.of(
+                                // as another tool writes it; the SDK writes it in upper case
+                                TABLE_TYPE_PARAM,
+                                "iceberg",
+                                METADATA_LOCATION,
+                                metadataLocation,
+                                PREVIOUS_METADATA_LOCATION,
+                                previousLocation,
+                                "keep",
+                                "yes"),
+                            "id")))
+                .build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    Schema schema =
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                1, "id", org.apache.iceberg.types.Types.LongType.get(), "the id"),
+            org.apache.iceberg.types.Types.NestedField.optional(
+                2, "c", org.apache.iceberg.types.Types.StringType.get()));
+    Schema schemaBefore =
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                1, "id", org.apache.iceberg.types.Types.LongType.get(), "the id"));
+    // The table as the alter loads it has the property with another value and no column c.
+    stagedChange(
+        icebergTable(
+            schemaBefore,
+            PartitionSpec.unpartitioned(),
+            SortOrder.unsorted(),
+            Map.of("k", "v"),
+            LOCATION),
+        icebergTable(
+            schema,
+            PartitionSpec.builderFor(schema).identity("c").build(),
+            SortOrder.builderFor(schema).asc("id").build(),
+            Map.of("k", "v2", "format-version", "2", "comment", "the new comment"),
+            ALTERED_LOCATION),
+        mock(TableMetadata.class),
+        mock(TableMetadata.class));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // The table comes from what the SDK committed, not from a read.
+    GlueTable table =
+        ops.alterTable(
+            ident,
+            TableChange.addColumn(new String[] {"c"}, Types.StringType.get()),
+            TableChange.setProperty("k", "v2"),
+            TableChange.removeProperty("keep"));
+
+    assertEquals(TABLE, table.name());
+    assertEquals(2, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    assertEquals(Types.LongType.get(), table.columns()[0].dataType());
+    assertEquals("the id", table.columns()[0].comment());
+    assertEquals("c", table.columns()[1].name());
+    assertEquals(Types.StringType.get(), table.columns()[1].dataType());
+    assertEquals(Transforms.identity("c"), table.partitioning()[0]);
+    assertEquals(NamedReference.field("id"), table.sortOrder()[0].expression());
+    assertEquals(SortDirection.ASCENDING, table.sortOrder()[0].direction());
+    // The table is the one the SDK writes to Glue: its comment property as the description, its
+    // location, and none of what another tool had put into the storage descriptor, neither its
+    // formats nor its SerDe nor its buckets.
+    assertEquals("the new comment", table.comment());
+    Map<String, String> props = table.properties();
+    assertEquals(ALTERED_LOCATION, props.get(GlueConstants.LOCATION));
+    assertEquals(Distributions.NONE, table.distribution());
+    for (String key :
+        List.of(
+            GlueConstants.INPUT_FORMAT_CLASS,
+            GlueConstants.OUTPUT_FORMAT,
+            GlueConstants.SERDE_LIB,
+            GlueConstants.SERDE_NAME,
+            GlueConstants.SERDE_PARAMETER_PREFIX + "serialization.format")) {
+      assertFalse(props.containsKey(key), key);
+    }
+    assertEquals("v2", props.get("k"));
+    assertEquals("2", props.get("format-version"));
+    // The parameters are Glue's: a property the change removed is still one of them, and
+    // table_type is in upper case.
+    assertEquals("yes", props.get("keep"));
+    assertEquals(ICEBERG_TABLE_TYPE_VALUE, props.get(TABLE_TYPE_PARAM));
+    // The location the change superseded is the previous one now; the new one is only in Glue.
+    assertEquals(metadataLocation, props.get(PREVIOUS_METADATA_LOCATION));
+    assertFalse(props.containsKey(METADATA_LOCATION));
+    assertNull(table.auditInfo().createTime());
+    assertNull(table.auditInfo().lastModifiedTime());
+    // The table carries the Glue context its operations need, as a loaded one does.
+    assertNotNull(table.ops());
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+    verify(mockIcebergCatalog, times(1)).loadTable(any(TableIdentifier.class));
+    verify(mockIcebergCatalog, never()).loadStaticTable(any(TableIdentifier.class), any());
+  }
+
+  @Test
+  void testAlterIcebergTablePropertyChangeReturnsItWhenTheReadBackFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(alterParameters(), "id").toBuilder()
+                        .description("the description Glue held")
+                        .build())
+                .build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    // The loaded table has the property with another value, so the change changes something.
+    Transaction transaction =
+        stagedChange(
+            icebergTable(
+                oneColumnSchema(),
+                PartitionSpec.unpartitioned(),
+                SortOrder.unsorted(),
+                Map.of("k", "v2"),
+                LOCATION),
+            icebergTable(
+                oneColumnSchema(),
+                PartitionSpec.unpartitioned(),
+                SortOrder.unsorted(),
+                Map.of("k", "v3"),
+                ALTERED_LOCATION),
+            mock(TableMetadata.class),
+            mock(TableMetadata.class));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // A property change alone hands out the committed table as well; without a comment property
+    // the table keeps the description Glue held, as the SDK keeps it.
+    GlueTable table = ops.alterTable(ident, TableChange.setProperty("k", "v3"));
+
+    assertEquals("v3", table.properties().get("k"));
+    assertEquals("the description Glue held", table.comment());
+    verify(transaction, atLeastOnce()).table();
+  }
+
+  @Test
+  void testAlterIcebergTableSettingAnEmptyCommentReturnsItWhenTheReadBackFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(alterParameters(), "id").toBuilder()
+                        .description("the description Glue held")
+                        .build())
+                .build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    // The change sets the comment property to the empty text. The SDK takes that property as the
+    // description whenever it is not null, so the entry Glue holds after the commit says "" where
+    // it said the description before, and a load gives "" as the comment then.
+    stagedTable(
+        oneColumnSchema(),
+        PartitionSpec.unpartitioned(),
+        SortOrder.unsorted(),
+        Map.of("comment", ""));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // The table is returned for the failed read-back, with the comment the SDK wrote.
+    GlueTable table = ops.alterTable(ident, TableChange.setProperty("comment", ""));
+
+    assertEquals("", table.comment());
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableReturnsItWhenTheReadBackFindsNoTable() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(withForeignDescriptor(icebergGlueTable(alterParameters(), "id")))
+                .build())
+        .thenThrow(EntityNotFoundException.builder().message("Table not found").build());
+    stagedTable(
+        oneColumnSchema(), PartitionSpec.unpartitioned(), SortOrder.unsorted(), Map.of("k", "v2"));
+
+    // A read-back that reports the table absent is a failed read, as after someone drops the
+    // table meanwhile: the alter is committed, and its table is returned. It has the sort order
+    // and the partitioning of the committed table, none, and not those another tool wrote to
+    // Glue.
+    GlueTable table =
+        ops.alterTable(
+            NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.setProperty("k", "v2"));
+
+    assertEquals("v2", table.properties().get("k"));
+    assertEquals(0, table.sortOrder().length);
+    assertEquals(0, table.partitioning().length);
+    assertEquals(Distributions.NONE, table.distribution());
+  }
+
+  @Test
+  void testAlterIcebergTableThatChangesNothingIsReportedWhenTheReadBackFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    TableMetadata metadata = mock(TableMetadata.class);
+    // The change sets a property to the value the table has. The metadata of the transaction's
+    // table is the same object before and after the change, as the SDK leaves it for a change
+    // that changes nothing.
+    Transaction transaction =
+        stagedChange(
+            icebergTable(
+                oneColumnSchema(),
+                PartitionSpec.unpartitioned(),
+                SortOrder.unsorted(),
+                Map.of("p", "q"),
+                LOCATION),
+            icebergTable(
+                oneColumnSchema(),
+                PartitionSpec.unpartitioned(),
+                SortOrder.unsorted(),
+                Map.of("p", "q"),
+                ALTERED_LOCATION),
+            metadata,
+            metadata);
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // Nothing is returned for the failed read-back: it is reported, as before the change.
+    assertThrows(
+        ServiceUnavailableException.class,
+        () -> ops.alterTable(ident, TableChange.setProperty("p", "q")));
+    verify(transaction).commitTransaction();
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableColumnChangeThatChangesNothingIsReportedWhenTheReadBackFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    TableMetadata metadata = mock(TableMetadata.class);
+    // The change deletes a column the table does not have, with ifExists. The metadata of the
+    // transaction's table is the same object before and after the change, as the SDK leaves it
+    // for a change that changes nothing.
+    Transaction transaction =
+        stagedChange(
+            icebergTable(
+                oneColumnSchema(),
+                PartitionSpec.unpartitioned(),
+                SortOrder.unsorted(),
+                Map.of(),
+                LOCATION),
+            icebergTable(
+                oneColumnSchema(),
+                PartitionSpec.unpartitioned(),
+                SortOrder.unsorted(),
+                Map.of(),
+                ALTERED_LOCATION),
+            metadata,
+            metadata);
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // Nothing is returned for the failed read-back: it is reported, as before the change.
+    assertThrows(
+        ServiceUnavailableException.class,
+        () -> ops.alterTable(ident, TableChange.deleteColumn(new String[] {"nope"}, true)));
+    verify(transaction.updateSchema()).deleteColumn("nope");
+    verify(transaction).commitTransaction();
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableOfATransactionWithoutOperationsReturnsItWhenTheReadBackFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    // The transaction's table gives no operations, which no table the SDK gives as a
+    // transaction's table does: the branch that takes such a table for changed is guarded here.
+    Table committed = mock(Table.class);
+    when(committed.schema()).thenReturn(oneColumnSchema());
+    when(committed.spec()).thenReturn(PartitionSpec.unpartitioned());
+    when(committed.sortOrder()).thenReturn(SortOrder.unsorted());
+    when(committed.properties()).thenReturn(Map.of("k", "v2"));
+    when(committed.location()).thenReturn(ALTERED_LOCATION);
+    Transaction transaction = mock(Transaction.class);
+    when(transaction.updateProperties()).thenReturn(mock(UpdateProperties.class));
+    when(transaction.table()).thenReturn(committed);
+    Table loaded = mock(Table.class);
+    when(loaded.newTransaction()).thenReturn(transaction);
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(loaded);
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // The change is taken for one that changed something: the alter returns the table.
+    GlueTable table = ops.alterTable(ident, TableChange.setProperty("k", "v2"));
+
+    assertEquals("v2", table.properties().get("k"));
+    assertEquals(ALTERED_LOCATION, table.properties().get(GlueConstants.LOCATION));
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableColumnChangeReturnsItWhenTheReadBackFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    Schema schema =
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                1, "id", org.apache.iceberg.types.Types.LongType.get(), "the id"),
+            org.apache.iceberg.types.Types.NestedField.optional(
+                2, "c", org.apache.iceberg.types.Types.StringType.get()));
+    stagedTable(schema, PartitionSpec.unpartitioned(), SortOrder.unsorted(), Map.of());
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // A column change alone hands out the committed table as well, with its columns.
+    GlueTable table =
+        ops.alterTable(ident, TableChange.addColumn(new String[] {"c"}, Types.StringType.get()));
+
+    assertEquals(2, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    assertEquals("the id", table.columns()[0].comment());
+    assertEquals("c", table.columns()[1].name());
+    assertEquals(Types.StringType.get(), table.columns()[1].dataType());
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableStillReportsAnUnsupportedOperationOfTheReadBack() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build());
+    stagedTable(oneColumnSchema(), PartitionSpec.unpartitioned(), SortOrder.unsorted(), Map.of());
+    UnsupportedOperationException unsupported =
+        new UnsupportedOperationException("the read-back cannot give the table");
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), METADATA_LOCATION_PLACE))
+        .thenThrow(unsupported);
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // An UnsupportedOperationException of the read-back is a refusal as well: it is reported, as
+    // before the change, and no table is returned.
+    UnsupportedOperationException e =
+        assertThrows(
+            UnsupportedOperationException.class,
+            () -> ops.alterTable(ident, TableChange.setProperty("k", "v2")));
+
+    assertSame(unsupported, e);
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableReturnsItWhenTheReadBackCannotReadTheMetadata() {
+    // Glue serves the table both times; the read-back cannot read the metadata file.
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build());
+    stagedTable(
+        oneColumnSchema(), PartitionSpec.unpartitioned(), SortOrder.unsorted(), Map.of("k", "v2"));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), METADATA_LOCATION_PLACE))
+        .thenThrow(new IllegalStateException("the metadata file cannot be read"));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // A failure of the metadata read is a failed read as well: the alter returns the table.
+    GlueTable table = ops.alterTable(ident, TableChange.setProperty("k", "v2"));
+
+    assertEquals("v2", table.properties().get("k"));
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableThatChangesTheMetadataReturnsItWhenTheReadBackFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    // The metadata of the transaction's table is another object once the change is committed, as
+    // the SDK gives it for a change that is written.
+    stagedChange(
+        icebergTable(
+            oneColumnSchema(),
+            PartitionSpec.unpartitioned(),
+            SortOrder.unsorted(),
+            Map.of("k", "v"),
+            LOCATION),
+        icebergTable(
+            oneColumnSchema(),
+            PartitionSpec.unpartitioned(),
+            SortOrder.unsorted(),
+            Map.of("k", "v2"),
+            ALTERED_LOCATION),
+        mock(TableMetadata.class),
+        mock(TableMetadata.class));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // The table is returned for the failed read-back, built from what was committed.
+    GlueTable table = ops.alterTable(ident, TableChange.setProperty("k", "v2"));
+
+    assertEquals("v2", table.properties().get("k"));
+    assertEquals(ALTERED_LOCATION, table.properties().get(GlueConstants.LOCATION));
+    // The entry named no previous location; the table names the one the entry had.
+    assertEquals(
+        alterParameters().get(METADATA_LOCATION),
+        table.properties().get(PREVIOUS_METADATA_LOCATION));
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableWhoseChangesCancelOutReturnsItWhenTheReadBackFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    // The change adds a column and deletes it again. The transaction's table after the change is
+    // as the one the alter loaded, with another metadata object: the SDK gives that for a
+    // transaction that adds a column and deletes it again in two updates, which it writes. The
+    // helper stages the change in one update, in which the SDK rejects the deletion; the mocked
+    // update lets it through, so that this state can be given. What is handed out is decided by
+    // the object, not by the content of the table.
+    Transaction transaction =
+        stagedChange(
+            icebergTable(
+                oneColumnSchema(),
+                PartitionSpec.unpartitioned(),
+                SortOrder.unsorted(),
+                Map.of("p", "q"),
+                LOCATION),
+            icebergTable(
+                oneColumnSchema(),
+                PartitionSpec.unpartitioned(),
+                SortOrder.unsorted(),
+                Map.of("p", "q"),
+                LOCATION),
+            mock(TableMetadata.class),
+            mock(TableMetadata.class));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // The table is returned for the failed read-back, as it was.
+    GlueTable table =
+        ops.alterTable(
+            ident,
+            TableChange.addColumn(new String[] {"c"}, Types.StringType.get()),
+            TableChange.deleteColumn(new String[] {"c"}, true));
+
+    assertEquals(1, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    assertEquals("q", table.properties().get("p"));
+    verify(transaction).commitTransaction();
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableReturnsWhatTheReadBackGivesWhenItWorks() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(
+                        Map.of(
+                            TABLE_TYPE_PARAM,
+                            ICEBERG_TABLE_TYPE_VALUE,
+                            METADATA_LOCATION,
+                            metadataLocation),
+                        "id"))
+                .build());
+    Schema schema =
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                1, "id", org.apache.iceberg.types.Types.LongType.get()));
+    stagedTable(
+        schema, PartitionSpec.unpartitioned(), SortOrder.unsorted(), Map.of("source", "committed"));
+    Table loaded = mockIcebergTable();
+    when(loaded.properties()).thenReturn(Map.of("source", "read-back"));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(loaded);
+
+    GlueTable table =
+        ops.alterTable(
+            NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.setProperty("p", "q"));
+
+    assertEquals("read-back", table.properties().get("source"));
+  }
+
+  @Test
+  void testAlterIcebergTableStillReportsARefusalOfTheReadBack() {
+    // Glue serves the table once, for the alter, and then a copy whose columns share a name.
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build())
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(icebergGlueTable(alterParameters(), "ID", "id"))
+                .build());
+    stagedTable(oneColumnSchema(), PartitionSpec.unpartitioned(), SortOrder.unsorted(), Map.of());
+
+    // A refusal is not a failed read: it is reported as before.
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.setProperty("p", "q")));
+
+    assertTrue(e.getMessage().contains("more than one column named"), e.getMessage());
+  }
+
+  @Test
+  void testAlterIcebergTableWhoseCommittedSchemaCannotBeRepresentedIsRefused() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    stagedTable(
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                1, "id", org.apache.iceberg.types.Types.LongType.get()),
+            org.apache.iceberg.types.Types.NestedField.required(
+                2, "ID", org.apache.iceberg.types.Types.LongType.get())),
+        PartitionSpec.unpartitioned(),
+        SortOrder.unsorted(),
+        Map.of());
+
+    // The SDK commits a column whose name differs from an existing one only in case, and the
+    // check of the columns refuses the table then. Here the read-back fails, so the refusal comes
+    // from the table built for it, with the failure of the read attached.
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    TableChange.addColumn(new String[] {"ID"}, Types.LongType.get())));
+
+    assertTrue(e.getMessage().contains("more than one column named"), e.getMessage());
+    // The refusal came from the table built for the failed read-back, which is attached to it.
+    assertEquals(1, e.getSuppressed().length);
+    assertTrue(e.getSuppressed()[0] instanceof ServiceUnavailableException);
+  }
+
+  @Test
+  void testAlterIcebergTableIsReportedWhenTheSdkCommitFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(alterParameters(), "id")).build());
+    Transaction transaction =
+        stagedTable(
+            oneColumnSchema(), PartitionSpec.unpartitioned(), SortOrder.unsorted(), Map.of());
+    doThrow(new IllegalArgumentException("the SDK refused the commit"))
+        .when(transaction)
+        .commitTransaction();
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.setProperty("p", "q")));
+
+    assertEquals("the SDK refused the commit", e.getMessage());
+    // Nothing was committed, so there is no read-back.
+    verify(mockClient, times(1)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testRenameIcebergTableWhoseReadBackFailsIsStillReported() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(icebergGlueTable(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE), "id"))
+                .build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // A rename changes nothing but the name, so its read-back is reported as it comes.
+    assertThrows(
+        ServiceUnavailableException.class,
+        () -> ops.alterTable(ident, TableChange.rename("renamed")));
+    verify(mockIcebergCatalog)
+        .renameTable(TableIdentifier.of(DB, TABLE), TableIdentifier.of(DB, "renamed"));
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableReturnsItWhenTheReadBackFails() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    // Glue serves the table once, for the alter, and then throttles the read-back.
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    withForeignDescriptor(
+                        icebergGlueTable(
+                            Map.of(
+                                TABLE_TYPE_PARAM,
+                                ICEBERG_TABLE_TYPE_VALUE,
+                                METADATA_LOCATION,
+                                metadataLocation,
+                                GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                                "true",
+                                "k",
+                                "v"),
+                            "id")))
+                .build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    Table metadataTable = mock(Table.class);
+    when(metadataTable.schema())
+        .thenReturn(
+            new Schema(
+                org.apache.iceberg.types.Types.NestedField.required(
+                    1, "id", org.apache.iceberg.types.Types.LongType.get()),
+                org.apache.iceberg.types.Types.NestedField.optional(
+                    2, "data", org.apache.iceberg.types.Types.StringType.get())));
+    when(metadataTable.spec())
+        .thenReturn(
+            PartitionSpec.builderFor(
+                    new Schema(
+                        org.apache.iceberg.types.Types.NestedField.required(
+                            1, "id", org.apache.iceberg.types.Types.LongType.get()),
+                        org.apache.iceberg.types.Types.NestedField.optional(
+                            2, "data", org.apache.iceberg.types.Types.StringType.get())))
+                .identity("data")
+                .build());
+    when(metadataTable.sortOrder())
+        .thenReturn(
+            SortOrder.builderFor(
+                    new Schema(
+                        org.apache.iceberg.types.Types.NestedField.required(
+                            1, "id", org.apache.iceberg.types.Types.LongType.get()),
+                        org.apache.iceberg.types.Types.NestedField.optional(
+                            2, "data", org.apache.iceberg.types.Types.StringType.get())))
+                .desc("id")
+                .build());
+    when(metadataTable.properties()).thenReturn(Map.of("format-version", "2"));
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(metadataTable);
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenReturn(UpdateTableResponse.builder().build());
+
+    GlueTable table =
+        ops.alterTable(
+            NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.setProperty("rk", "rv"));
+
+    // The table is the one Gravitino sent to Glue: as a load gives it, without the audit times.
+    assertEquals(TABLE, table.name());
+    assertEquals("the old comment", table.comment());
+    assertEquals(2, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    assertEquals("data", table.columns()[1].name());
+    assertEquals(Transforms.identity("data"), table.partitioning()[0]);
+    // The entry's sort column sorts ascending: the sort order is the metadata's, not the entry's.
+    assertEquals(NamedReference.field("id"), table.sortOrder()[0].expression());
+    assertEquals(SortDirection.DESCENDING, table.sortOrder()[0].direction());
+    Map<String, String> props = table.properties();
+    assertEquals("rv", props.get("rk"));
+    assertEquals("v", props.get("k"));
+    assertEquals(LOCATION, props.get(GlueConstants.LOCATION));
+    assertEquals("org.example.Input", props.get(GlueConstants.INPUT_FORMAT_CLASS));
+    assertEquals("org.example.Output", props.get(GlueConstants.OUTPUT_FORMAT));
+    assertEquals("org.example.SerDe", props.get(GlueConstants.SERDE_LIB));
+    assertEquals("the serde", props.get(GlueConstants.SERDE_NAME));
+    assertEquals("1", props.get(GlueConstants.SERDE_PARAMETER_PREFIX + "serialization.format"));
+    assertEquals(Distributions.hash(4, NamedReference.field("id")), table.distribution());
+    assertEquals("2", props.get("format-version"));
+    assertEquals("true", props.get(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
+    assertEquals(metadataLocation, props.get(METADATA_LOCATION));
+    assertNull(table.auditInfo().createTime());
+    assertNull(table.auditInfo().lastModifiedTime());
+    assertNotNull(table.ops());
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+    // The metadata was read once, before the change; nothing was read for the table returned.
+    verify(mockIcebergCatalog, times(1)).loadTable(any(TableIdentifier.class));
+    verify(mockIcebergCatalog, never()).loadStaticTable(any(TableIdentifier.class), any());
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableStillReportsARefusalOfTheReadBack() {
+    Map<String, String> parameters =
+        Map.of(
+            TABLE_TYPE_PARAM,
+            ICEBERG_TABLE_TYPE_VALUE,
+            GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+            "true");
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(icebergGlueTable(parameters, "id")).build())
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(parameters, "ID", "id")).build());
+    Table metadataTable = mockIcebergTable();
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(metadataTable);
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenReturn(UpdateTableResponse.builder().build());
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    TableChange.setProperty("rk", "rv")));
+
+    assertTrue(e.getMessage().contains("more than one column named"), e.getMessage());
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableReturnsWhatTheReadBackGivesWhenItWorks() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(
+                        Map.of(
+                            TABLE_TYPE_PARAM,
+                            ICEBERG_TABLE_TYPE_VALUE,
+                            METADATA_LOCATION,
+                            METADATA_LOCATION_PLACE,
+                            GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                            "true"),
+                        "id"))
+                .build());
+    Table metadataTable = mockIcebergTable();
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(metadataTable);
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenReturn(UpdateTableResponse.builder().build());
+    Table loaded = mockIcebergTable();
+    when(loaded.properties()).thenReturn(Map.of("source", "read-back"));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), METADATA_LOCATION_PLACE))
+        .thenReturn(loaded);
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // When the read-back works, the table comes from that read, with the audit times of the entry.
+    GlueTable table = ops.alterTable(ident, TableChange.setProperty("rk", "rv"));
+
+    assertEquals("read-back", table.properties().get("source"));
+    assertEquals(Instant.ofEpochSecond(1), table.auditInfo().createTime());
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableNoOpReturnsItWhenTheReadBackFails() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(
+                        Map.of(
+                            TABLE_TYPE_PARAM,
+                            ICEBERG_TABLE_TYPE_VALUE,
+                            GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                            "true",
+                            "rk",
+                            "rv"),
+                        "id"))
+                .build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    Table metadataTable = mockIcebergTable();
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(metadataTable);
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenReturn(UpdateTableResponse.builder().build());
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // Gravitino writes a registered table to Glue itself, also when its parameters already have
+    // the property with that value: the alter is taken for one that changed, the table is read
+    // back as after any other, and for the failed read-back its table is returned.
+    GlueTable table = ops.alterTable(ident, TableChange.setProperty("rk", "rv"));
+
+    assertEquals("rv", table.properties().get("rk"));
+    verify(mockClient).updateTable(any(UpdateTableRequest.class));
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableWhoseMetadataCannotBeRepresentedIsRefused() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(
+                        Map.of(
+                            TABLE_TYPE_PARAM,
+                            ICEBERG_TABLE_TYPE_VALUE,
+                            GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                            "true"),
+                        "id"))
+                .build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+    // The metadata of the table has two columns whose names differ only in case.
+    Table metadataTable = mockIcebergTable();
+    when(metadataTable.schema())
+        .thenReturn(
+            new Schema(
+                org.apache.iceberg.types.Types.NestedField.required(
+                    1, "id", org.apache.iceberg.types.Types.LongType.get()),
+                org.apache.iceberg.types.Types.NestedField.required(
+                    2, "ID", org.apache.iceberg.types.Types.LongType.get())));
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(metadataTable);
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenReturn(UpdateTableResponse.builder().build());
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // The returned table is checked for columns that share a name on this path as well: the
+    // refusal is reported, with the failure of the read attached.
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.alterTable(ident, TableChange.setProperty("rk", "rv")));
+
+    assertTrue(e.getMessage().contains("more than one column named"), e.getMessage());
+    assertEquals(1, e.getSuppressed().length);
+    assertTrue(e.getSuppressed()[0] instanceof ServiceUnavailableException);
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableReturnsItWhenTheReadBackFindsNoTable() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(
+                        Map.of(
+                            TABLE_TYPE_PARAM,
+                            ICEBERG_TABLE_TYPE_VALUE,
+                            GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                            "true",
+                            "k",
+                            "v"),
+                        "id"))
+                .build())
+        .thenThrow(EntityNotFoundException.builder().message("Table not found").build());
+    Table metadataTable = mockIcebergTable();
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(metadataTable);
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenReturn(UpdateTableResponse.builder().build());
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // A read-back that reports the table absent is a failed read here as well: the alter is
+    // committed, and its table is returned.
+    GlueTable table = ops.alterTable(ident, TableChange.setProperty("rk", "rv"));
+
+    assertEquals("rv", table.properties().get("rk"));
+    assertEquals("v", table.properties().get("k"));
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableStillReportsAnUnsupportedOperationOfTheReadBack() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(
+                        Map.of(
+                            TABLE_TYPE_PARAM,
+                            ICEBERG_TABLE_TYPE_VALUE,
+                            METADATA_LOCATION,
+                            METADATA_LOCATION_PLACE,
+                            GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                            "true"),
+                        "id"))
+                .build());
+    Table metadataTable = mockIcebergTable();
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(metadataTable);
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenReturn(UpdateTableResponse.builder().build());
+    UnsupportedOperationException unsupported =
+        new UnsupportedOperationException("the read-back cannot give the table");
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), METADATA_LOCATION_PLACE))
+        .thenThrow(unsupported);
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // An UnsupportedOperationException of the read-back is a refusal as well: it is reported, as
+    // before the change, and no table is returned.
+    UnsupportedOperationException e =
+        assertThrows(
+            UnsupportedOperationException.class,
+            () -> ops.alterTable(ident, TableChange.setProperty("rk", "rv")));
+
+    assertSame(unsupported, e);
+    verify(mockClient).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableReturnsItWhenTheReadBackCannotReadTheMetadata() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(
+                        Map.of(
+                            TABLE_TYPE_PARAM,
+                            ICEBERG_TABLE_TYPE_VALUE,
+                            METADATA_LOCATION,
+                            METADATA_LOCATION_PLACE,
+                            GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                            "true"),
+                        "id"))
+                .build());
+    Table metadataTable = mockIcebergTable();
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(metadataTable);
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenReturn(UpdateTableResponse.builder().build());
+    // The read-back cannot read the metadata.
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), METADATA_LOCATION_PLACE))
+        .thenThrow(new IllegalStateException("the metadata file cannot be read"));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    // A failure of the metadata read is a failed read as well: the alter returns the table.
+    GlueTable table = ops.alterTable(ident, TableChange.setProperty("rk", "rv"));
+
+    assertEquals("rv", table.properties().get("rk"));
+    verify(mockClient).updateTable(any(UpdateTableRequest.class));
+  }
+
+  /** The parameters of the Iceberg table the alter tests start from. */
+  private static Map<String, String> alterParameters() {
+    return Map.of(
+        TABLE_TYPE_PARAM,
+        ICEBERG_TABLE_TYPE_VALUE,
+        METADATA_LOCATION,
+        LOCATION + "/metadata/00001.metadata.json");
+  }
+
+  private static Schema oneColumnSchema() {
+    return new Schema(
+        org.apache.iceberg.types.Types.NestedField.required(
+            1, "id", org.apache.iceberg.types.Types.LongType.get()));
+  }
+
+  /**
+   * Gives the Glue table a description, a partition key and a storage descriptor as another tool
+   * writes them: input and output format, a SerDe, four buckets and a sort order on the column
+   * {@code id}.
+   */
+  private static software.amazon.awssdk.services.glue.model.Table withForeignDescriptor(
+      software.amazon.awssdk.services.glue.model.Table table) {
+    return table.toBuilder()
+        .description("the old comment")
+        .partitionKeys(
+            List.of(
+                software.amazon.awssdk.services.glue.model.Column.builder()
+                    .name("ds")
+                    .type("string")
+                    .build()))
+        .storageDescriptor(
+            table.storageDescriptor().toBuilder()
+                .inputFormat("org.example.Input")
+                .outputFormat("org.example.Output")
+                .serdeInfo(
+                    SerDeInfo.builder()
+                        .name("the serde")
+                        .serializationLibrary("org.example.SerDe")
+                        .parameters(Map.of("serialization.format", "1"))
+                        .build())
+                .numberOfBuckets(4)
+                .bucketColumns(List.of("id"))
+                .sortColumns(Order.builder().column("id").sortOrder(1).build())
+                .build())
+        .build();
+  }
+
+  /** An Iceberg table as Glue holds it, with the given parameters and Glue columns. */
+  private static software.amazon.awssdk.services.glue.model.Table icebergGlueTable(
+      Map<String, String> parameters, String... columnNames) {
+    List<software.amazon.awssdk.services.glue.model.Column> columns =
+        Arrays.stream(columnNames)
+            .map(
+                name ->
+                    software.amazon.awssdk.services.glue.model.Column.builder()
+                        .name(name)
+                        .type("bigint")
+                        .build())
+            .collect(Collectors.toList());
+    return software.amazon.awssdk.services.glue.model.Table.builder()
+        .name(TABLE)
+        .versionId("1")
+        // the Glue entry has audit times; a table returned without a read has none
+        .createTime(Instant.ofEpochSecond(1))
+        .updateTime(Instant.ofEpochSecond(2))
+        .parameters(parameters)
+        .storageDescriptor(StorageDescriptor.builder().location(LOCATION).columns(columns).build())
+        .build();
+  }
+
+  /** A mocked Iceberg data table that, as the SDK's data tables do, gives its operations. */
+  private static Table icebergTable(
+      Schema schema,
+      PartitionSpec spec,
+      SortOrder sortOrder,
+      Map<String, String> properties,
+      String location) {
+    Table table = mock(Table.class, withSettings().extraInterfaces(HasTableOperations.class));
+    when(table.schema()).thenReturn(schema);
+    when(table.spec()).thenReturn(spec);
+    when(table.sortOrder()).thenReturn(sortOrder);
+    when(table.properties()).thenReturn(properties);
+    when(table.location()).thenReturn(location);
+    return table;
+  }
+
+  /**
+   * Makes the Iceberg catalog serve a table whose alter through the SDK is a mocked transaction
+   * that computes nothing and reports a table with the given definition as the one committed. The
+   * table the catalog loads has one column and no properties, as the table is before the change.
+   *
+   * @return the mocked transaction
+   */
+  private Transaction stagedTable(
+      Schema schema, PartitionSpec spec, SortOrder sortOrder, Map<String, String> properties) {
+    return stagedChange(
+        icebergTable(
+            oneColumnSchema(),
+            PartitionSpec.unpartitioned(),
+            SortOrder.unsorted(),
+            Map.of(),
+            LOCATION),
+        icebergTable(schema, spec, sortOrder, properties, ALTERED_LOCATION),
+        mock(TableMetadata.class),
+        mock(TableMetadata.class));
+  }
+
+  /**
+   * Makes the Iceberg catalog serve a table whose alter through the SDK is a mocked transaction
+   * that stages nothing. The catalog's {@code loadTable} gives {@code loaded}, the table before the
+   * change, and the transaction's table, another one, is {@code committed}, the table after the
+   * change; both give their operations, as the SDK's data tables do. The operations of the
+   * transaction's table give {@code before} until an update is committed to the transaction and
+   * {@code after} from then on, as the SDK's do: a staged change that changes something replaces
+   * the metadata of the transaction's table, and a staged change that changes nothing leaves it.
+   * After the commit the loaded table shows the change only once it is refreshed from Glue, as the
+   * SDK's does; that read is the one the alter must not make, so from the commit on the loaded
+   * table's metadata and accessors fail instead. Nothing is written to Glue by the transaction
+   * itself.
+   *
+   * @return the mocked transaction
+   */
+  private Transaction stagedChange(
+      Table loaded, Table committed, TableMetadata before, TableMetadata after) {
+    Transaction transaction = mock(Transaction.class);
+    when(loaded.newTransaction()).thenReturn(transaction);
+    UpdateSchema updateSchema = mock(UpdateSchema.class);
+    UpdateProperties updateProperties = mock(UpdateProperties.class);
+    when(transaction.updateSchema()).thenReturn(updateSchema);
+    when(transaction.updateProperties()).thenReturn(updateProperties);
+    when(transaction.table()).thenReturn(committed);
+    TableOperations loadedOperations = mock(TableOperations.class);
+    when(((HasTableOperations) loaded).operations()).thenReturn(loadedOperations);
+    TableOperations operations = mock(TableOperations.class);
+    when(((HasTableOperations) committed).operations()).thenReturn(operations);
+    AtomicBoolean staged = new AtomicBoolean();
+    when(operations.current()).thenAnswer(inv -> staged.get() ? after : before);
+    for (PendingUpdate update : List.of(updateSchema, updateProperties)) {
+      doAnswer(
+              inv -> {
+                staged.set(true);
+                return null;
+              })
+          .when(update)
+          .commit();
+    }
+    AtomicBoolean committedToGlue = new AtomicBoolean();
+    doAnswer(
+            inv -> {
+              committedToGlue.set(true);
+              return null;
+            })
+        .when(transaction)
+        .commitTransaction();
+    when(loadedOperations.current())
+        .thenAnswer(
+            inv -> {
+              if (committedToGlue.get()) {
+                throw new IllegalStateException("a refresh of the loaded table reads Glue");
+              }
+              return before;
+            });
+    Schema loadedSchema = loaded.schema();
+    PartitionSpec loadedSpec = loaded.spec();
+    SortOrder loadedSortOrder = loaded.sortOrder();
+    Map<String, String> loadedProperties = loaded.properties();
+    String loadedLocation = loaded.location();
+    when(loaded.schema()).thenAnswer(inv -> beforeTheCommit(committedToGlue, loadedSchema));
+    when(loaded.spec()).thenAnswer(inv -> beforeTheCommit(committedToGlue, loadedSpec));
+    when(loaded.sortOrder()).thenAnswer(inv -> beforeTheCommit(committedToGlue, loadedSortOrder));
+    when(loaded.properties()).thenAnswer(inv -> beforeTheCommit(committedToGlue, loadedProperties));
+    when(loaded.location()).thenAnswer(inv -> beforeTheCommit(committedToGlue, loadedLocation));
+    when(mockIcebergCatalog.loadTable(TableIdentifier.of(DB, TABLE))).thenReturn(loaded);
+    return transaction;
+  }
+
+  /**
+   * Gives the value the loaded table had before the commit; from the commit on, the table shows the
+   * change only after a refresh from Glue, which fails here.
+   */
+  private static <T> T beforeTheCommit(AtomicBoolean committedToGlue, T value) {
+    if (committedToGlue.get()) {
+      throw new IllegalStateException("a refresh of the loaded table reads Glue");
+    }
+    return value;
   }
 
   @Test
