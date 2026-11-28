@@ -1004,7 +1004,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
    * Registers an existing Iceberg table from its metadata file. Iceberg reads the file before the
    * Glue table is created, and takes the Glue columns and location from it. The Glue table is then
    * marked as registered, so that later changes through Gravitino touch only its Glue parameters
-   * and never write into the files it shares with the table it was registered from.
+   * and never write into the files it shares with the table it was registered from. The table is
+   * read back like a load; if that read fails, it is returned as it was registered.
    */
   private GlueTable registerIcebergTable(
       NameIdentifier ident,
@@ -1045,6 +1046,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     // Iceberg writes only its own Glue parameters during registration, so the marker takes a second
     // update. A process stopped between the two leaves an unmarked table, which has to be marked by
     // hand.
+    GlueTable asRegistered;
     try {
       checkRegisteredColumns(columns, registered.schema(), metadataLocation);
       checkRegisteredProperties(props, registered.properties(), metadataLocation);
@@ -1057,6 +1059,9 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
               .description(comment != null ? comment : raw.description())
               .parameters(params)
               .build();
+      // Built before the marker is written, where a failure still removes the Glue table, so that
+      // nothing is left to fail once the marker update has returned but the read-back.
+      asRegistered = tableAsRegistered(dbName, input, registered);
       executeUpdateTable(
           ident,
           UpdateTableRequest.builder()
@@ -1074,7 +1079,52 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       throw e;
     }
     LOG.info("Registered Iceberg table {}.{} from {}", dbName, ident.name(), metadataLocation);
-    return loadTable(ident);
+    return loadRegisteredTable(ident, dbName, asRegistered);
+  }
+
+  /**
+   * Builds the Gravitino table of a registration from what is sent to Glue for the marker update
+   * and from the Iceberg table the SDK's registration returned, without reading Glue or a metadata
+   * file again. The table is checked for columns that share a name before the Iceberg columns
+   * replace the Glue ones, as a load checks it; a table Gravitino cannot represent is thus refused
+   * before the marker update is written. The columns and the Iceberg properties are those of the
+   * Iceberg table, and its partitioning and sort order where it has any; what Glue holds about the
+   * table is what the marker update sends, so that compared with a load the audit times are
+   * missing.
+   */
+  private GlueTable tableAsRegistered(
+      String dbName, TableInput input, org.apache.iceberg.Table registered) {
+    GlueTable table = GlueTable.fromGlueTable(toTable(dbName, input), typeConverter);
+    rejectDuplicateColumns(table, dbName);
+    GlueIcebergTableHelper.applyIcebergTable(
+        registered.schema(),
+        registered.spec(),
+        registered.sortOrder(),
+        registered.properties(),
+        table);
+    return table;
+  }
+
+  /**
+   * Reads back an Iceberg table that has just been registered and marked, as a later load does.
+   * Both writes are committed at this point, so a failed read returns the table as it was
+   * registered instead of reporting the registration as failed: unless someone drops the table
+   * meanwhile, a retry would end in a table-already-exists error, whatever the failed read said.
+   */
+  private GlueTable loadRegisteredTable(
+      NameIdentifier ident, String dbName, GlueTable asRegistered) {
+    try {
+      return loadTable(ident);
+    } catch (RuntimeException e) {
+      LOG.warn(
+          "Registered Iceberg table {}.{}, but failed to read it back; returning it as it was"
+              + " registered",
+          dbName,
+          ident.name(),
+          e);
+      asRegistered.initOpsContext(glueClient, catalogId, dbName);
+      return asRegistered;
+    }
   }
 
   /** Request columns of a registration are optional, and must match the metadata file if given. */

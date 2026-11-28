@@ -286,25 +286,47 @@ final class GlueIcebergTableHelper {
       GlueTable table) {
     Table icebergTable =
         icebergCatalog.loadStaticTable(TableIdentifier.of(dbName, tableName), metadataLocation);
+    applyIcebergTable(
+        icebergTable.schema(),
+        icebergTable.spec(),
+        icebergTable.sortOrder(),
+        icebergTable.properties(),
+        table);
+  }
 
-    // Merge Iceberg table properties (stored in metadata.json) into the Gravitino properties.
+  /**
+   * Takes the columns of an Iceberg table in place of the Glue columns, and takes its partitioning
+   * and sort order where it has any, because only Iceberg knows them and the Glue columns are only
+   * a Hive-style copy. Its properties are merged into the table's properties: they take precedence,
+   * except for the ones Glue holds about the table itself.
+   *
+   * @param icebergSchema the schema of the Iceberg table
+   * @param spec the partition spec of the Iceberg table
+   * @param sortOrder the sort order of the Iceberg table
+   * @param icebergProperties the properties of the Iceberg table
+   * @param table the GlueTable to populate
+   */
+  static void applyIcebergTable(
+      Schema icebergSchema,
+      PartitionSpec spec,
+      org.apache.iceberg.SortOrder sortOrder,
+      Map<String, String> icebergProperties,
+      GlueTable table) {
+    // Merge the Iceberg table properties into the Gravitino properties.
     // Iceberg properties take precedence over Glue parameters for overlapping keys, except for the
     // ones Glue holds about the table itself, such as its format and metadata file.
     Map<String, String> mergedProps = new HashMap<>(table.properties());
-    icebergTable
-        .properties()
-        .forEach(
-            (key, value) -> {
-              if (!GLUE_OWNED_PROPS.contains(key)) {
-                mergedProps.put(key, value);
-              }
-            });
+    icebergProperties.forEach(
+        (key, value) -> {
+          if (!GLUE_OWNED_PROPS.contains(key)) {
+            mergedProps.put(key, value);
+          }
+        });
     table.setProperties(mergedProps);
 
     // Overwrite Glue's Hive-style column types with the accurate types from the Iceberg schema.
     // Glue stores Iceberg TIME as "string", REAL as "float", etc., so the Iceberg schema is the
     // authoritative source for column types on Iceberg tables.
-    Schema icebergSchema = icebergTable.schema();
     Column[] columns =
         icebergSchema.columns().stream()
             .map(
@@ -318,11 +340,11 @@ final class GlueIcebergTableHelper {
             .toArray(Column[]::new);
     table.setColumns(columns);
 
-    if (!icebergTable.spec().fields().isEmpty()) {
-      table.setPartitioning(convertPartitionSpec(icebergTable.spec(), icebergTable.schema()));
+    if (!spec.fields().isEmpty()) {
+      table.setPartitioning(convertPartitionSpec(spec, icebergSchema));
     }
-    if (!icebergTable.sortOrder().fields().isEmpty()) {
-      table.setSortOrders(convertIcebergSortOrder(icebergTable.sortOrder(), icebergTable.schema()));
+    if (!sortOrder.fields().isEmpty()) {
+      table.setSortOrders(convertIcebergSortOrder(sortOrder, icebergSchema));
     }
   }
 
