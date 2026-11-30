@@ -95,7 +95,9 @@ public interface GlossaryOperations {
    * read access to each requested domain ({@code USE_DOMAIN} for published domains, {@code
    * MANAGE_DOMAIN} for drafts) and referenced broader or related term. Each requested domain
    * requires effective {@code CREATE_DEFINITION}. An unassigned term requires it on the metalake.
-   * Returned domains and relations follow the same visibility rules as reads.
+   * Explicitly setting {@code APPROVED} or {@code DEPRECATED} requires effective {@code
+   * MANAGE_DEFINITIONS} under immediate publication. Returned domains and relations follow the same
+   * visibility rules as reads.
    *
    * @param spec The content of the term.
    * @return The published term or candidate with its actual publication outcome.
