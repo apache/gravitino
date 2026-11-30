@@ -171,6 +171,48 @@ stopped and before starting the new server. This is a data conversion using exis
 it adds no schema or index changes. See
 [Offline policy binding migration](./migration-guide.md#offline-policy-binding-migration).
 
+#### Owner cleanup on existing 2.0 SNAPSHOT stores
+
+##### MySQL
+
+Before starting the new server, check the owner index in the Gravitino database while
+all instances are stopped and the database is backed up. Gravitino requests this index by
+name when it deletes a metalake or cascades a schema or catalog deletion. These operations
+fail if the index is missing.
+Fresh 2.0 installations and the updated 1.3.0-to-2.0.0 upgrade script create the composite index.
+
+```sql
+SHOW INDEX FROM owner_meta WHERE Key_name = 'idx_owner_meta_metalake';
+```
+
+If the query returns no rows, add the index.
+
+```sql
+ALTER TABLE owner_meta ADD INDEX idx_owner_meta_metalake (metalake_id, deleted_at);
+```
+
+If an earlier SNAPSHOT created the non-unique index on `metalake_id` alone, replace it
+in a single statement.
+
+```sql
+ALTER TABLE owner_meta DROP INDEX idx_owner_meta_metalake,
+    ADD INDEX idx_owner_meta_metalake (metalake_id, deleted_at);
+```
+
+Run the check again. The non-unique index should list `metalake_id` at position 1 and
+`deleted_at` at position 2. A store that already has this definition is ready for this
+cleanup change.
+
+##### H2 and PostgreSQL
+
+These backends choose the index through their query optimizers. On an existing SNAPSHOT store,
+apply the following statement during the upgrade so cleanup can locate active owners in the
+target metalake. Fresh installs and upgrades from 1.3.0 include this index.
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_owner_meta_metalake ON owner_meta (metalake_id, deleted_at);
+```
+
 ### Step 6: Verify the Upgrade
 
 The final step of the upgrade process is validating your freshly

@@ -22,21 +22,31 @@ package org.apache.gravitino.kb;
 import static org.apache.gravitino.storage.relational.service.GlossaryDomainFixtures.insertDomain;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Entity.EntityType;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.connector.BaseCatalog;
+import org.apache.gravitino.connector.capability.Capability;
+import org.apache.gravitino.connector.capability.CapabilityResult;
 import org.apache.gravitino.domain.Domain;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.UnapprovedTermException;
 import org.apache.gravitino.glossary.GlossaryManager;
@@ -49,8 +59,17 @@ import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.semantic.Dataset;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
+import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.TableMetaService;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
+import org.apache.gravitino.storage.relational.utils.SessionUtils;
+import org.apache.gravitino.utils.ThrowableFunction;
+import org.apache.ibatis.executor.Executor;
+import org.apache.ibatis.reflection.SystemMetaObject;
+import org.apache.ibatis.session.RowBounds;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
 import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
@@ -60,6 +79,209 @@ class TestArticleAssetBindings extends TestJDBCBackend {
   private static final Namespace NS = Namespace.of(LAKE, "cat", "sales");
   private final AtomicLong ids = new AtomicLong(100);
   private final ArticleManager articles = new ArticleManager(ids::incrementAndGet, 1024);
+
+  private final BaseCatalog<?> catalog = Mockito.mock(BaseCatalog.class);
+  private CatalogManager previousCatalogs;
+
+  @BeforeEach
+  void installCatalog() throws Exception {
+    var env = GravitinoEnv.getInstance();
+    previousCatalogs = (CatalogManager) FieldUtils.readField(env, "catalogManager", true);
+    var catalogs = Mockito.mock(CatalogManager.class);
+    Mockito.when(catalog.capability()).thenReturn(Capability.DEFAULT);
+    Mockito.when(catalogs.doWithCatalog(Mockito.any(), Mockito.any()))
+        .thenAnswer(
+            call -> {
+              ThrowableFunction<BaseCatalog<?>, Object> operation = call.getArgument(1);
+              return operation.apply(catalog);
+            });
+    FieldUtils.writeField(env, "catalogManager", catalogs, true);
+  }
+
+  @AfterEach
+  void restoreCatalog() throws Exception {
+    FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", previousCatalogs, true);
+  }
+
+  @TestTemplate
+  void catalogRulesApplyToEditsAndReverseLookup() throws Exception {
+    Mockito.when(catalog.capability())
+        .thenReturn(
+            new Capability() {
+              @Override
+              public CapabilityResult caseSensitiveOnName(Scope scope) {
+                return CapabilityResult.unsupported("case insensitive");
+              }
+            });
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "cat");
+    createAndInsertSchema(LAKE, "cat", "sales");
+    backend.insert(table(10, "orders", 11), false);
+    var created =
+        articles.createArticle(
+            LAKE, request("guide").addObjects(object("TABLE", "ORDERS"), column("ORDERS")).build());
+    assertEquals(
+        Set.of(object("TABLE", "orders"), column("orders")),
+        Set.copyOf(created.article().objects()));
+    for (var name : List.of("orders", "ORDERS")) {
+      for (var target : List.of(object("TABLE", name), column(name))) {
+        assertEquals(
+            "guide",
+            articles.listArticlesForObject(LAKE, target, false, 1, 0).articles().get(0).name());
+      }
+    }
+    var removed =
+        articles.alterArticle(
+            LAKE,
+            "guide",
+            created.revisionToken(),
+            KnowledgeBaseArticleChange.removeObjects(column("ORDERS")));
+    assertEquals(List.of(object("TABLE", "orders")), removed.article().objects());
+    var missing =
+        assertThrows(
+            NoSuchMetadataObjectException.class,
+            () -> articles.listArticlesForObject(LAKE, object("TABLE", "missing"), false, 1, 0));
+    assertTrue(missing.getMessage().contains("missing"));
+    assertTrue(missing.getCause() instanceof NoSuchEntityException);
+  }
+
+  @TestTemplate
+  void columnNamesMustMatchExactlyBeforeAndAfterLocking() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "cat");
+    createAndInsertSchema(LAKE, "cat", "sales");
+    var original = table(10, "orders", 11);
+    backend.insert(original, false);
+    var exact = column("orders");
+    var padded = ArticleObjectIdentifier.of(exact.type(), exact.namespace(), exact.name() + " ");
+    var guide = articles.createArticle(LAKE, request("guide").addObjects(exact).build());
+
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () ->
+            articles.alterArticle(
+                LAKE,
+                "guide",
+                guide.revisionToken(),
+                KnowledgeBaseArticleChange.removeObjects(padded)));
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> articles.listArticlesForObject(LAKE, padded, false, 1, 0));
+    assertEquals(guide.revisionToken(), articles.loadArticle(LAKE, "guide").revisionToken());
+    assertEquals(List.of(exact), articles.listAssetBindings(LAKE, "guide", 1, 0).objects());
+
+    var assets = new ArticleAssets(LAKE, false);
+    var plan = assets.plan(List.of(new ArticleAssets.Edit(false, List.of(exact))));
+    long lakeId = plan.targets().get(exact).ids().namespaceIds()[0];
+    backend.update(
+        original.nameIdentifier(), EntityType.TABLE, old -> table(10, "orders", 11, padded.name()));
+    assertEquals(List.of(padded), articles.listAssetBindings(LAKE, "guide", 1, 0).objects());
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> SessionUtils.doMultipleWithCommit(() -> assets.lock(lakeId, plan)));
+
+    // Restoring the original name with a new ID must also invalidate the plan.
+    backend.update(
+        original.nameIdentifier(), EntityType.TABLE, old -> table(10, "orders", 12, exact.name()));
+    assertTrue(articles.listAssetBindings(LAKE, "guide", 1, 0).objects().isEmpty());
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> SessionUtils.doMultipleWithCommit(() -> assets.lock(lakeId, plan)));
+  }
+
+  @TestTemplate
+  void listedTableIdentifiersRoundTripAcrossCaseCollisions() throws Exception {
+    Mockito.when(catalog.capability())
+        .thenReturn(
+            new Capability() {
+              @Override
+              public String normalizeName(Scope scope, String name) {
+                if (scope != Scope.TABLE) {
+                  return name;
+                }
+                return name.startsWith("\"") && name.endsWith("\"")
+                    ? name.substring(1, name.length() - 1).replace("\"\"", "\"")
+                    : name.toUpperCase(Locale.ROOT);
+              }
+            });
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "cat");
+    createAndInsertSchema(LAKE, "cat", "sales");
+    backend.insert(table(10, "Orders", 11), false);
+    backend.insert(table(20, "ORDERS", 21), false);
+    var mixed = object("TABLE", "\"Orders\"");
+    var upper = object("TABLE", "ORDERS");
+    articles.createArticle(LAKE, request("both").addObjects(mixed, upper).build());
+    articles.createArticle(LAKE, request("mixed").addObjects(mixed).build());
+    articles.createArticle(LAKE, request("upper").addObjects(upper).build());
+    var page = articles.listAssetBindings(LAKE, "both", 2, 0);
+    assertEquals(List.of(mixed, upper), page.objects());
+    assertEquals(
+        List.of("both", "mixed"),
+        articles.listArticlesForObject(LAKE, page.objects().get(0), false, 2, 0).articles().stream()
+            .map(ArticleSummary::name)
+            .toList());
+    articles.alterArticle(
+        LAKE, "both", null, KnowledgeBaseArticleChange.removeObjects(page.objects().get(0)));
+    assertEquals(List.of(upper), articles.listAssetBindings(LAKE, "both", 2, 0).objects());
+
+    var mixedColumn = column(mixed.name());
+    var upperColumn = column(upper.name());
+    articles.createArticle(LAKE, request("columns").addObjects(mixedColumn, upperColumn).build());
+    var listed = articles.listAssetBindings(LAKE, "columns", 2, 0).objects();
+    assertEquals(List.of(mixedColumn, upperColumn), listed);
+    articles.alterArticle(
+        LAKE, "columns", null, KnowledgeBaseArticleChange.removeObjects(listed.get(0)));
+    assertEquals(List.of(upperColumn), articles.listAssetBindings(LAKE, "columns", 2, 0).objects());
+  }
+
+  @TestTemplate
+  void retiredBatchesDoNotRemainInTheCallerSnapshotCache() throws Exception {
+    var lake = createAndInsertMakeLake(LAKE);
+    var created = articles.createArticle(LAKE, request("guide").build()).article();
+    Set<KnowledgeBaseArticleEntity.Binding> retired = new HashSet<>();
+    for (int id = 1; id <= 512; id++) {
+      retired.add(new KnowledgeBaseArticleEntity.Binding("TABLE", id));
+    }
+    KnowledgeBaseArticleMetaService.getInstance()
+        .update(
+            created.nameIdentifier(),
+            null,
+            old -> old.toBuilder().withBindings(retired).build(),
+            (before, after) -> {});
+    SqlSessions.readSnapshot(
+        () -> {
+          var session = SqlSessions.getSqlSession();
+          try {
+            var executor = (Executor) SystemMetaObject.forObject(session).getValue("executor");
+            var statement =
+                session
+                    .getConfiguration()
+                    .getMappedStatement(
+                        KnowledgeBaseArticleMapper.class.getName() + ".boundAssets");
+            var connection = session.getConnection();
+            var page = articles.listAssetBindings(LAKE, "guide", 1, 0);
+            assertTrue(page.objects().isEmpty());
+            assertFalse(page.hasMore());
+            assertSame(connection, session.getConnection());
+            Map<String, Object> parameters = new HashMap<>();
+            parameters.put("lake", lake.id());
+            parameters.put("article", created.id());
+            parameters.put("limit", 128);
+            for (int id = 0; id <= 512; id += 128) {
+              parameters.put(
+                  "after", id == 0 ? null : new KnowledgeBaseArticleEntity.Binding("TABLE", id));
+              var key =
+                  executor.createCacheKey(
+                      statement, parameters, RowBounds.DEFAULT, statement.getBoundSql(parameters));
+              assertFalse(executor.isCached(statement, key), "Retained binding batch after " + id);
+            }
+          } finally {
+            SqlSessions.closeSqlSession();
+          }
+          return null;
+        });
+  }
 
   @TestTemplate
   void nineTypesResolveAndRoundTripInBoundedPages() throws Exception {
@@ -302,15 +524,18 @@ class TestArticleAssetBindings extends TestJDBCBackend {
           .getTableIdBySchemaIdAndName(Mockito.anyLong(), Mockito.eq("orders"));
       try (var services = Mockito.mockStatic(TableMetaService.class)) {
         services.when(TableMetaService::getInstance).thenReturn(intercepted);
-        assertThrows(
-            NoSuchMetadataObjectException.class,
-            () ->
-                articles.alterArticle(
-                    LAKE,
-                    "guide",
-                    guide.revisionToken(),
-                    KnowledgeBaseArticleChange.updateTitle("Changed"),
-                    KnowledgeBaseArticleChange.addObjects(object("TABLE", "orders"))));
+        var failure =
+            assertThrows(
+                NoSuchMetadataObjectException.class,
+                () ->
+                    articles.alterArticle(
+                        LAKE,
+                        "guide",
+                        guide.revisionToken(),
+                        KnowledgeBaseArticleChange.updateTitle("Changed"),
+                        KnowledgeBaseArticleChange.addObjects(object("TABLE", "orders"))));
+        assertTrue(failure.getMessage().contains(original.nameIdentifier().toString()));
+        assertTrue(failure.getCause() instanceof NoSuchEntityException);
       }
       assertEquals(guide.revisionToken(), articles.loadArticle(LAKE, "guide").revisionToken());
       assertTrue(articles.listAssetBindings(LAKE, "guide", 1, 0).objects().isEmpty());
@@ -355,10 +580,14 @@ class TestArticleAssetBindings extends TestJDBCBackend {
   }
 
   private static TableEntity table(long id, String name, long columnId) {
+    return table(id, name, columnId, "total.amount");
+  }
+
+  private static TableEntity table(long id, String name, long columnId, String columnName) {
     var column =
         ColumnEntity.builder()
             .withId(columnId)
-            .withName("total.amount")
+            .withName(columnName)
             .withPosition(0)
             .withDataType(Types.IntegerType.get())
             .withNullable(true)
