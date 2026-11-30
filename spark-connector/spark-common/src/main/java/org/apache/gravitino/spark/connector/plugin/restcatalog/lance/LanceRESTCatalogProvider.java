@@ -51,7 +51,6 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
 
   private static final String HEADER_PREFIX = "headers.";
   private static final String AUTHORIZATION_PROPERTY = HEADER_PREFIX + "Authorization";
-  private static final String ROOT_NAMESPACE_ID = "$";
   private static final String NAMESPACE_DELIMITER = "$";
   static final String NAMESPACE_DELIMITER_PROPERTY = "namespaceDelimiter";
 
@@ -126,7 +125,7 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
       NamespaceApi namespaceApi = new NamespaceApi(apiClient);
       do {
         ListNamespacesResponse response =
-            namespaceApi.listNamespaces(ROOT_NAMESPACE_ID, namespaceDelimiter, pageToken, null);
+            namespaceApi.listNamespaces(namespaceDelimiter, namespaceDelimiter, pageToken, null);
         Preconditions.checkState(response != null, "Lance REST server returned an empty response");
         Preconditions.checkState(
             response.getNamespaces() != null,
