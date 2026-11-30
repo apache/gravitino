@@ -17,6 +17,10 @@
 
 """Domain membership, scoped lookup, and reverse binding contracts."""
 
+import doctest
+import re
+from pathlib import Path
+
 import pytest
 
 from tests.integration.glossary.client import (
@@ -427,3 +431,19 @@ def test_term_move_and_hidden_membership_survives_ordinary_edit(lake):
     )
     term = next(t for t in reverse["terms"] if t["name"] == n)
     assert term["domains"] == [] and term["definition"] == "two"
+
+
+def test_business_glossary_guide(lake, monkeypatch):
+    """Run the published REST walkthrough in order against the fixture metalake."""
+    monkeypatch.setenv("METALAKE", lake.name)
+    monkeypatch.setenv("GRAVITINO_USER", "admin")
+    guide = Path(__file__).resolve().parents[4] / "docs" / "glossary.md"
+    sessions = re.findall(
+        r"^```pycon\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.M | re.S
+    )
+    assert sessions, "The glossary guide must contain a runnable walkthrough"
+    examples = doctest.DocTestParser().get_doctest(
+        "\n\n".join(sessions), {}, "Business glossary", str(guide), 0
+    )
+    result = doctest.DocTestRunner().run(examples)
+    assert result.attempted and result.failed == 0
