@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS `table_column_version_info` (
     `audit_info` CLOB NOT NULL COMMENT 'column audit info',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_tid_ver_cid_del` (`table_id`, `table_version`, `column_id`, `deleted_at`),
+    KEY `idx_column_id_live_version` (`column_id`, `deleted_at`, `table_id`, `table_version`),
     KEY `idx_tcmid` (`metalake_id`),
     KEY `idx_tccid` (`catalog_id`),
     KEY `idx_tcsid` (`schema_id`)
@@ -341,6 +342,7 @@ CREATE TABLE IF NOT EXISTS `owner_meta` (
     KEY `idx_meid` (`metadata_object_id`),
     KEY `idx_owner_meta_del_upd_obj` (`deleted_at`, `updated_at`, `metadata_object_id`)
 ) ENGINE=InnoDB;
+CREATE INDEX IF NOT EXISTS idx_owner_meta_metalake ON owner_meta (metalake_id, deleted_at);
 
 CREATE TABLE IF NOT EXISTS `model_meta` (
     `model_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'model id',
@@ -975,7 +977,5 @@ CREATE TABLE IF NOT EXISTS kb_article_relation_meta (
 CREATE INDEX IF NOT EXISTS idx_kba_target ON kb_article_relation_meta (target_id, target_type, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_kba_relation_metalake ON kb_article_relation_meta (metalake_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_kba_relation_deleted ON kb_article_relation_meta (deleted_at, id);
-
-CREATE INDEX IF NOT EXISTS idx_column_liveness ON table_column_version_info (column_id, deleted_at, table_id, table_version);
 
 CREATE INDEX IF NOT EXISTS idx_kba_binding_scan ON kb_article_relation_meta (target_type, deleted_at, id);

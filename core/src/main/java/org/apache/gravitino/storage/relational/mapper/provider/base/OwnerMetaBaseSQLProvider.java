@@ -230,24 +230,26 @@ public class OwnerMetaBaseSQLProvider {
 
   public String softDeleteOwnerRelByMetalakeId(@Param("metalakeId") Long metalakeId) {
     String now = currentTimestampMillisExpression();
+    // MySQL needs this index to avoid locking owners in other metalakes. H2 ignores the comment.
     return "UPDATE "
         + OWNER_TABLE_NAME
-        + " SET deleted_at = "
+        + " /*! FORCE INDEX (idx_owner_meta_metalake) */ SET deleted_at = "
         + now
         + ", updated_at = "
         + now
         + " WHERE metalake_id = #{metalakeId} AND deleted_at = 0";
   }
 
-  public String softDeleteOwnerRelByCatalogId(@Param("catalogId") Long catalogId) {
+  public String softDeleteOwnerRelByCatalogId(
+      @Param("metalakeId") Long metalakeId, @Param("catalogId") Long catalogId) {
     String now = currentTimestampMillisExpression();
     return "UPDATE "
         + OWNER_TABLE_NAME
-        + " ot SET ot.deleted_at = "
+        + " ot /*! FORCE INDEX (idx_owner_meta_metalake) */ SET ot.deleted_at = "
         + now
         + ", ot.updated_at = "
         + now
-        + " WHERE ot.deleted_at = 0 AND EXISTS ("
+        + " WHERE ot.metalake_id = #{metalakeId} AND ot.deleted_at = 0 AND EXISTS ("
         + " SELECT ct.catalog_id FROM "
         + CatalogMetaMapper.TABLE_NAME
         + " ct WHERE ct.catalog_id = #{catalogId} AND"
@@ -331,16 +333,17 @@ public class OwnerMetaBaseSQLProvider {
         + " WHERE job_template_id = #{jobTemplateId})";
   }
 
-  public String softDeleteOwnerRelBySchemaIds(@Param("schemaIds") List<Long> schemaIds) {
+  public String softDeleteOwnerRelBySchemaIds(
+      @Param("metalakeId") Long metalakeId, @Param("schemaIds") List<Long> schemaIds) {
     String now = currentTimestampMillisExpression();
     return "<script>"
         + "UPDATE "
         + OWNER_TABLE_NAME
-        + " ot SET ot.deleted_at = "
+        + " ot /*! FORCE INDEX (idx_owner_meta_metalake) */ SET ot.deleted_at = "
         + now
         + ", ot.updated_at = "
         + now
-        + " WHERE ot.deleted_at = 0 AND EXISTS ("
+        + " WHERE ot.metalake_id = #{metalakeId} AND ot.deleted_at = 0 AND EXISTS ("
         + " SELECT st.schema_id FROM "
         + SchemaMetaMapper.TABLE_NAME
         + " st WHERE st.schema_id IN "
