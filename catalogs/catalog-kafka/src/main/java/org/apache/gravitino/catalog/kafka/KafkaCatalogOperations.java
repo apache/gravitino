@@ -486,9 +486,10 @@ public class KafkaCatalogOperations implements CatalogOperations, SupportsSchema
    * login callback handler from fetching a token from any {@code
    * sasl.oauthbearer.token.endpoint.url}, such as a {@code file://} URL. A catalog that uses the
    * handler needs the operator to list its token endpoint. {@code
-   * org.apache.kafka.automatic.config.providers=none} loads no config provider without explicit
-   * configuration. The defaults live in the server JVM only, so processes that the server starts do
-   * not inherit them.
+   * org.apache.kafka.automatic.config.providers=none} makes the Kafka client reject every {@code
+   * config.providers} class, even one that a client config names, unless the operator lists it in
+   * this property with {@code -D}. The defaults live in the server JVM only, so processes that the
+   * server starts do not inherit them.
    *
    * <p>System properties are JVM-wide, so every Kafka client in the server JVM reads these
    * defaults, whichever classloader it comes from. They are set when the first Kafka catalog is

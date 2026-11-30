@@ -158,16 +158,16 @@ public class TestKafkaCatalogOperations extends KafkaClusterEmbedded {
           throw new UnsupportedOperationException("Does not support model version properties");
         }
       };
-  private static EntityStore store;
-  private static IdGenerator idGenerator;
-  private static CatalogEntity kafkaCatalogEntity;
-  private static KafkaCatalogOperations kafkaCatalogOperations;
-
   // initialize() sets Kafka client JVM defaults, so restore them for the other tests in this JVM.
   private static final String[] KAFKA_JVM_PROPERTIES = {
     AbstractConfig.AUTOMATIC_CONFIG_PROVIDERS_PROPERTY,
     KafkaCatalogOperations.OAUTHBEARER_ALLOWED_URLS_PROPERTY
   };
+  private static EntityStore store;
+  private static IdGenerator idGenerator;
+  private static CatalogEntity kafkaCatalogEntity;
+  private static KafkaCatalogOperations kafkaCatalogOperations;
+
   private static final Map<String, String> savedKafkaJvmProperties = new HashMap<>();
 
   @BeforeAll

@@ -40,6 +40,7 @@ import org.apache.gravitino.integration.test.util.JwksMockServerHelper;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.storage.RandomIdGenerator;
+import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.config.AbstractConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -119,6 +120,51 @@ public class TestKafkaClientJvmDefaults {
     Assertions.assertEquals(
         "", System.getProperty(AbstractConfig.AUTOMATIC_CONFIG_PROVIDERS_PROPERTY));
     Assertions.assertEquals("", System.getProperty(OAUTHBEARER_ALLOWED_URLS_PROPERTY));
+  }
+
+  @Test
+  public void testExplicitConfigProviderIsRejectedByDefault() {
+    // Kafka rejects every provider class that is not listed in the property, even one that the
+    // client config names in config.providers.
+    KafkaCatalogOperations.applyClientJvmDefaults();
+    Map<String, Object> clientConfig =
+        ImmutableMap.of(
+            AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
+            "127.0.0.1:1",
+            "config.providers",
+            "env",
+            "config.providers.env.class",
+            "org.apache.kafka.common.config.provider.EnvVarConfigProvider",
+            "client.id",
+            "${env:PATH}");
+
+    Throwable thrown =
+        Assertions.assertThrows(RuntimeException.class, () -> new AdminClientConfig(clientConfig));
+
+    Assertions.assertTrue(
+        messages(thrown).contains(AbstractConfig.AUTOMATIC_CONFIG_PROVIDERS_PROPERTY),
+        "The provider must be rejected, got: " + messages(thrown));
+  }
+
+  @Test
+  public void testExplicitConfigProviderIsLoadedWhenListed() {
+    System.setProperty(
+        AbstractConfig.AUTOMATIC_CONFIG_PROVIDERS_PROPERTY,
+        "org.apache.kafka.common.config.provider.EnvVarConfigProvider");
+    KafkaCatalogOperations.applyClientJvmDefaults();
+    Map<String, Object> clientConfig =
+        ImmutableMap.of(
+            AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
+            "127.0.0.1:1",
+            "config.providers",
+            "env",
+            "config.providers.env.class",
+            "org.apache.kafka.common.config.provider.EnvVarConfigProvider",
+            "client.id",
+            "${env:PATH}");
+
+    Assertions.assertEquals(
+        System.getenv("PATH"), new AdminClientConfig(clientConfig).getString("client.id"));
   }
 
   @Test

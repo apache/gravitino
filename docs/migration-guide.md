@@ -134,8 +134,8 @@ and shutdown steps in [Upgrade Gravitino](./how-to-upgrade.md) before applying t
     secret that holds the whole property value. Use the locator recorded during the inventory.
     Neither `setSecretBinding` nor `setSecretReference` is available in the 1.3 client or REST API.
 - The Kafka catalog sets two defaults in the server JVM, unless the properties are already set with
-  `-D`: `org.apache.kafka.automatic.config.providers=none`, which loads no config provider without
-  explicit configuration, and an empty `org.apache.kafka.sasl.oauthbearer.allowed.urls`. Both are
+  `-D`: `org.apache.kafka.automatic.config.providers=none`, which rejects every `config.providers`
+  class in the server JVM unless it is listed in this property with `-D`, and an empty `org.apache.kafka.sasl.oauthbearer.allowed.urls`. Both are
   JVM-wide, so every Kafka client in the server JVM reads them, including a server plugin that uses
   a config provider or OAUTHBEARER. They are set when the first Kafka catalog is loaded, not when
   the server starts, so such a plugin must set the properties itself with `-D`. The empty allow list
