@@ -1811,8 +1811,8 @@ class TestGlossaryDomains extends TestJDBCBackend {
             () -> as("domainAdmin", () -> domains.deleteDomain(LAKE, "Retail")));
     assertEquals(
         "Domain Retail under metalake glossary contains definition members. Remove their memberships first."
-            + " For glossary terms, ask the term owner with CREATE_DEFINITION or a glossary manager"
-            + " with MANAGE_DEFINITIONS to remove the membership. Both roles require access to this domain.",
+            + " For glossary terms, ask a term editor with read access to this domain and effective"
+            + " VIEW_DEFINITION and CREATE_DEFINITION on it to remove the membership.",
         error.getMessage());
     assertThrows(
         NoSuchTermException.class,
