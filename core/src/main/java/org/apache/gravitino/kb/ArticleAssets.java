@@ -20,17 +20,24 @@
 package org.apache.gravitino.kb;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity.EntityType;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.catalog.CapabilityHelpers;
+import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
+import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.kb.KnowledgeBaseArticleEntity.Binding;
 import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.storage.relational.RelationalEntityStoreIdResolver;
@@ -84,35 +91,48 @@ final class ArticleAssets {
   }
 
   Plan plan(List<Edit> edits) {
-    Map<ArticleObjectIdentifier, Endpoint> targets = new HashMap<>();
-    edits.forEach(
-        edit -> edit.objects().forEach(object -> targets.computeIfAbsent(object, this::resolve)));
-    return new Plan(edits, targets);
+    if (authorization) {
+      ArticleAssetAccess.bindingAuthorizer();
+    }
+    var objects = edits.stream().flatMap(edit -> edit.objects().stream()).distinct().toList();
+    return new Plan(edits, resolve(objects));
   }
 
   Set<Binding> lock(long lake, Plan plan) {
     if (plan.targets().isEmpty()) {
       return Set.of();
     }
+    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
     try {
       LiveEndpointService.lockLiveEndpoints(plan.targets().values());
     } catch (NoSuchEntityException missing) {
-      throw new NoSuchMetadataObjectException(missing, "Article binding target does not exist");
+      throw new NoSuchMetadataObjectException(
+          missing, "Article binding target no longer exists: %s", missing.getMessage());
     }
     Set<Binding> locked = new HashSet<>();
-    plan.targets().forEach((object, endpoint) -> locked.add(check(lake, object, endpoint.ids())));
+    plan.targets().values().forEach(endpoint -> locked.add(check(lake, endpoint, access)));
     return locked;
   }
 
   Binding readableTarget(long lake, ArticleObjectIdentifier object) {
-    return check(lake, object, resolve(object).ids());
+    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
+    return check(lake, resolve(List.of(object)).get(object), access);
   }
 
   record Window(AssetBindingPage page, Set<Binding> ids) {}
 
   KnowledgeBaseArticleEntity preview(
       long lake, KnowledgeBaseArticleEntity article, int limit, int offset) {
-    var window = window(lake, article.id(), limit, offset);
+    // An Article may have bindings created before switching to a different authorizer.
+    boolean canPreview =
+        !authorization
+            || GravitinoEnv.getInstance()
+                .gravitinoAuthorizer()
+                .supportsResolvedTargetAuthorization();
+    var window =
+        canPreview
+            ? window(lake, article.id(), limit, offset)
+            : new Window(new AssetBindingPage(List.of(), false), Set.of());
     Set<Binding> bindings = new HashSet<>(window.ids());
     article.bindings().stream()
         .filter(b -> "GLOSSARY_TERM".equals(b.targetType()))
@@ -129,18 +149,26 @@ final class ArticleAssets {
     Set<Binding> visible = new HashSet<>();
     Binding cursor = null;
     int remaining = offset;
+    Map<String, Capability> capabilities = new HashMap<>();
+    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
     while (true) {
       Binding after = cursor;
-      var rows =
-          SessionUtils.getWithoutCommit(
-              KnowledgeBaseArticleMapper.class,
-              mapper -> mapper.boundAssets(lake, article, after, BATCH_SIZE));
-      Map<Binding, Target> live = liveTargets(lake, rows);
+      List<Binding> rows;
+      Map<Binding, Target> live;
+      try {
+        rows =
+            SessionUtils.getWithoutCommit(
+                KnowledgeBaseArticleMapper.class,
+                mapper -> mapper.boundAssets(lake, article, after, BATCH_SIZE));
+        live = liveTargets(lake, rows);
+      } finally {
+        // Each keyset cursor is used only once. Keep the caller's JDBC snapshot, but release
+        // the mapper results before advancing to another batch or returning a partial page.
+        SessionUtils.clearSessionCache();
+      }
       for (Binding binding : rows) {
         Target target = live.get(binding);
-        if (target == null
-            || !ArticleAssetAccess.readable(
-                metalake, authorization, target.object(), target.ids())) {
+        if (target == null || !access.test(target.object(), target.ids())) {
           continue;
         }
         if (remaining > 0) {
@@ -148,7 +176,7 @@ final class ArticleAssets {
         } else if (objects.size() == limit) {
           return new Window(new AssetBindingPage(objects, true), visible);
         } else {
-          objects.add(target.object());
+          objects.add(pageIdentifier(target, capabilities));
           visible.add(binding);
         }
       }
@@ -161,24 +189,116 @@ final class ArticleAssets {
 
   record Target(ArticleObjectIdentifier object, NamespacedEntityId ids) {}
 
-  private Endpoint resolve(ArticleObjectIdentifier object) {
+  private Map<ArticleObjectIdentifier, Endpoint> resolve(List<ArticleObjectIdentifier> objects) {
+    Map<ArticleObjectIdentifier, Endpoint> targets = new HashMap<>();
+    Map<ArticleObjectIdentifier, NameIdentifier> columns = new HashMap<>();
+    var resolver = new RelationalEntityStoreIdResolver();
+    for (var object : objects) {
+      var type = EntityType.valueOf(object.type().name());
+      try {
+        var name = normalizedName(object);
+        if (type == EntityType.COLUMN) {
+          columns.put(object, name);
+        } else {
+          targets.put(object, new Endpoint(name, type, resolver.getEntityIds(name, type)));
+        }
+      } catch (NotFoundException missing) {
+        throw new NoSuchMetadataObjectException(
+            missing, "Article binding target %s does not exist", object);
+      }
+    }
+    try {
+      var ids = LiveEndpointService.resolveColumnIds(columns.values());
+      columns.forEach(
+          (object, name) ->
+              targets.put(object, new Endpoint(name, EntityType.COLUMN, ids.get(name))));
+    } catch (NoSuchEntityException missing) {
+      throw new NoSuchMetadataObjectException(
+          missing, "Article binding target does not exist: %s", missing.getMessage());
+    }
+    return targets;
+  }
+
+  private NameIdentifier normalizedName(ArticleObjectIdentifier object) {
     List<String> components = new ArrayList<>();
     components.add(metalake);
     components.addAll(object.namespace());
     components.add(object.name());
-    NameIdentifier name = NameIdentifier.of(components.toArray(String[]::new));
-    EntityType type = EntityType.valueOf(object.type().name());
-    try {
-      return new Endpoint(
-          name, type, new RelationalEntityStoreIdResolver().getEntityIds(name, type));
-    } catch (NoSuchEntityException missing) {
-      throw new NoSuchMetadataObjectException("Article binding target %s does not exist", object);
+    var name = NameIdentifier.of(components.toArray(String[]::new));
+    if (object.type() == MetadataObject.Type.CATALOG) {
+      return name;
     }
+    var env = GravitinoEnv.getInstance();
+    return CapabilityHelpers.normalizeMetadataIdentifier(
+        name,
+        Capability.Scope.valueOf(object.type().name()),
+        env.catalogManager(),
+        env::entityStore);
   }
 
-  private Binding check(long lake, ArticleObjectIdentifier object, NamespacedEntityId ids) {
-    if (ids.namespaceIds()[0] != lake
-        || !ArticleAssetAccess.readable(metalake, authorization, object, ids)) {
+  private ArticleObjectIdentifier pageIdentifier(
+      Target target, Map<String, Capability> capabilities) {
+    var stored = target.object();
+    if (stored.type() != MetadataObject.Type.TABLE && stored.type() != MetadataObject.Type.COLUMN) {
+      return stored;
+    }
+    var parents = new ArrayList<>(stored.namespace());
+    String catalog = parents.get(0);
+    var capability =
+        capabilities.computeIfAbsent(
+            catalog,
+            key ->
+                GravitinoEnv.getInstance()
+                    .catalogManager()
+                    .doWithCatalog(NameIdentifier.of(metalake, key), c -> c.capability()));
+    String schemaInput = inputName(capability, Capability.Scope.SCHEMA, parents.get(1));
+    if (schemaInput != null) {
+      parents.set(1, schemaInput);
+    }
+    boolean column = stored.type() == MetadataObject.Type.COLUMN;
+    String table = column ? parents.get(2) : stored.name();
+    String tableInput = inputName(capability, Capability.Scope.TABLE, table);
+    String tableName = tableInput == null ? table : tableInput;
+    if (column) {
+      parents.set(2, tableName);
+    }
+    var result =
+        ArticleObjectIdentifier.of(stored.type(), parents, column ? stored.name() : tableName);
+    if (schemaInput == null || tableInput == null) {
+      // Some connectors resolve a folded table name back to a unique physical name.
+      var resolved = resolve(List.of(result)).get(result);
+      if (!Arrays.equals(resolved.ids().fullIds(), target.ids().fullIds())) {
+        throw new IllegalStateException(
+            "Catalog cannot represent Article binding target " + stored);
+      }
+    }
+    return result;
+  }
+
+  @Nullable
+  private static String inputName(Capability capability, Capability.Scope scope, String stored) {
+    if (stored.equals(capability.normalizeName(scope, stored))) {
+      return stored;
+    }
+    // Quote only when the catalog recognizes SQL identifier quoting and recovers the exact
+    // stored name. Other catalogs use their normal physical-name resolution.
+    String quoted = "\"" + stored.replace("\"", "\"\"") + "\"";
+    return stored.equals(capability.normalizeName(scope, quoted)) ? quoted : null;
+  }
+
+  private static Binding check(
+      long lake,
+      Endpoint endpoint,
+      BiPredicate<ArticleObjectIdentifier, NamespacedEntityId> access) {
+    var ident = endpoint.identifier();
+    var parents = Arrays.asList(ident.namespace().levels());
+    var object =
+        ArticleObjectIdentifier.of(
+            MetadataObject.Type.valueOf(endpoint.type().name()),
+            parents.subList(1, parents.size()),
+            ident.name());
+    var ids = endpoint.ids();
+    if (ids.namespaceIds()[0] != lake || !access.test(object, ids)) {
       throw new NoSuchMetadataObjectException("Article binding target %s does not exist", object);
     }
     return new Binding(object.type().name(), ids.entityId());
