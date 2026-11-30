@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS table_column_version_info (
     UNIQUE (table_id, table_version, column_id, deleted_at)
 );
 CREATE INDEX table_column_version_info_idx_mid ON table_column_version_info (metalake_id);
+CREATE INDEX idx_column_id_live_version ON table_column_version_info (column_id, table_id, table_version) WHERE deleted_at = 0;
 CREATE INDEX table_column_version_info_idx_cid ON table_column_version_info (catalog_id);
 CREATE INDEX table_column_version_info_idx_sid ON table_column_version_info (schema_id);
 COMMENT ON TABLE table_column_version_info IS 'table column version information';
@@ -572,6 +573,7 @@ CREATE TABLE IF NOT EXISTS owner_meta (
 
 CREATE INDEX IF NOT EXISTS owner_meta_idx_owner_id ON owner_meta (owner_id);
 CREATE INDEX IF NOT EXISTS owner_meta_idx_metadata_object_id ON owner_meta (metadata_object_id);
+CREATE INDEX IF NOT EXISTS idx_owner_meta_metalake ON owner_meta (metalake_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_user_meta_name_del_upd
     ON user_meta (metalake_id, user_name, deleted_at, updated_at);
 CREATE INDEX IF NOT EXISTS idx_owner_meta_del_upd_obj
@@ -1624,7 +1626,5 @@ COMMENT ON COLUMN kb_article_relation_meta.deleted_at IS 'Soft deletion time in 
 CREATE INDEX IF NOT EXISTS idx_kba_target ON kb_article_relation_meta (target_id, target_type, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_kba_relation_metalake ON kb_article_relation_meta (metalake_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_kba_relation_deleted ON kb_article_relation_meta (deleted_at, id);
-
-CREATE INDEX IF NOT EXISTS idx_column_liveness ON table_column_version_info (column_id, deleted_at, table_id, table_version);
 
 CREATE INDEX IF NOT EXISTS idx_kba_binding_scan ON kb_article_relation_meta (target_type, deleted_at, id);

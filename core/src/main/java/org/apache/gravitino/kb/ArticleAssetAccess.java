@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiPredicate;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -44,17 +45,32 @@ final class ArticleAssetAccess {
   private final GravitinoAuthorizer authorizer;
   private final Principal principal;
   private final AuthorizationRequestContext context;
-  private final List<MetadataObject> scopes = new ArrayList<>();
+  private final Map<MetadataObject, Long> observed = new HashMap<>();
 
-  private ArticleAssetAccess(
-      String metalake, ArticleObjectIdentifier object, NamespacedEntityId ids) {
+  private ArticleAssetAccess(String metalake) {
     this.metalake = metalake;
-    authorizer = GravitinoEnv.getInstance().gravitinoAuthorizer();
+    authorizer = bindingAuthorizer();
+    principal = PrincipalUtils.getCurrentPrincipal();
+    context =
+        new AuthorizationRequestContext(
+            metalake, scope -> Optional.ofNullable(observed.get(scope)));
+  }
+
+  static GravitinoAuthorizer bindingAuthorizer() {
+    var authorizer = GravitinoEnv.getInstance().gravitinoAuthorizer();
     if (!authorizer.supportsResolvedTargetAuthorization()) {
       throw new ForbiddenException("The configured authorizer cannot check asset bindings by ID");
     }
-    principal = PrincipalUtils.getCurrentPrincipal();
-    Map<MetadataObject, Long> observed = new HashMap<>();
+    return authorizer;
+  }
+
+  static BiPredicate<ArticleObjectIdentifier, NamespacedEntityId> forSnapshot(
+      String metalake, boolean enabled) {
+    return enabled ? new ArticleAssetAccess(metalake)::readable : (object, ids) -> true;
+  }
+
+  private boolean readable(ArticleObjectIdentifier object, NamespacedEntityId ids) {
+    List<MetadataObject> scopes = new ArrayList<>();
     scopes.add(MetadataObjects.of(List.of(metalake), MetadataObject.Type.METALAKE));
     List<String> names = new ArrayList<>(object.namespace());
     names.add(object.name());
@@ -69,7 +85,7 @@ final class ArticleAssetAccess {
               .stream()
               .map(name -> NameIdentifier.of(metalake, catalog, name))
               .toList();
-      if (!ancestors.isEmpty()) {
+      if (!observed.containsKey(scopes.get(2)) && !ancestors.isEmpty()) {
         for (var ancestor : SchemaMetaService.getInstance().batchGetSchemaByIdentifier(ancestors)) {
           observed.put(
               MetadataObjects.of(List.of(catalog, ancestor.name()), MetadataObject.Type.SCHEMA),
@@ -86,51 +102,40 @@ final class ArticleAssetAccess {
     for (int i = 0; i < scopes.size(); i++) {
       observed.put(scopes.get(i), chain[i]);
     }
-    context =
-        new AuthorizationRequestContext(
-            metalake, scope -> Optional.ofNullable(observed.get(scope)));
-  }
-
-  static boolean readable(
-      String metalake, boolean enabled, ArticleObjectIdentifier object, NamespacedEntityId ids) {
-    return !enabled || new ArticleAssetAccess(metalake, object, ids).canRead();
-  }
-
-  private boolean canRead() {
-    if (owns(0) || owns(1)) {
+    if (owns(scopes.get(0)) || owns(scopes.get(1))) {
       return true;
     }
-    if (!effective(Name.USE_CATALOG, 1)) {
+    if (!effective(Name.USE_CATALOG, scopes.subList(0, 2))) {
       return false;
     }
-    if (scopes.size() == 2 || owns(2)) {
+    if (scopes.size() == 2 || owns(scopes.get(2))) {
       return true;
     }
-    if (!effective(Name.USE_SCHEMA, 2)) {
+    if (!effective(Name.USE_SCHEMA, scopes.subList(0, 3))) {
       return false;
     }
-    if (scopes.size() == 3 || owns(3)) {
+    if (scopes.size() == 3 || owns(scopes.get(3))) {
       return true;
     }
     return switch (scopes.get(3).type()) {
-      case TABLE -> effective(Name.SELECT_TABLE, 3) || effective(Name.MODIFY_TABLE, 3);
-      case VIEW -> effective(Name.SELECT_VIEW, 3);
-      case FILESET -> effective(Name.READ_FILESET, 3) || effective(Name.WRITE_FILESET, 3);
-      case TOPIC -> effective(Name.CONSUME_TOPIC, 3) || effective(Name.PRODUCE_TOPIC, 3);
-      case MODEL -> effective(Name.USE_MODEL, 3);
-      case SEMANTIC_MODEL -> effective(Name.USE_SEMANTIC_MODEL, 3)
-          || effective(Name.MODIFY_SEMANTIC_MODEL, 3);
+      case TABLE -> effective(Name.SELECT_TABLE, scopes) || effective(Name.MODIFY_TABLE, scopes);
+      case VIEW -> effective(Name.SELECT_VIEW, scopes);
+      case FILESET -> effective(Name.READ_FILESET, scopes) || effective(Name.WRITE_FILESET, scopes);
+      case TOPIC -> effective(Name.CONSUME_TOPIC, scopes) || effective(Name.PRODUCE_TOPIC, scopes);
+      case MODEL -> effective(Name.USE_MODEL, scopes);
+      case SEMANTIC_MODEL -> effective(Name.USE_SEMANTIC_MODEL, scopes)
+          || effective(Name.MODIFY_SEMANTIC_MODEL, scopes);
       default -> throw new IllegalStateException("Unexpected asset scope " + scopes.get(3).type());
     };
   }
 
-  private boolean owns(int level) {
-    return authorizer.isOwner(principal, metalake, scopes.get(level), context);
+  private boolean owns(MetadataObject scope) {
+    return authorizer.isOwner(principal, metalake, scope, context);
   }
 
-  private boolean effective(Name privilege, int last) {
+  private boolean effective(Name privilege, List<MetadataObject> scopes) {
     boolean allowed = false;
-    for (MetadataObject scope : scopes.subList(0, last + 1)) {
+    for (MetadataObject scope : scopes) {
       if (authorizer.deny(principal, metalake, scope, privilege, context)) {
         return false;
       }
