@@ -500,10 +500,10 @@ public final class GlossaryManager {
               lake,
               locks,
               () -> {
-                GlossaryTermEntity locked = terms.get(ident);
-                // Content and domain membership can change while waiting for the term lock.
                 GlossaryAccess lockedAccess =
                     GlossaryAccess.forRequest(metalake, authorizationEnabled);
+                lockAuthorityDomains(lake, root.id(), null, lockedAccess);
+                GlossaryTermEntity locked = terms.get(ident);
                 if (!lockedAccess.canRead(locked) || !readable.test(locked)) {
                   return false;
                 }
@@ -1279,8 +1279,9 @@ public final class GlossaryManager {
    * it.
    */
   public TermPublication submitDraft(String metalake, long termId, long draftVersionId) {
+    Namespace namespace = NamespaceUtil.ofGlossaryTerm(metalake);
     return withLockedHistory(
-        NamespaceUtil.ofGlossaryTerm(metalake),
+        namespace,
         termId,
         true,
         (mapper, head) -> {
@@ -1288,14 +1289,16 @@ public final class GlossaryManager {
             throw staleCandidateConflict();
           Version row = mapper.getVersionByTermIdAndVersionId(termId, draftVersionId);
           if (!State.DRAFT.name().equals(row.getLifecycle())) throw staleCandidateConflict();
-          if (!canReadTermVersion(metalake, head, row))
-            throw new NoSuchTermException("Glossary draft does not exist");
           Snapshot draft = GlossaryTermVersions.decodeSnapshot(row);
+          long lake = draft.definition().getMetalakeId();
+          GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
+          lockAuthorityDomains(
+              lake, termId, head.getPublishedVersion() == null ? draft : null, access);
+          if (!canReadTermVersion(head, row, access, draft, draft.term(namespace)))
+            throw new NoSuchTermException("Glossary draft does not exist");
           GlossaryTermEntity base = null;
           if (head.getPublishedVersion() != null) {
-            long lake = draft.definition().getMetalakeId();
-            List<GlossaryTermEntity> live =
-                terms.listTermsByIds(NamespaceUtil.ofGlossaryTerm(metalake), lake, Set.of(termId));
+            List<GlossaryTermEntity> live = terms.listTermsByIds(namespace, lake, Set.of(termId));
             if (live.isEmpty()
                 || live.get(0).version() != row.getBaseRevision()
                 || !edges.listRelated(lake, termId).equals(draft.baseRelated())) {
@@ -1305,11 +1308,7 @@ public final class GlossaryManager {
           }
           restoreDraftDefinitionStatus(draft, base);
           return GlossaryTermVersions.recordTermVersion(
-              draft.definition().getMetalakeId(),
-              draft,
-              row.getBaseRevision(),
-              State.SUBMITTED,
-              head.getReservedName());
+              lake, draft, row.getBaseRevision(), State.SUBMITTED, head.getReservedName());
         });
   }
 
@@ -1949,6 +1948,18 @@ public final class GlossaryManager {
                 .orElseThrow(() -> new NoSuchTermException("Glossary term does not exist")));
   }
 
+  // The caller holds the term or unpublished version head lock. A domain can still move or
+  // be renamed until its own row is locked. Resolve privileges only after acquiring these locks.
+  private static void lockAuthorityDomains(
+      long lake, long termId, @Nullable Snapshot unpublished, GlossaryAccess access) {
+    if (!access.needsDomainScopes()) return;
+    Set<Long> members = unpublished == null ? DOMAINS.domainIds(lake, termId) : Set.of();
+    Set<Long> candidateIds = unpublished == null ? Set.of() : unpublished.domainIds();
+    if (!members.isEmpty() || !candidateIds.isEmpty()) {
+      DOMAINS.lockDomains(lake, members, candidateIds, Set.of(), ignored -> {});
+    }
+  }
+
   private TermPublication recordCandidateDecision(
       String metalake, long termId, long candidateVersionId, State outcome) {
     if (!policy.canPublishOrRejectCandidate(metalake, termId, candidateVersionId))
@@ -1998,6 +2009,13 @@ public final class GlossaryManager {
                             throw new NoSuchTermException("Glossary term does not exist");
                           GlossaryAccess access =
                               GlossaryAccess.forRequest(metalake, authorizationEnabled);
+                          if (outcome == State.REJECTED) {
+                            lockAuthorityDomains(
+                                lake,
+                                termId,
+                                locked.getPublishedVersion() == null ? snapshot : null,
+                                access);
+                          }
                           if (!access.canManage(
                               versionAuthority(access, locked, snapshot, after))) {
                             throw new ForbiddenException(

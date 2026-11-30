@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -300,21 +301,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
     user("salesSteward", "salesManage", "useSales");
     user("financeSteward", "financeManage", "useFinance");
-    GlossaryManager gated =
-        new GlossaryManager(
-            ids::incrementAndGet,
-            true,
-            new TermPublicationPolicy() {
-              @Override
-              public boolean requiresApproval(String lake) {
-                return true;
-              }
-
-              @Override
-              public boolean canPublishOrRejectCandidate(String lake, long termId, long version) {
-                return true;
-              }
-            });
+    GlossaryManager gated = approvalManager();
     GlossaryTermEntity live = create("Regional", "Retail");
     GlossaryTermEntity candidate =
         as(
@@ -1535,21 +1522,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
   void testPublishCandidateRechecksInheritedGrantWhenMemberDomainMoves() throws Exception {
     domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
     user("salesSteward", "salesManage", "useSales");
-    GlossaryManager gated =
-        new GlossaryManager(
-            ids::incrementAndGet,
-            true,
-            new TermPublicationPolicy() {
-              @Override
-              public boolean requiresApproval(String lake) {
-                return true;
-              }
-
-              @Override
-              public boolean canPublishOrRejectCandidate(String lake, long termId, long version) {
-                return true;
-              }
-            });
+    GlossaryManager gated = approvalManager();
     GlossaryTermEntity live = create("Regional", "Retail");
     GlossaryTermEntity candidate =
         as(
@@ -1584,6 +1557,91 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     gated.publishCandidate(LAKE, live.id(), candidate.publication().versionId())));
     assertEquals(
         live.definition(), as("lakeOwner", () -> manager.getTerm(LAKE, live.name())).definition());
+  }
+
+  @TestTemplate
+  void testDropLocksCurrentDomainBeforeCheckingManagement() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage", "view");
+    GlossaryTermEntity live = create("Regional", "Retail");
+
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          ForbiddenException.class,
+          () -> as("salesSteward", () -> manager.dropTerm(LAKE, live.name())));
+    }
+    assertEquals(live.id(), as("lakeOwner", () -> manager.getTerm(LAKE, live.name())).id());
+  }
+
+  @TestTemplate
+  void testRejectLocksLiveMembershipBeforeCheckingManagement() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity live = create("Regional", "Retail");
+    GlossaryTermEntity candidate =
+        as(
+            "lakeOwner",
+            () -> gated.alterTerm(LAKE, live.name(), TermChange.updateDefinition("amended")));
+    long version = candidate.publication().versionId();
+
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          ForbiddenException.class,
+          () -> as("salesSteward", () -> gated.rejectCandidate(LAKE, live.id(), version)));
+    }
+    assertEquals(
+        TermPublication.State.SUBMITTED,
+        as("lakeOwner", () -> gated.getTermVersion(LAKE, live.id(), version))
+            .term()
+            .publication()
+            .state());
+    assertEquals(
+        live.definition(), as("lakeOwner", () -> manager.getTerm(LAKE, live.name())).definition());
+  }
+
+  @TestTemplate
+  void testUnpublishedDraftLocksSnapshotDomainsForSubmissionAndRejection() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity draft =
+        as(
+            "lakeOwner",
+            () ->
+                gated.createTerm(
+                    LAKE,
+                    TermSpec.builder("Regional")
+                        .withDomains("Retail")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
+                        .build()));
+    long id = draft.id();
+    long version = draft.publication().versionId();
+
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          NoSuchTermException.class,
+          () -> as("salesSteward", () -> gated.submitDraft(LAKE, id, version)));
+    }
+    assertEquals(
+        TermPublication.State.DRAFT,
+        as("lakeOwner", () -> gated.getTermVersion(LAKE, id, version))
+            .term()
+            .publication()
+            .state());
+    long submitted = as("lakeOwner", () -> gated.submitDraft(LAKE, id, version)).versionId();
+    env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Sales");
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          ForbiddenException.class,
+          () -> as("salesSteward", () -> gated.rejectCandidate(LAKE, id, submitted)));
+    }
+    assertEquals(
+        TermPublication.State.SUBMITTED,
+        as("lakeOwner", () -> gated.getTermVersion(LAKE, id, submitted))
+            .term()
+            .publication()
+            .state());
   }
 
   @TestTemplate
@@ -1947,6 +2005,45 @@ class TestGlossaryDomains extends TestJDBCBackend {
       release.countDown();
       workers.shutdownNow();
     }
+  }
+
+  private GlossaryManager approvalManager() {
+    return new GlossaryManager(
+        ids::incrementAndGet,
+        true,
+        new TermPublicationPolicy() {
+          @Override
+          public boolean requiresApproval(String lake) {
+            return true;
+          }
+
+          @Override
+          public boolean canPublishOrRejectCandidate(String lake, long termId, long version) {
+            return true;
+          }
+        });
+  }
+
+  private MockedStatic<SqlSessions> moveRetailBeforeDomainLock() throws Exception {
+    long retail = domainId("Retail");
+    AtomicBoolean moved = new AtomicBoolean();
+    return observeMapper(
+        DomainMetaMapper.class,
+        call -> {
+          if (call.getMethod().getName().equals("selectDomainMetaByIdForShare")
+              && call.getArgument(0, Long.class) == retail
+              && moved.compareAndSet(false, true)) {
+            Runnable move =
+                () -> env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+            // H2 implements the shared metalake lock as an exclusive lock. Model the move in
+            // the active transaction there; the other backends commit it on a separate connection.
+            if ("h2".equalsIgnoreCase(backendType)) {
+              move.run();
+            } else {
+              CompletableFuture.runAsync(move).orTimeout(15, TimeUnit.SECONDS).join();
+            }
+          }
+        });
   }
 
   private boolean canLockDomain(long id) throws SQLException {
