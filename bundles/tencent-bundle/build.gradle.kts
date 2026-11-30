@@ -45,10 +45,10 @@ tasks.withType(ShadowJar::class.java) {
   isZip64 = true
   configurations = listOf(project.configurations.runtimeClasspath.get())
   archiveClassifier.set("")
-  // jackson-core 2.18 and later ships multi-release classes for Java 21, which the ASM of the
-  // shadow plugin cannot read. They only specialize internal number parsing helpers; the JVM falls
-  // back to the base classes without them.
-  exclude("META-INF/versions/21/**")
+  // Exclude multi-release classes (such as jackson-core's Java 9 module-info and Java 11/17/21
+  // helpers, where Java 21 classes also fail shadow's ASM reader). The shaded jar manifest does not
+  // set Multi-Release: true, so nothing under META-INF/versions/ is ever loaded.
+  exclude("META-INF/versions/**")
   mergeServiceFiles()
 
   dependencies {
