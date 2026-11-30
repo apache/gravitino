@@ -22,11 +22,14 @@ package org.apache.gravitino.kb;
 import static org.apache.gravitino.storage.relational.service.GlossaryDomainFixtures.insertDomain;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
@@ -56,10 +59,15 @@ import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.semantic.Dataset;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
+import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.TableMetaService;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.ThrowableFunction;
+import org.apache.ibatis.executor.Executor;
+import org.apache.ibatis.reflection.SystemMetaObject;
+import org.apache.ibatis.session.RowBounds;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
@@ -179,6 +187,100 @@ class TestArticleAssetBindings extends TestJDBCBackend {
     assertThrows(
         NoSuchMetadataObjectException.class,
         () -> SessionUtils.doMultipleWithCommit(() -> assets.lock(lakeId, plan)));
+  }
+
+  @TestTemplate
+  void listedTableIdentifiersRoundTripAcrossCaseCollisions() throws Exception {
+    Mockito.when(catalog.capability())
+        .thenReturn(
+            new Capability() {
+              @Override
+              public String normalizeName(Scope scope, String name) {
+                if (scope != Scope.TABLE) {
+                  return name;
+                }
+                return name.startsWith("\"") && name.endsWith("\"")
+                    ? name.substring(1, name.length() - 1).replace("\"\"", "\"")
+                    : name.toUpperCase(Locale.ROOT);
+              }
+            });
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "cat");
+    createAndInsertSchema(LAKE, "cat", "sales");
+    backend.insert(table(10, "Orders", 11), false);
+    backend.insert(table(20, "ORDERS", 21), false);
+    var mixed = object("TABLE", "\"Orders\"");
+    var upper = object("TABLE", "ORDERS");
+    articles.createArticle(LAKE, request("both").addObjects(mixed, upper).build());
+    articles.createArticle(LAKE, request("mixed").addObjects(mixed).build());
+    articles.createArticle(LAKE, request("upper").addObjects(upper).build());
+    var page = articles.listAssetBindings(LAKE, "both", 2, 0);
+    assertEquals(List.of(mixed, upper), page.objects());
+    assertEquals(
+        List.of("both", "mixed"),
+        articles.listArticlesForObject(LAKE, page.objects().get(0), false, 2, 0).articles().stream()
+            .map(ArticleSummary::name)
+            .toList());
+    articles.alterArticle(
+        LAKE, "both", null, KnowledgeBaseArticleChange.removeObjects(page.objects().get(0)));
+    assertEquals(List.of(upper), articles.listAssetBindings(LAKE, "both", 2, 0).objects());
+
+    var mixedColumn = column(mixed.name());
+    var upperColumn = column(upper.name());
+    articles.createArticle(LAKE, request("columns").addObjects(mixedColumn, upperColumn).build());
+    var listed = articles.listAssetBindings(LAKE, "columns", 2, 0).objects();
+    assertEquals(List.of(mixedColumn, upperColumn), listed);
+    articles.alterArticle(
+        LAKE, "columns", null, KnowledgeBaseArticleChange.removeObjects(listed.get(0)));
+    assertEquals(List.of(upperColumn), articles.listAssetBindings(LAKE, "columns", 2, 0).objects());
+  }
+
+  @TestTemplate
+  void retiredBatchesDoNotRemainInTheCallerSnapshotCache() throws Exception {
+    var lake = createAndInsertMakeLake(LAKE);
+    var created = articles.createArticle(LAKE, request("guide").build()).article();
+    Set<KnowledgeBaseArticleEntity.Binding> retired = new HashSet<>();
+    for (int id = 1; id <= 512; id++) {
+      retired.add(new KnowledgeBaseArticleEntity.Binding("TABLE", id));
+    }
+    KnowledgeBaseArticleMetaService.getInstance()
+        .update(
+            created.nameIdentifier(),
+            null,
+            old -> old.toBuilder().withBindings(retired).build(),
+            (before, after) -> {});
+    SqlSessions.readSnapshot(
+        () -> {
+          var session = SqlSessions.getSqlSession();
+          try {
+            var executor = (Executor) SystemMetaObject.forObject(session).getValue("executor");
+            var statement =
+                session
+                    .getConfiguration()
+                    .getMappedStatement(
+                        KnowledgeBaseArticleMapper.class.getName() + ".boundAssets");
+            var connection = session.getConnection();
+            var page = articles.listAssetBindings(LAKE, "guide", 1, 0);
+            assertTrue(page.objects().isEmpty());
+            assertFalse(page.hasMore());
+            assertSame(connection, session.getConnection());
+            Map<String, Object> parameters = new HashMap<>();
+            parameters.put("lake", lake.id());
+            parameters.put("article", created.id());
+            parameters.put("limit", 128);
+            for (int id = 0; id <= 512; id += 128) {
+              parameters.put(
+                  "after", id == 0 ? null : new KnowledgeBaseArticleEntity.Binding("TABLE", id));
+              var key =
+                  executor.createCacheKey(
+                      statement, parameters, RowBounds.DEFAULT, statement.getBoundSql(parameters));
+              assertFalse(executor.isCached(statement, key), "Retained binding batch after " + id);
+            }
+          } finally {
+            SqlSessions.closeSqlSession();
+          }
+          return null;
+        });
   }
 
   @TestTemplate
