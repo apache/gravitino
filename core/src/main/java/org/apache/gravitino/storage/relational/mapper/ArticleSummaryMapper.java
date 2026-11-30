@@ -21,6 +21,7 @@ package org.apache.gravitino.storage.relational.mapper;
 import java.util.Collection;
 import java.util.List;
 import javax.annotation.Nullable;
+import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.ibatis.annotations.Arg;
 import org.apache.ibatis.annotations.ConstructorArgs;
@@ -34,6 +35,34 @@ public interface ArticleSummaryMapper {
 
   /** A live Domain assigned to one Article on the page. */
   record MemberDomain(long articleId, String name) {}
+
+  /** The live principal named by an Article's current owner relation. */
+  record ArticleOwner(long articleId, String name, Owner.Type type) {}
+
+  /** Resolves the same current owner used to filter drafts, for a bounded page of Articles. */
+  @ConstructorArgs({
+    @Arg(column = "article_id", javaType = long.class),
+    @Arg(column = "owner_name", javaType = String.class),
+    @Arg(column = "owner_type", javaType = Owner.Type.class)
+  })
+  @Select(
+      """
+      <script>
+      SELECT a.article_id, COALESCE(u.user_name, g.group_name) AS owner_name, o.owner_type
+      FROM kb_article_meta a JOIN owner_meta o ON o.id=
+      """
+          + ArticleSearchSQLProvider.CURRENT_OWNER_ID
+          + """
+      LEFT JOIN user_meta u ON o.owner_type='USER' AND o.owner_id=u.user_id
+        AND o.metalake_id=u.metalake_id AND u.deleted_at=0
+      LEFT JOIN group_meta g ON o.owner_type='GROUP' AND o.owner_id=g.group_id
+        AND o.metalake_id=g.metalake_id AND g.deleted_at=0
+      WHERE a.metalake_id=#{lake} AND a.deleted_at=0
+        AND (u.user_id IS NOT NULL OR g.group_id IS NOT NULL) AND a.article_id IN
+        <foreach item="id" collection="articles" open="(" separator="," close=")">#{id}</foreach>
+      </script>
+      """)
+  List<ArticleOwner> owners(@Param("lake") long lake, @Param("articles") Collection<Long> articles);
 
   /** Reads a bounded batch in stable Article and Term identity order. */
   @ConstructorArgs({
