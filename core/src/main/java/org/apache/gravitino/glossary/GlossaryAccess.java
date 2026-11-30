@@ -180,6 +180,13 @@ public final class GlossaryAccess {
 
   private DomainEntity rememberDomain(DomainEntity domain) {
     domains.put(domain.name(), domain);
+    // A parent can be renamed while its child is locked. Keep the name and ID from the same row.
+    if (domain.parentId() != null) {
+      context.rememberTargetId(
+          metalake,
+          MetadataObjects.of(null, domain.parent().orElseThrow(), MetadataObject.Type.DOMAIN),
+          domain.parentId());
+    }
     context.rememberTargetId(
         metalake, MetadataObjects.of(null, domain.name(), MetadataObject.Type.DOMAIN), domain.id());
     return domain;

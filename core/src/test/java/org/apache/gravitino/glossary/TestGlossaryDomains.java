@@ -57,6 +57,7 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserPrincipal;
+import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Owner;
@@ -266,6 +267,47 @@ class TestGlossaryDomains extends TestJDBCBackend {
           assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "Both"));
           return null;
         });
+  }
+
+  @TestTemplate
+  void testInheritedCreateFollowsParentIdWhenItsNameIsReused() throws Exception {
+    long originalParent = domainId("Sales");
+    domainRole("salesCreate", "Sales", Privileges.CreateDefinition.allow());
+    user("salesAuthor", "salesCreate", "useSales");
+    MetadataObject sales = MetadataObjects.of(null, "Sales", MetadataObject.Type.DOMAIN);
+    GravitinoAuthorizer observed =
+        Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
+    AtomicBoolean renamed = new AtomicBoolean();
+    Mockito.doAnswer(
+            call -> {
+              AuthorizationRequestContext context = call.getArgument(3);
+              assertEquals(originalParent, context.observedTargetId(LAKE, sales));
+              if (renamed.compareAndSet(false, true)) {
+                env.internalDomainDispatcher()
+                    .alterDomain(LAKE, "Sales", DomainChange.rename("Commerce"));
+                GlossaryDomainFixtures.insertDomain(
+                    LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+              }
+              return AdditionalAnswers.delegatesTo(authorizer).answer(call);
+            })
+        .when(observed)
+        .isOwner(Mockito.any(), Mockito.eq(LAKE), Mockito.eq(sales), Mockito.any());
+    env.setGravitinoAuthorizer(observed);
+    GlossaryTermEntity term =
+        as(
+            "salesAuthor",
+            () ->
+                manager.createTerm(
+                    LAKE, TermSpec.builder("Regional").withDomains("Retail").build()));
+    assertTrue(renamed.get());
+    assertArrayEquals(new String[] {"Retail"}, term.domains());
+
+    domainRole("replacementManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("replacementSteward", "replacementManage");
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("replacementSteward", () -> manager.getTerm(LAKE, term.name())));
+    assertEquals(term.id(), as("salesAuthor", () -> manager.getTerm(LAKE, term.name())).id());
   }
 
   @TestTemplate
