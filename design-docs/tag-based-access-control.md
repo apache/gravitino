@@ -547,7 +547,8 @@ between a tag rule that allows and an RBAC grant that denies, and the deny wins.
 
 ## Administration
 
-Four write paths can change who has access. Their current authority requirements:
+Four write paths can change who has access. The general authority requirements are below.
+Access-control policies and access-carrying tags require the additional checks in [OQ-4](#oq-4--authority-to-confer-access-through-a-tag).
 
 | Operation                | Expression today                                                                | Scoping available                                                |
 | ------------------------ | ------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
@@ -728,7 +729,7 @@ Each is settled below. The alternatives are kept with the reason they were not t
 | OQ-1 | Where tags are evaluated                                | [Evaluation](#evaluation)                                     | Inside `authorize`, at the privilege leaf                |
 | OQ-2 | Composition when a tag allows and RBAC denies           | [below](#oq-2--composition-when-a-tag-allows-and-rbac-denies) | Deny wins                                                |
 | OQ-3 | What happens when a referenced role is deleted          | [below](#oq-3--deleting-a-referenced-role)                    | Refuse the deletion                                      |
-| OQ-4 | What authority conferring access through a tag requires | [below](#oq-4--authority-to-confer-access-through-a-tag)      | Grant authority on the object and an explicit tag grant to apply; metalake-level policy authority to bind or widen |
+| OQ-4 | What authority conferring access through a tag requires | [below](#oq-4--authority-to-confer-access-through-a-tag)      | Ordinary tag assignment privileges; metalake-level grant authority to create, bind or widen access policies |
 
 ### OQ-1 — where tags are evaluated
 
@@ -794,37 +795,33 @@ its author cannot see. Cascade stays available later as an explicit, confirmed a
 
 ### OQ-4 — authority to confer access through a tag
 
-Three write paths confer access without going through a grant: applying a tag that carries an
-access policy, binding an access policy to a tag that is already applied, and widening a bound
-policy by adding a privilege or a role to its `content`. None of them checks grant authority. A
-user holding only `SELECT_TABLE` can apply a tag that gives another role `MODIFY_TABLE` — read
-access on an object becomes authority over who else can reach it.
+Three write paths can confer access without a direct grant: applying a tag that carries an access
+policy, binding an access policy to a tag that is already applied, and widening a bound policy.
+For example, a user who can read an object and apply a tag can distribute the access defined by
+the tag's policies.
 
 |              | Option                                                                  | Behaviour                                                                                                                                                                                                                                                                                                           |
 | ------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Decided** | Require grant authority on the object, and an explicit `TAG::APPLY_TAG` | Applying an access-carrying tag also requires `MANAGE_GRANTS` on the object or an ancestor, or ownership of it — the same check `grantPrivilegeToRole` makes today. And a metalake-wide `APPLY_TAG` stops reaching a tag once it confers access, so grants issued when tags were descriptive do not silently widen. |
-| **Decided** | Require metalake-level policy authority to bind or widen an access policy | Covers the other two paths: `METALAKE::OWNER` or `METALAKE::CREATE_POLICY`. A policy-scoped `APPLY_POLICY` or `POLICY::OWNER` is not enough, because a policy carries no scope of its own and binding it reaches every object the tag already touches. Today a tag owner holding no policy privileges can bind one, and everything already carrying the tag gains the access at once. |
-|              | Leave as is                                                             | Reading an object is enough to change who else can reach it.                                                                                                                                                                                                                                                        |
+| **Decided** | Use ordinary tag assignment privileges | Adding or removing a tag uses the same tag and object access checks whether or not the tag has an access-control policy. The tag manager can distribute the access defined by that policy without object-level `MANAGE_GRANTS`. |
+| **Decided** | Require grant authority to create an access-control policy | Creating an access-control policy requires both `METALAKE::CREATE_POLICY` and `METALAKE::MANAGE_GRANTS`, unless the caller owns the metalake. Other policy types retain the existing creation rule. |
+| **Decided** | Require metalake-level grant authority to bind or widen an access policy | Binding requires tag ownership, `VIEW_TAG` or `APPLY_TAG`; policy ownership or `APPLY_POLICY`; and `METALAKE::MANAGE_GRANTS`, unless the caller owns the metalake. Widening an access policy, whether bound or unbound, retains the policy edit ownership check and additionally requires `METALAKE::MANAGE_GRANTS`, unless the caller owns the metalake. A policy can reach every object the tag already touches. |
+|              | Require no additional policy authority                                 | A user who can bind or edit a policy can change what access a tag confers.                                                                                                                                                                                                                                                        |
 |              | Require the applier to hold the privilege the tag confers               | SQL `GRANT` semantics. Gravitino's own grant path does not work this way — `MANAGE_GRANTS` lets an operator hand out privileges they do not hold — so tags would become stricter than roles.                                                                                                                        |
 |              | Require authority over every object the tag currently reaches           | A bind that is legal today becomes illegal tomorrow because someone applied the tag elsewhere, and the check costs an enumeration that grows with the tag's reach.                                                                                                                                                  |
 
-Justification: the two requirements cover different halves. Object authority scopes where a tag
-reaches; policy authority scopes what it confers, and for an access-carrying policy it is
-metalake-wide by construction. Because the halves are independent, no scope has to be derived from
-the tag's current reach. Neither requirement adds a new privilege.
+Justification: policy authority controls what access the tag confers. Ordinary tag assignment
+authority controls where the tag applies. An administrator who binds an access policy delegates
+the ability to distribute its grants to users who can apply the tag. Existing tag privileges also
+apply to access-carrying tags.
 
-Widening takes the same requirement as binding: the policy is already attached, so adding a
-privilege or a role to `content` confers access across everything the tag reaches with no further
-act by anyone. M2 covers all three paths.
+Widening any access policy and re-enabling a bound access policy require metalake-level grant
+authority in addition to edit ownership.
+When a policy is attached, adding a privilege or a role to `content`, or re-enabling the policy,
+can confer access across everything the tag reaches. M2 covers all three paths.
 
-The cost is that an access policy cannot be delegated: a team owning a catalog cannot own the
-policies that confer access within it. Scoped tags are the delegation path — an access-carrying tag
-would carry a scope, could only be applied inside it, and policy authority at that scope would then
-suffice. That needs `ApplyTag.canBindTo` extended to `CATALOG` and `SCHEMA`, and rules for how
-tag-scoped and object-scoped `APPLY_TAG` grants compose while existing grants retain their meaning.
-Both are deferred beyond v1, and neither is a prerequisite for M2: the explicit tag grant answers
-*which tag*, while existing `MANAGE_GRANTS` or ownership on the object or an ancestor answers
-*where*. No new IAM role or privilege is introduced by the current proposal.
+Policy authority remains metalake-wide. Tag managers can apply a tag only to objects they can
+access, but existing tag privileges are not scoped to a catalog or schema. Scoped tags remain a
+possible future way to limit where a tag can be applied.
 
 ---
 

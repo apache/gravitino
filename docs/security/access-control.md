@@ -253,21 +253,38 @@ object and its descendants.
 `APPLY_TAG`, `APPLY_POLICY`, and `USE_JOB_TEMPLATE` scope differently from every other privilege on
 this page. The object they bind to is the instrument the holder may use, not the object the operation
 acts on. Granting `APPLY_POLICY` on the policy `pii_masking` lets the holder associate that
-policy with tags, provided they also have `APPLY_TAG` on each tag. Granting it on the metalake
-covers any policy in that metalake.
+policy with tags, subject to the tag-side checks below. Granting it on the metalake covers any
+policy in that metalake.
 
-Assigning a tag to a metadata object requires `APPLY_TAG` on the tag and access to the object.
-For a tag bound to an access-control policy, adding or removing the tag instead requires an explicit
-`APPLY_TAG` grant on that tag and ownership or `MANAGE_GRANTS` on the object or an ancestor.
-Tag ownership or a metalake-level `APPLY_TAG` grant alone is not sufficient. The metalake owner
-can still assign or remove the tag.
-Associating a policy with a tag requires access to both: `APPLY_POLICY` on the policy and
-`APPLY_TAG` on the tag. For descriptive tags and policy association, ownership can satisfy the
-corresponding check.
+To add or remove a tag, you need access to the object and either ownership of the tag or the
+`APPLY_TAG` privilege. These rules apply to all tags. Applying a tag can grant the access defined
+by its policies.
+
+If a table and its schema have different values for the same tag, the table's value takes priority.
+If you remove the table's value, the schema's value applies again. This can change which policies
+grant access to the table.
+
+Unbinding a policy from a tag requires ownership or `APPLY_TAG` on the tag or metalake, and
+ownership or `APPLY_POLICY` on the policy or metalake. For policies other than access-control
+policies, these same permissions are required to bind a policy to a tag.
 
 Reading a tag requires `VIEW_TAG` or `APPLY_TAG`; reading a policy requires `VIEW_POLICY` or
-`APPLY_POLICY`. The view privileges do not allow tag assignment or policy-to-tag association.
-List results include only tags and policies the caller can read.
+`APPLY_POLICY`. List results include only tags and policies the caller can read.
+
+Access-control policies require metalake `MANAGE_GRANTS` in addition to the usual permissions for
+these operations:
+
+- **Create:** `CREATE_POLICY` on the metalake.
+- **Bind to a tag:** Ownership of the tag, or `VIEW_TAG` or `APPLY_TAG` on the tag or metalake,
+  and ownership of the policy, or `APPLY_POLICY` on the policy or metalake. `VIEW_POLICY` alone
+  is not sufficient.
+- **Widen:** Policy ownership. Widening means adding a role or privilege, whether or not the
+  policy is bound.
+- **Re-enable a bound policy:** Policy ownership.
+
+A policy owner can make other edits, including narrowing, disable a policy, or enable an unbound
+policy without the additional `MANAGE_GRANTS` requirement. Explicit denies apply to privilege
+checks.
 
 ### Required Privileges
 
@@ -346,7 +363,7 @@ support is a missing source (`400`); no unsupported View lookup is attempted.
 | Group            | `MANAGE_GROUPS`         | `MANAGE_GROUPS`, or a member           | `MANAGE_GROUPS` |                                                    |
 | Role             | `CREATE_ROLE`           | `MANAGE_GRANTS`, or a holder or owner  | Owner           | Grant or revoke: `MANAGE_GRANTS`                   |
 | Tag              | `CREATE_TAG`            | `VIEW_TAG` or `APPLY_TAG`              | Owner           | Assign: `APPLY_TAG` and access to the object       |
-| Policy           | `CREATE_POLICY`         | `VIEW_POLICY` or `APPLY_POLICY`        | Owner           | Associate with tag: `APPLY_POLICY` and `APPLY_TAG` |
+| Policy           | `CREATE_POLICY`         | `VIEW_POLICY` or `APPLY_POLICY`        | Owner           | Associate with tag: see [governance and administrative privileges](#governance-and-administrative-privileges) |
 | Job template     | `REGISTER_JOB_TEMPLATE` | `USE_JOB_TEMPLATE`                     | Owner           | Run a job: `RUN_JOB` and `USE_JOB_TEMPLATE`        |
 | Job              |                         | Owner                                  | Owner           |                                                    |
 | Secret providers |                         | Owner or `VIEW_SECRET_PROVIDERS`       |                 |                                                    |
