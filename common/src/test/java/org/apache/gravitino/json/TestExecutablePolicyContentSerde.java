@@ -38,13 +38,13 @@ public class TestExecutablePolicyContentSerde {
   public void testReadExecutionSpecWithOptions() throws Exception {
     JsonNode node =
         MAPPER.readTree(
-            "{\"timeTrigger\":\"0 0 * * *\",\"commitTrigger\":true,\"minIntervalMs\":60000,"
+            "{\"commitTrigger\":true,\"minIntervalMs\":60000,"
                 + "\"jobOptions\":{\"spark.executor.memory\":\"4g\",\"spark.driver.memory\":\"2g\"},"
                 + "\"updaterOptions\":{\"gravitino.uri\":\"http://localhost:8090\"}}");
 
     PolicyExecutionSpec spec = ExecutablePolicyContentSerde.readExecutionSpec(node);
 
-    Assertions.assertEquals("0 0 * * *", spec.timeTrigger());
+    Assertions.assertNull(spec.timeTrigger());
     Assertions.assertTrue(spec.commitTrigger());
     Assertions.assertEquals(60000L, spec.minIntervalMs());
     Assertions.assertEquals(
@@ -61,7 +61,7 @@ public class TestExecutablePolicyContentSerde {
   public void testReadExecutionSpecWithAbsentOrNullOptions() throws Exception {
     PolicyExecutionSpec spec =
         ExecutablePolicyContentSerde.readExecutionSpec(
-            MAPPER.readTree("{\"jobOptions\":null,\"minIntervalMs\":10}"));
+            MAPPER.readTree("{\"jobOptions\":null,\"commitTrigger\":true,\"minIntervalMs\":10}"));
 
     Assertions.assertTrue(spec.jobOptions().isEmpty());
     Assertions.assertTrue(spec.updaterOptions().isEmpty());
@@ -99,7 +99,7 @@ public class TestExecutablePolicyContentSerde {
                 rewriteOptions,
                 "0 0 * * *",
                 false,
-                60000L,
+                null,
                 ImmutableMap.of("spark.executor.memory", "4g"),
                 ImmutableMap.of("gravitino.uri", "http://localhost:8090"));
 
