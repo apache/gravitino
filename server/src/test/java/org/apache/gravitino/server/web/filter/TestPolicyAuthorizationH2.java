@@ -652,7 +652,11 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
       current.set(new UserPrincipal("association"));
       TagsAssociateRequest addFresh =
           new TagsAssociateRequest(new String[] {"fresh"}, new String[0]);
-      assertEquals(403, associateCatalogTags(operations, metalake, addFresh).getStatus());
+      assertEquals(200, associateCatalogTags(operations, metalake, addFresh).getStatus());
+      assertEquals(1, tags.listMetadataObjectsForTag(metalake, "fresh").length);
+      TagsAssociateRequest removeFresh =
+          new TagsAssociateRequest(new String[0], new String[] {"fresh"});
+      assertEquals(200, associateCatalogTags(operations, metalake, removeFresh).getStatus());
       assertEquals(0, tags.listMetadataObjectsForTag(metalake, "fresh").length);
       assertEquals(204, intercept(unbindMethod, unbindInvocation).getStatus());
       assertFalse(bindingNames(policies, metalake, "policy").contains("fresh"));
