@@ -161,17 +161,26 @@ and the [Glossary REST specification](./open-api/terms.yaml).
 
 ### Access and ownership
 
-With authorization enabled, grant the definition privileges on the metalake. `VIEW_DEFINITION`
-reads approved and deprecated terms. `CREATE_DEFINITION` includes view, permits creating terms,
-and lets owners edit their own terms and read their drafts. Members of an owning group qualify.
-`MANAGE_DEFINITIONS` includes create and view, permits editing other owners' terms, and is required
-to delete a visible term in any status. An explicit view deny hides the term. With the default
-policy, a registered creator becomes the term owner. See [glossary privileges](./security/access-control.md#glossary-privileges).
+With authorization enabled, grant definition privileges on the metalake or on a domain. A term
+inherits grants from each member domain and its current parent. An explicit deny on any of these
+scopes or on the metalake overrides an allow for that privilege. The metalake owner can access all terms.
 
-Assign domain membership explicitly when creating or editing a term. A term may belong to several
+`VIEW_DEFINITION` reads approved and deprecated terms. `CREATE_DEFINITION` includes view, permits
+creation, and lets owners edit their own terms and read their drafts. Members of an owning group
+qualify. `MANAGE_DEFINITIONS` includes create and view, permits editing other owners' terms, and is
+required to delete a visible term. Under immediate publication, explicitly approving or deprecating
+a term also requires management access. With the default policy, omitting the status on creation
+publishes an approved term and makes the registered creator its owner.
+See [glossary privileges](./security/access-control.md#glossary-privileges).
+
+When creating a term with member domains, or adding or removing a membership, the caller needs
+read access and effective `VIEW_DEFINITION` and `CREATE_DEFINITION` on each affected domain.
+Changing an existing term also requires edit access to the term. A term can belong to several
 domains or none. A domain’s backing tag classifies data objects separately. Responses include
-only the domains a caller can read. Published domains require `USE_DOMAIN`
-and draft domains require `MANAGE_DOMAIN`, subject to ownership. For bindings, a caller who can
+only the domains the caller can read. Published domains require `USE_DOMAIN` and draft domains
+require `MANAGE_DOMAIN`, subject to ownership.
+
+For bindings, a caller who can
 edit the term can associate it with a readable target. A caller with administrative authority on
 the target can associate a readable approved term. For a column, the target check applies to its
 table, and for a metric it applies to its semantic model. An empty binding list means the caller
