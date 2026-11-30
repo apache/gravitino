@@ -36,6 +36,7 @@ import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_JDBC_BACKEND_WAIT_M
 import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_STORE;
 import static org.apache.gravitino.Configs.ENTITY_STORE;
 import static org.apache.gravitino.Configs.RELATIONAL_ENTITY_STORE;
+import static org.apache.gravitino.Configs.SEMANTIC_MODEL_VERSION_RETENTION_COUNT;
 import static org.apache.gravitino.Configs.STORE_DELETE_AFTER_TIME;
 import static org.apache.gravitino.Configs.STORE_TRANSACTION_MAX_SKEW_TIME;
 import static org.apache.gravitino.Configs.TREE_LOCK_CLEAN_INTERVAL;
@@ -986,11 +987,6 @@ public class TestDomainManager {
         IllegalArgumentException.class,
         () ->
             domainManager.createDomain(
-                METALAKE, "Markets", null, null, TagValue.noValue("dept"), false));
-    Assertions.assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            domainManager.createDomain(
                 METALAKE, "Markets", null, null, TagValue.of("plain", "v"), false));
 
     // A value backs one domain, and valued and valueless bindings of a tag are never mixed.
@@ -1022,6 +1018,51 @@ public class TestDomainManager {
             .createDomain(METALAKE, "Markets", null, null, TagValue.of("dept", "markets"), false)
             .backingTag()
             .orElse(null));
+  }
+
+  @Test
+  public void testBindTagWithAllowedValuesWithoutValue() throws IOException {
+    createTag("region", TagValueConstraint.ofAllowedValues("emea", "apac"));
+    createTag("dept", TagValueConstraint.ofAllowedValues("finance", "markets"));
+
+    // A tag that requires values on assignments can still back a domain without a value.
+    DomainEntity emea =
+        domainManager.createDomain(METALAKE, "Emea", null, null, TagValue.noValue("region"), false);
+    Assertions.assertEquals(TagValue.noValue("region"), emea.backingTag().orElse(null));
+    DomainEntity markets =
+        domainManager.createDomain(
+            METALAKE, "Markets", null, null, TagValue.noValue("dept"), false);
+    DomainEntity child =
+        domainManager.createSubdomain(
+            METALAKE, "Markets", "Child", null, null, TagValue.noValue("plain_child"), true);
+    Assertions.assertEquals(TagValue.noValue("plain_child"), child.backingTag().orElse(null));
+
+    // A tag backs at most one domain, at creation and on update.
+    Assertions.assertThrows(
+        BackingTagAlreadyBoundException.class,
+        () ->
+            domainManager.createDomain(
+                METALAKE, "Apac", null, null, TagValue.noValue("region"), false));
+    Assertions.assertThrows(
+        BackingTagAlreadyBoundException.class,
+        () ->
+            domainManager.createSubdomain(
+                METALAKE, "Markets", "Apac", null, null, TagValue.noValue("region"), false));
+    Assertions.assertThrows(
+        BackingTagAlreadyBoundException.class,
+        () -> domainManager.updateBackingTag(METALAKE, "Child", TagValue.noValue("region")));
+    Assertions.assertThrows(
+        NoSuchDomainException.class, () -> domainManager.getDomain(METALAKE, "Apac"));
+
+    // A domain can move to a tag with allowed values once no other domain uses that tag.
+    domainManager.updateBackingTag(METALAKE, "Emea", null);
+    Assertions.assertEquals(
+        TagValue.noValue("region"),
+        domainManager
+            .updateBackingTag(METALAKE, "Child", TagValue.noValue("region"))
+            .backingTag()
+            .orElse(null));
+    Assertions.assertEquals(markets, domainManager.getDomain(METALAKE, "Markets"));
   }
 
   @Test
@@ -1215,6 +1256,7 @@ public class TestDomainManager {
     Mockito.when(config.get(ENTITY_CHANGE_LOG_RETENTION_SECS)).thenReturn(24 * 60 * 60L);
     Mockito.when(config.get(ENTITY_CHANGE_LOG_CLEANUP_INTERVAL_SECS)).thenReturn(60 * 60L);
     Mockito.when(config.get(VERSION_RETENTION_COUNT)).thenReturn(1L);
+    Mockito.when(config.get(SEMANTIC_MODEL_VERSION_RETENTION_COUNT)).thenReturn(100L);
     Mockito.when(config.get(Configs.CACHE_ENABLED)).thenReturn(true);
     Mockito.when(config.get(Configs.CACHE_MAX_ENTRIES)).thenReturn(10_000);
     Mockito.when(config.get(Configs.CACHE_EXPIRATION_TIME)).thenReturn(3_600_000L);

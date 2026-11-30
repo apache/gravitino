@@ -84,6 +84,8 @@ public interface MetadataObject {
      * schema and catalog, match the domain's backing tag. A domain cannot be tagged itself.
      */
     DOMAIN,
+    /** A metalake-wide vocabulary of concepts and relationships. */
+    ONTOLOGY,
     /**
      * A glossary term defines a business word in a metalake, and can be bound to the metadata
      * objects and metrics behind it.

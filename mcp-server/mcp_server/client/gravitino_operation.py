@@ -25,6 +25,7 @@ from mcp_server.client.job_operation import JobOperation
 from mcp_server.client.kb_article_operation import KBArticleOperation
 from mcp_server.client.metalake_operation import MetalakeOperation
 from mcp_server.client.model_operation import ModelOperation
+from mcp_server.client.ontology_operation import OntologyOperation
 from mcp_server.client.partition_operation import PartitionOperation
 from mcp_server.client.policy_operation import PolicyOperation
 from mcp_server.client.schema_operation import SchemaOperation
@@ -40,6 +41,10 @@ class GravitinoOperation(ABC):
     """
     Abstract base class for Gravitino operations with multiple operation facets.
     """
+
+    @abstractmethod
+    def as_ontology_operation(self) -> OntologyOperation:
+        """Access ontology and mapping operations."""
 
     @abstractmethod
     def as_table_operation(self) -> TableOperation:
