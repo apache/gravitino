@@ -69,8 +69,9 @@ Both properties are JVM-wide. Every Kafka client in the server JVM reads them, i
 plugin that uses a config provider or OAUTHBEARER, whichever classloader it comes from. Gravitino
 sets them when the first Kafka catalog is loaded, not when the server starts, so a plugin that
 needs different values must set them itself with `-D` to get the same result in any load order.
-With `automatic.config.providers=none`, the Kafka client rejects every `config.providers` class,
-even one that a client config names, unless the class is listed in that property with `-D`.
+With `org.apache.kafka.automatic.config.providers=none`, the Kafka client rejects every
+`config.providers` class, even one that a client config names, unless the class is listed in that
+property with `-D`.
 
 Set the allow list with `-D` in `JAVA_OPTS`, for example in `conf/gravitino-env.sh`:
 
