@@ -96,7 +96,7 @@ C1–C3 keep the hierarchy one level deep and acyclic, so no cycle detection is 
 
 - **Attach / move** re-points the child's single edge in one transaction. Attaching to the current parent is a no-op.
 - **Detach** removes the current edge; the child becomes top-level.
-- **Delete** requires the domain to be DRAFT: a published domain must be unpublished first. The status is checked before the children, so a published domain with subdomains fails on its status. A draft domain is refused while it has subdomains. Deleting removes the domain row and its own parent edge. The tag and the tags on assets stay.
+- **Delete** requires a draft domain. For an authorized caller, a published domain returns HTTP 400 before the server checks its children or memberships. A draft with subdomains, glossary terms or Knowledge Base Articles returns HTTP 409. Deleting removes the domain row and its own parent edge. The tag and the tags on assets stay.
 - **Membership and scope**: membership comes from backing tags only (see Membership and inheritance), so an asset tagged only `trading` is a member of Trading, not of Finance. A top-level domain's *scope* is its own members plus the members of the subdomains the caller can see; a subdomain's scope is its own members. Member listing and domains of an object report scope, with the relation of each entry; policies follow tags only (see Grants and policies).
 
 ### Locking
@@ -245,7 +245,7 @@ DomainMemberDTO { object: MetadataObjectDTO, relations: [{relation, source?}] }
   - No paging in Phase 1, like the other core list APIs; paging and counts come in Phase 2.
 - **Errors**:
   - 404: `NoSuchDomainException` (missing, or a `DRAFT` domain the caller cannot see); `NoSuchTagException` (a backing tag to bind that does not exist).
-  - 409: `DomainAlreadyExistsException` (create, or rename to an existing name); `NonEmptyDomainException` (drop with subdomains or glossary term memberships); `TagAlreadyExistsException` (a new backing tag whose name exists); `BackingTagAlreadyBoundException` (a binding that conflicts with another domain).
+  - 409: `DomainAlreadyExistsException` (create, or rename to an existing name); `NonEmptyDomainException` (dropping a draft with subdomains, glossary terms or Knowledge Base Articles); `TagAlreadyExistsException` (a new backing tag whose name exists); `BackingTagAlreadyBoundException` (a binding that conflicts with another domain).
   - 400: `IllegalArgumentException` (C1–C6, status consistency, a create request without a backing tag, a `DOMAIN` target on the generic tag association API).
   - 403: `ForbiddenException` (binding a tag the caller does not own, nor the metalake; creating a new tag without `CREATE_TAG`).
 - **Encoding**: tag and domain names may contain `/`, which must be URL-encoded (`%2F`) in every path segment: `{tag}`, and `{domain}` in `/domains/{domain}`, `/objects/domain/{domain}/...`, `/owners/domain/{domain}` and `/permissions/roles/{role}/domain/{domain}/grant|revoke`. The Java, Python and MCP clients already encode path segments, and Gravitino's Jetty 9.4 / Jersey stack decodes them into the path parameters. An end-to-end test through the real server, with authentication and authorization enabled, will cover these paths, including filters that read the decoded path. Deployments behind a reverse proxy must pass `%2F` through without decoding it (for example, nginx `proxy_pass` without a URI part), and a later Jetty upgrade must keep ambiguous path separators allowed.

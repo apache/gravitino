@@ -843,11 +843,12 @@ class GravitinoMetalake(
         return GenericDomain(self.name(), result.domain(), self.rest_client)
 
     def delete_domain(self, name: str) -> bool:
-        """Delete a draft domain, preserving tags.
+        """Delete a draft domain, preserving its backing tag and object tags.
 
-        Published domains (unpublish first) and parents with children are rejected.
-        Returns False if the domain is absent or is a draft hidden from the caller;
-        a hidden draft is not deleted, so False does not mean absent.
+        Return False if the domain is missing or hidden from the caller.
+        A published domain raises IllegalArgumentException, even if it has members.
+        A draft with subdomains, glossary terms, or Knowledge Base Articles raises
+        NonEmptyDomainException.
         """
         response = self.rest_client.delete(
             domain_path(self.name(), name),
