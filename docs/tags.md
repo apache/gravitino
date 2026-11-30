@@ -83,8 +83,9 @@ UTF-16 code units, so on H2 a character outside the Basic Multilingual Plane, su
 two of the 128 units. The UI create form is stricter: up to 64 characters, the first an ASCII
 letter, digit, or underscore, and the rest may also include slashes, equals signs, and hyphens. A
 separator convention such as `pii/email` keeps a growing set readable. In REST paths, percent-encode
-a `/` or any other reserved URL character in the name, for example `pii%2Femail`; an unencoded `/`
-is read as an extra path segment.
+the raw name as a single path segment, including spaces and `%` signs, for example `pii%2Femail` for
+`pii/email` and `completion%2050%25` for `completion 50%`; an unencoded `/` is read as an extra path
+segment.
 
 Properties are free-form key and value pairs on the tag itself rather than on the attachment, so
 every object carrying the tag sees the same values. Properties suit facts about the tag, such as
