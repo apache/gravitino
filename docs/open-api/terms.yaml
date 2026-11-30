@@ -102,10 +102,12 @@ paths:
         - glossary
       summary: Create a glossary term
       description: Creates the definition, memberships and relations atomically.
-        Status defaults to APPROVED. With authorization enabled, the registered caller
-        becomes the owner and needs effective VIEW_DEFINITION and CREATE_DEFINITION
-        for each selected domain, or on the metalake for an unassigned term. Each domain and referenced term
-        must also be readable. Explicit APPROVED and DEPRECATED require MANAGE_DEFINITIONS under immediate publication.
+        With no explicit status, the default policy publishes an APPROVED term and an approval
+        policy submits a private candidate. With authorization enabled, the registered caller
+        becomes the owner on publication. The caller needs effective VIEW_DEFINITION and
+        CREATE_DEFINITION on each selected domain, or on the metalake for an unassigned term.
+        Each selected domain and referenced term must also be readable. Under immediate
+        publication, explicit APPROVED and DEPRECATED require MANAGE_DEFINITIONS.
         With authorization disabled, creation leaves the owner unset.
       requestBody:
         required: true

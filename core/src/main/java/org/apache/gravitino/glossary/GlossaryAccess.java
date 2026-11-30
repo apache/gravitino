@@ -162,7 +162,7 @@ public final class GlossaryAccess {
             });
   }
 
-  void preloadDomains(Collection<String> names) {
+  private void preloadDomains(Collection<String> names) {
     if (unrestricted) return;
     List<String> missing =
         names.stream().distinct().filter(name -> !domains.containsKey(name)).toList();
@@ -217,7 +217,7 @@ public final class GlossaryAccess {
 
   /** Loads domain memberships for a batch of live term IDs in the caller's snapshot. */
   public void preloadTermDomains(long metalakeId, Collection<Long> ids) {
-    if (unrestricted) return;
+    if (ids.isEmpty() || unrestricted || lakeViewDenied()) return;
     List<Long> missing =
         ids.stream().distinct().filter(id -> !termDomains.containsKey(id)).toList();
     if (missing.isEmpty()) return;
@@ -230,6 +230,7 @@ public final class GlossaryAccess {
   /** Checks visibility of the supplied live identity and status in the caller's snapshot. */
   public boolean canRead(long id, GlossaryTerm.Status status) {
     if (unrestricted) return true;
+    if (lakeViewDenied()) return false;
     if (!termDomains.containsKey(id)) {
       preloadTermDomains(
           MetalakeMetaService.getInstance().getMetalakeIdByName(metalake), List.of(id));

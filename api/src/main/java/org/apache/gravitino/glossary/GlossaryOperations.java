@@ -45,8 +45,8 @@ import org.apache.gravitino.exceptions.TermVersionConflictException;
  * with an allow on manage, but effective manage can still authorize edits. Denying manage removes
  * the all-term path without removing effective create access to own terms. These privileges apply
  * across the metalake, each member domain and its current parent. An explicit deny on any
- * applicable scope overrides an allow. The metalake owner passes privilege checks, but remains
- * subject to the Step 2 workflow and no-self-approval rule.
+ * applicable scope overrides an allow. The metalake owner can access all terms. The server
+ * publication policy also applies to the metalake owner.
  *
  * <p>The owner API permits the current term owner or metalake owner to transfer ownership
  * independently of glossary privileges.

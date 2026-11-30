@@ -32,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity.EntityType;
@@ -60,10 +61,13 @@ final class ArticleTerms {
   private static final String TERM = "GLOSSARY_TERM";
   private final String metalake;
   private final boolean authorization;
+  // A list and its previews share a read snapshot. Writes create fresh access after locking.
+  private final Supplier<GlossaryAccess> readAccess;
 
   ArticleTerms(String metalake, boolean authorization) {
     this.metalake = metalake;
     this.authorization = authorization;
+    this.readAccess = Suppliers.memoize(() -> GlossaryAccess.forRequest(metalake, authorization));
   }
 
   record Edit(boolean add, List<String> names) {}
@@ -151,9 +155,10 @@ final class ArticleTerms {
       var rows =
           SessionUtils.getWithoutCommit(
               KnowledgeBaseArticleMapper.class, mapper -> mapper.termTargets(lake, List.of(id)));
-      if (!rows.isEmpty()
-          && readable(GlossaryAccess.forRequest(metalake, authorization), rows.get(0))) {
-        return id;
+      if (!rows.isEmpty()) {
+        GlossaryAccess access = readAccess.get();
+        access.preloadTermDomains(lake, List.of(id));
+        if (readable(access, rows.get(0))) return id;
       }
     }
     throw missing(name);
@@ -271,7 +276,6 @@ final class ArticleTerms {
   }
 
   private Map<Long, List<ArticleTermBinding>> previews(long lake, Set<Long> articles) {
-    var access = Suppliers.memoize(() -> GlossaryAccess.forRequest(metalake, authorization));
     Map<Long, List<ArticleTermBinding>> previews = new HashMap<>();
     Set<Long> pending = new HashSet<>(articles);
     BoundTerm cursor = null;
@@ -282,10 +286,11 @@ final class ArticleTerms {
               ArticleSummaryMapper.class,
               mapper -> mapper.pageTerms(lake, pending, after, BATCH_SIZE));
       if (!rows.isEmpty()) {
-        access.get().preloadTermDomains(lake, rows.stream().map(BoundTerm::termId).toList());
+        readAccess.get().preloadTermDomains(lake, rows.stream().map(BoundTerm::termId).toList());
       }
       for (BoundTerm row : rows) {
-        if (pending.contains(row.articleId()) && access.get().canRead(row.termId(), row.status())) {
+        if (pending.contains(row.articleId())
+            && readAccess.get().canRead(row.termId(), row.status())) {
           var preview = previews.computeIfAbsent(row.articleId(), unused -> new ArrayList<>());
           preview.add(new Term(row.name(), ArticleTermBinding.Status.valueOf(row.status().name())));
           if (preview.size() > ArticleListFilter.DEFAULT_LIMIT) {
@@ -303,7 +308,6 @@ final class ArticleTerms {
   }
 
   private Window window(long lake, long article, int limit, int offset) {
-    var access = Suppliers.memoize(() -> GlossaryAccess.forRequest(metalake, authorization));
     List<ArticleTermBinding> terms = new ArrayList<>();
     Set<Binding> ids = new HashSet<>();
     Long after = null;
@@ -315,12 +319,12 @@ final class ArticleTerms {
               KnowledgeBaseArticleMapper.class,
               mapper -> mapper.boundTerms(lake, article, cursor, BATCH_SIZE));
       if (!rows.isEmpty()) {
-        access
+        readAccess
             .get()
             .preloadTermDomains(lake, rows.stream().map(GlossaryTermPO::getTermId).toList());
       }
       for (GlossaryTermPO row : rows) {
-        if (readable(access.get(), row)) {
+        if (readable(readAccess.get(), row)) {
           if (remaining > 0) {
             remaining--;
           } else if (terms.size() == limit) {

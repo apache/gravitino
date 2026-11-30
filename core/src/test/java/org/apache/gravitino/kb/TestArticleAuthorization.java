@@ -1070,6 +1070,70 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void articlePreviewsShareTermMembershipsWithinEachReadSnapshot() throws Exception {
+    insertDomain(LAKE, "Finance", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    role(
+        "financeView",
+        SecurableObjects.parse(
+            "Finance", MetadataObject.Type.DOMAIN, List.of(Privileges.allow("VIEW_DEFINITION"))));
+    user("financeReader", "financeView");
+    var glossary = new GlossaryManager(ids::incrementAndGet, true);
+    as(
+        "lakeOwner",
+        () -> {
+          glossary.createTerm(LAKE, TermSpec.builder("Cost").withDomains("Finance").build());
+          for (String article : List.of("budget", "forecast")) {
+            manager.createArticle(LAKE, article(article, ArticleStatus.PUBLISHED));
+            manager.alterArticle(LAKE, article, null, KnowledgeBaseArticleChange.addTerms("Cost"));
+          }
+          return null;
+        });
+    as(
+        "viewer",
+        () -> {
+          try (var queries = ArticleQueries.record()) {
+            var articles = manager.listArticles(LAKE);
+            assertEquals(2, articles.size());
+            for (var article : articles) {
+              assertEquals(
+                  List.of("Cost"), article.terms().stream().map(ArticleTermBinding::name).toList());
+            }
+            assertEquals(1, queries.count("listDomainNames"));
+          }
+          try (var queries = ArticleQueries.record()) {
+            var articles = manager.listArticlesForTerm(LAKE, "Cost", false, 10, 0).articles();
+            assertEquals(
+                List.of("budget", "forecast"),
+                articles.stream().map(ArticleSummary::name).toList());
+            for (var article : articles) {
+              assertEquals(
+                  List.of("Cost"),
+                  Arrays.stream(article.terms()).map(ArticleTermBinding::name).toList());
+            }
+            assertEquals(1, queries.count("listDomainNames"));
+          }
+          return null;
+        });
+    as(
+        "financeReader",
+        () -> {
+          assertTrue(manager.listArticlesForTerm(LAKE, "Cost", false, 10, 0).articles().isEmpty());
+          return null;
+        });
+    as(
+        "denied",
+        () -> {
+          try (var queries = ArticleQueries.record()) {
+            assertThrows(
+                NoSuchTermException.class,
+                () -> manager.listArticlesForTerm(LAKE, "Cost", false, 10, 0));
+            assertEquals(0, queries.count("listDomainNames"));
+          }
+          return null;
+        });
+  }
+
+  @TestTemplate
   void domainVisibilityAndOrderedReplacements() throws Exception {
     insertDomain(LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);
     long retail = insertDomain(LAKE, "Retail", Domain.Status.PUBLISHED, "Sales", AUDIT_INFO);
