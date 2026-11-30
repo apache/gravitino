@@ -71,8 +71,11 @@ class DomainOperations(ABC):
 
     @abstractmethod
     def delete_domain(self, name: str) -> bool:
-        """Delete the domain, keeping its tags. Return False if absent.
+        """Delete a draft domain, preserving its backing tag and object tags.
 
-        Raises NonEmptyDomainException if the domain has subdomains or glossary terms.
+        Return False if the domain is missing or hidden from the caller.
+        A published domain raises IllegalArgumentException, even if it has members.
+        A draft with subdomains, glossary terms, or Knowledge Base Articles raises
+        NonEmptyDomainException.
         """
         raise NotImplementedError

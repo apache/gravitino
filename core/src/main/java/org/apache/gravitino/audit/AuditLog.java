@@ -384,6 +384,8 @@ public interface AuditLog {
     /** Domain operation: ListSubdomainsInfo. */
     LIST_SUBDOMAINS_INFO,
 
+    /** Lists the direct definition members of a Domain. */
+    LIST_DOMAIN_DEFINITION_MEMBERS,
     /** Domain operation: ListDomainMembers. */
     LIST_DOMAIN_MEMBERS,
 
