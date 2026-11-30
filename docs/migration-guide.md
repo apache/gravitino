@@ -133,6 +133,35 @@ and shutdown steps in [Upgrade Gravitino](./how-to-upgrade.md) before applying t
     `CatalogChange.setSecretReference` (REST update type `setSecretReference`) with an external
     secret that holds the whole property value. Use the locator recorded during the inventory.
     Neither `setSecretBinding` nor `setSecretReference` is available in the 1.3 client or REST API.
+- The Kafka catalog sets two Kafka client defaults in the server JVM, unless the properties are
+  already set with `-D`: `org.apache.kafka.automatic.config.providers=none`, which rejects every
+  `config.providers` class unless it is listed in that property with `-D`, and an empty
+  `org.apache.kafka.sasl.oauthbearer.allowed.urls`. Both are JVM-wide, so every Kafka client in the
+  server JVM reads them if its Kafka version supports the property, including a server plugin that
+  uses a config provider or OAUTHBEARER. A plugin that ships Kafka 3.4.0 reads neither property. The
+  defaults are set when Gravitino first initializes Kafka catalog operations, including a connection
+  test before a catalog is created, not when the server starts. If a plugin's Kafka client supports
+  either property and needs a different value, set that property on the server JVM at startup.
+- Kafka catalogs whose `sasl.login.callback.handler.class` is Kafka's
+  `org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginCallbackHandler` or its legacy
+  subclass `org.apache.kafka.common.security.oauthbearer.secured.OAuthBearerLoginCallbackHandler`
+  fetch a token from `sasl.oauthbearer.token.endpoint.url`. With the empty allowlist they fail to
+  connect after the upgrade. Before upgrading, add the token endpoint URL of each such catalog to
+  the allowlist in `JAVA_OPTS`, for example in `conf/gravitino-env.sh`:
+
+  ```shell
+  JAVA_OPTS+=" -Dorg.apache.kafka.sasl.oauthbearer.allowed.urls=https://idp.example.com/oauth2/token"
+  ```
+
+  Each entry must equal `sasl.oauthbearer.token.endpoint.url` exactly, with no prefix or
+  trailing-slash tolerance. All Kafka catalogs share this one property, so list several endpoints in
+  one comma-separated value. See
+  [Kafka Client JVM Settings](./kafka-catalog.md#kafka-client-jvm-settings) for the multi-endpoint
+  example and for which child processes receive the option. Catalogs whose login handler creates the
+  token itself, such as the AWS MSK IAM handler, need no change.
+- Listing a provider class in `org.apache.kafka.automatic.config.providers` does not make a Kafka
+  catalog accept `gravitino.bypass.config.providers`. Remove it and its subkeys from every catalog
+  as described above.
 - The Kafka 3.9 client rejects `com.sun.security.auth.module.LdapLoginModule` in JAAS
   configurations by default. `JndiLoginModule` was already rejected by the 3.4 client. Check both
   the `sasl.jaas.config` of each Kafka catalog and the `KafkaClient` entry in the file named by the
