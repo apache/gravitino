@@ -43,7 +43,7 @@ def test_domain_delete_races_mixed_term_edit_on_two_nodes(lake):
     for i in range(20):
         domain = f"RaceDomain{i}"
         term = f"RaceMember{i}"
-        lake.domain(domain)
+        lake.domain(domain, publish=False)
         before = lake.create(term)
         change = partial(
             lake.send,
