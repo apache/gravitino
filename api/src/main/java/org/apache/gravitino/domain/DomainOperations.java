@@ -119,11 +119,14 @@ public interface DomainOperations {
       throws NoSuchDomainException, DomainAlreadyExistsException, IllegalArgumentException;
 
   /**
-   * Deletes a domain. The backing tag and the tags on the member objects are kept.
+   * Deletes a draft domain. Unpublish a published domain before deleting it. The backing tag and
+   * the tags on the member objects are kept.
    *
    * @param name The name of the domain.
-   * @return True if the domain is deleted, false if it does not exist.
-   * @throws NonEmptyDomainException If the domain has sub-domains or glossary terms.
+   * @return True if the domain is deleted, false if it is missing or hidden from the caller.
+   * @throws IllegalArgumentException If the domain is published.
+   * @throws NonEmptyDomainException If the draft has sub-domains, glossary terms or Knowledge Base
+   *     Articles.
    */
   boolean deleteDomain(String name) throws NonEmptyDomainException;
 }
