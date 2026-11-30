@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS `table_column_version_info` (
     `audit_info` MEDIUMTEXT NOT NULL COMMENT 'column audit info',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_tid_ver_cid_del` (`table_id`, `table_version`, `column_id`, `deleted_at`),
+    KEY `idx_column_id_live_version` (`column_id`, `deleted_at`, `table_id`, `table_version`),
     KEY `table_column_version_info_idx_mid` (`metalake_id`),
     KEY `table_column_version_info_idx_cid` (`catalog_id`),
     KEY `table_column_version_info_idx_sid` (`schema_id`)
