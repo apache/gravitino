@@ -43,11 +43,6 @@ import org.apache.gravitino.storage.relational.po.OwnerRelPO;
 import org.apache.ibatis.annotations.Param;
 
 public class OwnerMetaBaseSQLProvider {
-  /** Returns the dialect's index hint for owner cleanup within one metalake. */
-  protected String metalakeOwnerIndexHint() {
-    return "";
-  }
-
   protected String currentTimestampMillisExpression() {
     return DatabaseTimeSQL.MYSQL;
   }
@@ -235,10 +230,10 @@ public class OwnerMetaBaseSQLProvider {
 
   public String softDeleteOwnerRelByMetalakeId(@Param("metalakeId") Long metalakeId) {
     String now = currentTimestampMillisExpression();
+    // MySQL needs this index to avoid locking owners in other metalakes. H2 ignores the comment.
     return "UPDATE "
         + OWNER_TABLE_NAME
-        + metalakeOwnerIndexHint()
-        + " SET deleted_at = "
+        + " /*! FORCE INDEX (idx_owner_meta_metalake) */ SET deleted_at = "
         + now
         + ", updated_at = "
         + now
@@ -250,9 +245,7 @@ public class OwnerMetaBaseSQLProvider {
     String now = currentTimestampMillisExpression();
     return "UPDATE "
         + OWNER_TABLE_NAME
-        + " ot"
-        + metalakeOwnerIndexHint()
-        + " SET ot.deleted_at = "
+        + " ot /*! FORCE INDEX (idx_owner_meta_metalake) */ SET ot.deleted_at = "
         + now
         + ", ot.updated_at = "
         + now
@@ -346,9 +339,7 @@ public class OwnerMetaBaseSQLProvider {
     return "<script>"
         + "UPDATE "
         + OWNER_TABLE_NAME
-        + " ot"
-        + metalakeOwnerIndexHint()
-        + " SET ot.deleted_at = "
+        + " ot /*! FORCE INDEX (idx_owner_meta_metalake) */ SET ot.deleted_at = "
         + now
         + ", ot.updated_at = "
         + now

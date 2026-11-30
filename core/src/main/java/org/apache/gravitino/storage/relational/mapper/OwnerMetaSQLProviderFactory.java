@@ -49,13 +49,7 @@ public class OwnerMetaSQLProviderFactory {
     return OWNER_META_SQL_PROVIDER_MAP.get(jdbcBackendType);
   }
 
-  static class OwnerMetaMySQLProvider extends OwnerMetaBaseSQLProvider {
-    @Override
-    protected String metalakeOwnerIndexHint() {
-      // An UPDATE scanning the global deleted_at index locks owners in unrelated metalakes.
-      return " FORCE INDEX (idx_owner_meta_metalake)";
-    }
-  }
+  static class OwnerMetaMySQLProvider extends OwnerMetaBaseSQLProvider {}
 
   static class OwnerMetaH2Provider extends OwnerMetaBaseSQLProvider {}
 
