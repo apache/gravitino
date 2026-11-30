@@ -28,7 +28,24 @@ plugins {
 // Note: exclusion lists here are intentionally kept in sync with hive-metastore3-libs/build.gradle.kts.
 // Guava and Logback are excluded because they are provided by the Gravitino runtime classpath.
 
+// Keeps the Jackson artifacts pulled in by hadoop-mapreduce-client-core (via hadoop-yarn-common)
+// on the Jackson version of the catalog. The BOM sits in a dedicated configuration so that it
+// only applies to this module and is not exported to the modules that depend on it.
+val jacksonBom: Configuration by configurations.creating {
+  isCanBeConsumed = false
+  isCanBeResolved = false
+}
+listOf(
+  "compileClasspath",
+  "runtimeClasspath",
+  "testCompileClasspath",
+  "testRuntimeClasspath"
+).forEach {
+  configurations.named(it) { extendsFrom(jacksonBom) }
+}
+
 dependencies {
+  jacksonBom(platform(libs.jackson.bom))
   // Only needed to compile HiveShimV2 against the shared HiveShim base class; compileOnly keeps
   // hive-metastore-common's own classes out of the shaded runtime jar produced by copyDepends.
   compileOnly(project(":catalogs:hive-metastore-common"))
