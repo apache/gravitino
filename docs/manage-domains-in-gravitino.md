@@ -282,12 +282,15 @@ draft = domain.unpublish()
 
 ### Delete a Domain
 
+To detach a glossary term, the caller must be able to edit the term and read the domain, and must
+have effective `VIEW_DEFINITION` and `CREATE_DEFINITION` on that domain. If a term owner relies on
+the domain being published for access, have them remove the membership **before** the domain
+administrator unpublishes it.
+
 Unpublish the domain before deleting it. Deleting a published domain returns HTTP 400, even when
-it has children or definition members. Before deleting a draft, detach or delete its subdomains
-and remove its glossary term and Knowledge Base Article memberships.
-A term owner with `CREATE_DEFINITION` or a glossary manager with `MANAGE_DEFINITIONS` can remove
-membership from a term they can edit in a domain they can access. Deleting a draft returns HTTP 409
-while any definition belongs to it, including drafts hidden from the domain manager.
+it has children or definition members. Before deleting the draft, detach or delete its subdomains
+and remove any remaining glossary term and Knowledge Base Article memberships. Deleting a draft
+returns HTTP 409 while any definition belongs to it, including drafts hidden from the domain manager.
 Tagged objects, backing tags and tag assignments survive deletion. An absent domain returns false.
 
 <Tabs groupId='language' queryString>
