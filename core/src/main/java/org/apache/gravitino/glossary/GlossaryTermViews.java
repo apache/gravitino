@@ -21,6 +21,7 @@ package org.apache.gravitino.glossary;
 import com.google.common.base.Preconditions;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -37,15 +38,19 @@ import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.dto.authorization.OwnerDTO;
 import org.apache.gravitino.dto.glossary.TermDTO;
 import org.apache.gravitino.dto.glossary.TermLinkDTO;
+import org.apache.gravitino.dto.glossary.TermMatchDTO;
+import org.apache.gravitino.dto.glossary.TermPublicationDTO;
 import org.apache.gravitino.dto.responses.ObjectTermsResponse;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.LookupTooBroadException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.meta.GlossaryTermEntity;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper;
 import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
+import org.apache.gravitino.storage.relational.service.GlossaryTermVersions;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
@@ -305,7 +310,9 @@ public final class GlossaryTermViews {
   private TermDTO applyChangeAndProjectTerm(String metalake, Supplier<GlossaryTermEntity> change) {
     SessionUtils.beginTransaction();
     try {
-      TermDTO result = projectTermSnapshots(metalake, List.of(change.get()), null)[0];
+      GlossaryTermEntity term = change.get();
+      long lake = MetalakeMetaService.getInstance().getMetalakeIdByName(metalake);
+      TermDTO result = projectWriteResult(metalake, lake, term);
       SessionUtils.commitTransaction();
       return result;
     } catch (RuntimeException | Error e) {
@@ -314,17 +321,36 @@ public final class GlossaryTermViews {
     }
   }
 
-  private TermDTO[] projectTermSnapshots(
-      String metalake, List<GlossaryTermEntity> roots, @Nullable GlossaryTerm.Status status) {
-    if (roots.isEmpty()) {
-      return new TermDTO[0];
+  private TermDTO projectWriteResult(String metalake, long lake, GlossaryTermEntity term) {
+    GlossaryTermVersions.Snapshot snapshot =
+        GlossaryTermVersions.decodeSnapshot(
+            SessionUtils.getWithoutCommit(
+                GlossaryTermVersionMapper.class,
+                mapper ->
+                    mapper.getVersionByTermIdAndVersionId(
+                        term.id(), term.publication().versionId())));
+    // Incoming BROADER edges belong to the children and are independent of this version.
+    Set<Long> children = GlossaryTermRelService.getInstance().listNarrower(lake, term.id());
+    Set<Long> endpoints = new HashSet<>(children);
+    endpoints.addAll(snapshot.broader());
+    endpoints.addAll(snapshot.related());
+    Map<Long, String> visible = new HashMap<>();
+    if (!endpoints.isEmpty()) {
+      addVisibleEndpointNames(
+          term, lake, endpoints, manager.accessForMetalake(metalake), null, visible);
     }
-    return projectTermSnapshots(
-        metalake,
-        MetalakeMetaService.getInstance().getMetalakeIdByName(metalake),
+    String[] narrower = visibleRelationNames(children, visible);
+    // Only currently visible identities may contribute their saved display name.
+    snapshot.referenceNames().forEach(visible::replace);
+    OwnerDTO owner = owners(metalake, Map.of(term.id(), term.nameIdentifier())).get(term.name());
+    return toDTO(
+        term,
+        visibleRelationNames(snapshot.broader(), visible),
+        narrower,
+        visibleRelationNames(snapshot.related(), visible),
+        owner,
         null,
-        roots,
-        status);
+        null);
   }
 
   private TermDTO[] projectTermSnapshots(
@@ -390,14 +416,42 @@ public final class GlossaryTermViews {
     } else if (!endpoints.isEmpty()) {
       GlossaryAccess access =
           resolvedAccess != null ? resolvedAccess : manager.accessForMetalake(metalake);
-      for (GlossaryTermEntity term :
-          GlossaryTermMetaService.getInstance()
-              .listTermsByIds(roots.get(0).namespace(), lake, endpoints)) {
-        if (manager.isTermVisible(term, access, status)) {
-          names.put(term.id(), term.name());
-        }
+      addVisibleEndpointNames(roots.get(0), lake, endpoints, access, status, names);
+    }
+    Map<String, OwnerDTO> owners = owners(metalake, identifiers);
+    Map<Long, GlossaryTermQuery.Preview> previews =
+        includeBindings ? lookup.previews(ids) : Map.of();
+    return roots.stream()
+        .map(
+            term ->
+                toDTO(
+                    term,
+                    visibleRelationNames(broader.getOrDefault(term.id(), List.of()), names),
+                    visibleRelationNames(narrower.getOrDefault(term.id(), List.of()), names),
+                    visibleRelationNames(related.getOrDefault(term.id(), List.of()), names),
+                    owners.get(term.name()),
+                    lookup == null ? null : lookup.matches(term),
+                    previews.get(term.id())))
+        .toArray(TermDTO[]::new);
+  }
+
+  private void addVisibleEndpointNames(
+      GlossaryTermEntity root,
+      long lake,
+      Set<Long> endpoints,
+      GlossaryAccess access,
+      @Nullable GlossaryTerm.Status status,
+      Map<Long, String> names) {
+    for (GlossaryTermEntity term :
+        GlossaryTermMetaService.getInstance().listTermsByIds(root.namespace(), lake, endpoints)) {
+      if (manager.isTermVisible(term, access, status)) {
+        names.put(term.id(), term.name());
       }
     }
+  }
+
+  private static Map<String, OwnerDTO> owners(
+      String metalake, Map<Long, NameIdentifier> identifiers) {
     Map<String, OwnerDTO> owners = new HashMap<>();
     OwnerMetaService.getInstance()
         .listOwnersByObjectIds(metalake, identifiers, EntityType.GLOSSARY_TERM)
@@ -409,35 +463,39 @@ public final class GlossaryTermViews {
                         .withName(rel.targetEntity().name())
                         .withType(Owner.Type.valueOf(rel.targetEntity().type().name()))
                         .build()));
-    Map<Long, GlossaryTermQuery.Preview> previews =
-        includeBindings ? lookup.previews(ids) : Map.of();
-    return roots.stream()
-        .map(
-            term -> {
-              GlossaryTermQuery.Preview preview = previews.get(term.id());
-              return new TermDTO(
-                  term.name(),
-                  term.definition(),
-                  term.synonyms(),
-                  term.status(),
-                  term.domains(),
-                  visibleRelationNames(broader, term.id(), names),
-                  visibleRelationNames(narrower, term.id(), names),
-                  visibleRelationNames(related, term.id(), names),
-                  Arrays.stream(term.links())
-                      .map(link -> new TermLinkDTO(link.label(), link.url()))
-                      .toArray(TermLinkDTO[]::new),
-                  owners.get(term.name()),
-                  term.sourceRef(),
-                  term.properties(),
-                  term.version(),
-                  term.revisionToken(),
-                  DTOConverters.toDTO(term.auditInfo()),
-                  lookup == null ? null : lookup.matches(term),
-                  preview == null ? null : preview.bindings(),
-                  preview == null ? null : preview.truncated());
-            })
-        .toArray(TermDTO[]::new);
+    return owners;
+  }
+
+  private static TermDTO toDTO(
+      GlossaryTermEntity term,
+      String[] broader,
+      String[] narrower,
+      String[] related,
+      @Nullable OwnerDTO owner,
+      @Nullable List<TermMatchDTO> matches,
+      @Nullable GlossaryTermQuery.Preview preview) {
+    return new TermDTO(
+        term.name(),
+        term.definition(),
+        term.synonyms(),
+        term.status(),
+        term.domains(),
+        broader,
+        narrower,
+        related,
+        Arrays.stream(term.links())
+            .map(link -> new TermLinkDTO(link.label(), link.url()))
+            .toArray(TermLinkDTO[]::new),
+        owner,
+        term.sourceRef(),
+        term.properties(),
+        term.version(),
+        term.revisionToken(),
+        DTOConverters.toDTO(term.auditInfo()),
+        matches,
+        preview == null ? null : preview.bindings(),
+        preview == null ? null : preview.truncated(),
+        term.publication() == null ? null : TermPublicationDTO.from(term.publication()));
   }
 
   private static void recordRelationEndpoint(
@@ -446,9 +504,8 @@ public final class GlossaryTermViews {
     endpoints.add(neighbor);
   }
 
-  private static String[] visibleRelationNames(
-      Map<Long, List<Long>> edges, long id, Map<Long, String> visible) {
-    return edges.getOrDefault(id, List.of()).stream()
+  private static String[] visibleRelationNames(Collection<Long> ids, Map<Long, String> visible) {
+    return ids.stream()
         .filter(visible::containsKey)
         .map(visible::get)
         .sorted()
