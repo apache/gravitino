@@ -38,11 +38,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.apache.commons.lang3.reflect.FieldUtils;
@@ -55,6 +57,7 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserPrincipal;
+import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Owner;
@@ -76,6 +79,7 @@ import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.exceptions.NonEmptyDomainException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
 import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.json.JsonUtils;
@@ -197,6 +201,220 @@ class TestGlossaryDomains extends TestJDBCBackend {
     }
   }
 
+  @TestTemplate
+  void testInheritedDefinitionGrantsAndMembershipWrites() throws Exception {
+    domainRole("salesCreate", "Sales", Privileges.CreateDefinition.allow());
+    domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
+    user("salesAuthor", "salesCreate", "useSales", "useFinance");
+    user("financeSteward", "financeManage", "useFinance", "useSales");
+    create("Both", "Retail", "Finance");
+    create("Unassigned");
+    as(
+        "salesAuthor",
+        () -> {
+          GlossaryTermEntity own =
+              manager.createTerm(
+                  LAKE,
+                  TermSpec.builder("Child term")
+                      .withDomains("Retail")
+                      .withStatus(GlossaryTerm.Status.DRAFT)
+                      .build());
+          assertEquals(
+              "edited",
+              manager
+                  .alterTerm(LAKE, own.name(), TermChange.updateDefinition("edited"))
+                  .definition());
+          assertThrows(
+              ForbiddenException.class,
+              () ->
+                  manager.alterTerm(
+                      LAKE, own.name(), TermChange.setStatus(GlossaryTerm.Status.APPROVED)));
+          assertThrows(
+              ForbiddenException.class,
+              () -> manager.alterTerm(LAKE, own.name(), TermChange.addDomain("Finance")));
+          assertThrows(
+              ForbiddenException.class,
+              () ->
+                  manager.createTerm(
+                      LAKE, TermSpec.builder("Mixed").withDomains("Retail", "Finance").build()));
+          assertThrows(
+              ForbiddenException.class,
+              () -> manager.createTerm(LAKE, TermSpec.builder("Unscoped").build()));
+          assertThrows(
+              ForbiddenException.class,
+              () -> manager.alterTerm(LAKE, "Both", TermChange.updateDefinition("denied")));
+          assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "Unassigned"));
+          assertEquals(List.of("Both", "Child term"), names(manager.listTerms(LAKE)));
+          assertTrue(
+              owners
+                  .getOwner(
+                      LAKE, MetadataObjects.of(null, "Both", MetadataObject.Type.GLOSSARY_TERM))
+                  .isPresent());
+          return null;
+        });
+    as(
+        "financeSteward",
+        () -> {
+          assertEquals(
+              GlossaryTerm.Status.DEPRECATED,
+              manager
+                  .alterTerm(LAKE, "Both", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED))
+                  .status());
+          assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "Child term"));
+          assertThrows(
+              ForbiddenException.class,
+              () -> manager.alterTerm(LAKE, "Both", TermChange.removeDomain("Retail")));
+          manager.alterTerm(LAKE, "Both", TermChange.removeDomain("Finance"));
+          assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "Both"));
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testInheritedCreateFollowsParentIdWhenItsNameIsReused() throws Exception {
+    long originalParent = domainId("Sales");
+    domainRole("salesCreate", "Sales", Privileges.CreateDefinition.allow());
+    user("salesAuthor", "salesCreate", "useSales");
+    MetadataObject sales = MetadataObjects.of(null, "Sales", MetadataObject.Type.DOMAIN);
+    GravitinoAuthorizer observed =
+        Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
+    AtomicBoolean renamed = new AtomicBoolean();
+    Mockito.doAnswer(
+            call -> {
+              AuthorizationRequestContext context = call.getArgument(3);
+              assertEquals(originalParent, context.observedTargetId(LAKE, sales));
+              if (renamed.compareAndSet(false, true)) {
+                env.internalDomainDispatcher()
+                    .alterDomain(LAKE, "Sales", DomainChange.rename("Commerce"));
+                GlossaryDomainFixtures.insertDomain(
+                    LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+              }
+              return AdditionalAnswers.delegatesTo(authorizer).answer(call);
+            })
+        .when(observed)
+        .isOwner(Mockito.any(), Mockito.eq(LAKE), Mockito.eq(sales), Mockito.any());
+    env.setGravitinoAuthorizer(observed);
+    GlossaryTermEntity term =
+        as(
+            "salesAuthor",
+            () ->
+                manager.createTerm(
+                    LAKE, TermSpec.builder("Regional").withDomains("Retail").build()));
+    assertTrue(renamed.get());
+    assertArrayEquals(new String[] {"Retail"}, term.domains());
+
+    domainRole("replacementManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("replacementSteward", "replacementManage");
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("replacementSteward", () -> manager.getTerm(LAKE, term.name())));
+    assertEquals(term.id(), as("salesAuthor", () -> manager.getTerm(LAKE, term.name())).id());
+  }
+
+  @TestTemplate
+  void testReusedParentNameConflictsWithinOneAuthorizationRequest() throws Exception {
+    DomainEntity first =
+        store.get(
+            NameIdentifierUtil.ofDomain(LAKE, "Retail"),
+            Entity.EntityType.DOMAIN,
+            DomainEntity.class);
+    GlossaryDomainFixtures.insertDomain(
+        LAKE, "Payroll", Domain.Status.PUBLISHED, "Finance", AUDIT_INFO);
+    as(
+        "viewer",
+        () -> {
+          GlossaryAccess access = GlossaryAccess.forRequest(LAKE, true);
+          assertTrue(access.canUseDomain(first));
+          env.internalDomainDispatcher()
+              .alterDomain(LAKE, "Sales", DomainChange.rename("Commerce"));
+          env.internalDomainDispatcher().alterDomain(LAKE, "Finance", DomainChange.rename("Sales"));
+          DomainEntity second =
+              store.get(
+                  NameIdentifierUtil.ofDomain(LAKE, "Payroll"),
+                  Entity.EntityType.DOMAIN,
+                  DomainEntity.class);
+          assertThrows(OptimisticLockException.class, () -> access.canUseDomain(second));
+          assertFalse(GlossaryAccess.forRequest(LAKE, true).canUseDomain(second));
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testDenyAcrossDomainsAndMetalake() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    domainRole("retailDenyView", "Retail", Privileges.ViewDefinition.deny());
+    domainRole("financeDenyManage", "Finance", Privileges.ManageDefinitions.deny());
+    metalakeRole("lakeDenyView", Privileges.ViewDefinition.deny());
+    user("steward", "salesManage", "financeDenyManage", "retailDenyView");
+    user("globalManager", "manage", "retailDenyView");
+    user("blocked", "salesManage", "lakeDenyView");
+    create("Parent term", "Sales");
+    create("Hidden child", "Retail");
+    create("Shared", "Sales", "Finance");
+    as(
+        "steward",
+        () -> {
+          assertArrayEquals(new String[0], manager.getTerm(LAKE, "Shared").domains());
+          assertThrows(ForbiddenException.class, () -> manager.dropTerm(LAKE, "Shared"));
+          assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "Hidden child"));
+          assertEquals(List.of("Parent term", "Shared"), names(manager.listTerms(LAKE)));
+          return null;
+        });
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("globalManager", () -> manager.getTerm(LAKE, "Hidden child")));
+    assertTrue(as("blocked", () -> manager.listTerms(LAKE)).isEmpty());
+  }
+
+  @TestTemplate
+  void testHistoryAndApprovalFollowCurrentDomainIdentity() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage", "useSales");
+    user("financeSteward", "financeManage", "useFinance");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity live = create("Regional", "Retail");
+    GlossaryTermEntity candidate =
+        as(
+            "salesSteward",
+            () -> gated.alterTerm(LAKE, live.name(), TermChange.updateDefinition("amended")));
+    long version = candidate.publication().versionId();
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("financeSteward", () -> gated.publishCandidate(LAKE, live.id(), version)));
+
+    env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("salesSteward", () -> gated.getTermVersion(LAKE, live.id(), 1)));
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("salesSteward", () -> gated.rejectCandidate(LAKE, live.id(), version)));
+    as("financeSteward", () -> gated.publishCandidate(LAKE, live.id(), version));
+    assertEquals(
+        "amended", as("financeSteward", () -> manager.getTerm(LAKE, live.name())).definition());
+
+    GlossaryTermEntity pending =
+        as(
+            "financeSteward",
+            () ->
+                gated.createTerm(LAKE, TermSpec.builder("Pending").withDomains("Finance").build()));
+    env.internalDomainDispatcher().alterDomain(LAKE, "Finance", DomainChange.rename("Treasury"));
+    GlossaryDomainFixtures.insertDomain(LAKE, "Finance", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    domainRole("replacementManage", "Finance", Privileges.ManageDefinitions.allow());
+    user("replacementSteward", "replacementManage");
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "replacementSteward",
+                () ->
+                    gated.publishCandidate(LAKE, pending.id(), pending.publication().versionId())));
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("replacementSteward", () -> gated.listTermVersions(LAKE, pending.id())));
+  }
+
   /** T7.1. */
   @TestTemplate
   void testCreateWithVisibleDomains() throws Exception {
@@ -211,28 +429,35 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testNameListSkipsMemberDomainProjection() throws Exception {
+  void testListPreloadsMemberDomainsInBatch() throws Exception {
     GlossaryTermViews views = new GlossaryTermViews(manager);
     create("Needle", "Sales");
     create("Other", "Finance");
     as("viewer", () -> views.listTermNames(LAKE, null, null, null));
-    List<String> lookups = new ArrayList<>();
+    List<String> singleLookups = new ArrayList<>();
+    List<List<String>> batchLookups = new ArrayList<>();
     try (MockedStatic<SqlSessions> ignored =
         observeMapper(
             DomainMetaMapper.class,
             call -> {
               if (call.getMethod().getName().equals("selectDomainMetaByMetalakeAndName")) {
-                lookups.add(call.getArgument(1));
+                singleLookups.add(call.getArgument(1));
+              } else if (call.getMethod()
+                  .getName()
+                  .equals("listDomainPOsByMetalakeAndDomainNames")) {
+                batchLookups.add(List.copyOf(call.getArgument(1)));
               }
             })) {
       assertArrayEquals(
           new String[] {"Needle"},
           as("viewer", () -> views.listTermNames(LAKE, null, "EEd", null)));
-      assertEquals(List.of(), lookups);
+      assertEquals(List.of(), singleLookups);
+      assertEquals(List.of(List.of("Sales")), batchLookups);
       TermDTO[] details = as("viewer", () -> views.listTerms(LAKE, null, "EEd", null));
       assertEquals(1, details.length);
       assertArrayEquals(new String[] {"Sales"}, details[0].getDomains());
-      assertEquals(List.of("Sales"), lookups);
+      assertEquals(List.of(), singleLookups);
+      assertEquals(List.of(List.of("Sales"), List.of("Sales")), batchLookups);
     }
   }
 
@@ -1314,6 +1539,270 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testEditRechecksInheritedGrantWhenTheMemberDomainMoves() throws Exception {
+    domainRole("salesCreate", "Sales", Privileges.CreateDefinition.allow());
+    user("salesAuthor", "salesCreate", "useSales");
+    GlossaryTermEntity term =
+        as(
+            "salesAuthor",
+            () ->
+                manager.createTerm(
+                    LAKE,
+                    TermSpec.builder("Regional")
+                        .withDomains("Retail")
+                        .withDefinition("original")
+                        .build()));
+    GravitinoAuthorizer observed =
+        Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
+    env.setGravitinoAuthorizer(observed);
+    // Move the member domain after the initial edit check resolves its parent, before its row lock.
+    Mockito.doAnswer(
+            call -> {
+              env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+              return AdditionalAnswers.delegatesTo(authorizer).answer(call);
+            })
+        .when(observed)
+        .isGlossaryTermOwner(Mockito.any(), Mockito.eq(LAKE), Mockito.eq(term.id()), Mockito.any());
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            as(
+                "salesAuthor",
+                () ->
+                    manager.alterTerm(LAKE, term.name(), TermChange.updateDefinition("changed"))));
+    assertEquals(
+        "original", as("lakeOwner", () -> manager.getTerm(LAKE, term.name())).definition());
+  }
+
+  @TestTemplate
+  void testCreateRechecksExplicitStatusWhenSelectedDomainMoves() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    domainRole("financeCreate", "Finance", Privileges.CreateDefinition.allow());
+    user("steward", "salesManage", "financeCreate", "useSales", "useFinance");
+    create("Parent", "Retail");
+    GravitinoAuthorizer observed =
+        Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
+    env.setGravitinoAuthorizer(observed);
+    MetadataObject sales = MetadataObjects.of(null, "Sales", MetadataObject.Type.DOMAIN);
+    AtomicBoolean moved = new AtomicBoolean(false);
+    // Move the selected domain after relation visibility caches its old parent, before locking it.
+    Mockito.doAnswer(
+            call -> {
+              if (moved.compareAndSet(false, true)) {
+                env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+              }
+              return AdditionalAnswers.delegatesTo(authorizer).answer(call);
+            })
+        .when(observed)
+        .authorize(
+            Mockito.any(),
+            Mockito.eq(LAKE),
+            Mockito.eq(sales),
+            Mockito.eq(Privilege.Name.VIEW_DEFINITION),
+            Mockito.any());
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "steward",
+                () ->
+                    manager.createTerm(
+                        LAKE,
+                        TermSpec.builder("Child")
+                            .withDomains("Retail")
+                            .withBroader("Parent")
+                            .withStatus(GlossaryTerm.Status.APPROVED)
+                            .build())));
+    assertThrows(
+        NoSuchTermException.class, () -> as("lakeOwner", () -> manager.getTerm(LAKE, "Child")));
+  }
+
+  @TestTemplate
+  void testPublishCandidateRechecksInheritedGrantWhenMemberDomainMoves() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage", "useSales");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity live = create("Regional", "Retail");
+    GlossaryTermEntity candidate =
+        as(
+            "salesSteward",
+            () -> gated.alterTerm(LAKE, live.name(), TermChange.updateDefinition("amended")));
+    GravitinoAuthorizer observed =
+        Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
+    env.setGravitinoAuthorizer(observed);
+    MetadataObject sales = MetadataObjects.of(null, "Sales", MetadataObject.Type.DOMAIN);
+    AtomicBoolean moved = new AtomicBoolean(false);
+    // Move the member domain after the initial publish check caches its parent, before locking it.
+    Mockito.doAnswer(
+            call -> {
+              if (moved.compareAndSet(false, true)) {
+                env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+              }
+              return AdditionalAnswers.delegatesTo(authorizer).answer(call);
+            })
+        .when(observed)
+        .authorize(
+            Mockito.any(),
+            Mockito.eq(LAKE),
+            Mockito.eq(sales),
+            Mockito.eq(Privilege.Name.MANAGE_DEFINITIONS),
+            Mockito.any());
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "salesSteward",
+                () ->
+                    gated.publishCandidate(LAKE, live.id(), candidate.publication().versionId())));
+    assertEquals(
+        live.definition(), as("lakeOwner", () -> manager.getTerm(LAKE, live.name())).definition());
+  }
+
+  @TestTemplate
+  void testDropLocksCurrentDomainBeforeCheckingManagement() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage", "view");
+    GlossaryTermEntity live = create("Regional", "Retail");
+
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          ForbiddenException.class,
+          () -> as("salesSteward", () -> manager.dropTerm(LAKE, live.name())));
+    }
+    assertEquals(live.id(), as("lakeOwner", () -> manager.getTerm(LAKE, live.name())).id());
+  }
+
+  @TestTemplate
+  void testRejectLocksLiveMembershipBeforeCheckingManagement() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity live = create("Regional", "Retail");
+    GlossaryTermEntity candidate =
+        as(
+            "lakeOwner",
+            () -> gated.alterTerm(LAKE, live.name(), TermChange.updateDefinition("amended")));
+    long version = candidate.publication().versionId();
+
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          ForbiddenException.class,
+          () -> as("salesSteward", () -> gated.rejectCandidate(LAKE, live.id(), version)));
+    }
+    assertEquals(
+        TermPublication.State.SUBMITTED,
+        as("lakeOwner", () -> gated.getTermVersion(LAKE, live.id(), version))
+            .term()
+            .publication()
+            .state());
+    assertEquals(
+        live.definition(), as("lakeOwner", () -> manager.getTerm(LAKE, live.name())).definition());
+  }
+
+  @TestTemplate
+  void testUnpublishedDraftLocksSnapshotDomainsForSubmissionAndRejection() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity draft =
+        as(
+            "lakeOwner",
+            () ->
+                gated.createTerm(
+                    LAKE,
+                    TermSpec.builder("Regional")
+                        .withDomains("Retail")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
+                        .build()));
+    long id = draft.id();
+    long version = draft.publication().versionId();
+
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          NoSuchTermException.class,
+          () -> as("salesSteward", () -> gated.submitDraft(LAKE, id, version)));
+    }
+    assertEquals(
+        TermPublication.State.DRAFT,
+        as("lakeOwner", () -> gated.getTermVersion(LAKE, id, version))
+            .term()
+            .publication()
+            .state());
+    long submitted = as("lakeOwner", () -> gated.submitDraft(LAKE, id, version)).versionId();
+    env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Sales");
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          ForbiddenException.class,
+          () -> as("salesSteward", () -> gated.rejectCandidate(LAKE, id, submitted)));
+    }
+    assertEquals(
+        TermPublication.State.SUBMITTED,
+        as("lakeOwner", () -> gated.getTermVersion(LAKE, id, submitted))
+            .term()
+            .publication()
+            .state());
+  }
+
+  @TestTemplate
+  void testEditCandidateRechecksInheritedGrantWhenMemberDomainMoves() throws Exception {
+    domainRole("salesCreate", "Sales", Privileges.CreateDefinition.allow());
+    user("salesAuthor", "salesCreate", "useSales");
+    GlossaryManager gated =
+        new GlossaryManager(
+            ids::incrementAndGet,
+            true,
+            new TermPublicationPolicy() {
+              @Override
+              public boolean requiresApproval(String lake) {
+                return true;
+              }
+            });
+    GlossaryTermEntity pending =
+        as(
+            "salesAuthor",
+            () ->
+                gated.createTerm(
+                    LAKE,
+                    TermSpec.builder("Pending")
+                        .withDomains("Retail")
+                        .withDefinition("original")
+                        .build()));
+    GravitinoAuthorizer observed =
+        Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
+    env.setGravitinoAuthorizer(observed);
+    MetadataObject sales = MetadataObjects.of(null, "Sales", MetadataObject.Type.DOMAIN);
+    AtomicBoolean moved = new AtomicBoolean(false);
+    // Move the candidate's domain after the initial visibility check, before locking it.
+    Mockito.doAnswer(
+            call -> {
+              if (moved.compareAndSet(false, true)) {
+                env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+              }
+              return AdditionalAnswers.delegatesTo(authorizer).answer(call);
+            })
+        .when(observed)
+        .authorize(
+            Mockito.any(),
+            Mockito.eq(LAKE),
+            Mockito.eq(sales),
+            Mockito.eq(Privilege.Name.CREATE_DEFINITION),
+            Mockito.any());
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            as(
+                "salesAuthor",
+                () -> gated.alterTerm(LAKE, "Pending", TermChange.updateDefinition("changed"))));
+    assertEquals(
+        "original",
+        as(
+                "lakeOwner",
+                () -> gated.getTermVersion(LAKE, pending.id(), pending.publication().versionId()))
+            .term()
+            .definition());
+  }
+
+  @TestTemplate
   void testAlterResponseFollowsRenamedMemberWhenOldNameIsReused() throws Exception {
     GlossaryTermEntity before = termWithDomainRenamedDuringEdit();
     GlossaryManager writer =
@@ -1483,8 +1972,8 @@ class TestGlossaryDomains extends TestJDBCBackend {
             () -> as("domainAdmin", () -> domains.deleteDomain(LAKE, "Retail")));
     assertEquals(
         "Domain Retail under metalake glossary contains definition members. Remove their memberships first."
-            + " For glossary terms, ask the term owner with CREATE_DEFINITION or a glossary manager"
-            + " with MANAGE_DEFINITIONS to remove the membership. Both roles require access to this domain.",
+            + " For glossary terms, ask a term editor with read access to this domain and effective"
+            + " VIEW_DEFINITION and CREATE_DEFINITION on it to remove the membership.",
         error.getMessage());
     assertThrows(
         NoSuchTermException.class,
@@ -1619,6 +2108,45 @@ class TestGlossaryDomains extends TestJDBCBackend {
       release.countDown();
       workers.shutdownNow();
     }
+  }
+
+  private GlossaryManager approvalManager() {
+    return new GlossaryManager(
+        ids::incrementAndGet,
+        true,
+        new TermPublicationPolicy() {
+          @Override
+          public boolean requiresApproval(String lake) {
+            return true;
+          }
+
+          @Override
+          public boolean canPublishOrRejectCandidate(String lake, long termId, long version) {
+            return true;
+          }
+        });
+  }
+
+  private MockedStatic<SqlSessions> moveRetailBeforeDomainLock() throws Exception {
+    long retail = domainId("Retail");
+    AtomicBoolean moved = new AtomicBoolean();
+    return observeMapper(
+        DomainMetaMapper.class,
+        call -> {
+          if (call.getMethod().getName().equals("selectDomainMetaByIdForShare")
+              && call.getArgument(0, Long.class) == retail
+              && moved.compareAndSet(false, true)) {
+            Runnable move =
+                () -> env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+            // H2 implements the shared metalake lock as an exclusive lock. Model the move in
+            // the active transaction there; the other backends commit it on a separate connection.
+            if ("h2".equalsIgnoreCase(backendType)) {
+              move.run();
+            } else {
+              CompletableFuture.runAsync(move).orTimeout(15, TimeUnit.SECONDS).join();
+            }
+          }
+        });
   }
 
   private boolean canLockDomain(long id) throws SQLException {
@@ -1764,10 +2292,11 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   private void domainRole(String name, String domain) throws Exception {
-    role(
-        name,
-        SecurableObjects.parse(
-            domain, MetadataObject.Type.DOMAIN, List.of(Privileges.UseDomain.allow())));
+    domainRole(name, domain, Privileges.UseDomain.allow());
+  }
+
+  private void domainRole(String name, String domain, Privilege privilege) throws Exception {
+    role(name, SecurableObjects.parse(domain, MetadataObject.Type.DOMAIN, List.of(privilege)));
   }
 
   private void role(String name, SecurableObject object) throws Exception {
