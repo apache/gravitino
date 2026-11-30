@@ -52,6 +52,7 @@ import org.apache.gravitino.listener.api.event.EventSource;
 import org.apache.gravitino.metalake.MetalakeDispatcher;
 import org.apache.gravitino.metrics.MetricsSystem;
 import org.apache.gravitino.metrics.source.MetricsSource;
+import org.apache.gravitino.ontology.OntologyDispatcher;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.secret.SecretPropertyOperationDispatcher;
 import org.apache.gravitino.secret.SecretProviderRegistry;
@@ -197,6 +198,7 @@ public class GravitinoServer extends ResourceConfig {
             bind(gravitinoEnv.secretProviderRegistry()).to(SecretProviderRegistry.class).ranked(1);
             bind(gravitinoEnv.modelDispatcher()).to(ModelDispatcher.class).ranked(1);
             bind(gravitinoEnv.functionDispatcher()).to(FunctionDispatcher.class).ranked(1);
+            bind(new OntologyDispatcher(gravitinoEnv)).to(OntologyDispatcher.class).ranked(1);
             bind(gravitinoEnv.semanticModelDispatcher())
                 .to(SemanticModelDispatcher.class)
                 .ranked(1);
@@ -244,7 +246,11 @@ public class GravitinoServer extends ResourceConfig {
     // part of the Jersey-managed REST surface, so it's the only one VersioningFilter applies to.
     ClientAddressResolver clientAddressResolver = jettyServerConfig.getClientAddressResolver();
     server.addFilter(
-        new RequestContextFilter(gravitinoEnv.eventBus(), clientAddressResolver), API_ANY_PATH);
+        new RequestContextFilter(
+            gravitinoEnv.eventBus(),
+            clientAddressResolver,
+            jettyServerConfig.getRequestHeaderCapture()),
+        API_ANY_PATH);
     server.addFilter(createHttpAuditFilter(clientAddressResolver), API_ANY_PATH);
     server.addFilter(
         new VersioningFilter(jettyServerConfig.isIncludeErrorStackTrace()), API_ANY_PATH);
@@ -259,7 +265,11 @@ public class GravitinoServer extends ResourceConfig {
     // (see RequestContextFilter's class doc) applies uniformly, not only to the REST API.
     for (String pathSpec : ROOT_MOUNTED_PATHS) {
       server.addFilter(
-          new RequestContextFilter(gravitinoEnv.eventBus(), clientAddressResolver), pathSpec);
+          new RequestContextFilter(
+              gravitinoEnv.eventBus(),
+              clientAddressResolver,
+              jettyServerConfig.getRequestHeaderCapture()),
+          pathSpec);
       server.addFilter(createHttpAuditFilter(clientAddressResolver), pathSpec);
     }
 

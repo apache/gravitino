@@ -37,6 +37,7 @@ import org.apache.gravitino.storage.relational.service.JobTemplateMetaService;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.ModelMetaService;
+import org.apache.gravitino.storage.relational.service.OntologyMetaService;
 import org.apache.gravitino.storage.relational.service.PolicyMetaService;
 import org.apache.gravitino.storage.relational.service.RoleMetaService;
 import org.apache.gravitino.storage.relational.service.SchemaMetaService;
@@ -61,6 +62,7 @@ public class RelationalEntityStoreIdResolver implements EntityIdResolver {
           Entity.EntityType.JOB,
           Entity.EntityType.JOB_TEMPLATE,
           Entity.EntityType.DOMAIN,
+          Entity.EntityType.ONTOLOGY,
           Entity.EntityType.GLOSSARY_TERM,
           Entity.EntityType.KNOWLEDGE_BASE_ARTICLE);
 
@@ -170,6 +172,10 @@ public class RelationalEntityStoreIdResolver implements EntityIdResolver {
             JobTemplateMetaService.getInstance()
                 .getJobTemplateIdByMetalakeIdAndName(metalakeId, nameIdentifier.name());
         return new NamespacedEntityId(jobTemplateId, metalakeId);
+
+      case ONTOLOGY:
+        return new NamespacedEntityId(
+            OntologyMetaService.getInstance().getId(metalakeId, nameIdentifier.name()), metalakeId);
 
       case DOMAIN:
         long domainId =

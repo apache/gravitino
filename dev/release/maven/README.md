@@ -53,7 +53,7 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
 
 - ANTLR runtime 4.13.2: [BSD-3-Clause LICENSE](https://github.com/antlr/antlr4/blob/4.13.2/LICENSE.txt);
   the binary runtime JAR omits this text.
-- Aliyun OSS 3.10.2/3.13.0: the exact Maven Central source JARs contain the same
+- Aliyun OSS 3.10.2/3.13.0/3.13.2: the exact Maven Central source JARs contain the same
   BSD-2-Clause header in `com/aliyun/oss/common/utils/IniEditor.java`.
 - Google API Client 1.24.1: its exact Maven Central source JAR contains a separate
   BSD-3-Clause header in `com/google/api/client/googleapis/auth/oauth2/CloudShellCredential.java`.
@@ -86,8 +86,8 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   and [1.0.90 MIT text](https://github.com/wrandelshofer/FastDoubleParser/blob/v1.0.90/LICENSE)
   respectively. Jackson 2.18.3 also needs the Boost text identified by its parser
   NOTICE. Existing fast_float and bigint texts are preserved.
-  Versions 2.9.2/2.13.5 contain neither parser; 2.18.12, 2.21.3 and 2.21.8 already
-  include their full license texts (identical in all three). These audited versions
+  Versions 2.9.2/2.13.5 contain neither parser; 2.18.12, 2.21.3, 2.21.8 and 2.22.4 already
+  include their full license texts (identical in all four). These audited versions
   require no supplements.
 - Reactive Streams 1.0.4: [MIT-0 LICENSE](https://github.com/reactive-streams/reactive-streams-jvm/blob/v1.0.4/LICENSE).
 - JaCoCo runtime 0.8.8: its binary `about.html` identifies EPL-2.0 and the

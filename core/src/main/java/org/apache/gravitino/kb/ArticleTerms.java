@@ -22,8 +22,6 @@ package org.apache.gravitino.kb;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.Lists;
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -34,17 +32,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import javax.annotation.Nullable;
-import org.apache.gravitino.Entity.EntityType;
-import org.apache.gravitino.NameIdentifier;
-import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.UnapprovedTermException;
 import org.apache.gravitino.glossary.GlossaryAccess;
 import org.apache.gravitino.glossary.GlossaryTerm;
-import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.kb.KnowledgeBaseArticleEntity.Binding;
-import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.GlossaryTermNames;
 import org.apache.gravitino.storage.relational.mapper.ArticleSummaryMapper;
 import org.apache.gravitino.storage.relational.mapper.ArticleSummaryMapper.BoundTerm;
@@ -52,7 +44,6 @@ import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper
 import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
-import org.apache.gravitino.storage.relational.service.OwnerMetaService;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 
 /** Resolves and authorizes Term bindings using the Glossary's name and visibility rules. */
@@ -200,82 +191,7 @@ final class ArticleTerms {
         .build();
   }
 
-  record Summary(
-      String name,
-      String title,
-      ArticleStatus status,
-      List<String> domainNames,
-      @Nullable Owner owner,
-      AuditInfo auditInfo,
-      List<ArticleTermBinding> preview)
-      implements ArticleSummary {
-    @Override
-    public String[] domains() {
-      return domainNames.toArray(String[]::new);
-    }
-
-    @Override
-    public ArticleTermBinding[] terms() {
-      return preview
-          .subList(0, Math.min(preview.size(), ArticleListFilter.DEFAULT_LIMIT))
-          .toArray(ArticleTermBinding[]::new);
-    }
-
-    @Override
-    public boolean termsHasMore() {
-      return preview.size() > ArticleListFilter.DEFAULT_LIMIT;
-    }
-  }
-
-  record DirectOwner(String name, Owner.Type type) implements Owner {}
-
-  ArticlePage articles(long lake, Binding target, boolean deprecated, int limit, int offset) {
-    var rows =
-        SessionUtils.getWithoutCommit(
-            KnowledgeBaseArticleMapper.class,
-            mapper -> mapper.articlesForTarget(lake, target, deprecated, limit + 1, offset));
-    boolean more = rows.size() > limit;
-    var page = rows.subList(0, Math.min(limit, rows.size()));
-    if (page.isEmpty()) {
-      return ArticlePage.of(List.of(), false);
-    }
-    Map<Long, NameIdentifier> names = new HashMap<>();
-    for (var row : page) {
-      names.put(row.getArticleId(), NameIdentifier.of(metalake, row.getArticleName()));
-    }
-    Map<String, Owner> owners = new HashMap<>();
-    for (var relation :
-        OwnerMetaService.getInstance()
-            .listOwnersByObjectIds(metalake, names, EntityType.KNOWLEDGE_BASE_ARTICLE)) {
-      var entity = relation.targetEntity();
-      owners.put(
-          relation.source().name(),
-          new DirectOwner(entity.name(), Owner.Type.valueOf(entity.type().name())));
-    }
-    var memberships = new ArticleDomains(metalake, authorization).pageNames(lake, names.keySet());
-    var previews = previews(lake, names.keySet());
-    List<ArticleSummary> result = new ArrayList<>();
-    for (var row : page) {
-      long id = row.getArticleId();
-
-      try {
-        result.add(
-            new Summary(
-                row.getArticleName(),
-                row.getTitle(),
-                ArticleStatus.valueOf(row.getStatus()),
-                memberships.getOrDefault(id, List.of()),
-                owners.get(row.getArticleName()),
-                JsonUtils.anyFieldMapper().readValue(row.getAuditInfo(), AuditInfo.class),
-                previews.getOrDefault(id, List.of())));
-      } catch (IOException failure) {
-        throw new UncheckedIOException(failure);
-      }
-    }
-    return ArticlePage.of(result, more);
-  }
-
-  private Map<Long, List<ArticleTermBinding>> previews(long lake, Set<Long> articles) {
+  Map<Long, List<ArticleTermBinding>> previews(long lake, Set<Long> articles) {
     Map<Long, List<ArticleTermBinding>> previews = new HashMap<>();
     Set<Long> pending = new HashSet<>(articles);
     BoundTerm cursor = null;

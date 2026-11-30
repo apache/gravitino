@@ -64,6 +64,9 @@ public interface Entity extends Serializable {
   /** The domain schema name in the system catalog. */
   String DOMAIN_SCHEMA_NAME = "domain";
 
+  /** Virtual schema for metalake-wide ontologies. */
+  String ONTOLOGY_SCHEMA_NAME = "ontology";
+
   /** Enumeration defining the types of entities in the Gravitino framework. */
   @Getter
   enum EntityType {
@@ -89,6 +92,8 @@ public interface Entity extends Serializable {
     AUDIT,
     FUNCTION,
     DOMAIN,
+    ONTOLOGY,
+    ONTOLOGY_MAPPING,
     GLOSSARY_TERM,
     KNOWLEDGE_BASE_ARTICLE;
   }

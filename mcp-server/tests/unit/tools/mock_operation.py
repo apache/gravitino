@@ -32,6 +32,7 @@ from mcp_server.client import (
 )
 from mcp_server.client.fileset_operation import FilesetOperation
 from mcp_server.client.job_operation import JobOperation
+from mcp_server.client.kb_article_operation import KBArticleOperation
 from mcp_server.client.metalake_operation import MetalakeOperation
 from mcp_server.client.partition_operation import PartitionOperation
 from mcp_server.client.semantic_model_operation import SemanticModelOperation
@@ -44,6 +45,9 @@ class MockOperation(GravitinoOperation):
         self, metalake, uri, authorization="", *, auth=None, read_timeout=60.0
     ):
         pass
+
+    def as_ontology_operation(self):
+        raise NotImplementedError
 
     def as_table_operation(self) -> TableOperation:
         return MockTableOperation()
@@ -68,6 +72,9 @@ class MockOperation(GravitinoOperation):
 
     def as_glossary_operation(self) -> GlossaryOperation:
         return create_autospec(GlossaryOperation, instance=True)
+
+    def as_kb_article_operation(self) -> KBArticleOperation:
+        return create_autospec(KBArticleOperation, instance=True)
 
     def as_tag_operation(self) -> TagOperation:
         return MockTagOperation()
@@ -526,9 +533,18 @@ class MockSemanticModelOperation(SemanticModelOperation):
         return "[]"
 
     async def load_semantic_model(
-        self, catalog_name: str, schema_name: str, semantic_model_name: str
+        self,
+        catalog_name: str,
+        schema_name: str,
+        semantic_model_name: str,
+        revision=None,
     ) -> str:
         return '{"name": "mock_semantic_model"}'
+
+    async def list_semantic_model_revisions(
+        self, catalog_name: str, schema_name: str, semantic_model_name: str
+    ) -> str:
+        return "[]"
 
     # pylint: disable=too-many-positional-arguments
     async def create_semantic_model(
@@ -548,6 +564,8 @@ class MockSemanticModelOperation(SemanticModelOperation):
         schema_name: str,
         semantic_model_name: str,
         updates: list[dict],
+        *,
+        expected_revision: Optional[int] = None,
     ) -> str:
         return '{"name": "mock_semantic_model"}'
 

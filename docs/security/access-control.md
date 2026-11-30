@@ -139,6 +139,11 @@ A role holds objects, and for each one a list of privileges, each carrying an `A
 condition. A privilege binds only to object types it supports, so `CREATE_TABLE` binds to a metalake,
 catalog, or schema, never to a table. Whoever creates a role owns it, and can alter or delete it.
 
+A role cannot be deleted while an access control policy names it in its applicable roles. Remove
+the role from those policies, or delete them, first. The deletion fails with `InUseException`
+(HTTP 409); in a bulk delete, only that role's item fails. Deleting the metalake removes its roles
+and policies together and is not blocked.
+
 #### Ownership
 
 Ownership can be held by a group as well as a user, in which case every member of that group holds
@@ -184,35 +189,35 @@ sets the scope of the grant. Binding a privilege to a type not listed for it is 
 
 ### Data Object Privileges
 
-| Privilege                    | Grantable On                                                  | What It Allows                                                                                                                                                               |
-|------------------------------|---------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `CREATE_CATALOG`             | Metalake                                                      | Create catalogs                                                                                                                                                              |
-| `USE_CATALOG`                | Metalake, Catalog                                             | Use any catalog in scope, and reach the objects inside it                                                                                                                    |
-| `CREATE_SCHEMA`              | Metalake, Catalog, Schema                                     | Create schemas or nested schemas in scope                                                                                                                                    |
-| `USE_SCHEMA`                 | Metalake, Catalog, Schema                                     | Use any schema in scope, and reach the objects inside it                                                                                                                     |
-| `CREATE_TABLE`               | Metalake, Catalog, Schema                                     | Create tables in any schema in scope                                                                                                                                         |
-| `PROBE_TABLE_LIKE`           | Metalake, Catalog, Schema, Table, View                        | Probe whether a table-like object exists without reading its data                                                                                                            |
-| `SELECT_TABLE`               | Metalake, Catalog, Schema, Table                              | Read any table in scope                                                                                                                                                      |
-| `MODIFY_TABLE`               | Metalake, Catalog, Schema, Table                              | Read and write to, and alter the schema of, any table in scope                                                                                                               |
-| `CREATE_VIEW`                | Metalake, Catalog, Schema                                     | Create views in any schema in scope                                                                                                                                          |
-| `SELECT_VIEW`                | Metalake, Catalog, Schema, View                               | Read view metadata in scope                                                                                                                                                  |
-| `CREATE_TOPIC`               | Metalake, Catalog, Schema                                     | Create topics in any schema in scope                                                                                                                                         |
-| `CONSUME_TOPIC`              | Metalake, Catalog, Schema, Topic                              | Consume from any topic in scope                                                                                                                                              |
-| `PRODUCE_TOPIC`              | Metalake, Catalog, Schema, Topic                              | Consume from, produce to, and alter any topic in scope                                                                                                                       |
-| `CREATE_FILESET`             | Metalake, Catalog, Schema                                     | Create filesets in any schema in scope                                                                                                                                       |
-| `READ_FILESET`               | Metalake, Catalog, Schema, Fileset                            | Read any fileset in scope                                                                                                                                                    |
-| `WRITE_FILESET`              | Metalake, Catalog, Schema, Fileset                            | Read, write, and alter any fileset in scope                                                                                                                                  |
-| `REGISTER_MODEL`             | Metalake, Catalog, Schema                                     | Register models in any schema in scope                                                                                                                                       |
-| `LINK_MODEL_VERSION`         | Metalake, Catalog, Schema, Model                              | Link versions to any model in scope                                                                                                                                          |
-| `USE_MODEL`                  | Metalake, Catalog, Schema, Model                              | Read the metadata of, and download versions of, any model in scope                                                                                                           |
-| `USE_SECRETS`                | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model | Call `getSecrets` (cloud access-key pairs omitted unless also granted `INCLUDE_CREDENTIAL_SECRETS`); required with `INCLUDE_CREDENTIAL_SECRETS` for catalog `getCredentials` |
-| `INCLUDE_CREDENTIAL_SECRETS` | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model | With `USE_SECRETS`, include cloud access-key pairs in `getSecrets` and authorize catalog `getCredentials`                                                                    |
-| `REGISTER_FUNCTION`          | Metalake, Catalog, Schema                                     | Register functions in any schema in scope                                                                                                                                    |
-| `EXECUTE_FUNCTION`           | Metalake, Catalog, Schema, Function                           | Read the metadata of, and execute, any function in scope                                                                                                                     |
-| `MODIFY_FUNCTION`            | Metalake, Catalog, Schema, Function                           | Alter or drop any function in scope                                                                                                                                          |
-| `CREATE_SEMANTIC_MODEL`      | Metalake, Catalog, Schema                                     | Create semantic models in any schema in scope                                                                                                                                |
-| `USE_SEMANTIC_MODEL`         | Metalake, Catalog, Schema, Semantic Model                     | Discover and load the definition of any semantic model in scope                                                                                                              |
-| `MODIFY_SEMANTIC_MODEL`      | Metalake, Catalog, Schema, Semantic Model                     | Rename, and alter the definition and metadata of, any semantic model in scope                                                                                                |
+| Privilege            | Grantable On                                                                | What It Allows                                                       |
+|----------------------|-----------------------------------------------------------------------------|----------------------------------------------------------------------|
+| `CREATE_CATALOG`     | Metalake                                                                    | Create catalogs                                                      |
+| `USE_CATALOG`        | Metalake, Catalog                                                           | Use any catalog in scope, and reach the objects inside it            |
+| `CREATE_SCHEMA`      | Metalake, Catalog, Schema                                                   | Create schemas or nested schemas in scope                            |
+| `USE_SCHEMA`         | Metalake, Catalog, Schema                                                   | Use any schema in scope, and reach the objects inside it             |
+| `CREATE_TABLE`       | Metalake, Catalog, Schema                                                   | Create tables in any schema in scope                                 |
+| `PROBE_TABLE_LIKE`   | Metalake, Catalog, Schema, Table, View                                      | Probe whether a table-like object exists without reading its data    |
+| `SELECT_TABLE`       | Metalake, Catalog, Schema, Table                                            | Read any table in scope                                              |
+| `MODIFY_TABLE`       | Metalake, Catalog, Schema, Table                                            | Read and write to, and alter the schema of, any table in scope       |
+| `CREATE_VIEW`        | Metalake, Catalog, Schema                                                   | Create views in any schema in scope                                  |
+| `SELECT_VIEW`        | Metalake, Catalog, Schema, View                                             | Read view metadata in scope                                          |
+| `CREATE_TOPIC`       | Metalake, Catalog, Schema                                                   | Create topics in any schema in scope                                 |
+| `CONSUME_TOPIC`      | Metalake, Catalog, Schema, Topic                                            | Consume from any topic in scope                                      |
+| `PRODUCE_TOPIC`      | Metalake, Catalog, Schema, Topic                                            | Consume from, produce to, and alter any topic in scope               |
+| `CREATE_FILESET`     | Metalake, Catalog, Schema                                                   | Create filesets in any schema in scope                               |
+| `READ_FILESET`       | Metalake, Catalog, Schema, Fileset                                          | Read any fileset in scope                                            |
+| `WRITE_FILESET`      | Metalake, Catalog, Schema, Fileset                                          | Read, write, and alter any fileset in scope                          |
+| `REGISTER_MODEL`     | Metalake, Catalog, Schema                                                   | Register models in any schema in scope                               |
+| `LINK_MODEL_VERSION` | Metalake, Catalog, Schema, Model                                            | Link versions to any model in scope                                  |
+| `USE_MODEL`          | Metalake, Catalog, Schema, Model                                            | Read the metadata of, and download versions of, any model in scope   |
+| `USE_SECRETS`                   | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model | Soft-unlock `getSecrets` (empty map without it, not 403); static credential keys still omitted unless also granted `INCLUDE_CREDENTIAL_SECRETS`; with `INCLUDE_CREDENTIAL_SECRETS`, include static providers on catalog/fileset `getCredentials` |
+| `INCLUDE_CREDENTIAL_SECRETS`    | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model | With `USE_SECRETS`, include static credential properties in `getSecrets` and static providers on catalog/fileset `getCredentials` (token providers need only metadata access; missing privileges soft-filter, not 403) |
+| `REGISTER_FUNCTION`  | Metalake, Catalog, Schema                                                   | Register functions in any schema in scope                            |
+| `EXECUTE_FUNCTION`   | Metalake, Catalog, Schema, Function                                         | Read the metadata of, and execute, any function in scope             |
+| `MODIFY_FUNCTION`    | Metalake, Catalog, Schema, Function                                         | Alter or drop any function in scope                                  |
+| `CREATE_SEMANTIC_MODEL` | Metalake, Catalog, Schema           | Create semantic models in any schema in scope                      |
+| `USE_SEMANTIC_MODEL` | Metalake, Catalog, Schema, Semantic Model | Discover and load the definition of any semantic model in scope |
+| `MODIFY_SEMANTIC_MODEL` | Metalake, Catalog, Schema, Semantic Model | Rename, and alter the definition and metadata of, any semantic model in scope |
 
 Either `SELECT_TABLE` or `MODIFY_TABLE` is enough to load a table's metadata. Topics and filesets
 have similar read/write privilege pairs. Views do not have a modify privilege: `SELECT_VIEW` reads
@@ -248,16 +253,38 @@ object and its descendants.
 `APPLY_TAG`, `APPLY_POLICY`, and `USE_JOB_TEMPLATE` scope differently from every other privilege on
 this page. The object they bind to is the instrument the holder may use, not the object the operation
 acts on. Granting `APPLY_POLICY` on the policy `pii_masking` lets the holder associate that
-policy with tags, provided they also have `APPLY_TAG` on each tag. Granting it on the metalake
-covers any policy in that metalake.
+policy with tags, subject to the tag-side checks below. Granting it on the metalake covers any
+policy in that metalake.
 
-Assigning a tag to a metadata object requires `APPLY_TAG` on the tag and access to the object.
-Associating a policy with a tag requires access to both: `APPLY_POLICY` on the policy and
-`APPLY_TAG` on the tag. Ownership can satisfy either check.
+To add or remove a tag, you need access to the object and either ownership of the tag or the
+`APPLY_TAG` privilege. These rules apply to all tags. Applying a tag can grant the access defined
+by its policies.
+
+If a table and its schema have different values for the same tag, the table's value takes priority.
+If you remove the table's value, the schema's value applies again. This can change which policies
+grant access to the table.
+
+Unbinding a policy from a tag requires ownership or `APPLY_TAG` on the tag or metalake, and
+ownership or `APPLY_POLICY` on the policy or metalake. For policies other than access-control
+policies, these same permissions are required to bind a policy to a tag.
 
 Reading a tag requires `VIEW_TAG` or `APPLY_TAG`; reading a policy requires `VIEW_POLICY` or
-`APPLY_POLICY`. The view privileges do not allow tag assignment or policy-to-tag association.
-List results include only tags and policies the caller can read.
+`APPLY_POLICY`. List results include only tags and policies the caller can read.
+
+Access-control policies require metalake `MANAGE_GRANTS` in addition to the usual permissions for
+these operations:
+
+- **Create:** `CREATE_POLICY` on the metalake.
+- **Bind to a tag:** Ownership of the tag, or `VIEW_TAG` or `APPLY_TAG` on the tag or metalake,
+  and ownership of the policy, or `APPLY_POLICY` on the policy or metalake. `VIEW_POLICY` alone
+  is not sufficient.
+- **Widen:** Policy ownership. Widening means adding a role or privilege, whether or not the
+  policy is bound.
+- **Re-enable a bound policy:** Policy ownership.
+
+A policy owner can make other edits, including narrowing, disable a policy, or enable an unbound
+policy without the additional `MANAGE_GRANTS` requirement. Explicit denies apply to privilege
+checks.
 
 ### Glossary Privileges
 
@@ -338,11 +365,15 @@ ownership, the same as altering it, because the caller chooses what the server c
 Table statistics follow the table itself: reading them takes `SELECT_TABLE` or `MODIFY_TABLE`,
 writing them takes `MODIFY_TABLE`. Model versions follow the model: `USE_MODEL` to read, owner to
 alter or delete. Fetching plaintext secrets (`getSecrets`) requires owning the metalake or holding
-`USE_SECRETS`. Cloud access-key pairs are included only when the caller is the metalake owner or also
-holds `INCLUDE_CREDENTIAL_SECRETS`. Catalog credential vending (`getCredentials`) requires metadata access plus both
-`USE_SECRETS` and `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership. Missing either privilege
-returns a forbidden error. Fileset credential vending retains its path-based authorization. Callers who can load the object but lack
-`USE_SECRETS` receive an empty `getSecrets` result rather than a forbidden error.
+`USE_SECRETS`. Canonical static credential keys on that object (and catalog keys implied by
+its effective providers) are included only when the caller is the metalake owner or also holds
+`INCLUDE_CREDENTIAL_SECRETS`. Typos and non-canonical aliases are not treated as static
+credential keys for this filter. Catalog and fileset credential vending (`getCredentials`)
+always require metadata access (filesets keep path-based read/write checks). Static providers
+also need both `USE_SECRETS` and `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership; token
+providers do not. Without those privileges, the response includes only token credentials
+(static ones are omitted). Callers who can load the object but lack `USE_SECRETS` receive an
+empty `getSecrets` result rather than a forbidden error.
 
 The View row applies to metadata operations through both the native Gravitino REST API and the
 Iceberg REST Catalog when authorization is enabled. Listing first requires access to the schema and
@@ -377,7 +408,7 @@ support is a missing source (`400`); no unsupported View lookup is attempted.
 | Group            | `MANAGE_GROUPS`         | `MANAGE_GROUPS`, or a member           | `MANAGE_GROUPS` |                                                    |
 | Role             | `CREATE_ROLE`           | `MANAGE_GRANTS`, or a holder or owner  | Owner           | Grant or revoke: `MANAGE_GRANTS`                   |
 | Tag              | `CREATE_TAG`            | `VIEW_TAG` or `APPLY_TAG`              | Owner           | Assign: `APPLY_TAG` and access to the object       |
-| Policy           | `CREATE_POLICY`         | `VIEW_POLICY` or `APPLY_POLICY`        | Owner           | Associate with tag: `APPLY_POLICY` and `APPLY_TAG` |
+| Policy           | `CREATE_POLICY`         | `VIEW_POLICY` or `APPLY_POLICY`        | Owner           | Associate with tag: see [governance and administrative privileges](#governance-and-administrative-privileges) |
 | Job template     | `REGISTER_JOB_TEMPLATE` | `USE_JOB_TEMPLATE`                     | Owner           | Run a job: `RUN_JOB` and `USE_JOB_TEMPLATE`        |
 | Job              |                         | Owner                                  | Owner           |                                                    |
 | Secret providers |                         | Owner or `VIEW_SECRET_PROVIDERS`       |                 |                                                    |

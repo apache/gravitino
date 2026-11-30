@@ -249,7 +249,7 @@ public class JcasbinAuthorizationLookups {
       return metadataId;
     }
 
-    /** Returns whether the catalog rules needed to normalize the object could not be resolved. */
+    /** Returns whether the metadata identity could not be resolved safely for this request. */
     boolean normalizationFailed() {
       return normalizationFailed;
     }

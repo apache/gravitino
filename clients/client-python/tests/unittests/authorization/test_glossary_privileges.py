@@ -26,9 +26,9 @@ from gravitino.dto.authorization.privilege_dto import PrivilegeDTO
 class TestGlossaryPrivileges(unittest.TestCase):
     def test_definition_grant_scopes_and_round_trip(self):
         for name, bit in (
-            ("VIEW_DEFINITION", 44),
-            ("CREATE_DEFINITION", 45),
-            ("MANAGE_DEFINITIONS", 46),
+            ("VIEW_DEFINITION", 47),
+            ("CREATE_DEFINITION", 48),
+            ("MANAGE_DEFINITIONS", 49),
         ):
             for factory in (Privileges.allow, Privileges.deny):
                 privilege = factory(name)
