@@ -38,6 +38,7 @@ class MetadataObjects:
             MetadataObject.Type.ROLE,
             MetadataObject.Type.TAG,
             MetadataObject.Type.DOMAIN,
+            MetadataObject.Type.ONTOLOGY,
             MetadataObject.Type.GLOSSARY_TERM,
             MetadataObject.Type.POLICY,
             MetadataObject.Type.JOB,
@@ -74,10 +75,9 @@ class MetadataObjects:
     ) -> MetadataObject:
         if isinstance(name_or_names, str):
             Precondition.check_argument(
-                type_
-                not in {MetadataObject.Type.DOMAIN, MetadataObject.Type.GLOSSARY_TERM}
+                type_ not in {MetadataObject.Type.DOMAIN, MetadataObject.Type.ONTOLOGY, MetadataObject.Type.GLOSSARY_TERM}
                 or parent is None,
-                "Domains and glossary terms must not have a parent",
+                f"A {type_.value} metadata object must not have a parent",
             )
             name = name_or_names
             full_name = (
@@ -139,6 +139,7 @@ class MetadataObjects:
             MetadataObject.Type.CATALOG,
             MetadataObject.Type.ROLE,
             MetadataObject.Type.DOMAIN,
+            MetadataObject.Type.ONTOLOGY,
             MetadataObject.Type.GLOSSARY_TERM,
         }:
             return None

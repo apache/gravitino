@@ -38,6 +38,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.SchemaChange;
 import org.apache.gravitino.catalog.lakehouse.iceberg.ops.IcebergCatalogWrapperHelper;
+import org.apache.gravitino.catalog.lakehouse.iceberg.utils.IcebergTablePropertiesUtil;
 import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
@@ -475,7 +476,7 @@ public class IcebergCatalogOperations
                   catalog -> helper.buildIcebergTableChanges(catalog, schemaTableIdent, changes));
       loadTableResponse.validate();
       return IcebergTable.fromIcebergTable(loadTableResponse.tableMetadata(), tableIdent.name());
-    } catch (ValidationException e) {
+    } catch (ValidationException | BadRequestException e) {
       throw new IllegalArgumentException(e.getMessage(), e);
     } catch (org.apache.iceberg.exceptions.NoSuchTableException e) {
       throw new NoSuchTableException(e, ICEBERG_TABLE_DOES_NOT_EXIST_MSG, tableIdent.name());
@@ -627,6 +628,20 @@ public class IcebergCatalogOperations
       loadTableResponse.validate();
 
       LOG.info("Created Iceberg table {}", tableIdent.name());
+      // Keep the caller's columns, provider, and distribution. Copy only the spec properties from
+      // backend metadata; reloading the whole table rewrites those fields.
+      Map<String, String> reserved =
+          IcebergTablePropertiesUtil.buildReservedProperties(loadTableResponse.tableMetadata());
+      createdTable
+          .properties()
+          .put(
+              IcebergTablePropertiesMetadata.DEFAULT_SPEC_ID,
+              reserved.get(IcebergTablePropertiesMetadata.DEFAULT_SPEC_ID));
+      createdTable
+          .properties()
+          .put(
+              IcebergTablePropertiesMetadata.PARTITION_SPECS,
+              reserved.get(IcebergTablePropertiesMetadata.PARTITION_SPECS));
       return createdTable;
     } catch (AlreadyExistsException e) {
       throw new TableAlreadyExistsException(e, "Table already exists: %s", tableIdent.name());

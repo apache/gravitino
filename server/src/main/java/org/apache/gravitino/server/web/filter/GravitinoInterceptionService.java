@@ -48,8 +48,11 @@ import org.apache.gravitino.exceptions.BadRequestException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
 import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
+import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
+import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
+import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.NoSuchViewException;
 import org.apache.gravitino.lineage.source.rest.LineageOperations;
 import org.apache.gravitino.listener.api.event.server.AuthorizationDenialFailureEvent;
@@ -80,6 +83,8 @@ import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectTermOperations;
 import org.apache.gravitino.server.web.rest.MetalakeOperations;
 import org.apache.gravitino.server.web.rest.ModelOperations;
+import org.apache.gravitino.server.web.rest.OntologyMappingOperations;
+import org.apache.gravitino.server.web.rest.OntologyOperations;
 import org.apache.gravitino.server.web.rest.OperationType;
 import org.apache.gravitino.server.web.rest.OwnerOperations;
 import org.apache.gravitino.server.web.rest.PartitionOperations;
@@ -125,6 +130,8 @@ public class GravitinoInterceptionService implements InterceptionService {
             ModelOperations.class.getName(),
             FunctionOperations.class.getName(),
             SemanticModelOperations.class.getName(),
+            OntologyOperations.class.getName(),
+            OntologyMappingOperations.class.getName(),
             SemanticModelMetricOperations.class.getName(),
             MetadataObjectSemanticModelOperations.class.getName(),
             TopicOperations.class.getName(),
@@ -275,6 +282,18 @@ public class GravitinoInterceptionService implements InterceptionService {
             boolean authorizeResult;
             try {
               authorizeResult = executor.execute(authorizationRequestContext);
+            } catch (NoSuchTagException exception) {
+              return ExceptionHandlers.handleTagException(
+                  OperationType.ASSOCIATE,
+                  "",
+                  metalakeIdent == null ? "" : metalakeIdent.name(),
+                  exception);
+            } catch (NoSuchPolicyException exception) {
+              return ExceptionHandlers.handlePolicyException(
+                  OperationType.ASSOCIATE,
+                  "",
+                  metalakeIdent == null ? "" : metalakeIdent.name(),
+                  exception);
             } catch (NoSuchTableException exception) {
               NameIdentifier tableIdent = metadataContext.get(Entity.EntityType.TABLE);
               if (tableIdent == null) {
@@ -318,6 +337,8 @@ public class GravitinoInterceptionService implements InterceptionService {
           scope.bindIfRead(method, metalakeIdent, authorizationRequestContext);
         }
         return methodInvocation.proceed();
+      } catch (NoSuchCatalogException ex) {
+        return Utils.notFound(ex.getMessage(), ex);
       } catch (BadRequestException ex) {
         LOG.warn("Invalid authorization request", ex);
         return Utils.illegalArguments(ex.getMessage(), ex);

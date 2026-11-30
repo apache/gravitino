@@ -80,6 +80,8 @@ import org.apache.gravitino.meta.TopicEntity;
 import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
+import org.apache.gravitino.semantic.SemanticModelRevision;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.storage.relational.converters.SQLExceptionConverterFactory;
 import org.apache.gravitino.storage.relational.database.H2Database;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
@@ -96,6 +98,7 @@ import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaS
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.ModelMetaService;
 import org.apache.gravitino.storage.relational.service.ModelVersionMetaService;
+import org.apache.gravitino.storage.relational.service.OntologyMetaService;
 import org.apache.gravitino.storage.relational.service.OrphanedMetadataObjectRelationService;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
 import org.apache.gravitino.storage.relational.service.PolicyMetaService;
@@ -145,6 +148,40 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   @Override
   public List<SchemaEntity> listDescendantSchemas(NameIdentifier identifier) throws IOException {
     return SchemaMetaService.getInstance().listDescendantSchemas(identifier);
+  }
+
+  @Override
+  public SemanticModelEntity loadSemanticModelRevision(
+      NameIdentifier ident, SemanticModelRevisionSelector selector) throws IOException {
+    return SemanticModelMetaService.getInstance().getSemanticModelByIdentifier(ident, selector);
+  }
+
+  @Override
+  public SemanticModelRevision[] listSemanticModelRevisions(NameIdentifier ident)
+      throws IOException {
+    return SemanticModelMetaService.getInstance().listSemanticModelRevisions(ident);
+  }
+
+  @Override
+  public SemanticModelEntity publishSemanticModelRevision(
+      NameIdentifier ident, int revision, String principal) throws IOException {
+    return SemanticModelMetaService.getInstance().publishRevision(ident, revision, principal);
+  }
+
+  @Override
+  public List<NameIdentifier> listSemanticModelIdentifiers(Namespace namespace) throws IOException {
+    return SemanticModelMetaService.getInstance().listSemanticModelIdentifiers(namespace);
+  }
+
+  @Override
+  public SemanticModelEntity updateSemanticModel(
+      NameIdentifier ident,
+      @Nullable Integer expectedRevision,
+      boolean rename,
+      Function<SemanticModelEntity, SemanticModelEntity> updater)
+      throws IOException {
+    return SemanticModelMetaService.getInstance()
+        .updateSemanticModel(ident, expectedRevision, rename, updater);
   }
 
   @Override
@@ -220,6 +257,9 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
 
   @Override
   public boolean exists(NameIdentifier ident, Entity.EntityType entityType) throws IOException {
+    if (entityType == Entity.EntityType.SEMANTIC_MODEL) {
+      return SemanticModelMetaService.getInstance().semanticModelExists(ident);
+    }
     try {
       if (entityType == Entity.EntityType.KNOWLEDGE_BASE_ARTICLE) {
         KnowledgeBaseArticleMetaService.getInstance().getIds(ident);
@@ -288,6 +328,21 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   }
 
   @Override
+  public long getTableId(NameIdentifier identifier) {
+    return TableMetaService.getInstance().getTableIdByIdentifier(identifier);
+  }
+
+  @Override
+  public long getSemanticModelId(NameIdentifier identifier) {
+    return SemanticModelMetaService.getInstance().getSemanticModelIdByIdentifier(identifier);
+  }
+
+  @Override
+  public long getOntologyId(NameIdentifier identifier) {
+    return OntologyMetaService.getInstance().getId(identifier);
+  }
+
+  @Override
   public <E extends Entity & HasIdentifier> E get(
       NameIdentifier ident, Entity.EntityType entityType)
       throws NoSuchEntityException, IOException {
@@ -334,6 +389,8 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return (E) ViewMetaService.getInstance().getViewByIdentifier(ident);
       case SEMANTIC_MODEL:
         return (E) SemanticModelMetaService.getInstance().getSemanticModelByIdentifier(ident);
+      case ONTOLOGY:
+        return (E) OntologyMetaService.getInstance().getEntity(ident);
       default:
         throw new UnsupportedEntityTypeException(
             "Unsupported entity type: %s for get operation", entityType);
@@ -472,19 +529,26 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       Class<E> clazz,
       Consumer<E> postDeleteAction)
       throws IOException {
-    if (entityType == Entity.EntityType.KNOWLEDGE_BASE_ARTICLE) {
-      return KnowledgeBaseArticleMetaService.getInstance()
-          .deleteAndGet(ident, (before, after) -> postDeleteAction.accept(clazz.cast(before)))
-          .map(clazz::cast);
+    switch (entityType) {
+      case KNOWLEDGE_BASE_ARTICLE:
+        return KnowledgeBaseArticleMetaService.getInstance()
+            .deleteAndGet(ident, (before, after) -> postDeleteAction.accept(clazz.cast(before)))
+            .map(clazz::cast);
+      case FILESET:
+        return deleteWithCallback(
+            ident,
+            entityType,
+            () -> clazz.cast(FilesetMetaService.getInstance().deleteFilesetAndGet(ident)),
+            postDeleteAction);
+      case ROLE:
+        return deleteWithCallback(
+            ident,
+            entityType,
+            () -> clazz.cast(RoleMetaService.getInstance().deleteRoleAndGet(ident)),
+            postDeleteAction);
+      default:
+        return RelationalBackend.super.deleteAndGet(ident, entityType, clazz, postDeleteAction);
     }
-    if (entityType != Entity.EntityType.FILESET) {
-      return RelationalBackend.super.deleteAndGet(ident, entityType, clazz, postDeleteAction);
-    }
-    return deleteWithCallback(
-        ident,
-        entityType,
-        () -> clazz.cast(FilesetMetaService.getInstance().deleteFilesetAndGet(ident)),
-        postDeleteAction);
   }
 
   @Override
@@ -583,6 +647,13 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return SemanticModelMetaService.getInstance()
             .deleteSemanticModelMetasByLegacyTimeline(
                 legacyTimeline, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
+      case ONTOLOGY:
+      case ONTOLOGY_MAPPING:
+        return OntologyMetaService.getInstance()
+            .purge(
+                entityType == Entity.EntityType.ONTOLOGY_MAPPING,
+                legacyTimeline,
+                GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
       case DOMAIN:
         return DomainMetaService.getInstance()
             .deleteDomainMetasByLegacyTimeline(
@@ -642,6 +713,14 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return SemanticModelMetaService.getInstance()
             .deleteSemanticModelVersionsByRetentionCount(
                 versionRetentionCount, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
+
+      case ONTOLOGY:
+      case ONTOLOGY_MAPPING:
+        return OntologyMetaService.getInstance()
+            .retireVersions(
+                entityType == Entity.EntityType.ONTOLOGY_MAPPING,
+                versionRetentionCount,
+                GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
 
       case FILESET:
         return FilesetMetaService.getInstance()
