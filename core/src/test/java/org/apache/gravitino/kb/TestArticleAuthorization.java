@@ -1291,7 +1291,11 @@ class TestArticleAuthorization extends TestJDBCBackend {
               NoSuchKnowledgeBaseArticleException.class, () -> manager.loadArticle(LAKE, "draft"));
           manager.detachDomain(LAKE, "missing", "Sales");
           manager.detachDomain(LAKE, "draft", "Sales");
-          manager.detachDomain(LAKE, "draft", "Sales");
+          try (var queries = ArticleQueries.record()) {
+            manager.detachDomain(LAKE, "draft", "Sales");
+            assertEquals(1, queries.count("domains"));
+            assertEquals(0, queries.count("bindings"));
+          }
           return null;
         });
     var after = as("lakeOwner", () -> manager.loadArticle(LAKE, "draft"));
