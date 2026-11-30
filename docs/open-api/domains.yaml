@@ -239,8 +239,10 @@ paths:
       operationId: deleteDomain
       description: >-
         Deleting a domain keeps its backing tag, tag assignments and tagged objects. A domain with
-        subdomains or glossary terms returns HTTP 409 (NonEmptyDomainException, code 1005).
-        Remove or detach its subdomains and clear its glossary term memberships before retrying.
+        subdomains, glossary terms or knowledge base articles returns HTTP 409 (NonEmptyDomainException, code 1005).
+        Remove or detach its subdomains and clear its definition memberships before retrying.
+        Detaching a glossary term requires edit access to the term, read access to the domain,
+        and effective VIEW_DEFINITION and CREATE_DEFINITION on that domain.
         Returns dropped=false if the domain is absent or is a draft hidden from the caller.
         Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake.
         Other permission failures return 403.

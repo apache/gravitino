@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.security.PrivilegedExceptionAction;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -1075,6 +1076,112 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertThrows(
               NoSuchTermException.class,
               () -> manager.listArticlesForTerm(LAKE, "Second", false, 1, 0));
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void termBindingsHonorDeniesInheritedFromTheTermsParentDomain() throws Exception {
+    insertDomain(LAKE, "Finance", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    insertDomain(LAKE, "Payroll", Domain.Status.PUBLISHED, "Finance", AUDIT_INFO);
+    role(
+        "denyFinance",
+        SecurableObjects.parse(
+            "Finance", MetadataObject.Type.DOMAIN, List.of(Privileges.deny("VIEW_DEFINITION"))));
+    user("editor", "manage", "denyFinance");
+    var glossary = new GlossaryManager(ids::incrementAndGet, true);
+    as(
+        "lakeOwner",
+        () -> {
+          glossary.createTerm(LAKE, TermSpec.builder("Salary").withDomains("Payroll").build());
+          glossary.createTerm(LAKE, TermSpec.builder("Hours").build());
+          manager.createArticle(LAKE, article("guide", ArticleStatus.PUBLISHED));
+          return manager.alterArticle(
+              LAKE, "guide", null, KnowledgeBaseArticleChange.addTerms("Salary", "Hours"));
+        });
+    as(
+        "editor",
+        () -> {
+          var page = manager.listTermBindings(LAKE, "guide", 1, 0);
+          assertEquals(
+              List.of("Hours"), page.terms().stream().map(ArticleTermBinding::name).toList());
+          assertFalse(page.hasMore());
+          assertThrows(
+              NoSuchTermException.class,
+              () -> manager.listArticlesForTerm(LAKE, "Salary", false, 1, 0));
+          var summary = manager.listArticlesForTerm(LAKE, "Hours", false, 1, 0).articles().get(0);
+          assertEquals(
+              List.of("Hours"),
+              Arrays.stream(summary.terms()).map(ArticleTermBinding::name).toList());
+          assertThrows(
+              NoSuchTermException.class,
+              () ->
+                  manager.alterArticle(
+                      LAKE, "guide", null, KnowledgeBaseArticleChange.removeTerms("Salary")));
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void articlePreviewsShareTermMembershipsWithinEachReadSnapshot() throws Exception {
+    insertDomain(LAKE, "Finance", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    role(
+        "financeView",
+        SecurableObjects.parse(
+            "Finance", MetadataObject.Type.DOMAIN, List.of(Privileges.allow("VIEW_DEFINITION"))));
+    user("financeReader", "financeView");
+    var glossary = new GlossaryManager(ids::incrementAndGet, true);
+    as(
+        "lakeOwner",
+        () -> {
+          glossary.createTerm(LAKE, TermSpec.builder("Cost").withDomains("Finance").build());
+          for (String article : List.of("budget", "forecast")) {
+            manager.createArticle(LAKE, article(article, ArticleStatus.PUBLISHED));
+            manager.alterArticle(LAKE, article, null, KnowledgeBaseArticleChange.addTerms("Cost"));
+          }
+          return null;
+        });
+    as(
+        "viewer",
+        () -> {
+          try (var queries = ArticleQueries.record()) {
+            var articles = manager.listArticles(LAKE);
+            assertEquals(2, articles.size());
+            for (var article : articles) {
+              assertEquals(
+                  List.of("Cost"), article.terms().stream().map(ArticleTermBinding::name).toList());
+            }
+            assertEquals(1, queries.count("listDomainNames"));
+          }
+          try (var queries = ArticleQueries.record()) {
+            var articles = manager.listArticlesForTerm(LAKE, "Cost", false, 10, 0).articles();
+            assertEquals(
+                List.of("budget", "forecast"),
+                articles.stream().map(ArticleSummary::name).toList());
+            for (var article : articles) {
+              assertEquals(
+                  List.of("Cost"),
+                  Arrays.stream(article.terms()).map(ArticleTermBinding::name).toList());
+            }
+            assertEquals(1, queries.count("listDomainNames"));
+          }
+          return null;
+        });
+    as(
+        "financeReader",
+        () -> {
+          assertTrue(manager.listArticlesForTerm(LAKE, "Cost", false, 10, 0).articles().isEmpty());
+          return null;
+        });
+    as(
+        "denied",
+        () -> {
+          try (var queries = ArticleQueries.record()) {
+            assertThrows(
+                NoSuchTermException.class,
+                () -> manager.listArticlesForTerm(LAKE, "Cost", false, 10, 0));
+            assertEquals(0, queries.count("listDomainNames"));
+          }
           return null;
         });
   }
