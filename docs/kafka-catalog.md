@@ -65,13 +65,18 @@ Kafka compares each entry of the list, after trimming spaces, with the value of
 `sasl.oauthbearer.token.endpoint.url` as an exact string. It does not accept a prefix or a missing
 or extra trailing slash, so list the URL exactly as the catalog configures it.
 
-Both properties are JVM-wide. Every Kafka client in the server JVM reads them, including a server
-plugin that uses a config provider or OAUTHBEARER, whichever classloader it comes from. Gravitino
-sets them when the first Kafka catalog is loaded, not when the server starts, so a plugin that
-needs different values must set them itself with `-D` to get the same result in any load order.
+Both properties are JVM-wide. Every Kafka client in the server JVM reads them if its Kafka version
+supports the property, whether the client belongs to a catalog or to a server plugin that uses a
+config provider or OAUTHBEARER, whichever classloader it comes from. A plugin that ships Kafka 3.4.0
+reads neither property and keeps its previous behavior. Gravitino sets them when the first Kafka
+catalog is loaded, not when the server starts, so a plugin that needs different values must set them
+itself with `-D` to get the same result in any load order.
+
 With `org.apache.kafka.automatic.config.providers=none`, the Kafka client rejects every
 `config.providers` class, even one that a client config names, unless the class is listed in that
-property with `-D`.
+property with `-D`. Listing a class can enable it for a server plugin, but a Kafka catalog still
+rejects `gravitino.bypass.config.providers` and its subkeys, so remove them from every catalog even
+when the class is allowed in the JVM.
 
 Set the allow list with `-D` in `JAVA_OPTS`, for example in `conf/gravitino-env.sh`:
 

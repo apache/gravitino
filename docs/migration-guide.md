@@ -137,9 +137,12 @@ and shutdown steps in [Upgrade Gravitino](./how-to-upgrade.md) before applying t
   `-D`: `org.apache.kafka.automatic.config.providers=none`, which rejects every `config.providers`
   class in the server JVM unless it is listed in this property with `-D`, and an empty
   `org.apache.kafka.sasl.oauthbearer.allowed.urls`. Both are JVM-wide, so every Kafka client in the
-  server JVM reads them, including a server plugin that uses a config provider or OAUTHBEARER. They
+  server JVM reads them if its Kafka version supports the property, including a server plugin that
+  uses a config provider or OAUTHBEARER. A plugin that ships Kafka 3.4.0 reads neither property. They
   are set when the first Kafka catalog is loaded, not when the server starts, so such a plugin must
-  set the properties itself with `-D`. The empty allow list affects only Kafka catalogs whose
+  set the properties itself with `-D`. Listing a provider class in the first property does not make
+  a Kafka catalog accept `gravitino.bypass.config.providers`, which must still be removed. The empty
+  allow list affects only Kafka catalogs whose
   `sasl.login.callback.handler.class` is Kafka's
   `org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginCallbackHandler` or its legacy
   subclass `org.apache.kafka.common.security.oauthbearer.secured.OAuthBearerLoginCallbackHandler`.

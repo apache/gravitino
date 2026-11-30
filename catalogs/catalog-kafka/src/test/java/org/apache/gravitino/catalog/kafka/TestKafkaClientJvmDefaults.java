@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.connector.CatalogInfo;
@@ -42,6 +43,8 @@ import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.config.ConfigData;
+import org.apache.kafka.common.config.provider.ConfigProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -148,23 +151,47 @@ public class TestKafkaClientJvmDefaults {
 
   @Test
   public void testExplicitConfigProviderIsLoadedWhenListed() {
+    // The provider is test-owned and returns a fixed value, so the test does not depend on the
+    // environment variables of the test worker.
     System.setProperty(
         AbstractConfig.AUTOMATIC_CONFIG_PROVIDERS_PROPERTY,
-        "org.apache.kafka.common.config.provider.EnvVarConfigProvider");
+        FixedValueConfigProvider.class.getName());
     KafkaCatalogOperations.applyClientJvmDefaults();
     Map<String, Object> clientConfig =
         ImmutableMap.of(
             AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
             "127.0.0.1:1",
             "config.providers",
-            "env",
-            "config.providers.env.class",
-            "org.apache.kafka.common.config.provider.EnvVarConfigProvider",
+            "fixed",
+            "config.providers.fixed.class",
+            FixedValueConfigProvider.class.getName(),
             "client.id",
-            "${env:PATH}");
+            "${fixed:" + FixedValueConfigProvider.KEY + "}");
 
     Assertions.assertEquals(
-        System.getenv("PATH"), new AdminClientConfig(clientConfig).getString("client.id"));
+        FixedValueConfigProvider.VALUE, new AdminClientConfig(clientConfig).getString("client.id"));
+  }
+
+  /** A config provider that resolves one fixed key to a fixed value. */
+  public static class FixedValueConfigProvider implements ConfigProvider {
+    static final String KEY = "key";
+    static final String VALUE = "resolved-by-test-provider";
+
+    @Override
+    public void configure(Map<String, ?> configs) {}
+
+    @Override
+    public ConfigData get(String path) {
+      return new ConfigData(ImmutableMap.of(KEY, VALUE));
+    }
+
+    @Override
+    public ConfigData get(String path, Set<String> keys) {
+      return new ConfigData(ImmutableMap.of(KEY, VALUE));
+    }
+
+    @Override
+    public void close() {}
   }
 
   @Test
