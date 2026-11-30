@@ -232,7 +232,8 @@ public final class KnowledgeBaseArticleMetaService {
                 if (row == null) {
                   throw missing(ident);
                 }
-                return new ScopedArticle(lake, materialize(ident.namespace(), row, mapper));
+                return new ScopedArticle(
+                    lake, materialize(ident.namespace(), row, mapper, domainIds(row)));
               });
         });
   }
@@ -619,7 +620,7 @@ public final class KnowledgeBaseArticleMetaService {
             if (row == null) {
               throw onMissingTarget.apply(missing(ident));
             }
-            before = materialize(ident.namespace(), row, mapper);
+            before = materialize(ident.namespace(), row, mapper, domainIds(row));
           } else {
             before = observe(ident);
             if (before == null) {
@@ -678,19 +679,22 @@ public final class KnowledgeBaseArticleMetaService {
           lockDomain.accept(lake);
           KnowledgeBaseArticlePO row =
               mapper.lock(lake, KnowledgeBaseArticle.normalizeName(ident.name()));
-          if (row != null) {
-            KnowledgeBaseArticleEntity before = materialize(ident.namespace(), row, mapper);
-            if (before.domainIds().contains(domainId)) {
-              Set<Long> remaining = new HashSet<>(before.domainIds());
-              remaining.remove(domainId);
-              KnowledgeBaseArticleEntity after =
-                  before.toBuilder()
-                      .withDomainIds(remaining)
-                      .withAuditInfo(modifiedAudit.apply(before))
-                      .build();
-              replace(mapper, row, before, after, hook);
-            }
+          if (row == null) {
+            return null;
           }
+          Set<Long> domains = domainIds(row);
+          if (!domains.contains(domainId)) {
+            return null;
+          }
+          KnowledgeBaseArticleEntity before = materialize(ident.namespace(), row, mapper, domains);
+          Set<Long> remaining = new HashSet<>(domains);
+          remaining.remove(domainId);
+          KnowledgeBaseArticleEntity after =
+              before.toBuilder()
+                  .withDomainIds(remaining)
+                  .withAuditInfo(modifiedAudit.apply(before))
+                  .build();
+          replace(mapper, row, before, after, hook);
           return null;
         });
   }
@@ -1188,13 +1192,17 @@ public final class KnowledgeBaseArticleMetaService {
     return after;
   }
 
+  private Set<Long> domainIds(KnowledgeBaseArticlePO row) {
+    return SessionUtils.getWithoutCommit(
+        DomainMemberMapper.class,
+        members -> Set.copyOf(members.domains(row.getMetalakeId(), ARTICLE, row.getArticleId())));
+  }
+
   private KnowledgeBaseArticleEntity materialize(
-      Namespace ns, KnowledgeBaseArticlePO row, KnowledgeBaseArticleMapper mapper) {
-    Set<Long> domains =
-        SessionUtils.getWithoutCommit(
-            DomainMemberMapper.class,
-            members ->
-                Set.copyOf(members.domains(row.getMetalakeId(), ARTICLE, row.getArticleId())));
+      Namespace ns,
+      KnowledgeBaseArticlePO row,
+      KnowledgeBaseArticleMapper mapper,
+      Set<Long> domains) {
     return decode(ns, row, Set.copyOf(mapper.bindings(row.getArticleId())), domains);
   }
 
