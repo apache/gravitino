@@ -25,9 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.security.PrivilegedExceptionAction;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -38,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -109,6 +112,7 @@ import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestTemplate;
 import org.mockito.AdditionalAnswers;
 import org.mockito.MockedStatic;
@@ -632,6 +636,36 @@ class TestGlossaryDomains extends TestJDBCBackend {
                   .toArray(String[]::new));
           return null;
         });
+  }
+
+  @TestTemplate
+  @Tag("gravitino-docker-test")
+  void testMySQLSigmaLookupWithShiftJisConnection() throws Exception {
+    assumeTrue("mysql".equals(backendType));
+    GlossaryTermEntity expected = create("ΦΩΣ");
+    create("ΦΩ?");
+    long lakeId = GlossaryManager.resolveMetalakeId(LAKE);
+    Config config = env.config();
+    Properties properties = new Properties();
+    properties.setProperty("user", config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_USER));
+    properties.setProperty("password", config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_PASSWORD));
+    properties.setProperty("connectionCollation", "sjis_bin");
+    try (Connection connection =
+            DriverManager.getConnection(
+                config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_URL), properties);
+        SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(connection);
+        Statement statement = connection.createStatement();
+        ResultSet charset = statement.executeQuery("SELECT @@character_set_client")) {
+      assertTrue(charset.next());
+      assertEquals("sjis", charset.getString(1));
+      List<GlossaryTermPO> matches =
+          session
+              .getMapper(GlossaryTermMetaMapper.class)
+              .listLookupCandidates(lakeId, null, "%ωσ%", null, List.of(), null, null);
+      assertEquals(
+          List.of(expected.id()), matches.stream().map(GlossaryTermPO::getTermId).toList());
+    }
   }
 
   @TestTemplate

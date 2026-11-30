@@ -266,7 +266,7 @@ public class GlossaryTermMetaBaseSQLProvider {
         <if test="status != null">AND t.status=#{status}</if>
         <if test="pattern != null">AND
           <choose>
-            <when test='pattern.contains("σ")'>REPLACE(t.name_key, 'ς', 'σ')</when>
+            <when test='pattern.contains("σ")'>%s</when>
             <otherwise>t.name_key</otherwise>
           </choose> LIKE #{pattern} %s
         </if>
@@ -287,6 +287,7 @@ public class GlossaryTermMetaBaseSQLProvider {
         """
         .formatted(
             GlossaryTermMetaMapper.TABLE_NAME,
+            sigmaFoldedNameKey(),
             SqlLikePattern.ESCAPE_CLAUSE,
             GlossaryTermMetaMapper.SYNONYM_TABLE_NAME,
             DomainMemberMapper.TABLE_NAME);
@@ -302,6 +303,11 @@ public class GlossaryTermMetaBaseSQLProvider {
         </script>
         """
         .formatted(GlossaryTermMetaMapper.TABLE_NAME);
+  }
+
+  /** Returns the name key with final sigma folded to medial sigma for substring matching. */
+  protected String sigmaFoldedNameKey() {
+    return "REPLACE(t.name_key, 'ς', 'σ')";
   }
 
   /** Compares source references with the same semantics as the unique index. */
