@@ -78,11 +78,13 @@ tag changes what every stored request has to ask for.
 The server accepts a name of up to 128 characters. Creating or renaming a tag fails with a 400 error
 if the name is blank, is longer than 128 characters, contains a `.` (reserved as the qualified-name
 separator), or starts with `gravitino_hidden_` in any letter case (reserved for internal use). Any
-other characters are allowed. The UI create form is stricter: up to 64 characters, the first an
-ASCII letter, digit, or underscore, and the rest may also include slashes, equals signs, and
-hyphens. A separator convention such as `pii/email` keeps a growing set readable. In REST paths,
-percent-encode a `/` or any other reserved URL character in the name, for example `pii%2Femail`; an
-unencoded `/` is read as an extra path segment.
+other characters are allowed. The limit counts Unicode code points, but the default H2 store counts
+UTF-16 code units, so on H2 a character outside the Basic Multilingual Plane, such as an emoji, uses
+two of the 128 units. The UI create form is stricter: up to 64 characters, the first an ASCII
+letter, digit, or underscore, and the rest may also include slashes, equals signs, and hyphens. A
+separator convention such as `pii/email` keeps a growing set readable. In REST paths, percent-encode
+a `/` or any other reserved URL character in the name, for example `pii%2Femail`; an unencoded `/`
+is read as an extra path segment.
 
 Properties are free-form key and value pairs on the tag itself rather than on the attachment, so
 every object carrying the tag sees the same values. Properties suit facts about the tag, such as
