@@ -31,8 +31,8 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
-import java.util.function.LongFunction;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import javax.annotation.Nullable;
@@ -363,13 +363,12 @@ public final class ArticleManager {
    */
   public ArticlePage listArticlesForTerm(
       String metalake, String term, boolean includeDeprecated, int limit, int offset) {
-    var terms = new ArticleTerms(metalake, authorizationEnabled);
     return articlesForTarget(
         metalake,
         includeDeprecated,
         limit,
         offset,
-        lake -> new Binding("GLOSSARY_TERM", terms.readableTarget(lake, term)));
+        (terms, lake) -> new Binding("GLOSSARY_TERM", terms.readableTarget(lake, term)));
   }
 
   /** Lists Article summaries directly bound to a readable asset. */
@@ -384,7 +383,8 @@ public final class ArticleManager {
         includeDeprecated,
         limit,
         offset,
-        lake -> new ArticleAssets(metalake, authorizationEnabled).readableTarget(lake, object));
+        (terms, lake) ->
+            new ArticleAssets(metalake, authorizationEnabled).readableTarget(lake, object));
   }
 
   private ArticlePage articlesForTarget(
@@ -392,7 +392,7 @@ public final class ArticleManager {
       boolean includeDeprecated,
       int limit,
       int offset,
-      LongFunction<Binding> resolve) {
+      BiFunction<ArticleTerms, Long, Binding> resolve) {
     ArticleTerms.checkPage(limit, offset);
     return SqlSessions.readSnapshotOrJoin(
         () -> {
@@ -403,7 +403,7 @@ public final class ArticleManager {
           } catch (NoSuchEntityException missing) {
             throw new NoSuchMetalakeException(missing, "Metalake %s does not exist", metalake);
           }
-          Binding target = resolve.apply(lake);
+          Binding target = resolve.apply(terms, lake);
           if (authorizationEnabled && !ArticleAccess.forRequest(metalake).canView()) {
             return ArticlePage.of(List.of(), false);
           }
