@@ -572,6 +572,7 @@ CREATE TABLE IF NOT EXISTS owner_meta (
 
 CREATE INDEX IF NOT EXISTS owner_meta_idx_owner_id ON owner_meta (owner_id);
 CREATE INDEX IF NOT EXISTS owner_meta_idx_metadata_object_id ON owner_meta (metadata_object_id);
+CREATE INDEX IF NOT EXISTS idx_owner_meta_metalake ON owner_meta (metalake_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_user_meta_name_del_upd
     ON user_meta (metalake_id, user_name, deleted_at, updated_at);
 CREATE INDEX IF NOT EXISTS idx_owner_meta_del_upd_obj
