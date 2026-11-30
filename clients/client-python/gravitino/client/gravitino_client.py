@@ -997,9 +997,11 @@ class GravitinoClient(
         return self.get_metalake().alter_domain(name, *changes)
 
     def delete_domain(self, name: str) -> bool:
-        """Delete the named draft domain while preserving tags.
+        """Delete a draft domain, preserving its backing tag and object tags.
 
-        Returns False if the domain is absent or is a draft hidden from the
-        caller; a hidden draft is not deleted.
+        Return False if the domain is missing or hidden from the caller.
+        A published domain raises IllegalArgumentException, even if it has members.
+        A draft with subdomains, glossary terms, or Knowledge Base Articles raises
+        NonEmptyDomainException.
         """
         return self.get_metalake().delete_domain(name)

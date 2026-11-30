@@ -53,9 +53,9 @@ version comparisons and grants on domains. Implementation Steps lists what each 
    Column bindings in Step 1 support table columns only; views themselves can be bound. A term
    lists its objects, and an object lists its terms. A binding never gives access to data.
 4. **Domains**: a term belongs to zero or more domains. A domain is optional when a term is
-   created. In Step 1, domains group and filter terms. Read and content-edit access still depend
-   on metalake definition privileges and term ownership. Domain administrators control membership.
-5. **OSS default status policy**: new terms are `APPROVED`. Anyone who can edit a
+   created. Domains group and filter terms. Definition privileges on a domain apply to its terms.
+5. **OSS default status policy**: terms can be `DRAFT`, `APPROVED` or `DEPRECATED`. New terms are
+   `APPROVED`. Anyone who can edit a
    term can set its status, in the create or update call. There are no transition rules. Glossary
    queries for agents return only readable `APPROVED` terms. Step 1 has no approval decision;
    `APPROVED` means available for agent use.
@@ -273,8 +273,7 @@ not as an implementation prerequisite.
   real Domain and a member in the same metalake. Glossary uses `GLOSSARY_TERM` and the stable
   term ID. Term reads, writes and cleanup match both member type and ID.
 - The term API changes memberships through `domains` on create, `addDomain`, `removeDomain`
-  and the Domain detach endpoint. All changes go through `TermChangeHandler`. The membership row records its live or retired state. T10 records the actor and
-  revision for the term change.
+  and the Domain detach endpoint. All changes go through `TermChangeHandler`.
 - Creating a term with Domains or changing membership in an alter requires the usual term
   create or edit authority and effective `MANAGE_DOMAIN` on each changed Domain. In Step 2,
   adding a membership also requires `CREATE_DEFINITION` on the destination Domain.
