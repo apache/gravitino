@@ -57,6 +57,9 @@ public class TermDTO {
   private final AuditDTO audit;
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
+  private final @Nullable TermPublicationDTO publication;
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
   private final @Nullable List<TermMatchDTO> matchedBy;
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -144,6 +147,71 @@ public class TermDTO {
    * @param bindingsTruncated Whether the preview omits further visible bindings, or null when
    *     omitted.
    */
+  public TermDTO(
+      String name,
+      @Nullable String definition,
+      String[] synonyms,
+      GlossaryTerm.Status status,
+      String[] domains,
+      String[] broader,
+      String[] narrower,
+      String[] related,
+      TermLinkDTO[] links,
+      @Nullable OwnerDTO owner,
+      @Nullable String sourceRef,
+      Map<String, String> properties,
+      long version,
+      String revisionToken,
+      AuditDTO audit,
+      @Nullable List<TermMatchDTO> matchedBy,
+      @Nullable List<TermBindingDTO> bindings,
+      @Nullable Boolean bindingsTruncated) {
+    this(
+        name,
+        definition,
+        synonyms,
+        status,
+        domains,
+        broader,
+        narrower,
+        related,
+        links,
+        owner,
+        sourceRef,
+        properties,
+        version,
+        revisionToken,
+        audit,
+        matchedBy,
+        bindings,
+        bindingsTruncated,
+        null);
+  }
+
+  /**
+   * Creates a snapshot from one glossary revision.
+   *
+   * @param name The term name.
+   * @param definition The optional definition.
+   * @param synonyms The term synonyms.
+   * @param status The term status.
+   * @param domains The visible domain memberships.
+   * @param broader The visible direct broader term names.
+   * @param narrower The visible direct narrower term names.
+   * @param related The visible direct related term names.
+   * @param links The documentation links.
+   * @param owner The optional owner.
+   * @param sourceRef The optional source reference.
+   * @param properties The term properties.
+   * @param version The numeric revision version.
+   * @param revisionToken The opaque identity and revision token.
+   * @param audit The audit metadata.
+   * @param matchedBy The matched words, or null outside a lookup.
+   * @param bindings The visible binding preview, or null when omitted.
+   * @param bindingsTruncated Whether the preview omits further visible bindings, or null when
+   *     omitted.
+   * @param publication The exact business version on a write, or null on an ordinary read.
+   */
   @JsonCreator
   public TermDTO(
       @JsonProperty("name") String name,
@@ -163,7 +231,8 @@ public class TermDTO {
       @JsonProperty("audit") AuditDTO audit,
       @JsonProperty("matchedBy") @Nullable List<TermMatchDTO> matchedBy,
       @JsonProperty("bindings") @Nullable List<TermBindingDTO> bindings,
-      @JsonProperty("bindingsTruncated") @Nullable Boolean bindingsTruncated) {
+      @JsonProperty("bindingsTruncated") @Nullable Boolean bindingsTruncated,
+      @JsonProperty("publication") @Nullable TermPublicationDTO publication) {
     this.name = name;
     this.definition = definition;
     this.synonyms = cloneArray(synonyms);
@@ -180,6 +249,7 @@ public class TermDTO {
     this.version = version;
     this.revisionToken = revisionToken;
     this.audit = audit;
+    this.publication = publication;
     this.matchedBy = matchedBy == null ? null : ImmutableList.copyOf(matchedBy);
     this.bindings = bindings == null ? null : ImmutableList.copyOf(bindings);
     this.bindingsTruncated = bindingsTruncated;

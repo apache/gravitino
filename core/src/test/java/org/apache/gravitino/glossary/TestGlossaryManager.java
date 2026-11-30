@@ -40,6 +40,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
+import org.apache.gravitino.dto.glossary.TermDTO;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
@@ -47,6 +48,7 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
 import org.apache.gravitino.exceptions.TermVersionConflictException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
@@ -262,6 +264,98 @@ class TestGlossaryManager extends TestJDBCBackend {
     Assertions.assertThrows(
         TermVersionConflictException.class, () -> gated.publishCandidate(LAKE, root.id(), 3));
     Assertions.assertNull(manager.getTerm(LAKE, "root").definition());
+  }
+
+  @TestTemplate
+  void testWriteResponseUsesReturnedBusinessVersion() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryTermViews live = new GlossaryTermViews(manager);
+    GlossaryManager gated = approvalManager();
+    GlossaryTermViews reviewed = new GlossaryTermViews(gated);
+    manager.createTerm(LAKE, TermSpec.builder("old-parent").build());
+    manager.createTerm(LAKE, TermSpec.builder("next-parent").build());
+    manager.createTerm(LAKE, TermSpec.builder("peer").build());
+    TermDTO root =
+        live.createTerm(LAKE, TermSpec.builder("root").withBroader("old-parent").build());
+    manager.createTerm(LAKE, TermSpec.builder("child").withBroader("root").build());
+    long id = root.getPublication().getTermId();
+    Assertions.assertEquals(TermPublication.State.PUBLISHED, root.getPublication().getState());
+    Assertions.assertEquals(1L, root.getPublication().getPublishedVersionId());
+    Assertions.assertNull(root.getPublication().getCandidateVersionId());
+
+    TermDTO proposed =
+        reviewed.alterTerm(
+            LAKE,
+            "root",
+            root.getRevisionToken(),
+            new TermChange[] {
+              TermChange.updateDefinition("proposed"),
+              TermChange.removeBroader("old-parent"),
+              TermChange.addBroader("next-parent"),
+              TermChange.addRelated("peer")
+            });
+    Assertions.assertEquals(GlossaryTerm.Status.DRAFT, proposed.getStatus());
+    Assertions.assertEquals("proposed", proposed.getDefinition());
+    Assertions.assertArrayEquals(new String[] {"next-parent"}, proposed.getBroader());
+    Assertions.assertArrayEquals(new String[] {"peer"}, proposed.getRelated());
+    Assertions.assertArrayEquals(new String[] {"child"}, proposed.getNarrower());
+    Assertions.assertEquals(id, proposed.getPublication().getTermId());
+    Assertions.assertEquals(TermPublication.State.SUBMITTED, proposed.getPublication().getState());
+    Assertions.assertEquals(2L, proposed.getPublication().getVersionId());
+    Assertions.assertEquals(1L, proposed.getPublication().getPublishedVersionId());
+    Assertions.assertEquals(2L, proposed.getPublication().getCandidateVersionId());
+    TermDTO visible = live.getTerm(LAKE, "root", null);
+    Assertions.assertNull(visible.getDefinition());
+    Assertions.assertArrayEquals(new String[] {"old-parent"}, visible.getBroader());
+    Assertions.assertArrayEquals(new String[0], visible.getRelated());
+    Assertions.assertFalse(JsonUtils.objectMapper().valueToTree(visible).has("publication"));
+
+    GlossaryTermViews filtered =
+        new GlossaryTermViews(gated.withTermVisibility(t -> !t.name().equals("next-parent")));
+    TermDTO continued =
+        filtered.alterTerm(
+            LAKE,
+            "root",
+            proposed.getRevisionToken(),
+            new TermChange[] {TermChange.updateDefinition("proposed")});
+    Assertions.assertArrayEquals(new String[0], continued.getBroader());
+    Assertions.assertEquals(proposed.getRevisionToken(), continued.getRevisionToken());
+
+    TermDTO draft =
+        reviewed.createTerm(
+            LAKE,
+            TermSpec.builder("new")
+                .withStatus(GlossaryTerm.Status.DRAFT)
+                .withBroader("old-parent")
+                .withRelated("peer")
+                .build());
+    Assertions.assertEquals(TermPublication.State.DRAFT, draft.getPublication().getState());
+    Assertions.assertNull(draft.getPublication().getPublishedVersionId());
+    Assertions.assertEquals(1L, draft.getPublication().getCandidateVersionId());
+    Assertions.assertArrayEquals(new String[] {"old-parent"}, draft.getBroader());
+    Assertions.assertArrayEquals(new String[] {"peer"}, draft.getRelated());
+    Assertions.assertArrayEquals(new String[0], draft.getNarrower());
+  }
+
+  @TestTemplate
+  void testNoOpWriteReturnsRelationsOfItsPublishedVersion() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryManager projectionManager = Mockito.spy(manager);
+    GlossaryTermViews views = new GlossaryTermViews(projectionManager);
+    TermDTO root = views.createTerm(LAKE, TermSpec.builder("root").build());
+    Mockito.verify(projectionManager, Mockito.never()).accessForMetalake(LAKE);
+    manager.createTerm(LAKE, TermSpec.builder("peer").withRelated("root").build());
+    TermDTO noOp =
+        views.alterTerm(
+            LAKE,
+            "root",
+            root.getRevisionToken(),
+            new TermChange[] {TermChange.updateDefinition(root.getDefinition())});
+    Assertions.assertEquals(
+        root.getPublication().getVersionId(), noOp.getPublication().getVersionId());
+    Assertions.assertArrayEquals(root.getRelated(), noOp.getRelated());
+    Assertions.assertArrayEquals(
+        new String[] {"peer"}, views.getTerm(LAKE, "root", null).getRelated());
   }
 
   @TestTemplate

@@ -530,7 +530,7 @@ public final class GlossaryManager {
                                 ? RelationType.BROADER
                                 : RelationType.RELATED,
                             () -> {
-                              loadOrCreateVersionHead(lake, survivor);
+                              GlossaryTermVersions.loadOrCreateVersionHead(lake, survivor.id());
                               TermRelations remaining =
                                   new TermRelations(lake, survivor.id(), false);
                               remaining.edit(
@@ -1259,11 +1259,8 @@ public final class GlossaryManager {
                 new TermPublication(
                     termId, versionId, publication.state(), head.getPublishedVersion(), null);
           }
-          String[] domains =
-              authorizationEnabled
-                  ? snapshot.visibleDomainNames(access::canUseDomain)
-                  : term.domains();
-          GlossaryTermEntity result = TermEdits.toPublicationView(term, domains, publication);
+          GlossaryTermEntity result =
+              versionView(snapshot, term, access, publication, term.version());
           if (!authorizationEnabled && readable == ALL_TERMS) {
             return new TermVersion(
                 result, Set.copyOf(snapshot.broader()), Set.copyOf(snapshot.related()));
@@ -1502,12 +1499,12 @@ public final class GlossaryManager {
         "Omit status to submit a new term or specify DRAFT to save it.");
     String key = GlossaryTermNames.key(edited.name());
     if (edited == term && state == publication.state()) {
-      GlossaryTermEntity unchanged =
-          TermEdits.toPublicationView(term, domains.names(), publication);
-      requireVisible(ident, unchanged);
+      if (hasTermVisibilityFilter()) {
+        requireVisible(ident, TermEdits.toPublicationView(term, domains.names(), publication));
+      }
       terms.validateTermNameSynonymsAndSourceRef(edited);
       checkTermNameReservation(lake, edited);
-      return visibleDomains(unchanged, lockedAccess);
+      return versionView(previous, term, lockedAccess, publication, term.version());
     }
     Snapshot next =
         GlossaryTermVersions.captureSnapshot(
@@ -1574,15 +1571,13 @@ public final class GlossaryManager {
                 },
                 (locked, plan) -> {
                   LockedDomains lockedDomains = planDomains(lake, locked, domainEdits, access);
-                  return visibleDomains(
-                      applyChanges(
-                          approval,
-                          ident,
-                          locked,
-                          content.toArray(new TermChange[0]),
-                          plan,
-                          lockedDomains.plan(),
-                          lockedDomains.access()),
+                  return applyChanges(
+                      approval,
+                      ident,
+                      locked,
+                      content.toArray(new TermChange[0]),
+                      plan,
+                      lockedDomains.plan(),
                       lockedDomains.access());
                 });
           },
@@ -1603,15 +1598,13 @@ public final class GlossaryManager {
               domainEdits.isEmpty() && before.domains().length == 0
                   ? new LockedDomains(null, access)
                   : planDomains(lakeOf(ident), before, domainEdits, access);
-          return visibleDomains(
-              applyChanges(
-                  approval,
-                  ident,
-                  before,
-                  content.toArray(new TermChange[0]),
-                  null,
-                  lockedDomains.plan(),
-                  lockedDomains.access()),
+          return applyChanges(
+              approval,
+              ident,
+              before,
+              content.toArray(new TermChange[0]),
+              null,
+              lockedDomains.plan(),
               lockedDomains.access());
         });
   }
@@ -1693,15 +1686,22 @@ public final class GlossaryManager {
       Head head = withVersionMapper(m -> m.getVersionHeadByMetalakeAndTermId(lake, after.id()));
       if (head == null) {
         requireVisibleWrite(ident, after, null, State.PUBLISHED, false);
-        head = loadOrCreateVersionHead(lake, before);
+        head = GlossaryTermVersions.loadOrCreateVersionHead(lake, before.id());
       }
       long publishedVersion = head.getPublishedVersion();
       Version row =
           withVersionMapper(m -> m.getVersionByTermIdAndVersionId(after.id(), publishedVersion));
-      return requireVisible(
-          ident,
-          TermEdits.toPublicationView(
-              after, after.domains(), GlossaryTermVersions.toPublicationResult(head, row)));
+      Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
+      GlossaryTermEntity saved = snapshot.term(ident.namespace());
+      TermPublication publication = GlossaryTermVersions.toPublicationResult(head, row);
+      // Bindings can advance the live revision without creating a business version.
+      if (hasTermVisibilityFilter()) {
+        requireVisible(ident, saved);
+        requireVisible(
+            ident,
+            TermEdits.toPublicationView(saved, saved.domains(), publication, after.version()));
+      }
+      return versionView(snapshot, saved, access, publication, after.version());
     }
     Snapshot frozen = captureTermWithRelationships(lake, after, plan, domains);
     if (state == State.SUBMITTED) {
@@ -1719,7 +1719,7 @@ public final class GlossaryManager {
       terms.validateTermNameSynonymsAndSourceRef(after);
       checkTermNameReservation(lake, after);
     }
-    loadOrCreateVersionHead(lake, before);
+    GlossaryTermVersions.loadOrCreateVersionHead(lake, before.id());
     Snapshot snapshot =
         state == State.PUBLISHED
             ? frozen
@@ -1740,7 +1740,18 @@ public final class GlossaryManager {
           });
     TermPublication result =
         GlossaryTermVersions.recordTermVersion(lake, snapshot, before.version(), state, null);
-    return TermEdits.toPublicationView(proposed, after.domains(), result);
+    return visibleDomains(TermEdits.toPublicationView(proposed, after.domains(), result), access);
+  }
+
+  private GlossaryTermEntity versionView(
+      Snapshot snapshot,
+      GlossaryTermEntity term,
+      GlossaryAccess access,
+      TermPublication publication,
+      long revision) {
+    String[] domains =
+        authorizationEnabled ? snapshot.visibleDomainNames(access::canUseDomain) : term.domains();
+    return TermEdits.toPublicationView(term, domains, publication, revision);
   }
 
   private static void restoreDraftDefinitionStatus(
@@ -1787,20 +1798,6 @@ public final class GlossaryManager {
         domains == null ? DOMAINS.domainIds(lake, term.id()) : domains.ids(),
         plan == null ? edges.listBroader(lake, term.id()) : plan.broader(),
         plan == null ? edges.listRelated(lake, term.id()) : plan.related());
-  }
-
-  private Head loadOrCreateVersionHead(long lake, GlossaryTermEntity term) {
-    Head head = withVersionMapper(m -> m.getVersionHeadByMetalakeAndTermId(lake, term.id()));
-    if (head == null) {
-      GlossaryTermVersions.recordTermVersion(
-          lake,
-          captureTermWithRelationships(lake, term, null, null),
-          term.version(),
-          State.PUBLISHED,
-          null);
-      head = withVersionMapper(m -> m.getVersionHeadByMetalakeAndTermId(lake, term.id()));
-    }
-    return head;
   }
 
   private Set<Long> visibleEndpoints(
@@ -1879,7 +1876,7 @@ public final class GlossaryManager {
         throw new NoSuchTermException("Glossary term does not exist");
       if (head == null) {
         if (!mayInitialize) return null;
-        head = loadOrCreateVersionHead(lake, current);
+        head = GlossaryTermVersions.loadOrCreateVersionHead(lake, current.id());
       }
     }
     return read.apply(mapper, head);
