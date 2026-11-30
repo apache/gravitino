@@ -88,9 +88,9 @@ The 128-character limit counts Unicode code points. The default H2 store counts 
 instead, so on H2 a character outside the Basic Multilingual Plane, such as an emoji, uses two of
 the 128 units.
 
-The UI create and edit form is stricter. It trims leading and trailing whitespace and accepts up to
-64 characters: the first an ASCII letter, digit, or underscore, and the rest may also include
-slashes, equals signs, and hyphens. A tag whose name breaks this rule, such as one created over the
+The UI create and edit form is stricter. It rejects whitespace and accepts up to 64 characters: the
+first an ASCII letter, digit, or underscore, and the rest may also include slashes, equals signs,
+and hyphens. A tag whose name breaks this rule, such as one created over the
 REST API, cannot be saved from the UI edit form.
 
 A separator convention such as `pii/email` keeps a growing set readable.
