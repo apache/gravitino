@@ -28,6 +28,7 @@ import java.io.UncheckedIOException;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -36,10 +37,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.LongConsumer;
+import java.util.function.LongFunction;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
@@ -48,7 +56,10 @@ import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.exceptions.ArticleRevisionConflictException;
+import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NoSuchMetalakeException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.kb.ArticleBody;
@@ -64,6 +75,7 @@ import org.apache.gravitino.storage.relational.mapper.DomainMemberMapper;
 import org.apache.gravitino.storage.relational.mapper.DomainMemberMapper.MemberType;
 import org.apache.gravitino.storage.relational.mapper.DomainMemberMapper.Membership;
 import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRelMapper;
 import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper;
 import org.apache.gravitino.storage.relational.po.DomainPO;
 import org.apache.gravitino.storage.relational.po.KnowledgeBaseArticlePO;
@@ -79,7 +91,6 @@ public final class KnowledgeBaseArticleMetaService {
   private static final int LOOKUP_BATCH_SIZE = 500;
   private static final MemberType ARTICLE = MemberType.KNOWLEDGE_BASE_ARTICLE;
   private static final TransactionHook NO_HOOK = (before, after) -> {};
-
   private static final Pattern H2_NAME_CONSTRAINT =
       Pattern.compile(
           "(?i)^Unique index or primary key violation: \"(?:[\\w]+\\.)?uk_kba_name_index_[0-9a-f]+ on ");
@@ -91,6 +102,20 @@ public final class KnowledgeBaseArticleMetaService {
   public static final class NameConflictException extends EntityAlreadyExistsException {
     private NameConflictException(Throwable cause, String name) {
       super(cause, "Article name %s already exists", name);
+    }
+  }
+
+  /** Current Article and its metalake identity observed in the same transaction. */
+  public record ScopedArticle(long metalakeId, KnowledgeBaseArticleEntity article) {}
+
+  /** The addressed Article or its parent is missing, independently of any extension failure. */
+  public static final class MissingArticleScopeException extends NoSuchEntityException {
+    private MissingArticleScopeException(NameIdentifier ident) {
+      super("Knowledge Base Article %s does not exist", ident);
+    }
+
+    private MissingArticleScopeException(NoSuchEntityException parent) {
+      super(parent, "%s", parent.getMessage());
     }
   }
 
@@ -123,7 +148,10 @@ public final class KnowledgeBaseArticleMetaService {
   }
 
   /** Body and stable revision identity read from the same live row. */
-  public record StoredContent(ArticleBody body, ExpectedRevision revision) {}
+  public record StoredContent(ArticleBody body, ExpectedRevision revision, ArticleStatus status) {}
+
+  /** Live Article identity and visibility status read from one row. */
+  public record ArticleIdentityAndStatus(long articleId, long metalakeId, ArticleStatus status) {}
 
   private KnowledgeBaseArticleMetaService() {}
 
@@ -134,17 +162,88 @@ public final class KnowledgeBaseArticleMetaService {
 
   /** Returns Article metadata and binding identities from one snapshot. */
   public KnowledgeBaseArticleEntity get(NameIdentifier ident) {
-    String name = KnowledgeBaseArticle.normalizeName(ident.name());
-    List<KnowledgeBaseArticleEntity> result = read(ident.namespace(), name);
-    if (result.isEmpty()) {
-      throw missing(ident);
-    }
-    return result.get(0);
+    return getScoped(ident).article();
   }
 
   /** Lists stored metadata and binding identities. */
   public List<KnowledgeBaseArticleEntity> list(Namespace namespace) {
-    return read(namespace, null);
+    return readAll(namespace);
+  }
+
+  /** Selects Article candidates matching any visible Domain ID in the caller's snapshot. */
+  public List<KnowledgeBaseArticleEntity> listByDomains(Namespace namespace, Set<Long> domains) {
+    return listByDomains(namespace, domains, true);
+  }
+
+  /** Loads list candidates without collecting Term IDs, which are paged in the same snapshot. */
+  public List<KnowledgeBaseArticleEntity> listForPreview(
+      Namespace namespace, @Nullable Set<Long> domains) {
+    return domains == null
+        ? joinedList(namespace, false)
+        : listByDomains(namespace, domains, false);
+  }
+
+  private List<KnowledgeBaseArticleEntity> listByDomains(
+      Namespace namespace, Set<Long> domains, boolean includeTerms) {
+    String lake = metalakeName(namespace);
+    Map<Long, KnowledgeBaseArticleEntity> matches = new TreeMap<>();
+    return SessionUtils.getWithoutCommit(
+        KnowledgeBaseArticleMapper.class,
+        mapper -> {
+          for (List<Long> batch : Lists.partition(List.copyOf(domains), LOOKUP_BATCH_SIZE)) {
+            for (var article :
+                aggregate(namespace, mapper.joined(lake, null, batch, includeTerms))) {
+              matches.put(article.id(), article);
+            }
+          }
+          return List.copyOf(matches.values());
+        });
+  }
+
+  /** Reads Article metadata for a separately paged Term preview in the caller's snapshot. */
+  public ScopedArticle getForPreview(NameIdentifier ident) {
+    ScopedArticle result =
+        joinedArticle(ident.namespace(), KnowledgeBaseArticle.normalizeName(ident.name()), false);
+    if (result == null) {
+      throw missing(ident);
+    }
+    return result;
+  }
+
+  /** Reads the Article and the identity used for its editing token from one snapshot. */
+  public ScopedArticle getScoped(NameIdentifier ident) {
+    String name = KnowledgeBaseArticle.normalizeName(ident.name());
+    if (SqlSessions.hasActiveSession()) {
+      ScopedArticle result = joinedArticle(ident.namespace(), name, true);
+      if (result == null) {
+        throw missing(ident);
+      }
+      return result;
+    }
+    return SqlSessions.readSnapshot(
+        () -> {
+          long lake =
+              MetalakeMetaService.getInstance()
+                  .getMetalakeIdByName(metalakeName(ident.namespace()));
+          return SessionUtils.getWithoutCommit(
+              KnowledgeBaseArticleMapper.class,
+              mapper -> {
+                KnowledgeBaseArticlePO row = mapper.get(lake, name);
+                if (row == null) {
+                  throw missing(ident);
+                }
+                return new ScopedArticle(lake, materialize(ident.namespace(), row, mapper));
+              });
+        });
+  }
+
+  /** Returns the live names among the proposed allocation candidates. */
+  public Set<String> occupiedNames(String metalake, List<String> candidates) {
+    if (candidates.isEmpty()) {
+      return Set.of();
+    }
+    return SessionUtils.getWithoutCommit(
+        KnowledgeBaseArticleMapper.class, mapper -> mapper.occupiedNames(metalake, candidates));
   }
 
   /** Reads only the current content and its editing identity. */
@@ -159,11 +258,23 @@ public final class KnowledgeBaseArticleMetaService {
     }
     return new StoredContent(
         ArticleBody.of(ArticleBody.Format.valueOf(row.getBodyFormat()), row.getBodyContent()),
-        new ExpectedRevision(row.getMetalakeId(), row.getArticleId(), row.getRevision()));
+        new ExpectedRevision(row.getMetalakeId(), row.getArticleId(), row.getRevision()),
+        ArticleStatus.valueOf(row.getStatus()));
   }
 
   /** Resolves the stable ID without fetching the Article body. */
   public NamespacedEntityId getIds(NameIdentifier ident) {
+    ArticleIdentityAndStatus article = getIdentityAndStatus(ident);
+    return new NamespacedEntityId(article.articleId(), article.metalakeId());
+  }
+
+  /**
+   * Reads the live Article identity and status in the caller's transaction.
+   *
+   * @param ident the Article identifier
+   * @return the identity and status used for visibility checks
+   */
+  public ArticleIdentityAndStatus getIdentityAndStatus(NameIdentifier ident) {
     String metalake = metalakeName(ident.namespace());
     String name = KnowledgeBaseArticle.normalizeName(ident.name());
     KnowledgeBaseArticlePO ids =
@@ -172,7 +283,8 @@ public final class KnowledgeBaseArticleMetaService {
     if (ids == null) {
       throw missing(ident);
     }
-    return new NamespacedEntityId(ids.getArticleId(), ids.getMetalakeId());
+    return new ArticleIdentityAndStatus(
+        ids.getArticleId(), ids.getMetalakeId(), ArticleStatus.valueOf(ids.getStatus()));
   }
 
   /**
@@ -217,14 +329,100 @@ public final class KnowledgeBaseArticleMetaService {
    */
   public void insert(KnowledgeBaseArticleEntity entity, boolean overwrite, TransactionHook hook)
       throws IOException {
+    insertScoped(entity, overwrite, hook);
+  }
+
+  /** Returns the stored state with the metalake ID fenced by the write. */
+  public ScopedArticle insertScoped(
+      KnowledgeBaseArticleEntity entity, boolean overwrite, TransactionHook hook)
+      throws IOException {
+    return insertScoped(
+        entity.nameIdentifier(),
+        () -> entity,
+        overwrite,
+        hook,
+        () -> lockMetalake(entity.namespace()),
+        (id, conflict) -> conflict,
+        UnaryOperator.identity());
+  }
+
+  /**
+   * Creates an Article under the original metalake. Only a conflict from this Article's row insert
+   * is passed to the caller for name allocation.
+   *
+   * @param entity the Article to create
+   * @param expectedMetalakeId the locked parent from a previous attempt, or null on the first
+   * @param hook the extension participating in the transaction
+   * @param onNameConflict maps a target name conflict and its locked metalake ID
+   * @return the created Article and its metalake ID
+   * @throws IOException if the storage write fails
+   */
+  public ScopedArticle createScoped(
+      KnowledgeBaseArticleEntity entity,
+      @Nullable Long expectedMetalakeId,
+      TransactionHook hook,
+      BiFunction<Long, NameConflictException, RuntimeException> onNameConflict)
+      throws IOException {
+    return createScoped(
+        entity.nameIdentifier(),
+        () -> entity,
+        expectedMetalakeId,
+        hook,
+        onNameConflict,
+        UnaryOperator.identity());
+  }
+
+  /** Prepares the new Article under the metalake lock on each name allocation attempt. */
+  public ScopedArticle createScoped(
+      NameIdentifier ident,
+      Supplier<KnowledgeBaseArticleEntity> prepare,
+      @Nullable Long expectedMetalakeId,
+      TransactionHook hook,
+      BiFunction<Long, NameConflictException, RuntimeException> onNameConflict,
+      UnaryOperator<KnowledgeBaseArticleEntity> project)
+      throws IOException {
+    return insertScoped(
+        ident,
+        prepare,
+        false,
+        hook,
+        () -> {
+          String name = metalakeName(ident.namespace());
+          long id;
+          try {
+            id = lockMetalake(ident.namespace());
+          } catch (NoSuchEntityException missing) {
+            throw new NoSuchMetalakeException(missing, "Metalake %s does not exist", name);
+          }
+          if (expectedMetalakeId != null && expectedMetalakeId != id) {
+            throw new NoSuchMetalakeException("Metalake %s was replaced", name);
+          }
+          return id;
+        },
+        onNameConflict,
+        project);
+  }
+
+  private ScopedArticle insertScoped(
+      NameIdentifier ident,
+      Supplier<KnowledgeBaseArticleEntity> prepare,
+      boolean overwrite,
+      TransactionHook hook,
+      LongSupplier lockParent,
+      BiFunction<Long, NameConflictException, RuntimeException> onNameConflict,
+      UnaryOperator<KnowledgeBaseArticleEntity> project)
+      throws IOException {
     record InsertConflict(long metalakeId, EntityAlreadyExistsException failure) {}
     AtomicReference<InsertConflict> insertConflict = new AtomicReference<>();
     boolean retryInsert = overwrite && !SqlSessions.hasActiveSession();
     try {
-      write(
+      return write(
           mapper -> {
-            long metalakeId = lockMetalake(entity.namespace());
-            KnowledgeBaseArticleEntity before = overwrite ? observe(entity.nameIdentifier()) : null;
+            long metalakeId = lockParent.getAsLong();
+            KnowledgeBaseArticleEntity entity = prepare.get();
+            Preconditions.checkArgument(
+                ident.equals(entity.nameIdentifier()), "Expected Article %s", ident);
+            KnowledgeBaseArticleEntity before = overwrite ? observe(ident) : null;
             InsertConflict conflict = insertConflict.get();
             if (conflict != null
                 && (conflict.metalakeId() != metalakeId
@@ -235,8 +433,8 @@ public final class KnowledgeBaseArticleMetaService {
             if (before != null) {
               KnowledgeBaseArticlePO row =
                   lockForChange(mapper, metalakeId, before, entity.domainIds(), null);
-              replace(mapper, row, before, entity, hook);
-              return null;
+              return new ScopedArticle(
+                  metalakeId, project.apply(replace(mapper, row, before, entity, hook)));
             }
             entity.validateTextForWrite(null);
             requireDomainsLive(lockLiveDomains(metalakeId, entity.domainIds()));
@@ -252,6 +450,9 @@ public final class KnowledgeBaseArticleMetaService {
               insertArticleRow(mapper, row);
             } catch (EntityAlreadyExistsException e) {
               if (!retryInsert) {
+                if (e instanceof NameConflictException nameConflict) {
+                  throw onNameConflict.apply(metalakeId, nameConflict);
+                }
                 throw e;
               }
               // Leave the failed insert transaction before observing the row that won.
@@ -261,12 +462,13 @@ public final class KnowledgeBaseArticleMetaService {
             addBindings(mapper, row, initial.bindings());
             changeMemberships(row, Set.of(), initial.domainIds());
             hook.onChange(null, initial);
-            return null;
+            return new ScopedArticle(metalakeId, project.apply(initial));
           });
     } catch (RuntimeException e) {
       // A duplicate from a binding or extension belongs to that write.
       if (!ExceptionUtils.isDuplicateKey(e)) {
-        ExceptionUtils.checkSQLException(e, entity.type(), entity.nameIdentifier().toString());
+        ExceptionUtils.checkSQLException(
+            e, Entity.EntityType.KNOWLEDGE_BASE_ARTICLE, ident.toString());
       }
       throw e;
     }
@@ -290,14 +492,47 @@ public final class KnowledgeBaseArticleMetaService {
       @Nullable ExpectedRevision expected,
       Function<KnowledgeBaseArticleEntity, KnowledgeBaseArticleEntity> updater,
       TransactionHook hook) {
+    return updateScoped(ident, expected, updater, hook).article();
+  }
+
+  /** Returns the effective state and its token identity while the write locks are held. */
+  public ScopedArticle updateScoped(
+      NameIdentifier ident,
+      @Nullable ExpectedRevision expected,
+      Function<KnowledgeBaseArticleEntity, KnowledgeBaseArticleEntity> updater,
+      TransactionHook hook) {
+    return updateScoped(ident, expected, updater, hook, missing -> missing);
+  }
+
+  /**
+   * Updates an Article, mapping absence only while locating the target of this write.
+   *
+   * @param ident the Article name identifier
+   * @param expected the revision to match, or null for an unconditional edit
+   * @param updater the transformation to apply to the current Article
+   * @param hook the extension participating in the transaction
+   * @param onMissingTarget maps a missing Article or metalake to the caller's exception
+   * @return the effective Article and its metalake ID
+   */
+  public ScopedArticle updateScoped(
+      NameIdentifier ident,
+      @Nullable ExpectedRevision expected,
+      Function<KnowledgeBaseArticleEntity, KnowledgeBaseArticleEntity> updater,
+      TransactionHook hook,
+      Function<NoSuchEntityException, RuntimeException> onMissingTarget) {
     record ArticleIdentity(long metalakeId, long articleId) {}
     AtomicReference<ArticleIdentity> firstObserved = new AtomicReference<>();
     return write(
         mapper -> {
-          long metalakeId = lockMetalake(ident.namespace());
+          long metalakeId;
+          try {
+            metalakeId = lockMetalake(ident.namespace());
+          } catch (NoSuchEntityException missing) {
+            throw onMissingTarget.apply(missing);
+          }
           KnowledgeBaseArticleEntity before = observe(ident);
           if (before == null) {
-            throw missing(ident);
+            throw onMissingTarget.apply(missing(ident));
           }
           ArticleIdentity current = new ArticleIdentity(metalakeId, before.id());
           ArticleIdentity first = firstObserved.compareAndExchange(null, current);
@@ -311,7 +546,145 @@ public final class KnowledgeBaseArticleMetaService {
           KnowledgeBaseArticleEntity proposed = updater.apply(before);
           KnowledgeBaseArticlePO row =
               lockForChange(mapper, metalakeId, before, proposed.domainIds(), expected);
-          return replace(mapper, row, before, proposed, hook);
+          return new ScopedArticle(metalakeId, replace(mapper, row, before, proposed, hook));
+        });
+  }
+
+  /** Checks and applies a content or metadata edit to the locked Article. */
+  public ScopedArticle editMetadata(
+      NameIdentifier ident,
+      Function<ScopedArticle, KnowledgeBaseArticleEntity> edit,
+      TransactionHook hook,
+      Function<NoSuchEntityException, RuntimeException> onMissingTarget) {
+    return editScoped(ident, null, edit, hook, UnaryOperator.identity(), onMissingTarget);
+  }
+
+  /**
+   * Locks the planned Domains before the Article and projects the committed metadata under lock.
+   */
+  public ScopedArticle editScoped(
+      NameIdentifier ident,
+      @Nullable Set<Long> requestedDomains,
+      Function<ScopedArticle, KnowledgeBaseArticleEntity> edit,
+      TransactionHook hook,
+      UnaryOperator<KnowledgeBaseArticleEntity> project,
+      Function<NoSuchEntityException, RuntimeException> onMissingTarget) {
+    return editScoped(ident, requestedDomains, Set.of(), edit, hook, project, onMissingTarget);
+  }
+
+  /** Locks named Term targets before Domain and Article rows for one atomic mixed edit. */
+  public ScopedArticle editScoped(
+      NameIdentifier ident,
+      @Nullable Set<Long> requestedDomains,
+      Set<Binding> requestedTerms,
+      Function<ScopedArticle, KnowledgeBaseArticleEntity> edit,
+      TransactionHook hook,
+      UnaryOperator<KnowledgeBaseArticleEntity> project,
+      Function<NoSuchEntityException, RuntimeException> onMissingTarget) {
+    return write(
+        mapper -> {
+          long lake;
+          try {
+            lake = lockMetalake(ident.namespace());
+          } catch (NoSuchEntityException missing) {
+            throw onMissingTarget.apply(missing);
+          }
+          lockTermTargets(lake, requestedTerms);
+          KnowledgeBaseArticleEntity before;
+          KnowledgeBaseArticlePO row;
+          if (requestedDomains == null) {
+            row = mapper.lock(lake, KnowledgeBaseArticle.normalizeName(ident.name()));
+            if (row == null) {
+              throw onMissingTarget.apply(missing(ident));
+            }
+            before = materialize(ident.namespace(), row, mapper);
+          } else {
+            before = observe(ident);
+            if (before == null) {
+              throw onMissingTarget.apply(missing(ident));
+            }
+            // Revalidate the observed revision before reporting a missing Domain. A peer may
+            // have removed the membership and dropped the Domain while this plan waited.
+            Long missingDomain =
+                lockLiveDomains(lake, Sets.union(before.domainIds(), requestedDomains));
+            row = lockForChange(mapper, lake, before, before.domainIds(), null);
+            if (missingDomain != null) {
+              throw new NoSuchDomainException("Requested Domain does not exist");
+            }
+          }
+          KnowledgeBaseArticleEntity after = edit.apply(new ScopedArticle(lake, before));
+          Preconditions.checkArgument(
+              requestedTerms.containsAll(
+                      Sets.symmetricDifference(before.bindings(), after.bindings()))
+                  && (requestedDomains == null
+                      ? before.domainIds().equals(after.domainIds())
+                      : Sets.union(before.domainIds(), requestedDomains)
+                          .containsAll(after.domainIds())),
+              "Relation changes require endpoint lock planning");
+          return new ScopedArticle(lake, project.apply(replace(mapper, row, before, after, hook)));
+        });
+  }
+
+  /** Fences live Term targets in stable ID order in the caller's Article write transaction. */
+  public void lockTermTargets(long lake, Set<Binding> targets) {
+    if (targets.isEmpty()) {
+      return;
+    }
+    SessionUtils.doWithoutCommit(
+        GlossaryTermRelMapper.class,
+        mapper -> {
+          for (Binding target :
+              targets.stream().sorted(Comparator.comparingLong(Binding::targetId)).toList()) {
+            Preconditions.checkArgument(
+                "GLOSSARY_TERM".equals(target.targetType()), "Expected a Term binding");
+            if (mapper.lockTerm(lake, target.targetId()) == null) {
+              throw new NoSuchTermException("Requested Term does not exist");
+            }
+          }
+        });
+  }
+
+  /** Locks and checks the Domain before looking up the member, including on an absent member. */
+  public void detachDomain(
+      NameIdentifier ident,
+      long domainId,
+      LongConsumer lockDomain,
+      Function<KnowledgeBaseArticleEntity, AuditInfo> modifiedAudit,
+      TransactionHook hook) {
+    write(
+        mapper -> {
+          long lake = lockMetalake(ident.namespace());
+          lockDomain.accept(lake);
+          KnowledgeBaseArticlePO row =
+              mapper.lock(lake, KnowledgeBaseArticle.normalizeName(ident.name()));
+          if (row != null) {
+            KnowledgeBaseArticleEntity before = materialize(ident.namespace(), row, mapper);
+            if (before.domainIds().contains(domainId)) {
+              Set<Long> remaining = new HashSet<>(before.domainIds());
+              remaining.remove(domainId);
+              KnowledgeBaseArticleEntity after =
+                  before.toBuilder()
+                      .withDomainIds(remaining)
+                      .withAuditInfo(modifiedAudit.apply(before))
+                      .build();
+              replace(mapper, row, before, after, hook);
+            }
+          }
+          return null;
+        });
+  }
+
+  /** Runs an owner transfer under the parent fence and the current Article's row lock. */
+  public <T> T withLockedArticleId(NameIdentifier ident, LongFunction<T> operation) {
+    String name = KnowledgeBaseArticle.normalizeName(ident.name());
+    return write(
+        mapper -> {
+          long lake = lockMetalake(ident.namespace());
+          Long id = mapper.lockArticleId(lake, name);
+          if (id == null) {
+            throw missing(ident);
+          }
+          return operation.apply(id);
         });
   }
 
@@ -322,7 +695,7 @@ public final class KnowledgeBaseArticleMetaService {
 
   /** Retires an Article and invokes its storage extension with the former state. */
   public boolean delete(NameIdentifier ident, TransactionHook hook) {
-    return deleteSnapshot(ident, hook, false).isPresent();
+    return deleteSnapshot(ident, article -> true, hook, false).isPresent();
   }
 
   /**
@@ -335,7 +708,13 @@ public final class KnowledgeBaseArticleMetaService {
    */
   public Optional<KnowledgeBaseArticleEntity> deleteAndGet(
       NameIdentifier ident, TransactionHook hook) {
-    return deleteSnapshot(ident, hook, true);
+    return deleteAndGet(ident, article -> true, hook);
+  }
+
+  /** Checks deletion authority under the Article lock, returning empty for a hidden Article. */
+  public Optional<KnowledgeBaseArticleEntity> deleteAndGet(
+      NameIdentifier ident, Predicate<KnowledgeBaseArticleEntity> canDelete, TransactionHook hook) {
+    return deleteSnapshot(ident, canDelete, hook, true);
   }
 
   /** Retires all Article rows in the enclosing metalake deletion transaction. */
@@ -359,8 +738,32 @@ public final class KnowledgeBaseArticleMetaService {
         });
   }
 
+  private <T> T withLockedRow(
+      NameIdentifier ident,
+      Function<NoSuchEntityException, RuntimeException> onMissingTarget,
+      BiFunction<KnowledgeBaseArticleMapper, KnowledgeBaseArticlePO, T> operation) {
+    String name = KnowledgeBaseArticle.normalizeName(ident.name());
+    return write(
+        mapper -> {
+          long lake;
+          try {
+            lake = lockMetalake(ident.namespace());
+          } catch (NoSuchEntityException missing) {
+            throw onMissingTarget.apply(missing);
+          }
+          KnowledgeBaseArticlePO row = mapper.lock(lake, name);
+          if (row == null) {
+            throw onMissingTarget.apply(missing(ident));
+          }
+          return operation.apply(mapper, row);
+        });
+  }
+
   private Optional<KnowledgeBaseArticleEntity> deleteSnapshot(
-      NameIdentifier ident, TransactionHook hook, boolean allowMissingMetalake) {
+      NameIdentifier ident,
+      Predicate<KnowledgeBaseArticleEntity> canDelete,
+      TransactionHook hook,
+      boolean allowMissingMetalake) {
     // A revision change can retry the plan. Keep the first identity across those attempts.
     AtomicReference<Long> targetId = new AtomicReference<>();
     return write(
@@ -383,7 +786,7 @@ public final class KnowledgeBaseArticleMetaService {
             return Optional.empty();
           }
           KnowledgeBaseArticlePO row = lockObservedArticle(mapper, metalakeId, old, Set.of(), null);
-          if (row == null) {
+          if (row == null || !canDelete.test(old)) {
             return Optional.empty();
           }
           hook.beforeChange(old, null);
@@ -443,7 +846,7 @@ public final class KnowledgeBaseArticleMetaService {
   }
 
   private static NoSuchEntityException missing(NameIdentifier ident) {
-    return new NoSuchEntityException("Knowledge Base Article %s does not exist", ident);
+    return new MissingArticleScopeException(ident);
   }
 
   private static final class StaleArticlePlan extends OptimisticLockException {
@@ -474,26 +877,36 @@ public final class KnowledgeBaseArticleMetaService {
     String name = metalakeName(ns);
     SessionUtils.clearSessionCache();
     MetalakeMetaService parents = MetalakeMetaService.getInstance();
-    long id = parents.requireMetalakeByName(name).getMetalakeId();
-    parents.lockMetalakeForChildWrite(name, id);
+    long id;
+    try {
+      id = parents.requireMetalakeByName(name).getMetalakeId();
+      parents.lockMetalakeForChildWrite(name, id);
+    } catch (NoSuchEntityException missing) {
+      throw new MissingArticleScopeException(missing);
+    }
     return id;
   }
 
-  private List<KnowledgeBaseArticleEntity> read(Namespace ns, @Nullable String name) {
+  private List<KnowledgeBaseArticleEntity> joinedList(Namespace ns, boolean includeTerms) {
+    String metalake = metalakeName(ns);
+    return SessionUtils.getWithoutCommitFresh(
+        KnowledgeBaseArticleMapper.class,
+        m -> {
+          List<KnowledgeBaseArticlePO> rows = m.joined(metalake, null, null, includeTerms);
+          if (rows.isEmpty()) {
+            throw new NoSuchEntityException(
+                NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE, "metalake", metalake);
+          }
+          return aggregate(ns, rows);
+        });
+  }
+
+  private List<KnowledgeBaseArticleEntity> readAll(Namespace ns) {
     String metalake = metalakeName(ns);
     if (SqlSessions.hasActiveSession()) {
       // A caller's READ_COMMITTED transaction may contain uncommitted writes. A single
       // statement observes them without splitting the row and its bindings across snapshots.
-      return SessionUtils.getWithoutCommitFresh(
-          KnowledgeBaseArticleMapper.class,
-          m -> {
-            List<KnowledgeBaseArticlePO> rows = m.joined(metalake, name);
-            if (name == null && rows.isEmpty()) {
-              throw new NoSuchEntityException(
-                  NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE, "metalake", metalake);
-            }
-            return aggregate(ns, rows);
-          });
+      return joinedList(ns, true);
     }
     return SqlSessions.readSnapshot(
         () ->
@@ -504,10 +917,6 @@ public final class KnowledgeBaseArticleMetaService {
                       MetalakeMetaService.getInstance()
                           .requireMetalakeByName(metalake)
                           .getMetalakeId();
-                  if (name != null) {
-                    KnowledgeBaseArticlePO row = m.get(metalakeId, name);
-                    return row == null ? List.of() : List.of(materialize(ns, row, m));
-                  }
                   Map<Long, Set<Binding>> bindings = new HashMap<>();
                   for (KnowledgeBaseArticlePO target : m.listBindings(metalakeId)) {
                     bindings
@@ -583,9 +992,20 @@ public final class KnowledgeBaseArticleMetaService {
 
   @Nullable
   private KnowledgeBaseArticleEntity observe(NameIdentifier ident) {
-    List<KnowledgeBaseArticleEntity> articles =
-        read(ident.namespace(), KnowledgeBaseArticle.normalizeName(ident.name()));
-    return articles.isEmpty() ? null : articles.get(0);
+    ScopedArticle current =
+        joinedArticle(ident.namespace(), KnowledgeBaseArticle.normalizeName(ident.name()), true);
+    return current == null ? null : current.article();
+  }
+
+  @Nullable
+  private ScopedArticle joinedArticle(Namespace namespace, String name, boolean includeTerms) {
+    List<KnowledgeBaseArticlePO> rows =
+        SessionUtils.getWithoutCommitFresh(
+            KnowledgeBaseArticleMapper.class,
+            mapper -> mapper.joined(metalakeName(namespace), name, null, includeTerms));
+    return rows.isEmpty()
+        ? null
+        : new ScopedArticle(rows.get(0).getMetalakeId(), aggregate(namespace, rows).get(0));
   }
 
   private KnowledgeBaseArticlePO lockForChange(
@@ -632,6 +1052,9 @@ public final class KnowledgeBaseArticleMetaService {
 
   @Nullable
   private Long lockLiveDomains(long metalakeId, Set<Long> ids) {
+    if (ids.isEmpty()) {
+      return null;
+    }
     return SessionUtils.getWithoutCommit(
         DomainMetaMapper.class,
         mapper -> {

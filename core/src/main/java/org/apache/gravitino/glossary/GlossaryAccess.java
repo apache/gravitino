@@ -41,6 +41,7 @@ import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.storage.relational.service.DomainMetaService;
+import org.apache.gravitino.storage.relational.service.GlossaryTermDomainService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
@@ -65,6 +66,7 @@ public final class GlossaryAccess {
   private final Map<String, DomainEntity> domains = new HashMap<>();
   private final Map<String, Boolean> visibleDomains = new HashMap<>();
   private final Map<Long, GlossaryTermEntity> publishedTerms = new HashMap<>();
+  private final Map<Long, List<String>> termDomains = new HashMap<>();
   private final Map<Long, Boolean> ownedTerms = new HashMap<>();
 
   private GlossaryAccess(
@@ -80,7 +82,8 @@ public final class GlossaryAccess {
     unrestricted = authorizer == null || authorizer.isOwner(principal, metalake, lake, context);
   }
 
-  static GlossaryAccess forRequest(String metalake, boolean enabled) {
+  /** Returns the current principal's Glossary access for a single operation. */
+  public static GlossaryAccess forRequest(String metalake, boolean enabled) {
     return new GlossaryAccess(
         enabled ? Objects.requireNonNull(GravitinoEnv.getInstance().gravitinoAuthorizer()) : null,
         PrincipalUtils.getCurrentPrincipal(),
@@ -210,6 +213,28 @@ public final class GlossaryAccess {
       }
     }
     return allowed;
+  }
+
+  /** Loads domain memberships for a batch of live term IDs in the caller's snapshot. */
+  public void preloadTermDomains(long metalakeId, Collection<Long> ids) {
+    if (unrestricted) return;
+    List<Long> missing =
+        ids.stream().distinct().filter(id -> !termDomains.containsKey(id)).toList();
+    if (missing.isEmpty()) return;
+    Map<Long, List<String>> found =
+        GlossaryTermDomainService.getInstance().domainNames(metalakeId, missing);
+    for (long id : missing) termDomains.put(id, found.getOrDefault(id, List.of()));
+    preloadDomains(found.values().stream().flatMap(Collection::stream).toList());
+  }
+
+  /** Checks visibility of the supplied live identity and status in the caller's snapshot. */
+  public boolean canRead(long id, GlossaryTerm.Status status) {
+    if (unrestricted) return true;
+    if (!termDomains.containsKey(id)) {
+      preloadTermDomains(
+          MetalakeMetaService.getInstance().getMetalakeIdByName(metalake), List.of(id));
+    }
+    return canRead(id, status, termDomains.get(id));
   }
 
   boolean canRead(GlossaryTermEntity term) {

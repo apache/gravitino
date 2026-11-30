@@ -19,6 +19,7 @@
 package org.apache.gravitino.kb;
 
 import com.google.common.base.Preconditions;
+import com.google.common.base.Utf8;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,7 +44,7 @@ import org.apache.gravitino.meta.AuditInfo;
  */
 @Getter
 @Accessors(fluent = true)
-@EqualsAndHashCode(exclude = {"auditInfo", "bodyUpdate"})
+@EqualsAndHashCode(exclude = {"auditInfo", "bodyUpdate", "domains", "terms", "termsHasMore"})
 public final class KnowledgeBaseArticleEntity implements Entity, HasIdentifier, Auditable {
   /** Stable identity of a bound Term or asset. */
   public record Binding(String targetType, long targetId) {
@@ -100,6 +101,14 @@ public final class KnowledgeBaseArticleEntity implements Entity, HasIdentifier, 
   private final Map<String, String> properties;
   private final long revision;
   private final Set<Long> domainIds;
+  /** Current Domain names visible to the caller in manager results. */
+  private final List<String> domains;
+
+  /** Visible Term binding window in manager responses. */
+  private final List<ArticleTermBinding> terms;
+
+  private final boolean termsHasMore;
+
   private final Set<Binding> bindings;
   private final AuditInfo auditInfo;
 
@@ -117,6 +126,9 @@ public final class KnowledgeBaseArticleEntity implements Entity, HasIdentifier, 
       Map<String, String> properties,
       long revision,
       Set<Long> domainIds,
+      List<String> domains,
+      List<ArticleTermBinding> terms,
+      boolean termsHasMore,
       Set<Binding> bindings,
       AuditInfo auditInfo) {
     Preconditions.checkArgument(
@@ -139,6 +151,9 @@ public final class KnowledgeBaseArticleEntity implements Entity, HasIdentifier, 
     Preconditions.checkArgument(revision >= 0, "Negative revision");
     this.revision = revision == 0 ? 1 : revision;
     this.domainIds = domainIds == null ? Set.of() : Set.copyOf(domainIds);
+    this.domains = domains == null ? List.of() : List.copyOf(domains);
+    this.terms = terms == null ? List.of() : List.copyOf(terms);
+    this.termsHasMore = termsHasMore;
     this.bindings = bindings == null ? Set.of() : Set.copyOf(bindings);
     this.auditInfo = Preconditions.checkNotNull(auditInfo, "auditInfo");
   }
@@ -151,14 +166,23 @@ public final class KnowledgeBaseArticleEntity implements Entity, HasIdentifier, 
    */
   public void validateTextForWrite(@Nullable KnowledgeBaseArticleEntity before) {
     if (before == null || !title.equals(before.title)) {
-      ArticleValidation.checkNoNullCharacter(title, "Title");
+      ArticleValidation.checkMetadataText(title, "Title");
     }
     if (before == null || !Objects.equals(comment, before.comment)) {
-      ArticleValidation.checkNoNullCharacter(comment, "Comment");
+      ArticleValidation.checkMetadataText(comment, "Comment");
     }
     if (before == null || !Objects.equals(sourceReference, before.sourceReference)) {
-      ArticleValidation.checkNoNullCharacter(sourceReference, "Source reference");
+      ArticleValidation.checkMetadataText(sourceReference, "Source reference");
     }
+    if (before == null || !synonyms.equals(before.synonyms)) {
+      synonyms.forEach(Utf8::encodedLength);
+    }
+    properties.forEach(
+        (key, value) -> {
+          if (before == null || !value.equals(before.properties.get(key))) {
+            ArticleValidation.checkProperty(key, value);
+          }
+        });
   }
 
   @Override

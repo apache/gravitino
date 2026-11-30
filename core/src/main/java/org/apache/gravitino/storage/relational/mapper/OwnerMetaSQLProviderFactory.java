@@ -49,13 +49,7 @@ public class OwnerMetaSQLProviderFactory {
     return OWNER_META_SQL_PROVIDER_MAP.get(jdbcBackendType);
   }
 
-  static class OwnerMetaMySQLProvider extends OwnerMetaBaseSQLProvider {
-    @Override
-    protected String metalakeOwnerIndexHint() {
-      // An UPDATE scanning the global deleted_at index locks owners in unrelated metalakes.
-      return " FORCE INDEX (idx_owner_meta_metalake)";
-    }
-  }
+  static class OwnerMetaMySQLProvider extends OwnerMetaBaseSQLProvider {}
 
   static class OwnerMetaH2Provider extends OwnerMetaBaseSQLProvider {}
 
@@ -110,6 +104,10 @@ public class OwnerMetaSQLProviderFactory {
       case ROLE:
         table = RoleMetaMapper.ROLE_TABLE_NAME;
         idColumn = "role_id";
+        break;
+      case KNOWLEDGE_BASE_ARTICLE:
+        table = KnowledgeBaseArticleMapper.TABLE_NAME;
+        idColumn = "article_id";
         break;
       case GLOSSARY_TERM:
         table = "glossary_term_meta";

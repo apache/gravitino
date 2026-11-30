@@ -341,6 +341,7 @@ CREATE TABLE IF NOT EXISTS `owner_meta` (
     KEY `idx_meid` (`metadata_object_id`),
     KEY `idx_owner_meta_del_upd_obj` (`deleted_at`, `updated_at`, `metadata_object_id`)
 ) ENGINE=InnoDB;
+CREATE INDEX IF NOT EXISTS idx_owner_meta_metalake ON owner_meta (metalake_id, deleted_at);
 
 CREATE TABLE IF NOT EXISTS `model_meta` (
     `model_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'model id',

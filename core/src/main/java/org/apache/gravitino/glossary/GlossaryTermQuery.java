@@ -46,7 +46,6 @@ import org.apache.gravitino.storage.relational.mapper.GlossaryTermRelMapper;
 import org.apache.gravitino.storage.relational.po.GlossaryTermBindingPO;
 import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.po.GlossaryTermRelPO;
-import org.apache.gravitino.storage.relational.service.GlossaryTermDomainService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
@@ -70,7 +69,7 @@ final class GlossaryTermQuery {
   private final Map<String, String> wordKeys;
   @Nullable private final TermLookupBudget budget;
   private final List<GlossaryTermPO> visible;
-  private final Map<Long, List<String>> memberships = new HashMap<>();
+  private final Set<Long> countedTerms = new HashSet<>();
   // Column permissions follow the containing table, and metric permissions follow the model.
   private final Map<MetadataObject, Boolean> readableTargets = new HashMap<>();
 
@@ -120,23 +119,14 @@ final class GlossaryTermQuery {
   }
 
   private boolean canRead(GlossaryTermPO row) {
-    return access.canRead(
-        row.getTermId(),
-        GlossaryTerm.Status.valueOf(row.getStatus()),
-        memberships.getOrDefault(row.getTermId(), List.of()));
+    return access.canRead(row.getTermId(), GlossaryTerm.Status.valueOf(row.getStatus()));
   }
 
   private void loadMemberships(List<GlossaryTermPO> rows) {
     if (!access.needsDomainScopes()) return;
-    List<Long> ids =
-        rows.stream()
-            .map(GlossaryTermPO::getTermId)
-            .filter(id -> !memberships.containsKey(id))
-            .toList();
-    countMemberships(ids);
-    Map<Long, List<String>> found = GlossaryTermDomainService.getInstance().domainNames(lake, ids);
-    for (long id : ids) memberships.put(id, found.getOrDefault(id, List.of()));
-    access.preloadDomains(found.values().stream().flatMap(Collection::stream).toList());
+    List<Long> ids = rows.stream().map(GlossaryTermPO::getTermId).toList();
+    if (budget != null) countMemberships(ids.stream().filter(countedTerms::add).toList());
+    access.preloadTermDomains(lake, ids);
   }
 
   static Map<String, String> wordKeys(List<String> words) {

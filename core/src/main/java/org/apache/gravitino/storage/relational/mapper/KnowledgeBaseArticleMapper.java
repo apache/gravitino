@@ -19,8 +19,10 @@
 package org.apache.gravitino.storage.relational.mapper;
 
 import java.util.List;
+import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.gravitino.kb.KnowledgeBaseArticleEntity.Binding;
+import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.po.KnowledgeBaseArticlePO;
 import org.apache.ibatis.annotations.Arg;
 import org.apache.ibatis.annotations.ConstructorArgs;
@@ -47,11 +49,13 @@ public interface KnowledgeBaseArticleMapper {
   /** Predicate for live rows in the selected metalake. */
   String LIVE = " FROM kb_article_meta WHERE metalake_id=#{metalakeId} AND deleted_at=0";
 
+  /** Locks the live Article for an ownership transfer and returns its stable ID. */
+  @Select("SELECT article_id" + LIVE + " AND article_name=#{name} FOR UPDATE")
+  @Nullable
+  Long lockArticleId(@Param("metalakeId") long metalakeId, @Param("name") String name);
+
   /** Loads the live row under an exclusive lock. */
-  @Select(
-      "SELECT article_id AS articleId, metalake_id AS metalakeId, revision"
-          + LIVE
-          + " AND article_name=#{name} FOR UPDATE")
+  @Select("SELECT " + COLUMNS + LIVE + " AND article_name=#{name} FOR UPDATE")
   @Nullable
   KnowledgeBaseArticlePO lock(@Param("metalakeId") long metalakeId, @Param("name") String name);
 
@@ -67,7 +71,7 @@ public interface KnowledgeBaseArticleMapper {
   /** Reads the stored body and its revision in one statement. */
   @Select(
       """
-      SELECT a.metalake_id AS metalakeId, a.article_id AS articleId, a.revision,
+      SELECT a.metalake_id AS metalakeId, a.article_id AS articleId, a.revision, a.status,
           a.body_format AS bodyFormat, a.body_content AS bodyContent
       FROM kb_article_meta a JOIN metalake_meta m ON a.metalake_id=m.metalake_id
       WHERE m.metalake_name=#{metalake} AND m.deleted_at=0 AND a.article_name=#{name} AND a.deleted_at=0
@@ -75,10 +79,10 @@ public interface KnowledgeBaseArticleMapper {
   @Nullable
   KnowledgeBaseArticlePO content(@Param("metalake") String metalake, @Param("name") String name);
 
-  /** Resolves identity without reading the body. */
+  /** Resolves identity and status without reading Article content or relations. */
   @Select(
       """
-      SELECT a.article_id AS articleId, a.metalake_id AS metalakeId
+      SELECT a.article_id AS articleId, a.metalake_id AS metalakeId, a.status
       FROM kb_article_meta a
       JOIN metalake_meta m ON a.metalake_id=m.metalake_id
       WHERE m.metalake_name=#{metalake} AND m.deleted_at=0 AND a.article_name=#{name} AND
@@ -87,15 +91,77 @@ public interface KnowledgeBaseArticleMapper {
   @Nullable
   KnowledgeBaseArticlePO ids(@Param("metalake") String metalake, @Param("name") String name);
 
+  /** Reads live Term identities, names and statuses for a bounded batch of binding targets. */
+  @Select(
+      """
+      <script>
+      SELECT term_id AS termId, name, name_key AS nameKey, status FROM glossary_term_meta
+      WHERE metalake_id=#{lake} AND deleted_at=0 AND term_id IN
+      <foreach item="id" collection="ids" open="(" separator="," close=")">#{id}</foreach>
+      </script>
+      """)
+  List<GlossaryTermPO> termTargets(@Param("lake") long lake, @Param("ids") List<Long> ids);
+
+  /** Scans live directly bound Terms in stable ID order without loading their definitions. */
+  @Select(
+      """
+      <script>
+      SELECT t.term_id AS termId, t.name, t.status FROM kb_article_relation_meta r
+      JOIN glossary_term_meta t ON t.term_id=r.target_id AND t.metalake_id=r.metalake_id AND t.deleted_at=0
+      WHERE r.metalake_id=#{lake} AND r.article_id=#{article} AND r.target_type='GLOSSARY_TERM'
+        AND r.deleted_at=0
+      <if test='after != null'>AND r.target_id &gt; #{after}</if>
+      ORDER BY r.target_id LIMIT #{limit}
+      </script>
+      """)
+  List<GlossaryTermPO> boundTerms(
+      @Param("lake") long lake,
+      @Param("article") long article,
+      @Param("after") @Nullable Long after,
+      @Param("limit") int limit);
+
+  /** Selects the readable Article status window for a live, authorized Term. */
+  @Select(
+      """
+      <script>
+      SELECT a.article_id AS articleId, a.article_name AS articleName, a.title, a.status, a.audit_info AS auditInfo
+      FROM kb_article_relation_meta r
+      JOIN kb_article_meta a ON a.article_id=r.article_id AND a.metalake_id=r.metalake_id AND a.deleted_at=0
+      WHERE r.metalake_id=#{lake} AND r.target_id=#{term} AND r.target_type='GLOSSARY_TERM' AND r.deleted_at=0
+        AND (a.status='PUBLISHED' <if test='deprecated'>OR a.status='DEPRECATED'</if>)
+      ORDER BY a.title, a.article_name LIMIT #{limit} OFFSET #{offset}
+      </script>
+      """)
+  List<KnowledgeBaseArticlePO> articlesForTerm(
+      @Param("lake") long lake,
+      @Param("term") long term,
+      @Param("deprecated") boolean deprecated,
+      @Param("limit") int limit,
+      @Param("offset") int offset);
+
   /** Reads metadata and relations together in a caller's transaction. */
   @SelectProvider(type = KnowledgeBaseArticleLookupSQL.class, method = "joined")
   List<KnowledgeBaseArticlePO> joined(
-      @Param("metalake") String metalake, @Param("name") @Nullable String name);
+      @Param("metalake") String metalake,
+      @Param("name") @Nullable String name,
+      @Param("domains") @Nullable List<Long> domains,
+      @Param("includeTerms") boolean includeTerms);
 
   /** Reads metadata and relations for a batch of Articles from the same snapshot. */
   @SelectProvider(type = KnowledgeBaseArticleLookupSQL.class, method = "joinedBatch")
   List<KnowledgeBaseArticlePO> joinedBatch(
       @Param("metalake") String metalake, @Param("names") List<String> names);
+
+  /** Returns the occupied candidates without loading Article content. */
+  @Select(
+      """
+      <script>
+      SELECT a.article_name FROM kb_article_meta a JOIN metalake_meta m ON m.metalake_id=a.metalake_id
+      WHERE m.metalake_name=#{metalake} AND m.deleted_at=0 AND a.deleted_at=0 AND a.article_name IN
+      <foreach item="name" collection="names" open="(" separator="," close=")">#{name}</foreach>
+      </script>
+      """)
+  Set<String> occupiedNames(@Param("metalake") String metalake, @Param("names") List<String> names);
 
   /** Loads the stored fields used for an Article summary, without fetching content. */
   @Select(
