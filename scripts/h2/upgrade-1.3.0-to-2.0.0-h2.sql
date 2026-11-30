@@ -536,6 +536,8 @@ COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CAT
 COMMENT ON COLUMN glossary_term_binding.target_id IS 'stable id of the bound metadata object, table column, or semantic-model metric';
 COMMENT ON COLUMN glossary_term_binding.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
 
+CREATE INDEX IF NOT EXISTS idx_column_id_live_version ON table_column_version_info (column_id, deleted_at, table_id, table_version);
+
 CREATE TABLE IF NOT EXISTS kb_article_meta (
     article_id BIGINT PRIMARY KEY COMMENT 'Stable Article ID',
     metalake_id BIGINT NOT NULL COMMENT 'Owning metalake ID',
@@ -574,3 +576,5 @@ CREATE INDEX IF NOT EXISTS idx_kba_relation_metalake ON kb_article_relation_meta
 CREATE INDEX IF NOT EXISTS idx_kba_relation_deleted ON kb_article_relation_meta (deleted_at, id);
 
 CREATE INDEX IF NOT EXISTS idx_owner_meta_metalake ON owner_meta (metalake_id, deleted_at);
+
+CREATE INDEX IF NOT EXISTS idx_kba_binding_scan ON kb_article_relation_meta (target_type, deleted_at, id);

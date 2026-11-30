@@ -1018,6 +1018,13 @@ CREATE TABLE IF NOT EXISTS glossary_term_binding (
     KEY idx_glossary_binding_deleted (deleted_at, term_id, target_type, target_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'glossary term bindings to metadata objects and semantic-model metrics';
 
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'table_column_version_info' AND index_name = 'idx_column_id_live_version'),
+    'SELECT 1', 'CREATE INDEX idx_column_id_live_version ON table_column_version_info (column_id, deleted_at, table_id, table_version)');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 CREATE TABLE IF NOT EXISTS kb_article_meta (
     article_id BIGINT PRIMARY KEY COMMENT 'Stable Article ID',
     metalake_id BIGINT NOT NULL COMMENT 'Owning metalake ID',
@@ -1066,6 +1073,14 @@ SET @ddl = (SELECT CASE
     ELSE 'ALTER TABLE owner_meta ADD INDEX idx_owner_meta_metalake (metalake_id, deleted_at)'
     END FROM information_schema.statistics
     WHERE table_schema = DATABASE() AND table_name = 'owner_meta' AND index_name = 'idx_owner_meta_metalake');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'kb_article_relation_meta' AND index_name = 'idx_kba_binding_scan'),
+    'SELECT 1',
+    'CREATE INDEX idx_kba_binding_scan ON kb_article_relation_meta (target_type, deleted_at, id)');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;

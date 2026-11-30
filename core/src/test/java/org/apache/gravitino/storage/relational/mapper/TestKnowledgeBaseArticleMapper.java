@@ -46,7 +46,7 @@ class TestKnowledgeBaseArticleMapper {
             before,
             "after",
             after,
-            "includeTerms",
+            "includeBindings",
             true);
     String prefix = KnowledgeBaseArticleMapper.class.getName() + ".";
     for (String method :
