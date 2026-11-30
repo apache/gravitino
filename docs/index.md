@@ -167,6 +167,7 @@ Gravitino supports different catalogs to manage the metadata in different source
 
 Gravitino provides governance features to manage metadata in a unified way. See:
 
+* [Business glossary](./glossary.md#business-glossary): define business terms and connect them to data and metrics.
 * [Domains](./domains.md): business groupings, membership and hierarchy.
 * [Manage domains in Gravitino](./manage-domains-in-gravitino.md): Java/Python examples, REST lifecycle and backing tags.
 * [Manage tags in Gravitino](./manage-tags-in-gravitino.md): a complete guide to using Gravitino
