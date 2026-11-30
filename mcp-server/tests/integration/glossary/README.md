@@ -20,7 +20,7 @@
 # Glossary integration tests
 
 Run the suite from `mcp-server/`. With a primary server, a peer and an MCP
-endpoint configured, pytest runs all 58 cases through one command:
+endpoint configured, pytest runs all 59 cases through one command:
 
 ```sh
 export GRAVITINO_URI=http://127.0.0.1:8090
@@ -31,15 +31,16 @@ uv run pytest -q -rs tests/integration/glossary
 
 - The 26 cases in `test_rest_contracts.py` use only `GRAVITINO_URI`. They check
   request types, media negotiation and missing-metalake responses.
-- The 31 cases in `test_domains.py`, `test_hierarchy.py` and `test_concurrency.py`
+- The 32 cases in `test_domains.py`, `test_hierarchy.py` and `test_concurrency.py`
   use both Gravitino servers against one relational store. They check domain
   access, reverse bindings, multi-parent traversal, batch boundaries at 499,
-  500 and 501 entries, and consistency during concurrent writes.
+  500 and 501 entries, and consistency during concurrent writes. They also run the
+  [business glossary walkthrough](../../../../docs/glossary.md#business-glossary) against the live REST API.
 - `test_mcp.py` uses the same two-server fixture and an HTTP MCP server connected
   to the primary. It resolves business terms and follows their bindings.
 
 Set only the URLs available for a run. For example, with only `GRAVITINO_URI`
-set, the same command runs the 26 REST contract cases and skips the other 32.
+set, the same command runs the 26 REST contract cases and skips the other 33.
 All fixtures use simple authentication and create and clean up their own metalakes.
 
 For the two-server tests, install the `lakehouse-generic` catalog provider on both
