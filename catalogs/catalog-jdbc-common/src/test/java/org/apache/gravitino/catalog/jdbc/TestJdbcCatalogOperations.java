@@ -266,6 +266,48 @@ public class TestJdbcCatalogOperations {
   }
 
   @Test
+  public void testLoadTableSourceIdentityDelegatesToTableOperation() {
+    SqliteTableOperations identityTableOps =
+        new SqliteTableOperations() {
+          @Override
+          public String loadTableSourceIdentity(String databaseName, String tableName) {
+            Assertions.assertEquals("db", databaseName);
+            return "t".equals(tableName) ? "oid-1" : null;
+          }
+        };
+    try (JdbcCatalogOperations catalogOperations =
+        new JdbcCatalogOperations(
+            new SqliteExceptionConverter(),
+            new SqliteTypeConverter(),
+            new SqliteDatabaseOperations("/illegal/path"),
+            identityTableOps,
+            new SqliteColumnDefaultValueConverter())) {
+      Assertions.assertEquals(
+          "oid-1",
+          catalogOperations.loadTableSourceIdentity(
+              NameIdentifier.of("metalake", "catalog", "db", "t")));
+      Assertions.assertNull(
+          catalogOperations.loadTableSourceIdentity(
+              NameIdentifier.of("metalake", "catalog", "db", "other")));
+    }
+  }
+
+  @Test
+  public void testLoadTableSourceIdentityIsUnsupportedByDefault() {
+    try (JdbcCatalogOperations catalogOperations =
+        new JdbcCatalogOperations(
+            new SqliteExceptionConverter(),
+            new SqliteTypeConverter(),
+            new SqliteDatabaseOperations("/illegal/path"),
+            new SqliteTableOperations(),
+            new SqliteColumnDefaultValueConverter())) {
+      Assertions.assertNull(
+          catalogOperations.loadTableSourceIdentity(
+              NameIdentifier.of("metalake", "catalog", "db", "t")));
+    }
+  }
+
+  @Test
   public void testLoadSchemaWithoutGravitinoId() {
     SqliteDatabaseOperations databaseOperations =
         new SqliteDatabaseOperations("/unused") {

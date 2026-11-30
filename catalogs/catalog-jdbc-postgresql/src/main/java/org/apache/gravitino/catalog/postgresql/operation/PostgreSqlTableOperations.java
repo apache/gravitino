@@ -752,6 +752,43 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
     }
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The identity is the OID of the table in {@code pg_class}. PostgreSQL assigns a new OID when
+   * a table is created, and keeps it through {@code ALTER TABLE}, {@code TRUNCATE} and {@code
+   * VACUUM FULL}, so a table that is dropped and created again under the same name has a different
+   * identity.
+   */
+  @Nullable
+  @Override
+  public String loadTableSourceIdentity(String schemaName, String tableName)
+      throws NoSuchTableException {
+    // No data source means no live connection (for example unit tests that only assert generated
+    // statements), so there is no identity to report.
+    if (dataSource == null) {
+      return null;
+    }
+    String sql =
+        "SELECT c.oid::text FROM pg_catalog.pg_class c "
+            + "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            + "WHERE n.nspname = ? AND c.relname = ? AND c.relkind IN ('r', 'p')";
+    try (Connection connection = dataSource.getConnection();
+        PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setString(1, schemaName);
+      statement.setString(2, tableName);
+      try (ResultSet rows = statement.executeQuery()) {
+        if (!rows.next()) {
+          throw new NoSuchTableException(
+              "Table %s does not exist in schema %s", tableName, schemaName);
+        }
+        return rows.getString(1);
+      }
+    } catch (SQLException e) {
+      throw exceptionMapper.toGravitinoException(e);
+    }
+  }
+
   private String renameColumnFieldDefinition(
       TableChange.RenameColumn renameColumn, String tableName) {
     if (renameColumn.fieldName().length > 1) {
