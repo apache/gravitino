@@ -53,7 +53,7 @@ migrate catalogs that used config providers or `LdapLoginModule`.
 
 ### Kafka Client JVM Settings
 
-When the server loads a Kafka catalog, it also sets the Kafka client JVM properties
+When Gravitino first initializes Kafka catalog operations, it sets the Kafka client JVM properties
 `org.apache.kafka.automatic.config.providers=none` and an empty
 `org.apache.kafka.sasl.oauthbearer.allowed.urls`, unless they are already set. Both properties are
 JVM-wide, so they apply to the whole server, not to one catalog.
