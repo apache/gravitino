@@ -85,8 +85,6 @@ final class ArticleEdits {
       ArticleCreate request,
       Set<Long> domains,
       Supplier<ArticleBody> body) {
-    Preconditions.checkArgument(
-        request.objects().isEmpty(), "Initial Article relations require endpoint resolution");
     return KnowledgeBaseArticleEntity.builder()
         .withNamespace(Namespace.of(metalake))
         .withId(id)
@@ -130,6 +128,8 @@ final class ArticleEdits {
         properties.remove(property.getProperty());
       } else if (!(change instanceof KnowledgeBaseArticleChange.UpdateDomains)
           && !(change instanceof KnowledgeBaseArticleChange.AddTerms)
+          && !(change instanceof KnowledgeBaseArticleChange.AddObjects)
+          && !(change instanceof KnowledgeBaseArticleChange.RemoveObjects)
           && !(change instanceof KnowledgeBaseArticleChange.RemoveTerms)) {
         // Membership and binding changes are handled against their locked endpoints.
         throw new IllegalArgumentException("Unsupported Article change: " + change);
