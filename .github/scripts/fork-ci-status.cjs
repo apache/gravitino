@@ -13,7 +13,7 @@
  * limitations under the License.
  */
 'use strict';
-const { TRUSTED_REQUIRED, NEEDS_ATTENTION } = require('./publish-ci-status.cjs');
+const { TRUSTED_REQUIRED, NEEDS_ATTENTION, WRONG_BASE } = require('./publish-ci-status.cjs');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const UPSTREAM = { owner: 'apache', repo: 'gravitino' };
@@ -111,6 +111,16 @@ function evaluateExecution(pr, run, jobs, baseSha) {
   if (failed.length) return { status: 'completed', conclusion: 'failure',
     title: `Failed: ${failed[0]}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`.slice(0, 200) };
   if (jobs.some(job => otherSummary(job) && !obsoleteSummary(job))) {
+    const gates = jobs.filter(job => job.name.startsWith('Required CI / ') && fromCurrentAttempt(job));
+    if (!required && run.conclusion === 'success' && gates.length === 1 && gates[0].conclusion === 'success') {
+      const match = /^Required CI \/ (.+) \/ [0-9a-f]{40} \/ ([0-9a-f]{40})$/.exec(gates[0].name);
+      if (match && match[2] === pr.head.sha && match[1] !== pr.base.ref) {
+        return { ...requiredAction(`Fork CI tested ${match[1]}, but PR #${pr.number} targets ${pr.base.ref}. ` +
+          'This can happen if CI selected its base before the PR opened or the PR was retargeted. ' +
+          'A push to the open PR branch or a full Fork CI rerun resolves its current base.'),
+          description: WRONG_BASE };
+      }
+    }
     return requiredAction('A Required CI record from the same, newer or unknown attempt does not match ' +
       'this head and base. Rerun Required CI for the current context before publishing success.');
   }
@@ -353,11 +363,11 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
         : evaluateSuites(jobs, await suitesAt(base), selected.trusted);
     }
     if (selected.trusted && result.conclusion === 'success' && await acceptedBase(pr, base) !== base) {
-      result = requiredAction('Trusted CI tested a commit outside the current base branch. Dispatch trusted Fork CI again from the current default branch.');
+      result = requiredAction('Trusted CI tested a commit outside the current base branch. Dispatch trusted Fork CI again from the current upstream PR target branch.');
     }
     if (!selected.trusted && !sameDefinitions) {
       const note = 'CI workflow/action/script definitions or branch protection differ from the base. ' +
-        'After reviewing these changes, a committer must dispatch Fork CI from the current upstream default branch with this PR number.';
+        'After reviewing these changes, a committer must dispatch Fork CI from the current upstream PR target branch with this PR number.';
       // Approval of CI edits is separate from execution progress. Never turn a running fork
       // into a completed error, or hide an actual failure behind the trust requirement.
       result = needsSuiteChecks
