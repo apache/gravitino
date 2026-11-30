@@ -947,5 +947,6 @@ CREATE TABLE IF NOT EXISTS kb_article_relation_meta (
     CONSTRAINT uk_kba_binding UNIQUE (article_id, target_id, target_type, live_key),
     INDEX idx_kba_target (target_id, target_type, deleted_at),
     INDEX idx_kba_relation_metalake (metalake_id, deleted_at),
+    INDEX idx_kba_binding_scan (target_type, deleted_at, id),
     INDEX idx_kba_relation_deleted (deleted_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Current Article bindings';
