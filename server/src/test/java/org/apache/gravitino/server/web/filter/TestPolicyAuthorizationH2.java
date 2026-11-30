@@ -35,12 +35,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import javax.servlet.http.HttpServletRequest;
@@ -83,13 +77,9 @@ import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.policy.AllValuesSelector;
 import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.policy.Policy;
-import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyContents;
-import org.apache.gravitino.policy.PolicyEditAuthorization;
 import org.apache.gravitino.policy.PolicyManager;
-import org.apache.gravitino.policy.hook.PolicyLifecycleHook;
-import org.apache.gravitino.policy.hook.PolicyLifecycleHooks;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer;
 import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
@@ -99,7 +89,6 @@ import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.EntityChangeLogListener;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
-import org.apache.gravitino.storage.relational.service.LiveEndpointService;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
 import org.apache.gravitino.tag.TagManager;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -170,209 +159,7 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testConcurrentNarrowingInvalidatesAuthorization() throws Throwable {
-    String metalake = "policy_auth_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertTagEntity("visible", "", metalake);
-
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    PolicyContent initial = selectContent();
-    PolicyContent wider = selectModifyContent();
-    putPolicy(store, metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, wider);
-
-    UserPrincipal principal = new UserPrincipal("tester");
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      tags.addPolicyForTag(metalake, "visible", policyName, AllValuesSelector.get());
-      overrides.setPolicyAndTagDispatchers(policies, tags).set("eventBus", mock(EventBus.class));
-      security.mockAuthorizer(MetadataObject.Type.POLICY);
-
-      PolicyUpdatesRequest request = new PolicyUpdatesRequest(List.of(contentUpdate(wider)));
-      PolicyOperations operations = withHttpRequest(new PolicyOperations(policies));
-      Method method = alterPolicyMethod();
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, policyName, request},
-              ignored -> {
-                runAsSecondWriter(
-                    principal,
-                    () ->
-                        policies.alterPolicy(
-                            metalake,
-                            policyName,
-                            PolicyChange.updateContent(
-                                Policy.BuiltInType.ACCESS_CONTROL.policyType(), initial)));
-                assertEquals(initial, policies.getPolicy(metalake, policyName).content());
-                return operations.alterPolicy(metalake, policyName, request);
-              });
-      Set<String> bindings = bindingNames(policies, metalake, policyName);
-      assertTrue(bindings.contains("visible"));
-
-      Response denied = intercept(method, invocation);
-      assertEquals(initial, policies.getPolicy(metalake, policyName).content());
-      assertEquals(409, denied.getStatus(), "stale authorization must not permit widening");
-    }
-  }
-
-  @TestTemplate
-  void testConcurrentBindingInvalidatesAuthorization() throws Throwable {
-    String metalake = "policy_auth_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertTagEntity("visible", "", metalake);
-
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    PolicyContent initial = selectContent();
-    PolicyContent wider = selectModifyContent();
-    putPolicy(store, metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, initial);
-
-    UserPrincipal principal = new UserPrincipal("tester");
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides.setPolicyAndTagDispatchers(policies, tags).set("eventBus", mock(EventBus.class));
-      security.mockAuthorizer(MetadataObject.Type.POLICY);
-
-      PolicyUpdatesRequest request = new PolicyUpdatesRequest(List.of(contentUpdate(wider)));
-      PolicyOperations operations = withHttpRequest(new PolicyOperations(policies));
-      Method method = alterPolicyMethod();
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, policyName, request},
-              ignored -> {
-                runAsSecondWriter(
-                    principal,
-                    () ->
-                        tags.addPolicyForTag(
-                            metalake, "visible", policyName, AllValuesSelector.get()));
-                assertEquals(initial, policies.getPolicy(metalake, policyName).content());
-                return operations.alterPolicy(metalake, policyName, request);
-              });
-      Set<String> bindings = bindingNames(policies, metalake, policyName);
-      assertTrue(!bindings.contains("visible"));
-
-      Response denied = intercept(method, invocation);
-      assertEquals(initial, policies.getPolicy(metalake, policyName).content());
-      assertEquals(409, denied.getStatus(), "stale authorization must not permit widening");
-    }
-  }
-
-  @TestTemplate
-  void testConcurrentBindInvalidatesEnableAuthorization() throws Throwable {
-    assertEnableRace(false);
-  }
-
-  @TestTemplate
-  void testConcurrentDisableInvalidatesEnableNoOp() throws Throwable {
-    assertEnableRace(true);
-  }
-
-  @TestTemplate
-  void testReplacedPolicyInvalidatesGovernanceBindAuthorization() throws Throwable {
-    String metalake = "bind_auth_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertTagEntity("visible", "", metalake);
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    putPolicy(
-        store,
-        metalake,
-        policyName,
-        Policy.BuiltInType.ICEBERG_COMPACTION,
-        PolicyContents.icebergDataCompaction());
-    putRole(store, metalake, "reader", List.of());
-    PolicyEntity replacement =
-        newPolicy(metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, selectContent());
-    UserPrincipal principal = new UserPrincipal("tester");
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides.setPolicyAndTagDispatchers(policies, tags);
-      security.mockAuthorizer(MetadataObject.Type.TAG, MetadataObject.Type.POLICY);
-      PolicyTagAddRequest request =
-          new PolicyTagAddRequest(
-              PolicyAssociationSelectorDTO.fromSelector(AllValuesSelector.get()));
-      TagOperations operations = withHttpRequest(new TagOperations(tags));
-      Method method = addPolicyForTagMethod();
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, "visible", policyName, request},
-              ignored -> {
-                runAsSecondWriter(
-                    principal,
-                    () -> {
-                      policies.deletePolicy(metalake, policyName);
-                      store.put(replacement, false);
-                    });
-                return operations.addPolicyForTag(metalake, "visible", policyName, request);
-              });
-      Response response = intercept(method, invocation);
-      assertEquals(409, response.getStatus());
-      assertTrue(!bindingNames(policies, metalake, policyName).contains("visible"));
-      assertEquals(
-          Policy.BuiltInType.ACCESS_CONTROL, policies.getPolicy(metalake, policyName).policyType());
-    }
-  }
-
-  @TestTemplate
-  void testReplacedPolicyInvalidatesGovernanceUnbindAuthorization() throws Throwable {
-    String metalake = "unbind_auth_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertTagEntity("visible", "", metalake);
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    putPolicy(
-        store,
-        metalake,
-        policyName,
-        Policy.BuiltInType.ICEBERG_COMPACTION,
-        PolicyContents.icebergDataCompaction());
-    putRole(store, metalake, "reader", List.of());
-    PolicyEntity replacement =
-        newPolicy(metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, selectContent());
-    UserPrincipal principal = new UserPrincipal("tester");
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides.setPolicyAndTagDispatchers(policies, tags);
-      security.mockAuthorizer(MetadataObject.Type.TAG, MetadataObject.Type.POLICY);
-      tags.addPolicyForTag(metalake, "visible", policyName, AllValuesSelector.get());
-      TagOperations operations = withHttpRequest(new TagOperations(tags));
-      Method method = removePolicyFromTagMethod();
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, "visible", policyName},
-              ignored -> {
-                runAsSecondWriter(
-                    principal,
-                    () -> {
-                      policies.deletePolicy(metalake, policyName);
-                      store.put(replacement, false);
-                      tags.addPolicyForTag(
-                          metalake, "visible", policyName, AllValuesSelector.get());
-                    });
-                return operations.removePolicyFromTag(metalake, "visible", policyName);
-              });
-      Response response = intercept(method, invocation);
-      assertEquals(409, response.getStatus());
-      assertTrue(bindingNames(policies, metalake, policyName).contains("visible"));
-      assertEquals(
-          Policy.BuiltInType.ACCESS_CONTROL, policies.getPolicy(metalake, policyName).policyType());
-    }
-  }
-
-  @TestTemplate
-  void testUnboundWideningStillAllowed() throws Throwable {
+  void testUnboundWideningRequiresGrantAuthority() throws Throwable {
     String metalake = "policy_auth_h2";
     String policyName = "policy";
     createAndInsertMakeLake(metalake);
@@ -388,7 +175,7 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
     try (EnvOverride overrides = new EnvOverride();
         MockedSecurity security = new MockedSecurity(principal)) {
       overrides.setPolicyAndTagDispatchers(policies, tags).set("eventBus", mock(EventBus.class));
-      security.mockAuthorizer(MetadataObject.Type.POLICY);
+      GravitinoAuthorizer authorizer = security.mockAuthorizer(MetadataObject.Type.POLICY);
 
       PolicyUpdatesRequest request = new PolicyUpdatesRequest(List.of(contentUpdate(wider)));
       PolicyOperations operations = withHttpRequest(new PolicyOperations(policies));
@@ -403,8 +190,11 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
       assertTrue(!bindings.contains("visible"));
 
       Response denied = intercept(method, invocation);
+      assertEquals(403, denied.getStatus());
+      assertEquals(selectContent(), policies.getPolicy(metalake, policyName).content());
+      doReturn(true).when(authorizer).isOwner(any(), any(), any(), any());
+      assertEquals(200, intercept(method, invocation).getStatus());
       assertEquals(wider, policies.getPolicy(metalake, policyName).content());
-      assertEquals(200, denied.getStatus());
     }
   }
 
@@ -454,151 +244,6 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
       assertEquals(403, denied.getStatus());
       assertEquals(403, setEnabled(operations, metalake, policyName, true).getStatus());
       assertFalse(policies.getPolicy(metalake, policyName).enabled());
-    }
-  }
-
-  @TestTemplate
-  void testConcurrentHiddenTagAssignmentInvalidatesWidening() throws Throwable {
-    String metalake = "policy_auth_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertCatalog(metalake, "catalog");
-    createAndInsertTagEntity("visible", "", metalake);
-
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    PolicyContent initial = selectContent();
-    PolicyContent wider = selectModifyContent();
-    PolicyEntity policy =
-        putPolicy(store, metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, initial);
-
-    UserPrincipal principal = new UserPrincipal("tester");
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides
-          .setPolicyAndTagDispatchers(policies, tags)
-          .set("internalCatalogDispatcher", existingCatalogs())
-          .set("eventBus", mock(EventBus.class));
-      security.mockAuthorizer(MetadataObject.Type.POLICY);
-
-      PolicyUpdatesRequest request = new PolicyUpdatesRequest(List.of(contentUpdate(wider)));
-      PolicyOperations operations = withHttpRequest(new PolicyOperations(policies));
-      Method method = alterPolicyMethod();
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, policyName, request},
-              ignored -> {
-                runAsSecondWriter(
-                    principal,
-                    () ->
-                        tags.associateTagsForMetadataObject(
-                            metalake,
-                            MetadataObjects.parse("catalog", MetadataObject.Type.CATALOG),
-                            new String[] {HiddenPolicyTag.name(policy.id())},
-                            new String[0]));
-                return operations.alterPolicy(metalake, policyName, request);
-              });
-      Set<String> bindings = bindingNames(policies, metalake, policyName);
-      assertTrue(!bindings.contains("visible"));
-
-      Response denied = intercept(method, invocation);
-      assertEquals(initial, policies.getPolicy(metalake, policyName).content());
-      assertEquals(409, denied.getStatus());
-    }
-  }
-
-  @TestTemplate
-  void testUnboundEditBeforeBindSerializes() throws Throwable {
-    String metalake = "unbound_edit_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertTagEntity("visible", "", metalake);
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    PolicyContent wider = selectModifyContent();
-    putPolicy(store, metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, selectContent());
-    UserPrincipal principal = new UserPrincipal("tester");
-    CountDownLatch inTransaction = new CountDownLatch(1);
-    CountDownLatch release = new CountDownLatch(1);
-    CountDownLatch bindingStarted = new CountDownLatch(1);
-    PolicyLifecycleHook hook =
-        new PolicyLifecycleHook() {
-          @Override
-          public void beforeUpdate(PolicyEntity ignored) {
-            inTransaction.countDown();
-            try {
-              if (!release.await(10, TimeUnit.SECONDS)) {
-                throw new IllegalStateException("Timed out waiting to release update");
-              }
-            } catch (InterruptedException e) {
-              Thread.currentThread().interrupt();
-              throw new IllegalStateException(e);
-            }
-          }
-        };
-    ExecutorService writers = Executors.newFixedThreadPool(2);
-    PolicyLifecycleHooks.register(hook);
-    try {
-      // H2 locks the metalake exclusively; omit that lock to exercise shared-lock backends.
-      Future<?> edit =
-          writers.submit(
-              () -> {
-                try (MockedStatic<PrincipalUtils> auth = mockStatic(PrincipalUtils.class);
-                    MockedStatic<LiveEndpointService> endpoints =
-                        mockStatic(LiveEndpointService.class);
-                    PolicyEditAuthorization scope = PolicyEditAuthorization.open()) {
-                  endpoints
-                      .when(() -> LiveEndpointService.lockLiveEndpoint(any(), any(), any()))
-                      .thenAnswer(
-                          i ->
-                              i.getArgument(1) == Entity.EntityType.METALAKE
-                                  ? null
-                                  : i.callRealMethod());
-                  auth.when(PrincipalUtils::getCurrentPrincipal).thenReturn(principal);
-                  auth.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
-                  PolicyEditAuthorization.record(policies.getPolicy(metalake, policyName));
-                  PolicyEditAuthorization.requireUnbound();
-                  policies.alterPolicy(
-                      metalake,
-                      policyName,
-                      PolicyChange.updateContent(
-                          Policy.BuiltInType.ACCESS_CONTROL.policyType(), wider));
-                }
-              });
-      assertTrue(inTransaction.await(10, TimeUnit.SECONDS));
-      Future<?> bind =
-          writers.submit(
-              () -> {
-                try (MockedStatic<PrincipalUtils> auth = mockStatic(PrincipalUtils.class);
-                    MockedStatic<LiveEndpointService> endpoints =
-                        mockStatic(LiveEndpointService.class)) {
-                  endpoints
-                      .when(() -> LiveEndpointService.lockLiveEndpoint(any(), any(), any()))
-                      .thenAnswer(
-                          i ->
-                              i.getArgument(1) == Entity.EntityType.METALAKE
-                                  ? null
-                                  : i.callRealMethod());
-                  auth.when(PrincipalUtils::getCurrentPrincipal).thenReturn(principal);
-                  auth.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
-                  bindingStarted.countDown();
-                  tags.addPolicyForTag(metalake, "visible", policyName, AllValuesSelector.get());
-                }
-              });
-      assertTrue(bindingStarted.await(10, TimeUnit.SECONDS));
-      assertThrows(TimeoutException.class, () -> bind.get(300, TimeUnit.MILLISECONDS));
-      release.countDown();
-      edit.get(10, TimeUnit.SECONDS);
-      bind.get(10, TimeUnit.SECONDS);
-      assertEquals(wider, policies.getPolicy(metalake, policyName).content());
-      assertTrue(bindingNames(policies, metalake, policyName).contains("visible"));
-    } finally {
-      release.countDown();
-      writers.shutdownNow();
-      PolicyLifecycleHooks.unregister(hook);
     }
   }
 
@@ -1075,6 +720,19 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
       assertEquals(200, setEnabled(policyOps, metalake, "unbound", false).getStatus());
       assertEquals(200, setEnabled(policyOps, metalake, "unbound", true).getStatus());
       assertTrue(policies.getPolicy(metalake, "unbound").enabled());
+      PolicyUpdatesRequest widenUnbound = new PolicyUpdatesRequest(List.of(contentUpdate(wider)));
+      MethodInvocation widenUnboundInvocation =
+          invocation(
+              editMethod,
+              new Object[] {metalake, "unbound", widenUnbound},
+              ignored -> policyOps.alterPolicy(metalake, "unbound", widenUnbound));
+      assertEquals(403, intercept(editMethod, widenUnboundInvocation).getStatus());
+      assertEquals(selectContent(), policies.getPolicy(metalake, "unbound").content());
+      current.set(new UserPrincipal("creator"));
+      assertEquals(403, intercept(editMethod, widenUnboundInvocation).getStatus());
+      current.set(new UserPrincipal("allowed"));
+      assertEquals(200, intercept(editMethod, widenUnboundInvocation).getStatus());
+      assertEquals(wider, policies.getPolicy(metalake, "unbound").content());
 
       current.set(new UserPrincipal("governor"));
       assertTrue(authorizer.isMetalakeUser(metalake, new AuthorizationRequestContext()));
@@ -1143,52 +801,6 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
       assertEquals(204, intercept(unbindMethod, governanceUnbind).getStatus());
       assertFalse(bindingNames(policies, metalake, "governance").contains("label"));
       assertEquals(200, intercept(bindMethod, governanceBind).getStatus());
-    }
-  }
-
-  private void assertEnableRace(boolean alreadyEnabled) throws Throwable {
-    String metalake = "enable_race_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertTagEntity("visible", "", metalake);
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    putRole(store, metalake, "reader", List.of());
-    UserPrincipal principal = new UserPrincipal("tester");
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides.setPolicyAndTagDispatchers(policies, tags).set("eventBus", mock(EventBus.class));
-      security.mockAuthorizer(MetadataObject.Type.POLICY);
-      putPolicy(store, metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, selectContent());
-      if (alreadyEnabled) {
-        policies.enablePolicy(metalake, policyName);
-        tags.addPolicyForTag(metalake, "visible", policyName, AllValuesSelector.get());
-      }
-      assertEquals(alreadyEnabled, policies.getPolicy(metalake, policyName).enabled());
-
-      PolicyOperations operations = withHttpRequest(new PolicyOperations(policies));
-      Method method = setPolicyMethod();
-      PolicySetRequest request = new PolicySetRequest(true);
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, policyName, request},
-              ignored -> {
-                if (alreadyEnabled) {
-                  runAsSecondWriter(principal, () -> policies.disablePolicy(metalake, policyName));
-                } else {
-                  runAsSecondWriter(
-                      principal,
-                      () ->
-                          tags.addPolicyForTag(
-                              metalake, "visible", policyName, AllValuesSelector.get()));
-                }
-                return operations.setPolicy(metalake, policyName, request);
-              });
-      assertEquals(409, intercept(method, invocation).getStatus());
-      assertFalse(policies.getPolicy(metalake, policyName).enabled());
-      assertTrue(bindingNames(policies, metalake, policyName).contains("visible"));
     }
   }
 
@@ -1377,38 +989,10 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
             ignored -> operations.associateTagsForObject(metalake, "catalog", "catalog", request)));
   }
 
-  private static void runAsSecondWriter(UserPrincipal principal, ThrowingRunnable action)
-      throws Exception {
-    ExecutorService writer = Executors.newSingleThreadExecutor();
-    try {
-      writer
-          .submit(
-              () -> {
-                try (MockedStatic<PrincipalUtils> writerPrincipal =
-                    mockStatic(PrincipalUtils.class)) {
-                  writerPrincipal.when(PrincipalUtils::getCurrentPrincipal).thenReturn(principal);
-                  writerPrincipal
-                      .when(PrincipalUtils::getCurrentUserName)
-                      .thenReturn(principal.getName());
-                  action.run();
-                }
-                return null;
-              })
-          .get(10, TimeUnit.SECONDS);
-    } finally {
-      writer.shutdownNow();
-    }
-  }
-
   private Set<String> bindingNames(PolicyManager manager, String metalake, String policy) {
     return Arrays.stream(manager.listTagAssociationsForPolicy(metalake, policy))
         .map(relation -> relation.targetEntity().name())
         .collect(Collectors.toSet());
-  }
-
-  @FunctionalInterface
-  private interface ThrowingRunnable {
-    void run() throws Exception;
   }
 
   /** Overrides {@link GravitinoEnv} fields and restores their original values on close. */

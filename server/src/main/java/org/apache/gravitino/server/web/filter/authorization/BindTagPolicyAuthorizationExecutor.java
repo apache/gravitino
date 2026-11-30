@@ -30,7 +30,6 @@ import org.apache.gravitino.dto.requests.PolicyTagAddRequest;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.Policy;
-import org.apache.gravitino.policy.PolicyEditAuthorization;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.PassThroughAuthorizer;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
@@ -97,7 +96,6 @@ public class BindTagPolicyAuthorizationExecutor extends CommonAuthorizerExecutor
       }
       throw missing;
     }
-    PolicyEditAuthorization.record(checked);
     if (binding && checked.policyType() == Policy.BuiltInType.ACCESS_CONTROL) {
       context.setOriginalAuthorizationExpression(BIND_ACCESS_POLICY_AUTHORIZATION_EXPRESSION);
       return accessPolicyEvaluator.evaluate(metadataContext, pathParams, context, entityType);

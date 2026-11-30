@@ -805,7 +805,7 @@ access on an object becomes authority over who else can reach it.
 | ------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Decided** | Require grant authority on the object, and an explicit `TAG::APPLY_TAG` | Applying an access-carrying tag also requires `MANAGE_GRANTS` on the object or an ancestor, or ownership of it — the same check `grantPrivilegeToRole` makes today. And a metalake-wide `APPLY_TAG` stops reaching a tag once it confers access, so grants issued when tags were descriptive do not silently widen. |
 | **Decided** | Require grant authority to create an access-control policy | Creating an access-control policy requires both `METALAKE::CREATE_POLICY` and `METALAKE::MANAGE_GRANTS`, unless the caller owns the metalake. Other policy types retain the existing creation rule. |
-| **Decided** | Require metalake-level grant authority to bind or widen an access policy | Binding requires tag ownership, `VIEW_TAG` or `APPLY_TAG`; policy ownership or `APPLY_POLICY`; and `METALAKE::MANAGE_GRANTS`, unless the caller owns the metalake. Widening a bound access policy retains the policy edit ownership check and additionally requires `METALAKE::MANAGE_GRANTS`, unless the caller owns the metalake. A policy can reach every object the tag already touches. |
+| **Decided** | Require metalake-level grant authority to bind or widen an access policy | Binding requires tag ownership, `VIEW_TAG` or `APPLY_TAG`; policy ownership or `APPLY_POLICY`; and `METALAKE::MANAGE_GRANTS`, unless the caller owns the metalake. Widening an access policy, whether bound or unbound, retains the policy edit ownership check and additionally requires `METALAKE::MANAGE_GRANTS`, unless the caller owns the metalake. A policy can reach every object the tag already touches. |
 |              | Leave as is                                                             | Reading an object is enough to change who else can reach it.                                                                                                                                                                                                                                                        |
 |              | Require the applier to hold the privilege the tag confers               | SQL `GRANT` semantics. Gravitino's own grant path does not work this way — `MANAGE_GRANTS` lets an operator hand out privileges they do not hold — so tags would become stricter than roles.                                                                                                                        |
 |              | Require authority over every object the tag currently reaches           | A bind that is legal today becomes illegal tomorrow because someone applied the tag elsewhere, and the check costs an enumeration that grows with the tag's reach.                                                                                                                                                  |
@@ -815,9 +815,10 @@ reaches; policy authority scopes what it confers, and for an access-carrying pol
 metalake-wide by construction. Because the halves are independent, no scope has to be derived from
 the tag's current reach. Neither requirement adds a new privilege.
 
-Widening and re-enabling require metalake-level grant authority in addition to edit ownership.
-The policy is already attached, so adding a privilege or a role to `content`, or re-enabling the
-policy, can confer access across everything the tag reaches. M2 covers all three paths.
+Widening any access policy and re-enabling a bound access policy require metalake-level grant
+authority in addition to edit ownership.
+When a policy is attached, adding a privilege or a role to `content`, or re-enabling the policy,
+can confer access across everything the tag reaches. M2 covers all three paths.
 
 The cost is that an access policy cannot be delegated: a team owning a catalog cannot own the
 policies that confer access within it. Scoped tags are the delegation path — an access-carrying tag

@@ -86,33 +86,18 @@ public class TestAlterPolicyAuthorizationExecutor {
   }
 
   @Test
-  void testVisibleAndHiddenBindings() throws Exception {
+  void testWideningRequiresGrantRegardlessOfBinding() throws Exception {
     try (Scenario s = new Scenario()) {
-      PolicyUpdatesRequest request =
-          updates(update(content(List.of(SELECT, MODIFY), List.of("a"))));
       s.policy(false, Policy.BuiltInType.ACCESS_CONTROL);
-      String hidden = HiddenPolicyTag.name(12);
-      RelationalEntity<?> hiddenRelation = relation(hidden);
-      RelationalEntity<?> visibleRelation = relation("visible");
-      MetadataObject object = mock(MetadataObject.class);
-      when(s.policies.listTagAssociationsForPolicy("lake", "policy"))
-          .thenReturn(new RelationalEntity<?>[0]);
-      assertTrue(s.executor(request).execute(new AuthorizationRequestContext()));
-      when(s.policies.listTagAssociationsForPolicy("lake", "policy"))
-          .thenReturn(new RelationalEntity<?>[] {hiddenRelation});
-      when(s.tags.listMetadataObjectsForTag("lake", hidden)).thenReturn(new MetadataObject[0]);
-      assertTrue(s.executor(request).execute(new AuthorizationRequestContext()));
-      when(s.tags.listMetadataObjectsForTag("lake", hidden))
-          .thenReturn(new MetadataObject[] {object});
-      assertFalse(s.executor(request).execute(new AuthorizationRequestContext()));
-      when(s.policies.listTagAssociationsForPolicy("lake", "policy"))
-          .thenReturn(new RelationalEntity<?>[] {visibleRelation});
-      assertFalse(s.executor(request).execute(new AuthorizationRequestContext()));
-      assertFalse(
-          s.executor(updates(update(content(List.of(SELECT), List.of("a", "b")))))
-              .execute(new AuthorizationRequestContext()));
+      PolicyUpdatesRequest privileges =
+          updates(update(content(List.of(SELECT, MODIFY), List.of("a"))));
+      PolicyUpdatesRequest roles = updates(update(content(List.of(SELECT), List.of("a", "b"))));
+      assertFalse(s.executor(privileges).execute(new AuthorizationRequestContext()));
+      assertFalse(s.executor(roles).execute(new AuthorizationRequestContext()));
+      verify(s.policies, never()).listTagAssociationsForPolicy(any(), any());
       when(s.access.evaluate(anyMap(), anyMap(), any(), any())).thenReturn(true);
-      assertTrue(s.executor(request).execute(new AuthorizationRequestContext()));
+      assertTrue(s.executor(privileges).execute(new AuthorizationRequestContext()));
+      assertTrue(s.executor(roles).execute(new AuthorizationRequestContext()));
     }
   }
 
@@ -225,18 +210,8 @@ public class TestAlterPolicyAuthorizationExecutor {
     try (Scenario s = new Scenario()) {
       PolicyUpdatesRequest request =
           updates(update(content(List.of(SELECT, MODIFY), List.of("a"))));
-      s.policy(true, Policy.BuiltInType.ACCESS_CONTROL);
-      when(s.policies.listTagAssociationsForPolicy("lake", "policy"))
+      when(s.policies.getPolicy("lake", "policy"))
           .thenThrow(new IllegalStateException("read failed"));
-      assertThrows(
-          IllegalStateException.class,
-          () -> s.executor(request).execute(new AuthorizationRequestContext()));
-      String hidden = HiddenPolicyTag.name(12);
-      doReturn(new RelationalEntity<?>[] {relation(hidden)})
-          .when(s.policies)
-          .listTagAssociationsForPolicy("lake", "policy");
-      when(s.tags.listMetadataObjectsForTag("lake", hidden))
-          .thenThrow(new IllegalStateException("tag read failed"));
       assertThrows(
           IllegalStateException.class,
           () -> s.executor(request).execute(new AuthorizationRequestContext()));

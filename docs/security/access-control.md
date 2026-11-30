@@ -266,53 +266,30 @@ Reading a tag requires `VIEW_TAG` or `APPLY_TAG`; reading a policy requires `VIE
 
 ### Access-control policy and tag authorization
 
-The following expressions apply to access-control policies and tags bound to them, including
-disabled policies and nonmatching selectors. `||` means OR,
-and `&&` means AND. `ANY_VIEW_TAG`, `ANY_APPLY_TAG`, and `ANY_APPLY_POLICY` accept the named
-privilege on the relevant tag or policy, or on the metalake, subject to explicit denies.
+A metalake owner can perform all the operations described in this section. Other users need the
+following permissions:
 
-Creating an access-control policy requires:
+- **Create an access-control policy:** `CREATE_POLICY` and `MANAGE_GRANTS` on the metalake.
+- **Bind an access-control policy to a tag:** Ownership of the tag, or `VIEW_TAG` or `APPLY_TAG`
+  on the tag or metalake; and ownership of the policy, or `APPLY_POLICY` on the policy or metalake;
+  and `MANAGE_GRANTS` on the metalake. `VIEW_POLICY` alone is not sufficient to bind the policy.
+- **Widen an access-control policy or re-enable a bound access-control policy:** Ownership of the
+  policy and `MANAGE_GRANTS` on the metalake. Widening means adding a role or privilege to the
+  policy, whether or not the policy is bound.
+- **Add or remove a tag bound to an access-control policy on an object:** `APPLY_TAG` on the tag
+  itself, and ownership or `MANAGE_GRANTS` on the object or an ancestor. Applicable catalog and
+  schema access requirements also apply. Tag ownership or `APPLY_TAG` on the metalake alone is
+  not sufficient.
 
-```text
-METALAKE::OWNER || (METALAKE::CREATE_POLICY && METALAKE::MANAGE_GRANTS)
-```
+The requirements for binding, widening, and tag assignment also apply when the bound policy is
+disabled or its selector does not match the tag value. Explicit denies apply to privilege checks.
 
-Binding an access-control policy to a tag requires:
+To unbind a policy from a tag, a user needs ownership of the tag or `APPLY_TAG` on the tag or
+metalake, and ownership of the policy or `APPLY_POLICY` on the policy or metalake. `VIEW_TAG`
+alone is not sufficient. This rule also applies to policies other than access-control policies.
 
-```text
-METALAKE::OWNER || (
-  (TAG::OWNER || ANY_VIEW_TAG || ANY_APPLY_TAG)
-  && (POLICY::OWNER || ANY_APPLY_POLICY)
-  && METALAKE::MANAGE_GRANTS
-)
-```
-
-`VIEW_POLICY` alone does not satisfy the policy check. For other policy types and unbinding,
-`VIEW_TAG` alone does not satisfy the tag association check.
-
-Widening or re-enabling a bound access-control policy requires:
-
-```text
-METALAKE::OWNER || (POLICY::OWNER && METALAKE::MANAGE_GRANTS)
-```
-
-Widening adds a role or privilege to the policy. Other edits, including narrowing, require
-`METALAKE::OWNER || POLICY::OWNER`. The same ownership rule applies to disabling a policy and
-editing an unbound policy.
-
-Adding or removing a tag bound to an access-control policy on an object requires:
-
-```text
-METALAKE::OWNER || (
-  TAG::APPLY_TAG
-  && !(ANY(DENY_APPLY_TAG, METALAKE, TAG))
-  && CAN_OPERATE_METADATA_PRIVILEGE
-)
-```
-
-`TAG::APPLY_TAG` must be granted on the tag itself. `CAN_OPERATE_METADATA_PRIVILEGE` checks
-ownership or `MANAGE_GRANTS` on the object or an ancestor, including applicable traversal checks.
-A metalake-wide `APPLY_TAG` grant or tag ownership alone is not sufficient for this operation.
+A policy owner can make other edits, including narrowing, disable a policy, or enable an unbound
+policy without the additional metalake `MANAGE_GRANTS` requirement.
 
 ### Required Privileges
 

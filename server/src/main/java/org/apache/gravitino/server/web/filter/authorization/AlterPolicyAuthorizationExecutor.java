@@ -37,13 +37,12 @@ import org.apache.gravitino.policy.AccessControlContent;
 import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyChange;
-import org.apache.gravitino.policy.PolicyEditAuthorization;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.PassThroughAuthorizer;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 
-/** Authorizes changes that widen or enable bound access policies. */
+/** Authorizes widening access policies and enabling bound access policies. */
 public class AlterPolicyAuthorizationExecutor extends CommonAuthorizerExecutor {
   private final Parameter[] parameters;
   private final Object[] args;
@@ -120,7 +119,6 @@ public class AlterPolicyAuthorizationExecutor extends CommonAuthorizerExecutor {
 
     PolicyEntity policy =
         GravitinoEnv.getInstance().policyDispatcher().getPolicy(metalake, policyName);
-    PolicyEditAuthorization.record(policy);
     if (policy.policyType() != Policy.BuiltInType.ACCESS_CONTROL) {
       return true;
     }
@@ -142,20 +140,17 @@ public class AlterPolicyAuthorizationExecutor extends CommonAuthorizerExecutor {
     }
     AccessControlContent oldContent = (AccessControlContent) policy.content();
     AccessControlContent newContent = (AccessControlContent) finalUpdate.get().getContent();
-    return !isWidening(oldContent, newContent)
-        || authorizeBoundAccessChange(metalake, policyName, context);
+    return !isWidening(oldContent, newContent) || authorizeGrant(context);
   }
 
   private boolean authorizeEnable(
       String metalake, String policyName, AuthorizationRequestContext context) throws Exception {
     PolicyEntity policy =
         GravitinoEnv.getInstance().policyDispatcher().getPolicy(metalake, policyName);
-    PolicyEditAuthorization.record(policy);
     if (policy.policyType() != Policy.BuiltInType.ACCESS_CONTROL) {
       return true;
     }
     if (policy.enabled()) {
-      PolicyEditAuthorization.requireEnabled();
       return true;
     }
     return authorizeBoundAccessChange(metalake, policyName, context);
@@ -164,9 +159,12 @@ public class AlterPolicyAuthorizationExecutor extends CommonAuthorizerExecutor {
   private boolean authorizeBoundAccessChange(
       String metalake, String policyName, AuthorizationRequestContext context) throws Exception {
     if (!isBound(metalake, policyName)) {
-      PolicyEditAuthorization.requireUnbound();
       return true;
     }
+    return authorizeGrant(context);
+  }
+
+  private boolean authorizeGrant(AuthorizationRequestContext context) throws Exception {
     context.setOriginalAuthorizationExpression(ACCESS_POLICY_GRANT_AUTHORIZATION_EXPRESSION);
     return accessPolicyEvaluator.evaluate(metadataContext, pathParams, context, entityType);
   }
