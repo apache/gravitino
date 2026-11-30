@@ -100,7 +100,6 @@ import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.event.server.AuthorizationDenialFailureEvent;
 import org.apache.gravitino.meta.AuditInfo;
-import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.metalake.MetalakeManager;
@@ -146,7 +145,6 @@ import org.apache.gravitino.server.web.rest.SemanticModelOperations;
 import org.apache.gravitino.server.web.rest.TableOperations;
 import org.apache.gravitino.server.web.rest.TagOperations;
 import org.apache.gravitino.server.web.rest.ViewOperations;
-import org.apache.gravitino.storage.relational.service.EntityIdService;
 import org.apache.gravitino.tag.TagDispatcher;
 import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.utils.PrincipalUtils;
@@ -1677,28 +1675,17 @@ public class TestGravitinoInterceptionService {
 
   @Test
   void testMixedTagBatchesAreRejectedBeforeMutation() throws Throwable {
-    try (TesterRequestMocks mocks = new TesterRequestMocks();
-        MockedStatic<EntityIdService> ids = mockStatic(EntityIdService.class)) {
-      ids.when(() -> EntityIdService.getEntityIds(any(), any()))
-          .thenReturn(new NamespacedEntityId(2L, 1L));
+    try (TesterRequestMocks mocks = new TesterRequestMocks()) {
       when(mocks.authorizer.authorize(any(), any(), any(), any(), any())).thenReturn(true);
-      TagDispatcher dispatcher = mock(TagDispatcher.class);
-      when(mocks.env.tagDispatcher()).thenReturn(dispatcher);
-      when(mocks.env.internalTagDispatcher()).thenReturn(dispatcher);
-      TagEntity descriptiveTag = mock(TagEntity.class);
-      TagEntity accessTag = mock(TagEntity.class);
-      when(descriptiveTag.id()).thenReturn(1L);
-      when(accessTag.id()).thenReturn(2L);
-      when(dispatcher.getTag("testMetalake", "descriptive")).thenReturn(descriptiveTag);
-      when(dispatcher.getTag("testMetalake", "access")).thenReturn(accessTag);
-      RelationalEntity<?> relation = mock(RelationalEntity.class);
-      PolicyEntity policy = mock(PolicyEntity.class);
-      doReturn(policy).when(relation).targetEntity();
-      when(policy.policyType()).thenReturn(Policy.BuiltInType.ACCESS_CONTROL);
-      when(dispatcher.listPolicyAssociationsForTag("testMetalake", "descriptive"))
-          .thenReturn(new RelationalEntity<?>[0]);
-      when(dispatcher.listPolicyAssociationsForTag("testMetalake", "access"))
-          .thenReturn(new RelationalEntity<?>[] {relation});
+      when(mocks.authorizer.deny(any(), any(), any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                MetadataObject object = invocation.getArgument(2);
+                Privilege.Name privilege = invocation.getArgument(3);
+                return object.type() == MetadataObject.Type.TAG
+                    && object.name().equals("access")
+                    && privilege == Privilege.Name.APPLY_TAG;
+              });
       Object[] requests = {
         new TagsAssociateRequest(new String[] {"descriptive", "access"}, null),
         new TagValuesAssociateRequest(

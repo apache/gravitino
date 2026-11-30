@@ -256,35 +256,35 @@ acts on. Granting `APPLY_POLICY` on the policy `pii_masking` lets the holder ass
 policy with tags, subject to the tag-side checks below. Granting it on the metalake covers any
 policy in that metalake.
 
-Assigning a tag to a metadata object requires `APPLY_TAG` on the tag and access to the object.
-For policies other than access-control policies, binding a policy to a tag requires access to both:
-`APPLY_TAG` on the tag and `APPLY_POLICY` on the policy. Ownership can satisfy the corresponding
-check. The rules for access-control policies and their tags are described below.
+To add or remove a tag, you need access to the object and either ownership of the tag or the
+`APPLY_TAG` privilege. These rules apply to all tags. Applying a tag can grant the access defined
+by its policies.
+
+If a table and its schema have different values for the same tag, the table's value takes priority.
+If you remove the table's value, the schema's value applies again. This can change which policies
+grant access to the table.
+
+Unbinding a policy from a tag requires ownership or `APPLY_TAG` on the tag or metalake, and
+ownership or `APPLY_POLICY` on the policy or metalake. For policies other than access-control
+policies, these same permissions are required to bind a policy to a tag.
 
 Reading a tag requires `VIEW_TAG` or `APPLY_TAG`; reading a policy requires `VIEW_POLICY` or
 `APPLY_POLICY`. List results include only tags and policies the caller can read.
 
-Access-control policies and their tags require the following permissions:
+Access-control policies require metalake `MANAGE_GRANTS` in addition to the usual permissions for
+these operations:
 
-- **Create a policy:** `CREATE_POLICY` and `MANAGE_GRANTS` on the metalake.
-- **Bind a policy to a tag:** `MANAGE_GRANTS` on the metalake, plus access to both the tag and the
-  policy. For the tag, you must own it or have `VIEW_TAG` or `APPLY_TAG` on the tag or metalake.
-  For the policy, you must own it or have `APPLY_POLICY` on the policy or metalake. `VIEW_POLICY`
-  alone is not sufficient.
-- **Widen a policy:** Policy ownership and `MANAGE_GRANTS` on the metalake, whether or not the
-  policy is bound. Widening means adding a role or privilege to the policy.
-- **Re-enable a bound policy:** Policy ownership and `MANAGE_GRANTS` on the metalake.
-- **Add or remove an access-carrying tag on an object:** `APPLY_TAG` on the tag itself, plus
-  ownership or `MANAGE_GRANTS` on the object or an ancestor. Applicable catalog and schema access
-  requirements also apply. Tag ownership or `APPLY_TAG` on the metalake alone is not sufficient.
-- **Unbind a policy from a tag:** Ownership or `APPLY_TAG` on the tag or metalake, plus ownership
-  or `APPLY_POLICY` on the policy or metalake. `VIEW_TAG` alone is not sufficient. This rule applies
-  to all policy types.
+- **Create:** `CREATE_POLICY` on the metalake.
+- **Bind to a tag:** Ownership of the tag, or `VIEW_TAG` or `APPLY_TAG` on the tag or metalake,
+  and ownership of the policy, or `APPLY_POLICY` on the policy or metalake. `VIEW_POLICY` alone
+  is not sufficient.
+- **Widen:** Policy ownership. Widening means adding a role or privilege, whether or not the
+  policy is bound.
+- **Re-enable a bound policy:** Policy ownership.
 
-A tag is access-carrying if it is bound to an access-control policy, even if the policy is disabled
-or its selector does not match the tag value. Explicit denies apply to privilege checks.
 A policy owner can make other edits, including narrowing, disable a policy, or enable an unbound
-policy without the additional metalake `MANAGE_GRANTS` requirement.
+policy without the additional `MANAGE_GRANTS` requirement. Explicit denies apply to privilege
+checks.
 
 ### Required Privileges
 

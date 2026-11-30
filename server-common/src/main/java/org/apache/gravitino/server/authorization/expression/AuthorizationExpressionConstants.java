@@ -399,11 +399,6 @@ public class AuthorizationExpressionConstants {
           && (POLICY::OWNER || ANY_APPLY_POLICY) && METALAKE::MANAGE_GRANTS)
           """;
 
-  /** Authority required to assign or remove a tag carrying an access policy. */
-  public static final String APPLY_ACCESS_TAG_AUTHORIZATION_EXPRESSION =
-      "METALAKE::OWNER || (TAG::APPLY_TAG && !(ANY(DENY_APPLY_TAG, METALAKE, TAG))"
-          + " && CAN_OPERATE_METADATA_PRIVILEGE)";
-
   /** Grant authority required for access-policy operations. */
   public static final String ACCESS_POLICY_GRANT_AUTHORIZATION_EXPRESSION =
       "METALAKE::OWNER || METALAKE::MANAGE_GRANTS";

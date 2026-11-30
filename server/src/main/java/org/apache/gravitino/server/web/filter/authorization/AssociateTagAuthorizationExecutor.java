@@ -17,7 +17,6 @@
 
 package org.apache.gravitino.server.web.filter.authorization;
 
-import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.APPLY_ACCESS_TAG_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.web.filter.ParameterUtil.buildNameIdentifierForBatchAuthorization;
 import static org.apache.gravitino.server.web.filter.ParameterUtil.extractFromParameters;
 
@@ -27,24 +26,16 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.BiPredicate;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
-import org.apache.gravitino.GravitinoEnv;
-import org.apache.gravitino.MetadataObject;
-import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
-import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.dto.requests.TagValuesAssociateRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
 import org.apache.gravitino.exceptions.NoSuchTagException;
-import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.HiddenPolicyTag;
-import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.PassThroughAuthorizer;
-import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
 import org.apache.gravitino.tag.TagValue;
 
@@ -57,14 +48,7 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
 
   private final Parameter[] parameters;
   private final Object[] args;
-  AuthorizationExpressionEvaluator accessTagEvaluator;
   boolean authorizationDisabled;
-  BiPredicate<String, String> accessTagClassifier =
-      (metalake, tag) ->
-          isAccessTag(
-              GravitinoEnv.getInstance()
-                  .tagDispatcher()
-                  .listPolicyAssociationsForTag(metalake, tag));
 
   public AssociateTagAuthorizationExecutor(
       String expression,
@@ -76,8 +60,6 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
     super(expression, metadataContext, pathParams, entityType);
     this.parameters = parameters;
     this.args = args;
-    this.accessTagEvaluator =
-        new AuthorizationExpressionEvaluator(APPLY_ACCESS_TAG_AUTHORIZATION_EXPRESSION);
     this.authorizationDisabled =
         GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer()
             instanceof PassThroughAuthorizer;
@@ -127,14 +109,6 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
         && authorizeTag(tagsToRemove, context, targetType, validRequest);
   }
 
-  static boolean isAccessTag(RelationalEntity<?>[] associations) {
-    return Arrays.stream(associations)
-        .anyMatch(
-            association ->
-                ((PolicyEntity) association.targetEntity()).policyType()
-                    == Policy.BuiltInType.ACCESS_CONTROL);
-  }
-
   /**
    * Performs batch authorization for a given field (e.g., "tagsToAdd" or "tagsToRemove") containing
    * an array of tag values.
@@ -167,29 +141,10 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
         throw new NoSuchTagException(
             "Tag with name %s under metalake %s does not exist", tagValue.name(), metalake);
       }
-      boolean accessTag = false;
-      if (validRequest && !authorizationDisabled) {
-        try {
-          accessTag = accessTagClassifier.test(metalake, tagValue.name());
-        } catch (NoSuchTagException missing) {
-          // Missing tags use the original authorization.
-        }
-      }
-      context.setOriginalAuthorizationExpression(
-          accessTag ? APPLY_ACCESS_TAG_AUTHORIZATION_EXPRESSION : expression);
-      AuthorizationExpressionEvaluator evaluator =
-          accessTag ? accessTagEvaluator : authorizationExpressionEvaluator;
-      Map<String, Object> evaluationPath = pathParams;
-      if (accessTag && entityType.isPresent() && entityType.get().equalsIgnoreCase("column")) {
-        MetadataObject column =
-            MetadataObjects.parse(
-                (String) pathParams.get("p_fullName"), MetadataObject.Type.COLUMN);
-        MetadataObject table = MetadataObjects.parent(column);
-        evaluationPath = new HashMap<>(pathParams);
-        evaluationPath.put("p_type", table.type().name());
-        evaluationPath.put("p_fullName", table.fullName());
-      }
-      boolean authorized = evaluator.evaluate(currentContext, evaluationPath, context, entityType);
+      context.setOriginalAuthorizationExpression(expression);
+      boolean authorized =
+          authorizationExpressionEvaluator.evaluate(
+              currentContext, pathParams, context, entityType);
 
       if (!authorized) {
         return false; // Fail fast on first unauthorized tag

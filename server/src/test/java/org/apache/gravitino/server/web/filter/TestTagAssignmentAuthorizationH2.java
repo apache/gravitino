@@ -217,9 +217,7 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
             metalake,
             "governanceRole",
             List.of(
-                SecurableObjects.ofCatalog(
-                    "catalog",
-                    List.of(Privileges.UseCatalog.allow(), Privileges.ManageGrants.allow())),
+                SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow())),
                 SecurableObjects.ofSchema(
                     SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow())),
                     "schema",
@@ -243,8 +241,33 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                 columnCatalog,
                 columnSchema,
                 SecurableObjects.ofTable(
-                    columnSchema, "coltable", List.of(Privileges.ManageGrants.allow())),
+                    columnSchema, "coltable", List.of(Privileges.SelectTable.allow())),
                 SecurableObjects.ofTag("visible", List.of(Privileges.ApplyTag.allow()))));
+    long scopedTagId =
+        putRole(
+            store,
+            metalake,
+            "scopedTag",
+            List.of(
+                SecurableObjects.ofTag("visible", List.of(Privileges.ApplyTag.allow())),
+                SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow()))));
+    long broadTagId =
+        putRole(
+            store,
+            metalake,
+            "broadTag",
+            List.of(
+                SecurableObjects.ofMetalake(metalake, List.of(Privileges.ApplyTag.allow())),
+                SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow()))));
+    long tagNoObjectId =
+        putRole(
+            store,
+            metalake,
+            "tagNoObject",
+            List.of(SecurableObjects.ofTag("visible", List.of(Privileges.ApplyTag.allow()))));
+    putUser(store, metalake, "scopedTag", List.of(scopedTagId), List.of("scopedTag"));
+    putUser(store, metalake, "broadTag", List.of(broadTagId), List.of("broadTag"));
+    putUser(store, metalake, "tagNoObject", List.of(tagNoObjectId), List.of("tagNoObject"));
     putUser(
         store,
         metalake,
@@ -254,6 +277,7 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
     putUser(store, metalake, "tableGrant", List.of(tableGrantRoleId), List.of("tableGrant"));
     putUser(store, metalake, "allowed", List.of(roleId), List.of("role"));
     putUser(store, metalake, "governor", List.of(governanceRoleId), List.of("governanceRole"));
+    putUser(store, metalake, "objectOnly", List.of(governanceRoleId), List.of("governanceRole"));
     setOwner(
         metalake, NameIdentifierUtil.ofTag(metalake, "label"), Entity.EntityType.TAG, "governor");
     setOwner(
@@ -317,6 +341,44 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
           200,
           invokeRealTagRoute(operations, "associateTagsForObject", metalake, labelRemove)
               .getStatus());
+      TagsAssociateRequest catalogRemove =
+          new TagsAssociateRequest(new String[0], new String[] {"visible"});
+      TagOperations legacy = withHttpRequest(new TagOperations(tags));
+      Object[] resources = {operations, operations, legacy};
+      String[] methods = {
+        "associateTagsForObject", "associateTagValuesForObject", "associateTagsForObject"
+      };
+      for (boolean enabled : new boolean[] {false, true}) {
+        if (enabled) {
+          policies.enablePolicy(metalake, "policy");
+        }
+        for (int route = 0; route < resources.length; route++) {
+          Object routeAdd = visibleTagRequest(route == 1, true);
+          Object routeRemove = visibleTagRequest(route == 1, false);
+          for (String user : List.of("governor", "scopedTag", "broadTag")) {
+            current.set(new UserPrincipal(user));
+            assertEquals(
+                200,
+                invokeRealTagRoute(resources[route], methods[route], metalake, routeAdd)
+                    .getStatus(),
+                user);
+            assertEquals(1, tags.listMetadataObjectsForTag(metalake, "visible").length);
+            assertEquals(
+                200,
+                invokeRealTagRoute(resources[route], methods[route], metalake, routeRemove)
+                    .getStatus(),
+                user);
+            assertEquals(0, tags.listMetadataObjectsForTag(metalake, "visible").length);
+          }
+        }
+      }
+      current.set(new UserPrincipal("objectOnly"));
+      assertEquals(
+          403, invokeRealTagRoute(operations, "associateTagsForObject", metalake, add).getStatus());
+      current.set(new UserPrincipal("scopedTag").withActiveRoles(ActiveRoles.none()));
+      assertEquals(
+          403, invokeRealTagRoute(operations, "associateTagsForObject", metalake, add).getStatus());
+      current.set(new UserPrincipal("tagNoObject"));
       assertEquals(
           403, invokeRealTagRoute(operations, "associateTagsForObject", metalake, add).getStatus());
       assertEquals(0, tags.listMetadataObjectsForTag(metalake, "visible").length);
@@ -327,8 +389,6 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
       current.set(new UserPrincipal("allowed"));
       assertEquals(
           200, invokeRealTagRoute(operations, "associateTagsForObject", metalake, add).getStatus());
-      TagsAssociateRequest catalogRemove =
-          new TagsAssociateRequest(new String[0], new String[] {"visible"});
       current.set(new UserPrincipal("deniedMetalake"));
       assertEquals(
           403,
@@ -440,7 +500,10 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                 SecurableObjects.ofTag("visible", List.of(Privileges.ApplyTag.allow())),
                 SecurableObjects.ofCatalog(
                     "catalog",
-                    List.of(Privileges.ManageGrants.allow(), Privileges.UseCatalog.allow())),
+                    List.of(
+                        Privileges.ManageGrants.allow(),
+                        Privileges.UseCatalog.allow(),
+                        Privileges.SelectTable.allow())),
                 SecurableObjects.ofSchema(
                     SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow())),
                     "schema",
