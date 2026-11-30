@@ -282,10 +282,10 @@ draft = domain.unpublish()
 
 ### Delete a Domain
 
-If a term owner relies on the domain being published for access, have them remove the term's
-membership **before** the domain administrator unpublishes it. A term owner with
-`CREATE_DEFINITION` or a glossary manager with `MANAGE_DEFINITIONS` can remove membership from
-a term they can edit in a domain they can access.
+To detach a glossary term, the caller must be able to edit the term and read the domain, and must
+have effective `VIEW_DEFINITION` and `CREATE_DEFINITION` on that domain. If a term owner relies on
+the domain being published for access, have them remove the membership **before** the domain
+administrator unpublishes it.
 
 Unpublish the domain before deleting it. Deleting a published domain returns HTTP 400, even when
 it has children or definition members. Before deleting the draft, detach or delete its subdomains
