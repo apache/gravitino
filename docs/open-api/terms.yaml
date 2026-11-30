@@ -102,9 +102,10 @@ paths:
         - glossary
       summary: Create a glossary term
       description: Creates the definition, memberships and relations atomically.
-        Status defaults to APPROVED. With authorization enabled, the registered caller
-        becomes the owner and needs effective VIEW_DEFINITION and CREATE_DEFINITION
-        plus read access to each requested domain and referenced term.
+        The default policy publishes immediately. Under an approval policy, omit status to submit
+        a candidate or send DRAFT to save it. With authorization enabled, the registered creator
+        becomes the owner upon publication. Creation requires effective VIEW_DEFINITION and
+        CREATE_DEFINITION plus read access to each requested domain and referenced term.
         With authorization disabled, creation leaves the owner unset.
       requestBody:
         required: true
@@ -118,7 +119,7 @@ paths:
           content:
             application/vnd.gravitino.v1+json:
               schema:
-                $ref: "#/components/schemas/TermResponse"
+                $ref: "#/components/schemas/TermWriteResponse"
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -177,7 +178,10 @@ paths:
         - glossary
       summary: Alter a glossary term
       description: Applies all edits in order in one transaction. A matching no-op
-        preserves the revision. A stale expectedRevision returns 409. Clearing a
+        preserves the revision. The response identifies the exact returned business version.
+        To continue a pending rename, address a published term by its live name and a term
+        awaiting first publication by its current candidate name.
+        A stale expectedRevision returns 409. Clearing a
         definition or source reference requires an explicit null. With authorization enabled,
         editing requires effective VIEW_DEFINITION and either MANAGE_DEFINITIONS or
         current ownership with CREATE_DEFINITION. Referenced terms and domains must be readable.
@@ -193,7 +197,7 @@ paths:
           content:
             application/vnd.gravitino.v1+json:
               schema:
-                $ref: "#/components/schemas/TermResponse"
+                $ref: "#/components/schemas/TermWriteResponse"
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -675,7 +679,9 @@ components:
           items:
             type: string
         status:
-          description: Omit to create an APPROVED term.
+          description: Omit to publish an APPROVED term under the default policy or submit a
+            candidate when approval is required. Under an approval policy, DRAFT saves a draft
+            and explicit APPROVED is rejected.
           allOf:
             - $ref: "#/components/schemas/TermStatusInput"
         domains:
@@ -728,6 +734,8 @@ components:
             type: string
         status:
           $ref: "#/components/schemas/TermStatus"
+        publication:
+          $ref: "#/components/schemas/TermPublication"
         matchedBy:
           description: Present on detailed lookup results. Words retain their request spelling.
           type: array
@@ -799,6 +807,44 @@ components:
           type: string
           description: Opaque identity and revision to copy into expectedRevision for
             conditional edits.
+    TermPublication:
+      type: object
+      description: Publication outcome of a write. Pending versions have legacy term status DRAFT.
+      required: [termId, versionId, state, publishedVersionId, candidateVersionId]
+      properties:
+        termId:
+          type: string
+          pattern: '^[0-9]+$'
+          description: Stable term identity encoded as a decimal string to preserve 64-bit precision.
+        versionId:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Business version returned by this write.
+        state:
+          type: string
+          enum: [PUBLISHED, DRAFT, SUBMITTED, REJECTED, SUPERSEDED]
+        publishedVersionId:
+          type: integer
+          format: int64
+          nullable: true
+          description: Current published version, or null before first publication.
+        candidateVersionId:
+          type: integer
+          format: int64
+          nullable: true
+          description: Current candidate version, or null when there is no candidate.
+    TermWriteResponse:
+      description: Definition, audit, domain membership and direct broader and related terms
+        come from the returned version. Narrower terms are derived from visible children that
+        reference this term. The revision token can be used for the next conditional edit.
+      allOf:
+        - $ref: "#/components/schemas/TermResponse"
+        - type: object
+          properties:
+            term:
+              type: object
+              required: [publication]
     TermResponse:
       type: object
       required:

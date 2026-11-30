@@ -58,6 +58,14 @@ cannot also be a synonym. Several terms can share a synonym, so a lookup can ret
 definitions. A term can also carry links, string properties, and an optional unique `sourceRef` for
 its identity in an external system.
 
+Create and edit responses include `term.publication`. Its `versionId` identifies the returned
+business version, and `publishedVersionId` and `candidateVersionId` identify the current published
+and pending versions. Under an approval policy, a saved draft has state `DRAFT` and a submitted
+candidate has state `SUBMITTED`. Both have term status `DRAFT`. Clients that only read the legacy
+fields can fetch the term after writing to see the published definition, if one exists.
+Use `revisionToken` for conditional edits. While a rename awaits approval, edit a published
+term by its live name. For a term awaiting first publication, use its current candidate name.
+
 With the default policy, omitting `status` creates an `APPROVED` term immediately. Use `DRAFT`
 while writing and `DEPRECATED` to keep a retired definition available to human readers. Glossary
 MCP tools expose only readable `APPROVED` terms. To publish this draft, send its last

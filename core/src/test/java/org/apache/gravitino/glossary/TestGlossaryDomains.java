@@ -1286,6 +1286,41 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testNoOpWriteUsesSnapshotDomainNamesAndCurrentDomainIdentity() throws Exception {
+    GlossaryTermViews published = new GlossaryTermViews(manager);
+    GlossaryTermViews gated =
+        new GlossaryTermViews(new GlossaryManager(ids::incrementAndGet, true, lake -> true));
+    TermDTO live =
+        as(
+            "writer",
+            () ->
+                published.createTerm(LAKE, TermSpec.builder("term").withDomains("Retail").build()));
+    TermChange[] propose = {TermChange.updateDefinition("proposal")};
+    TermChange[] noChange = {TermChange.updateDefinition(null)};
+    TermDTO candidate =
+        as("writer", () -> gated.alterTerm(LAKE, "term", live.getRevisionToken(), propose));
+
+    env.internalDomainDispatcher().alterDomain(LAKE, "Retail", DomainChange.rename("Stores"));
+    GlossaryDomainFixtures.insertDomain(
+        LAKE, "Retail", Domain.Status.PUBLISHED, "Finance", AUDIT_INFO);
+    user("financeEditor", "manage", "useFinance");
+    for (String editor : List.of("writer", "financeEditor")) {
+      String[] expected = editor.equals("writer") ? new String[] {"Retail"} : new String[0];
+      assertArrayEquals(
+          expected,
+          as(editor, () -> published.alterTerm(LAKE, "term", live.getRevisionToken(), noChange))
+              .getDomains());
+      assertArrayEquals(
+          expected,
+          as(editor, () -> gated.alterTerm(LAKE, "term", candidate.getRevisionToken(), propose))
+              .getDomains());
+    }
+    assertArrayEquals(
+        new String[] {"Stores"},
+        as("writer", () -> published.getTerm(LAKE, "term", null)).getDomains());
+  }
+
+  @TestTemplate
   void testAlterResponseFollowsRenamedMemberWhenOldNameIsReused() throws Exception {
     GlossaryTermEntity before =
         as(

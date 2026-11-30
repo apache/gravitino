@@ -648,6 +648,7 @@ public final class GlossaryTermMetaService {
 
   /** Advances a locked term after a binding change, preserving its definition and synonyms. */
   public void advanceBindingRevision(long metalakeId, long termId, long version, Audit audit) {
+    GlossaryTermVersions.loadOrCreateVersionHead(metalakeId, termId);
     int updated =
         SessionUtils.getWithoutCommit(
             GlossaryTermMetaMapper.class,

@@ -176,9 +176,9 @@ public class TermOperations {
    *
    * @param metalake Required metalake name.
    * @param request Required JSON body. Only {@code name} is required, for example {@code
-   *     {"name":"Revenue"}}. Status defaults to APPROVED. DRAFT and DEPRECATED are also accepted.
-   *     Omitted synonyms, domains, relations, links and properties start empty.
-   * @return The created term and its revision token.
+   *     {"name":"Revenue"}}. The server publication policy determines the outcome when status is
+   *     omitted. Omitted synonyms, domains, relations, links and properties start empty.
+   * @return The returned business version, publication outcome and revision token.
    */
   @POST
   @Consumes("application/json")
@@ -207,7 +207,7 @@ public class TermOperations {
    * @param request Required body with a nonempty {@code updates} array. To guard against concurrent
    *     changes, copy the last read's {@code revisionToken} into {@code expectedRevision}. Omit
    *     that field for an unconditional update. A stale token returns 409.
-   * @return The resulting term snapshot.
+   * @return The resulting term snapshot and its publication outcome.
    */
   @PUT
   @Path("{term}")
