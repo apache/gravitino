@@ -139,9 +139,9 @@ and shutdown steps in [Upgrade Gravitino](./how-to-upgrade.md) before applying t
   `org.apache.kafka.sasl.oauthbearer.allowed.urls`. Both are JVM-wide, so every Kafka client in the
   server JVM reads them if its Kafka version supports the property, including a server plugin that
   uses a config provider or OAUTHBEARER. A plugin that ships Kafka 3.4.0 reads neither property. The
-  defaults are set when the first Kafka catalog is loaded, not when the server starts. If a plugin's
-  Kafka client supports either property and needs a different value, set that property on the
-  server JVM at startup.
+  defaults are set when Gravitino first initializes Kafka catalog operations, including a connection
+  test before a catalog is created, not when the server starts. If a plugin's Kafka client supports
+  either property and needs a different value, set that property on the server JVM at startup.
 - Kafka catalogs whose `sasl.login.callback.handler.class` is Kafka's
   `org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginCallbackHandler` or its legacy
   subclass `org.apache.kafka.common.security.oauthbearer.secured.OAuthBearerLoginCallbackHandler`

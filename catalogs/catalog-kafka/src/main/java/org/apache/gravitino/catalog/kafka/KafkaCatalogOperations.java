@@ -494,8 +494,9 @@ public class KafkaCatalogOperations implements CatalogOperations, SupportsSchema
    * <p>System properties are JVM-wide, so every Kafka client in the server JVM whose Kafka version
    * supports a property reads it, whichever classloader the client comes from, whether it belongs
    * to a catalog or to a plugin. A client of an older version, such as Kafka 3.4.0, reads neither
-   * property and keeps its previous behavior. The defaults are set when the first Kafka catalog is
-   * initialized, not when the server starts.
+   * property and keeps its previous behavior. The defaults are set when Gravitino first initializes
+   * Kafka catalog operations, including a connection test before a catalog is created, not when the
+   * server starts.
    */
   @VisibleForTesting
   static void applyClientJvmDefaults() {

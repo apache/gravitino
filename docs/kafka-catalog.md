@@ -110,10 +110,11 @@ when the class is allowed in the JVM.
 Every Kafka client in the server JVM reads these properties if its Kafka version supports them,
 whether the client belongs to a catalog or to a server plugin that uses a config provider or
 OAUTHBEARER, whichever classloader it comes from. A plugin that ships Kafka 3.4.0 reads neither
-property and keeps its previous behavior. Gravitino sets the defaults when the first Kafka catalog
-is loaded, not when the server starts. If a plugin's Kafka client supports either property and needs
-a different value, set that property on the server JVM at startup with `-D`, so that the result does
-not depend on the order in which catalogs load.
+property and keeps its previous behavior. Gravitino sets the defaults when it first initializes
+Kafka catalog operations, not when the server starts. That includes a connection test before a
+catalog is created, even if the test fails. If a plugin's Kafka client supports either property and
+needs a different value, set that property on the server JVM at startup with `-D`, so that the
+result does not depend on when Kafka catalog operations are first initialized.
 
 ### Catalog Operations
 
