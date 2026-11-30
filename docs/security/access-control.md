@@ -257,37 +257,32 @@ policy with tags, subject to the tag-side checks below. Granting it on the metal
 policy in that metalake.
 
 Assigning a tag to a metadata object requires `APPLY_TAG` on the tag and access to the object.
-Associating a policy with a tag requires `APPLY_TAG` on the tag and `APPLY_POLICY` on the policy.
-Ownership can satisfy the corresponding check. The rules for access-control policies and tags are
-described below.
+For policies other than access-control policies, binding a policy to a tag requires access to both:
+`APPLY_TAG` on the tag and `APPLY_POLICY` on the policy. Ownership can satisfy the corresponding
+check. The rules for access-control policies and their tags are described below.
 
 Reading a tag requires `VIEW_TAG` or `APPLY_TAG`; reading a policy requires `VIEW_POLICY` or
 `APPLY_POLICY`. List results include only tags and policies the caller can read.
 
-### Access-control policy and tag authorization
+Access-control policies and their tags require the following permissions:
 
-A metalake owner can perform all the operations described in this section. Other users need the
-following permissions:
+- **Create a policy:** `CREATE_POLICY` and `MANAGE_GRANTS` on the metalake.
+- **Bind a policy to a tag:** `MANAGE_GRANTS` on the metalake, plus access to both the tag and the
+  policy. For the tag, you must own it or have `VIEW_TAG` or `APPLY_TAG` on the tag or metalake.
+  For the policy, you must own it or have `APPLY_POLICY` on the policy or metalake. `VIEW_POLICY`
+  alone is not sufficient.
+- **Widen a policy:** Policy ownership and `MANAGE_GRANTS` on the metalake, whether or not the
+  policy is bound. Widening means adding a role or privilege to the policy.
+- **Re-enable a bound policy:** Policy ownership and `MANAGE_GRANTS` on the metalake.
+- **Add or remove an access-carrying tag on an object:** `APPLY_TAG` on the tag itself, plus
+  ownership or `MANAGE_GRANTS` on the object or an ancestor. Applicable catalog and schema access
+  requirements also apply. Tag ownership or `APPLY_TAG` on the metalake alone is not sufficient.
+- **Unbind a policy from a tag:** Ownership or `APPLY_TAG` on the tag or metalake, plus ownership
+  or `APPLY_POLICY` on the policy or metalake. `VIEW_TAG` alone is not sufficient. This rule applies
+  to all policy types.
 
-- **Create an access-control policy:** `CREATE_POLICY` and `MANAGE_GRANTS` on the metalake.
-- **Bind an access-control policy to a tag:** Ownership of the tag, or `VIEW_TAG` or `APPLY_TAG`
-  on the tag or metalake; and ownership of the policy, or `APPLY_POLICY` on the policy or metalake;
-  and `MANAGE_GRANTS` on the metalake. `VIEW_POLICY` alone is not sufficient to bind the policy.
-- **Widen an access-control policy or re-enable a bound access-control policy:** Ownership of the
-  policy and `MANAGE_GRANTS` on the metalake. Widening means adding a role or privilege to the
-  policy, whether or not the policy is bound.
-- **Add or remove a tag bound to an access-control policy on an object:** `APPLY_TAG` on the tag
-  itself, and ownership or `MANAGE_GRANTS` on the object or an ancestor. Applicable catalog and
-  schema access requirements also apply. Tag ownership or `APPLY_TAG` on the metalake alone is
-  not sufficient.
-
-The requirements for binding, widening, and tag assignment also apply when the bound policy is
-disabled or its selector does not match the tag value. Explicit denies apply to privilege checks.
-
-To unbind a policy from a tag, a user needs ownership of the tag or `APPLY_TAG` on the tag or
-metalake, and ownership of the policy or `APPLY_POLICY` on the policy or metalake. `VIEW_TAG`
-alone is not sufficient. This rule also applies to policies other than access-control policies.
-
+A tag is access-carrying if it is bound to an access-control policy, even if the policy is disabled
+or its selector does not match the tag value. Explicit denies apply to privilege checks.
 A policy owner can make other edits, including narrowing, disable a policy, or enable an unbound
 policy without the additional metalake `MANAGE_GRANTS` requirement.
 
@@ -368,7 +363,7 @@ support is a missing source (`400`); no unsupported View lookup is attempted.
 | Group            | `MANAGE_GROUPS`         | `MANAGE_GROUPS`, or a member           | `MANAGE_GROUPS` |                                                    |
 | Role             | `CREATE_ROLE`           | `MANAGE_GRANTS`, or a holder or owner  | Owner           | Grant or revoke: `MANAGE_GRANTS`                   |
 | Tag              | `CREATE_TAG`            | `VIEW_TAG` or `APPLY_TAG`              | Owner           | Assign: `APPLY_TAG` and access to the object       |
-| Policy           | `CREATE_POLICY`         | `VIEW_POLICY` or `APPLY_POLICY`        | Owner           | Associate with tag: see [access-control policy and tag authorization](#access-control-policy-and-tag-authorization) |
+| Policy           | `CREATE_POLICY`         | `VIEW_POLICY` or `APPLY_POLICY`        | Owner           | Associate with tag: see [governance and administrative privileges](#governance-and-administrative-privileges) |
 | Job template     | `REGISTER_JOB_TEMPLATE` | `USE_JOB_TEMPLATE`                     | Owner           | Run a job: `RUN_JOB` and `USE_JOB_TEMPLATE`        |
 | Job              |                         | Owner                                  | Owner           |                                                    |
 | Secret providers |                         | Owner or `VIEW_SECRET_PROVIDERS`       |                 |                                                    |
