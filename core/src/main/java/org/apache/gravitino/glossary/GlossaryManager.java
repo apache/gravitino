@@ -1500,7 +1500,7 @@ public final class GlossaryManager {
     String key = GlossaryTermNames.key(edited.name());
     if (edited == term && state == publication.state()) {
       if (hasTermVisibilityFilter()) {
-        requireVisible(ident, TermEdits.toPublicationView(term, domains.names(), publication));
+        requireVisible(ident, TermEdits.toPublicationView(term, term.domains(), publication));
       }
       terms.validateTermNameSynonymsAndSourceRef(edited);
       checkTermNameReservation(lake, edited);

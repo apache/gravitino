@@ -1574,6 +1574,55 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testNoOpCandidateEditUsesSnapshotDomainsAfterRename() throws Exception {
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity candidate =
+        as(
+            "writer",
+            () ->
+                gated.createTerm(
+                    LAKE,
+                    TermSpec.builder("term")
+                        .withDomains("Retail")
+                        .withDefinition("original")
+                        .build()));
+    long version = candidate.publication().versionId();
+    GlossaryManager filtered =
+        gated.withTermVisibility(
+            term -> term.publication() == null || Arrays.asList(term.domains()).contains("Retail"));
+    env.internalDomainDispatcher().alterDomain(LAKE, "Retail", DomainChange.rename("Stores"));
+
+    GlossaryTermEntity snapshot =
+        as("writer", () -> filtered.getTermVersion(LAKE, candidate.id(), version)).term();
+    assertArrayEquals(new String[] {"Retail"}, snapshot.domains());
+    GlossaryTermEntity unchanged =
+        as(
+            "writer",
+            () ->
+                filtered.alterTerm(
+                    LAKE,
+                    "term",
+                    snapshot.revisionToken(),
+                    TermChange.updateDefinition("original")));
+    assertEquals(snapshot.revisionToken(), unchanged.revisionToken());
+    assertArrayEquals(snapshot.domains(), unchanged.domains());
+
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            as(
+                "writer",
+                () ->
+                    filtered.alterTerm(
+                        LAKE,
+                        "term",
+                        snapshot.revisionToken(),
+                        TermChange.updateDefinition("changed"))));
+    assertEquals(
+        List.of(version), as("writer", () -> gated.listTermVersions(LAKE, candidate.id())));
+  }
+
+  @TestTemplate
   void testNoOpWriteUsesSnapshotDomainNamesAndCurrentDomainIdentity() throws Exception {
     GlossaryTermViews published = new GlossaryTermViews(manager);
     GlossaryTermViews gated =
