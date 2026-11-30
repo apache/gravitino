@@ -698,6 +698,22 @@ public class TestSQLScripts extends TestJDBCBackend {
     Map<String, Set<String>> expectedColumns = readSchemaColumns();
     List<String> expectedIndexes = readSchemaIndexes(expectedColumns.keySet());
     Map<String, List<List<String>>> expectedData = readUpgradeData();
+    Assertions.assertEquals(
+        List.of(
+            "owner_meta:idx_owner_meta_metalake:1:metalake_id:true",
+            "owner_meta:idx_owner_meta_metalake:2:deleted_at:true"),
+        expectedIndexes.stream()
+            .map(index -> index.toLowerCase(Locale.ROOT))
+            .filter(index -> index.startsWith("owner_meta:idx_owner_meta_metalake:"))
+            .toList());
+    if ("mysql".equals(backendType)) {
+      // An earlier 2.0 SNAPSHOT used the same index name for metalake_id alone.
+      executeStatements(
+          List.of(
+              "ALTER TABLE owner_meta DROP INDEX idx_owner_meta_metalake,"
+                  + " ADD INDEX idx_owner_meta_metalake (metalake_id)"),
+          "earlier SNAPSHOT owner index");
+    }
     executeScript(upgrade);
     executeScript(upgrade);
     Assertions.assertEquals(expectedColumns, readSchemaColumns());
