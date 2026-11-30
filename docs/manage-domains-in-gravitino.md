@@ -282,11 +282,15 @@ draft = domain.unpublish()
 
 ### Delete a Domain
 
-Delete or detach subdomains and clear definition memberships before deleting a domain. To detach a
-glossary term, the caller must be able to edit the term and read the domain, and must have
-effective `VIEW_DEFINITION` and `CREATE_DEFINITION` on that domain. Domain deletion returns
-HTTP 409 while a glossary term or knowledge base article belongs to the domain, including drafts
-hidden from the domain manager.
+To detach a glossary term, the caller must be able to edit the term and read the domain, and must
+have effective `VIEW_DEFINITION` and `CREATE_DEFINITION` on that domain. If a term owner relies on
+the domain being published for access, have them remove the membership **before** the domain
+administrator unpublishes it.
+
+Unpublish the domain before deleting it. Deleting a published domain returns HTTP 400, even when
+it has children or definition members. Before deleting the draft, detach or delete its subdomains
+and remove any remaining glossary term and Knowledge Base Article memberships. Deleting a draft
+returns HTTP 409 while any definition belongs to it, including drafts hidden from the domain manager.
 Tagged objects, backing tags and tag assignments survive deletion. An absent domain returns false.
 
 <Tabs groupId='language' queryString>
@@ -918,8 +922,8 @@ public class DomainExample {
         if (Arrays.asList(model.supportsDomains().listDomains()).contains("Finance")) {
           throw new IllegalStateException("Detached membership must stop rolling up");
         }
-        lake.deleteDomain(child.name());
-        lake.deleteDomain(published.name());
+        lake.deleteDomain(child.unpublish().name());
+        lake.deleteDomain(published.unpublish().name());
         // Domain deletion keeps tags and assignments. Remove the assignment explicitly.
         model.supportsTags().associateTags(new String[0], new String[] {"planning"});
         lake.deleteTag("planning");
@@ -979,8 +983,8 @@ try:
     assert len(model.supports_domains().list_domains_info()) == 2
     child = child.detach_from_parent()
     assert "Finance" not in model.supports_domains().list_domains()
-    lake.delete_domain(child.name())
-    lake.delete_domain(published.name())
+    lake.delete_domain(child.unpublish().name())
+    lake.delete_domain(published.unpublish().name())
     model.supports_tags().associate_tags([], ["planning"])
     lake.delete_tag("planning")
     lake.delete_tag("finance")
@@ -1010,7 +1014,7 @@ Encode metadata path parameters individually and supply query values with `--dat
 | 400         | Invalid request: invalid domain names or filters, unsupported member types, illegal hierarchy/status transition, disallowed tag value, or a value supplied while creating a new backing tag.          |
 | 403         | Insufficient permission on a published domain, a required backing tag, or a reverse-lookup object.                                                                                                    |
 | 404         | Missing metalake/domain/parent/tag/object, or a draft hidden from the caller.                                                                                                                         |
-| 409         | Duplicate domain/tag name, backing-tag binding conflict, deleting a domain with subdomains or glossary terms, disabled metalake, or an optimistic lock conflict during domain alteration or deletion. |
+| 409         | Duplicate domain/tag name, backing-tag binding conflict, deleting a draft with children or definition members, disabled metalake, or an optimistic lock conflict during domain alteration or deletion. |
 | 415         | Unsupported request Content-Type; the error response uses `application/json`.                                                                                                                         |
 | 5xx         | Server failure; inspect the error response and server log.                                                                                                                                            |
 
