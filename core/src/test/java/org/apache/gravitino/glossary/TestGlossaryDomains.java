@@ -1143,6 +1143,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                         .withStatus(GlossaryTerm.Status.DRAFT)
                         .withDomains("Finance")
                         .build()));
+    env.internalDomainDispatcher().unpublishDomain(LAKE, "Finance");
     env.internalDomainDispatcher().deleteDomain(LAKE, "Finance");
     assertThrows(
         NoSuchDomainException.class,
@@ -1445,6 +1446,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                         .build()));
     assertThrows(
         ForbiddenException.class, () -> as("viewer", () -> domains.deleteDomain(LAKE, "Retail")));
+    as("domainAdmin", () -> domains.unpublishDomain(LAKE, "Retail"));
     NonEmptyDomainException error =
         assertThrows(
             NonEmptyDomainException.class,
@@ -1454,6 +1456,8 @@ class TestGlossaryDomains extends TestJDBCBackend {
             + " For glossary terms, ask the term owner with CREATE_DEFINITION or a glossary manager"
             + " with MANAGE_DEFINITIONS to remove the membership. Both roles require access to this domain.",
         error.getMessage());
+    // The term owner needs visibility of Retail to remove its membership.
+    as("domainAdmin", () -> domains.publishDomain(LAKE, "Retail"));
     assertThrows(
         NoSuchTermException.class,
         () ->
@@ -1464,6 +1468,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     assertEquals(draft.revisionToken(), before.revisionToken());
     assertArrayEquals(new String[] {"Retail"}, before.domains());
     as("writer", () -> manager.alterTerm(LAKE, draft.name(), TermChange.removeDomain("Retail")));
+    as("domainAdmin", () -> domains.unpublishDomain(LAKE, "Retail"));
     assertTrue(as("domainAdmin", () -> domains.deleteDomain(LAKE, "Retail")));
     GlossaryTermEntity after = as("writer", () -> manager.getTerm(LAKE, draft.name()));
     assertEquals(draft.id(), after.id());
@@ -1479,6 +1484,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     assertTrue(as("admin", () -> manager.dropTerm(LAKE, "Churn")));
     as("admin", () -> manager.createTerm(LAKE, TermSpec.builder("Churn").build()));
     assertArrayEquals(new String[0], as("admin", () -> manager.getTerm(LAKE, "Churn")).domains());
+    as("lakeOwner", () -> env.internalDomainDispatcher().unpublishDomain(LAKE, "Finance"));
     assertTrue(as("lakeOwner", () -> env.internalDomainDispatcher().deleteDomain(LAKE, "Finance")));
   }
 
@@ -1486,6 +1492,10 @@ class TestGlossaryDomains extends TestJDBCBackend {
   @TestTemplate
   void testDropDomainWithTermsFails() throws Exception {
     create("Churn", "Finance");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> env.internalDomainDispatcher().deleteDomain(LAKE, "Finance"));
+    env.internalDomainDispatcher().unpublishDomain(LAKE, "Finance");
     assertThrows(
         NonEmptyDomainException.class,
         () -> env.internalDomainDispatcher().deleteDomain(LAKE, "Finance"));
@@ -1509,8 +1519,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     boolean dropFirst = round % 2 == 0;
     String domain = (dropFirst ? "DropFirst" : "AddFirst") + round;
     long domainId =
-        GlossaryDomainFixtures.insertDomain(
-            LAKE, domain, Domain.Status.PUBLISHED, null, AUDIT_INFO);
+        GlossaryDomainFixtures.insertDomain(LAKE, domain, Domain.Status.DRAFT, null, AUDIT_INFO);
     assertTrue(canLockDomain(domainId));
     GlossaryTermEntity before = create(domain);
     CountDownLatch locked = new CountDownLatch(1);
