@@ -313,8 +313,8 @@ public final class OssieOntologyDocuments {
     }
     ObjectNode definition = (ObjectNode) remap(JSON.valueToTree(fields), kind, false, "$");
     definition
-        .fields()
-        .forEachRemaining(
+        .properties()
+        .forEach(
             entry -> {
               if (!kind.definitionFields.contains(entry.getKey())) {
                 throw invalid(kind, "$." + entry.getKey() + " is not a definition field");
@@ -388,8 +388,8 @@ public final class OssieOntologyDocuments {
       return node;
     }
     ObjectNode result = JSON.createObjectNode();
-    node.fields()
-        .forEachRemaining(
+    node.properties()
+        .forEach(
             entry -> {
               String name = entry.getKey();
               String childPath = path + "." + name;
@@ -454,8 +454,8 @@ public final class OssieOntologyDocuments {
         throw invalid(kind, path + " must be an object of string properties");
       }
       stored
-          .fields()
-          .forEachRemaining(
+          .properties()
+          .forEach(
               entry -> {
                 if (!entry.getValue().isTextual()) {
                   throw invalid(kind, path + "." + entry.getKey() + " must be a string");
