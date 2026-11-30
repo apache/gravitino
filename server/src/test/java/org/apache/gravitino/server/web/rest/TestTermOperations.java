@@ -73,6 +73,7 @@ import org.apache.gravitino.glossary.GlossaryManager;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.glossary.TermBinding;
+import org.apache.gravitino.glossary.TermPublication;
 import org.apache.gravitino.glossary.TermSpec;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.BaseMetalake;
@@ -246,6 +247,27 @@ public class TestTermOperations extends BaseOperationsTest {
         .thenReturn(new TermDTO[0]);
     try (Response r = ops.getTermHierarchy("test", "T", null, null)) {
       assertEquals(200, r.getStatus());
+    }
+  }
+
+  @Test
+  void testCreateReturnsSubmittedVersionOnTheWire() throws Exception {
+    String pending =
+        """
+        {"name":"Term","status":"DRAFT","publication":{"termId":"2345678912345678901","versionId":1,
+        "state":"SUBMITTED","publishedVersionId":null,"candidateVersionId":1}}
+        """;
+    TermDTO term = JsonUtils.objectMapper().readValue(pending, TermDTO.class);
+    when(dispatcher.createTerm("test", TermSpec.builder("Term").build())).thenReturn(term);
+    try (Response response = target(BASE).request().post(Entity.json("{\"name\":\"Term\"}"))) {
+      assertEquals(200, response.getStatus());
+      String body = response.readEntity(String.class);
+      assertEquals(
+          JsonUtils.objectMapper().readTree(pending).get("publication"),
+          JsonUtils.objectMapper().readTree(body).at("/term/publication"));
+      TermDTO decoded = JsonUtils.objectMapper().readValue(body, TermResponse.class).getTerm();
+      assertEquals(2345678912345678901L, decoded.getPublication().getTermId());
+      assertEquals(TermPublication.State.SUBMITTED, decoded.getPublication().getState());
     }
   }
 

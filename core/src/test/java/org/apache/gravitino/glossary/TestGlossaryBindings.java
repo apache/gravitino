@@ -104,6 +104,7 @@ import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermBindingMapper;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermBindingSQLProviderFactory;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelMetricMapper;
 import org.apache.gravitino.storage.relational.mapper.TableColumnMapper;
 import org.apache.gravitino.storage.relational.mapper.TableMetaMapper;
@@ -439,6 +440,84 @@ class TestGlossaryBindings extends TestJDBCBackend {
                         LAKE, smObj, "no_such_metric", new String[] {"Customer"}, null)));
     assertEquals(
         expectedVersion, as("lakeOwner", () -> manager.getTerm(LAKE, "Customer")).version());
+  }
+
+  @TestTemplate
+  void testFirstBindingChangeFreezesLegacyBaseline() throws Exception {
+    GlossaryTermEntity legacy =
+        TermEdits.create(
+            ids.incrementAndGet(),
+            NamespaceUtil.ofGlossaryTerm(LAKE),
+            TermSpec.builder("Legacy").withSynonyms("previous").build());
+    GlossaryTermMetaService.getInstance().insert(legacy, false);
+    MetadataObject table = MetadataObjects.of(List.of(CAT, SCH, TBL), MetadataObject.Type.TABLE);
+    openManager.associateTerms(LAKE, table, new String[] {legacy.name()}, null);
+    GlossaryTermEntity baseline = openManager.getTermVersion(LAKE, legacy.id(), 1).term();
+    assertEquals(legacy.version(), baseline.version());
+    assertEquals(legacy.auditInfo().lastModifier(), baseline.auditInfo().lastModifier());
+    assertArrayEquals(legacy.synonyms(), baseline.synonyms());
+    assertEquals(legacy.version() + 1, openManager.getTerm(LAKE, legacy.name()).version());
+    assertEquals(List.of(1L), openManager.listTermVersions(LAKE, legacy.id()));
+
+    GlossaryTermEntity live = openManager.getTerm(LAKE, legacy.name());
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    TermDTO unchanged =
+        views.alterTerm(
+            LAKE,
+            legacy.name(),
+            live.revisionToken(),
+            new TermChange[] {TermChange.updateDefinition(legacy.definition())});
+    assertEquals(1L, unchanged.getPublication().getVersionId());
+    assertEquals(baseline.auditInfo().lastModifier(), unchanged.getAudit().lastModifier());
+    assertEquals(baseline.auditInfo().lastModifiedTime(), unchanged.getAudit().lastModifiedTime());
+    assertEquals(live.revisionToken(), unchanged.getRevisionToken());
+    TermDTO changed =
+        views.alterTerm(
+            LAKE,
+            legacy.name(),
+            unchanged.getRevisionToken(),
+            new TermChange[] {TermChange.updateDefinition("changed")});
+    assertEquals(2L, changed.getPublication().getVersionId());
+  }
+
+  @TestTemplate
+  void testFirstBindingCleanupFreezesLegacyBaselineAtomically() throws Exception {
+    GlossaryTermEntity parent = openManager.createTerm(LAKE, TermSpec.builder("parent").build());
+    GlossaryTermEntity term =
+        openManager.createTerm(LAKE, TermSpec.builder("Legacy").withBroader(parent.name()).build());
+    MetadataObject table = MetadataObjects.of(List.of(CAT, SCH, TBL), MetadataObject.Type.TABLE);
+    openManager.associateTerms(LAKE, table, new String[] {term.name()}, null);
+    GlossaryTermEntity before = openManager.getTerm(LAKE, term.name());
+    // Model a term and binding that already existed when version storage was introduced.
+    SessionUtils.doWithCommit(
+        GlossaryTermVersionMapper.class,
+        mapper -> {
+          mapper.deleteVersionsByTermId(term.id());
+          mapper.deleteVersionHeadByTermId(term.id());
+        });
+    NameIdentifier target = NameIdentifier.of(schNs, TBL);
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            SessionUtils.doMultipleWithCommit(
+                () -> TableMetaService.getInstance().deleteTable(target),
+                () -> {
+                  throw new IllegalStateException("rollback");
+                }));
+    assertNull(
+        SessionUtils.getWithoutCommit(
+            GlossaryTermVersionMapper.class,
+            mapper -> mapper.getVersionByTermIdAndVersionId(term.id(), 1)));
+    assertEquals(before.revisionToken(), openManager.getTerm(LAKE, term.name()).revisionToken());
+
+    TableMetaService.getInstance().deleteTable(target);
+    GlossaryManager.TermVersion baseline = openManager.getTermVersion(LAKE, term.id(), 1);
+    assertEquals(before.revisionToken(), baseline.term().revisionToken());
+    assertEquals(
+        before.auditInfo().lastModifiedTime(), baseline.term().auditInfo().lastModifiedTime());
+    assertEquals(Set.of(parent.id()), baseline.broader());
+    assertEquals(before.version() + 1, openManager.getTerm(LAKE, term.name()).version());
+    assertEquals(List.of(1L), openManager.listTermVersions(LAKE, term.id()));
   }
 
   @TestTemplate
