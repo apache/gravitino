@@ -31,7 +31,14 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 
-/** Used for metadata authorization. */
+/**
+ * Used for metadata authorization.
+ *
+ * <p>When evaluating glossary privileges or ownership on a domain, an implementation that stores
+ * grants by ID must use the domain ID supplied by {@link
+ * AuthorizationRequestContext#observedTargetId(String, MetadataObject)} when present. The operation
+ * reads a member domain and its parent by identity. Their names may subsequently change.
+ */
 public interface GravitinoAuthorizer extends Closeable {
 
   /**
