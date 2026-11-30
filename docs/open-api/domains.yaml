@@ -238,9 +238,12 @@ paths:
       summary: Delete a domain
       operationId: deleteDomain
       description: >-
-        Deleting a domain keeps its backing tag, tag assignments and tagged objects. A domain with
-        subdomains or glossary terms returns HTTP 409 (NonEmptyDomainException, code 1005).
-        Remove or detach its subdomains and clear its glossary term memberships before retrying.
+        Only a draft domain can be deleted. Deleting a published domain returns HTTP 400
+        (IllegalArgumentException). Unpublish it first. The server checks the status before
+        the subdomains and direct definition memberships. A draft domain with subdomains,
+        Knowledge Base Articles or glossary terms returns HTTP 409 (NonEmptyDomainException,
+        code 1005). Detach or delete its subdomains and remove its definition memberships
+        before retrying. Deletion keeps the backing tag, its assignments and tagged objects.
         Returns dropped=false if the domain is absent or is a draft hidden from the caller.
         Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake.
         Other permission failures return 403.
