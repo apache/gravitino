@@ -68,6 +68,9 @@ Use either to manage metadata. See
 * [Manage Semantic Model metadata using Gravitino](./manage-semantic-model-metadata-using-gravitino.md)
   to learn how to define, govern, and exchange semantic metadata. Start with
   [Semantic Models](./semantic-models.md) for concepts and supported use cases.
+* [Manage ontologies and mappings](./manage-ontologies-and-mappings-in-gravitino.md) to map a shared
+  business vocabulary to a semantic model. See [Ontologies and Mappings](./ontologies-and-mappings.md)
+  for scope and permissions.
 * [Manage fileset metadata using Gravitino](./manage-fileset-metadata-using-gravitino.md) to learn
   how to manage fileset metadata.
 * [Manage messaging metadata using Gravitino](./manage-messaging-metadata-using-gravitino.md) to learn how to manage
@@ -79,8 +82,8 @@ Use either to manage metadata. See
 
 Also, you can find the complete REST API definition in
 [Gravitino Open API](./api/rest/gravitino-rest-api),
-Java SDK definition in [Gravitino Java doc](pathname:///docs/2.0.0-SNAPSHOT/api/java/index.html),
-and Python SDK definition in [Gravitino Python doc](pathname:///docs/2.0.0-SNAPSHOT/api/python/index.html).
+Java SDK definition in [Gravitino Java doc](pathname:///docs/2.0.0/api/java/index.html),
+and Python SDK definition in [Gravitino Python doc](pathname:///docs/2.0.0/api/python/index.html).
 
 Gravitino also provides a web UI to manage the metadata. Visit the web UI in the browser via `http://<ip-address>:8090`.
 See [Gravitino web UI](./webui.md) for details.
@@ -242,8 +245,8 @@ Gravitino MCP server provides the ability to manage Gravitino metadata for AI to
 ### Programming Guides
 
 * [Gravitino Open API](./api/rest/gravitino-rest-api): provides the complete Open API definition of Gravitino.
-* [Gravitino Java doc](pathname:///docs/2.0.0-SNAPSHOT/api/java/index.html): provides the Javadoc for the Gravitino API.
-* [Gravitino Python doc](pathname:///docs/2.0.0-SNAPSHOT/api/python/index.html): provides the Python doc for the Gravitino API.
+* [Gravitino Java doc](pathname:///docs/2.0.0/api/java/index.html): provides the Javadoc for the Gravitino API.
+* [Gravitino Python doc](pathname:///docs/2.0.0/api/python/index.html): provides the Python doc for the Gravitino API.
 
 ### Development Guides
 

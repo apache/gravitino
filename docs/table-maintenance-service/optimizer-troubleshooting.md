@@ -32,6 +32,17 @@ These come back from the CLI immediately and name the problem.
 
 **`Specified optimizer config file does not exist`** — check the `--conf-path` value and the file's permissions.
 
+**`submit-update-stats-job` fails on dry-run with `gravitino_uri` / `GET /configs` errors** — dry-run still
+loads `gravitino.schema.separator` from the Gravitino server named by `updater-options.gravitino_uri`.
+The URI must be reachable even when no Spark job is submitted. Missing `gravitino_uri`, an
+unreachable host, or a `/configs` response without `gravitino.schema.separator` all fail the command.
+
+**`submit-update-stats-job` fails with `updater_options must contain 'gravitino.optimizer.jdbcMetrics.jdbcUrl'` (or `jdbcUser` / `jdbcDriver`)** —
+`update_mode` `metrics` or `all` (the default) requires those three JDBC metrics keys in
+`--updater-options`. `jdbcPassword` may be empty. `stats` does not need them. Point the URL at the
+shared metrics repository; there is no embedded H2 fallback on this path. See
+[Submit Built-In Update Stats Jobs](./optimizer-cli-reference.md#submit-built-in-update-stats-jobs).
+
 **`No StrategyHandler class configured for strategy type ...`** — the strategy handler mapping is missing from the CLI configuration:
 
 ```properties
@@ -64,7 +75,11 @@ These are the hard ones, because success and "the policy decided not to act" loo
 spark.hadoop.fs.defaultFS=file:///
 ```
 
-**`submit-update-stats-job` fails with JDBC metrics errors** — when `--updater-options` includes `gravitino.optimizer.jdbcMetrics.*`, the JDBC driver has to be on the Spark runtime classpath. `ClassNotFoundException` and `No suitable driver` both mean the same thing. With the k8s job executor, add it in `--spark-conf`; with the local job executor, install it into `SPARK_HOME/jars`, as the driver applies `--spark-conf` only after it starts:
+**`submit-update-stats-job` fails with JDBC metrics driver errors** — for `metrics`/`all`,
+`--updater-options` must include `gravitino.optimizer.jdbcMetrics.*`, and the JDBC driver JAR has to
+be on the Spark runtime classpath. `ClassNotFoundException` and `No suitable driver` both mean the
+same thing. With the k8s job executor, add it in `--spark-conf`; with the local job executor,
+install it into `SPARK_HOME/jars`, as the driver applies `--spark-conf` only after it starts:
 
 ```json
 {
@@ -78,9 +93,13 @@ default provides the Iceberg runtime, list it in `spark_conf` as well.
 **`The provided credentials did not support` or Iceberg `Not authorized`** — a secured Gravitino
 endpoint needs the optimizer Gravitino client auth (`none` / `simple` / `basic` / `oauth`) in CLI
 conf and/or short names in `updater_options`. A secured Iceberg REST catalog needs `rest.auth.*` in
-`spark-conf` for any built-in job that reads the table. Object-store writes also need
-`spark.sql.catalog.<cat>.header.X-Iceberg-Access-Delegation=vended-credentials`. See
-[Gravitino client auth](./optimizer-configuration.md#gravitino-client-auth-cli-and-update-stats) and
+`spark_conf` for any built-in job that reads the table. Object-store access also needs
+`header.X-Iceberg-Access-Delegation=vended-credentials` under
+`gravitino.maintenance.ircAuth.*`, policy `jobOptions`, or `spark_conf` when IRC withholds static
+keys; TMS does not add it automatically. See
+[Iceberg REST / Spark auth](./optimizer-configuration.md#iceberg-rest-spark-auth-gravitinomaintenanceircauth-arbitrary-passthrough),
+[Gravitino client auth](./optimizer-configuration.md#gravitino-client-auth-cli-and-update-stats),
+[Credential vending](../security/credential-vending.md#requesting-vended-credentials), and
 [Secured Gravitino and Iceberg REST](./optimizer.md#secured-gravitino-and-iceberg-rest-object-storage).
 
 **`NoSuchWarehouse` on Iceberg REST** — `warehouse_location` was set to an `s3://` (or similar)
@@ -120,12 +139,28 @@ layouts. A **direct** `builtin-iceberg-rewrite-data-files` submit with an empty 
 rewrites the whole table and succeeds on `PARTITIONED BY (p, days(ts))` (and similar). You may
 still see `Rewritten data files: 0` when files are not rewrite-eligible (`min-input-files`).
 
-The failure mode
-`Cannot translate Spark expression ... day(...) ... to data source filter` still happens when
-the submit uses a **partition `where_clause` that applies time/bucket transforms** — the form
-the compaction adapter builds via `PartitionUtils` (for example `p = "a" AND day(ts) = 19723`).
-That is a strategy-generated filter path, not a limitation of empty-`where_clause` direct
-submits. Confirm in job run status and `error.log` under `builtin-iceberg-rewrite-data-files`.
+Strategy-generated partition filters use Iceberg Spark system functions (for example
+`catalog.system.days(ts) = DATE '2024-01-01'`, `catalog.system.years(ts) = 54`,
+`catalog.system.bucket(16, id) = 3`), not Spark builtins such
+as `day()`. The `days()` UDF returns `DATE`, so the strategy emits a date literal (not the raw
+epoch-day int). Identity `DATE`/`TIMESTAMP`/`TIME` partitions use the same single-quoted typed
+literals (`dt = DATE '2024-01-01'`): the job embeds them in `CALL ... where => '...'` via Spark
+`\'` escaping. With Iceberg Spark runtime 1.4+ these forms are translated by `SparkV2Filters`.
+If `Cannot translate Spark expression ...` still appears, confirm the job classpath uses a
+matching Iceberg Spark runtime and that the predicate resolved as an Iceberg function (not Spark
+`day()`/`year()`). Empty-`where_clause` direct submits remain the whole-table fallback. Confirm
+in job run status and `error.log` under `builtin-iceberg-rewrite-data-files`.
+
+**`Day partition value must be an ISO date`** — day-transform stats must be ISO `yyyy-MM-dd`.
+Epoch-day (`19723`) and compact (`20260101`) fail while building `where_clause` (no migration or
+guessing). `update-stats` alone is not enough if an imported non-ISO row remains: it adds an
+ISO-keyed row but leaves the old one selectable, so the next recommendation can still abort. List
+partition statistics, drop the non-ISO partition's statistic names
+([Drop partition statistics](../manage-statistics-in-gravitino.md#drop-partition-statistics)),
+re-run `update-stats`, then resubmit.
+
+**`spark.sql.parser.escapedStringLiterals must be false`** — built-in Iceberg jobs require
+Spark's default. Remove the key from `spark_conf` or set it to `false`.
 
 ## Related
 

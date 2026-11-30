@@ -45,9 +45,11 @@ import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelVersionAliasRelMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelVersionMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.OntologyMapper;
 import org.apache.gravitino.storage.relational.mapper.OrphanedMetadataObjectRelationMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.PolicyRoleRelMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.RoleMetaMapper;
@@ -95,6 +97,7 @@ public class DefaultMapperPackageProvider implements MapperPackageProvider {
         ModelVersionMetaMapper.class,
         OrphanedMetadataObjectRelationMapper.class,
         OwnerMetaMapper.class,
+        PolicyRoleRelMapper.class,
         PolicyTagRelMapper.class,
         PolicyMetaMapper.class,
         PolicyVersionMapper.class,
@@ -102,6 +105,7 @@ public class DefaultMapperPackageProvider implements MapperPackageProvider {
         SchemaMetaMapper.class,
         SecurableObjectMapper.class,
         SemanticModelMetaMapper.class,
+        OntologyMapper.class,
         SemanticModelMetricMapper.class,
         SemanticModelSourceMapper.class,
         SemanticModelVersionInfoMapper.class,

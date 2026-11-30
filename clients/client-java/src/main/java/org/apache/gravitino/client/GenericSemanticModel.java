@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.client;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -30,6 +31,7 @@ import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.domain.SupportsDomains;
+import org.apache.gravitino.ontology.SupportsOntologyMappings;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyList;
 import org.apache.gravitino.policy.SupportsPolicies;
@@ -48,7 +50,12 @@ class GenericSemanticModel
   private final SemanticModelDefinition definition;
   private final Map<String, String> properties;
   private final Audit audit;
+  private final int revision;
+  private final Status status;
+  @Nullable private final String publishedBy;
+  @Nullable private final Instant publishedAt;
   private final MetadataObjectDomainOperations objectDomainOperations;
+  private final SupportsOntologyMappings mappingOperations;
 
   private final MetadataObjectTagOperations objectTagOperations;
   private final MetadataObjectPolicyOperations objectPolicyOperations;
@@ -58,6 +65,8 @@ class GenericSemanticModel
   GenericSemanticModel(
       SemanticModel semanticModel, RESTClient restClient, Namespace semanticModelNamespace) {
     this.name = semanticModel.name();
+    this.mappingOperations =
+        new OntologyMappingClientOperations(restClient, semanticModelNamespace, name);
     this.comment = semanticModel.comment();
     this.definition = semanticModel.definition();
     Map<String, String> sourceProperties = semanticModel.properties();
@@ -66,6 +75,10 @@ class GenericSemanticModel
             ? Collections.emptyMap()
             : Collections.unmodifiableMap(new LinkedHashMap<>(sourceProperties));
     this.audit = semanticModel.auditInfo();
+    this.revision = semanticModel.revision();
+    this.status = semanticModel.status();
+    this.publishedBy = semanticModel.publishedBy();
+    this.publishedAt = semanticModel.publishedAt();
     MetadataObject metadataObject =
         MetadataObjects.of(
             Arrays.asList(semanticModelNamespace.level(1), semanticModelNamespace.level(2), name),
@@ -79,6 +92,12 @@ class GenericSemanticModel
     this.objectPolicyOperations =
         new MetadataObjectPolicyOperations(
             semanticModelNamespace.level(0), metadataObject, restClient);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsOntologyMappings supportsOntologyMappings() {
+    return mappingOperations;
   }
 
   /** {@inheritDoc} */
@@ -110,6 +129,28 @@ class GenericSemanticModel
   @Override
   public Audit auditInfo() {
     return audit;
+  }
+
+  @Override
+  public int revision() {
+    return revision;
+  }
+
+  @Override
+  public Status status() {
+    return status;
+  }
+
+  @Override
+  @Nullable
+  public String publishedBy() {
+    return publishedBy;
+  }
+
+  @Override
+  @Nullable
+  public Instant publishedAt() {
+    return publishedAt;
   }
 
   /** {@inheritDoc} */
@@ -222,13 +263,18 @@ class GenericSemanticModel
         && Objects.equals(comment, that.comment)
         && definition.equals(that.definition)
         && properties.equals(that.properties)
-        && audit.equals(that.audit);
+        && audit.equals(that.audit)
+        && revision == that.revision
+        && status == that.status
+        && Objects.equals(publishedBy, that.publishedBy)
+        && Objects.equals(publishedAt, that.publishedAt);
   }
 
   /** {@inheritDoc} */
   @Override
   public int hashCode() {
-    return Objects.hash(name, comment, definition, properties, audit);
+    return Objects.hash(
+        name, comment, definition, properties, audit, revision, status, publishedBy, publishedAt);
   }
 
   /** {@inheritDoc} */

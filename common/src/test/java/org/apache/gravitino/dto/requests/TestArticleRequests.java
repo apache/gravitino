@@ -54,7 +54,7 @@ class TestArticleRequests {
   private static final String COLUMN =
       "{\"type\":\"COLUMN\",\"namespace\":[\"c\",\"s\",\"t\"],\"name\":\"total.amount\"}";
   private final ObjectMapper mapper =
-      JsonUtils.objectMapper().copy().setSerializationInclusion(JsonInclude.Include.NON_NULL);
+      JsonUtils.objectMapper().copy().setDefaultPropertyInclusion(JsonInclude.Include.NON_NULL);
   private final ArticleObjectIdentifier column =
       ArticleObjectIdentifier.of(
           MetadataObject.Type.COLUMN, List.of("c", "s", "t"), "total.amount");

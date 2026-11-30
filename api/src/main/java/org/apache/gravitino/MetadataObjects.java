@@ -51,6 +51,7 @@ public class MetadataObjects {
           MetadataObject.Type.JOB_TEMPLATE,
           MetadataObject.Type.POLICY,
           MetadataObject.Type.DOMAIN,
+          MetadataObject.Type.ONTOLOGY,
           MetadataObject.Type.GLOSSARY_TERM,
           MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE);
 

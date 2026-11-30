@@ -51,7 +51,6 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
 
   private static final String HEADER_PREFIX = "headers.";
   private static final String AUTHORIZATION_PROPERTY = HEADER_PREFIX + "Authorization";
-  private static final String ROOT_NAMESPACE_ID = "$";
   private static final String NAMESPACE_DELIMITER = "$";
   static final String NAMESPACE_DELIMITER_PROPERTY = "namespaceDelimiter";
 
@@ -65,7 +64,7 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
     Map<String, String> headers = new LinkedHashMap<>();
     properties.forEach(
         (key, value) -> {
-          if (StringUtils.startsWithIgnoreCase(key, HEADER_PREFIX)) {
+          if (isHeaderProperty(key)) {
             String headerName = key.substring(HEADER_PREFIX.length());
             Preconditions.checkArgument(
                 headerName.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+"),
@@ -81,7 +80,7 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
                 canonicalKey);
           }
         });
-    properties.keySet().removeIf(key -> StringUtils.startsWithIgnoreCase(key, HEADER_PREFIX));
+    properties.keySet().removeIf(LanceRESTCatalogProvider::isHeaderProperty);
     properties.putAll(headers);
   }
 
@@ -126,7 +125,7 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
       NamespaceApi namespaceApi = new NamespaceApi(apiClient);
       do {
         ListNamespacesResponse response =
-            namespaceApi.listNamespaces(ROOT_NAMESPACE_ID, namespaceDelimiter, pageToken, null);
+            namespaceApi.listNamespaces(namespaceDelimiter, namespaceDelimiter, pageToken, null);
         Preconditions.checkState(response != null, "Lance REST server returned an empty response");
         Preconditions.checkState(
             response.getNamespaces() != null,
@@ -165,6 +164,12 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
   @Override
   public String[] sparkExtensions() {
     return new String[] {SPARK_EXTENSIONS};
+  }
+
+  // Avoid StringUtils.startsWithIgnoreCase: deprecated in the commons-lang3 version used by
+  // Spark 4.1, and the connector compiles with -Werror.
+  private static boolean isHeaderProperty(@Nullable String key) {
+    return key != null && key.regionMatches(true, 0, HEADER_PREFIX, 0, HEADER_PREFIX.length());
   }
 
   /**

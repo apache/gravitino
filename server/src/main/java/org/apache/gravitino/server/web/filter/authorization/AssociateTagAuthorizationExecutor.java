@@ -32,6 +32,10 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.dto.requests.TagValuesAssociateRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
+import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.policy.HiddenPolicyTag;
+import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
+import org.apache.gravitino.server.authorization.PassThroughAuthorizer;
 import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
 import org.apache.gravitino.tag.TagValue;
 
@@ -44,6 +48,7 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
 
   private final Parameter[] parameters;
   private final Object[] args;
+  boolean authorizationDisabled;
 
   public AssociateTagAuthorizationExecutor(
       String expression,
@@ -55,6 +60,9 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
     super(expression, metadataContext, pathParams, entityType);
     this.parameters = parameters;
     this.args = args;
+    this.authorizationDisabled =
+        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer()
+            instanceof PassThroughAuthorizer;
   }
 
   @Override
@@ -72,6 +80,18 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
         request instanceof TagsAssociateRequest || request instanceof TagValuesAssociateRequest,
         "Only tag can use AssociateTagAuthorizationExecutor, please contact the administrator.");
 
+    boolean validRequest = true;
+    try {
+      if (request instanceof TagsAssociateRequest) {
+        ((TagsAssociateRequest) request).validate();
+      } else {
+        ((TagValuesAssociateRequest) request).validate();
+      }
+    } catch (IllegalArgumentException e) {
+      // The resource rejects invalid requests before mutation; preserve its normal error response.
+      validRequest = false;
+    }
+
     TagValue[] tagsToAdd;
     TagValue[] tagsToRemove;
     if (request instanceof TagsAssociateRequest) {
@@ -85,8 +105,8 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
     }
 
     // Authorize both 'tagsToAdd' and 'tagsToRemove' fields.
-    return authorizeTag(tagsToAdd, context, targetType)
-        && authorizeTag(tagsToRemove, context, targetType);
+    return authorizeTag(tagsToAdd, context, targetType, validRequest)
+        && authorizeTag(tagsToRemove, context, targetType, validRequest);
   }
 
   /**
@@ -99,7 +119,10 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
    * @return {@code true} if all tags in the field pass authorization; {@code false} otherwise.
    */
   private boolean authorizeTag(
-      TagValue[] tagValues, AuthorizationRequestContext context, Entity.EntityType targetType) {
+      TagValue[] tagValues,
+      AuthorizationRequestContext context,
+      Entity.EntityType targetType,
+      boolean validRequest) {
 
     // Treat null or empty arrays as no-op (implicitly authorized)
     if (tagValues == null) {
@@ -111,6 +134,14 @@ public class AssociateTagAuthorizationExecutor extends CommonAuthorizerExecutor
       Map<Entity.EntityType, NameIdentifier> currentContext = new HashMap<>(this.metadataContext);
       buildNameIdentifierForBatchAuthorization(currentContext, tagValue.name(), targetType);
 
+      String metalake = currentContext.get(Entity.EntityType.METALAKE).name();
+      if (validRequest
+          && !authorizationDisabled
+          && HiddenPolicyTag.isReservedName(tagValue.name())) {
+        throw new NoSuchTagException(
+            "Tag with name %s under metalake %s does not exist", tagValue.name(), metalake);
+      }
+      context.setOriginalAuthorizationExpression(expression);
       boolean authorized =
           authorizationExpressionEvaluator.evaluate(
               currentContext, pathParams, context, entityType);

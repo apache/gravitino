@@ -33,9 +33,9 @@ class TestRoleDTO(unittest.TestCase):
 
     def test_decode_definition_grants(self):
         for name, bit in (
-            ("VIEW_DEFINITION", 44),
-            ("CREATE_DEFINITION", 45),
-            ("MANAGE_DEFINITIONS", 46),
+            ("VIEW_DEFINITION", 47),
+            ("CREATE_DEFINITION", 48),
+            ("MANAGE_DEFINITIONS", 49),
         ):
             for condition in Privilege.Condition:
                 with self.subTest(name=name, condition=condition):

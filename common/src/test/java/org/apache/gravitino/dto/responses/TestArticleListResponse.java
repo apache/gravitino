@@ -40,7 +40,7 @@ import org.junit.jupiter.api.Test;
 
 class TestArticleListResponse {
   private final ObjectMapper mapper =
-      JsonUtils.objectMapper().copy().setSerializationInclusion(JsonInclude.Include.NON_NULL);
+      JsonUtils.objectMapper().copy().setDefaultPropertyInclusion(JsonInclude.Include.NON_NULL);
 
   @Test
   void roundTripsSummaryFieldsAndContinuationFlags() throws IOException {
