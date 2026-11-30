@@ -39,9 +39,12 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.TestCatalog;
 import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.CatalogTestUtils;
 import org.apache.gravitino.catalog.SchemaOperationDispatcher;
 import org.apache.gravitino.catalog.TableOperationDispatcher;
+import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.TestCatalogOperations;
+import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.glossary.GlossaryManager;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.TermChange;
@@ -63,6 +66,8 @@ import org.apache.gravitino.storage.relational.mapper.OrphanedMetadataObjectRela
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.OrphanedMetadataObjectRelationService;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
 import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
@@ -72,6 +77,24 @@ class TestArticleBindingCleanup extends TestJDBCBackend {
   private static final Namespace NS = Namespace.of(LAKE, "warehouse", "sales");
   private final AtomicLong ids = new AtomicLong(100);
   private final ArticleManager articles = new ArticleManager(ids::incrementAndGet, 1024);
+
+  private CatalogManager previousCatalogs;
+
+  @BeforeEach
+  void installCatalog() throws Exception {
+    var env = GravitinoEnv.getInstance();
+    previousCatalogs = (CatalogManager) FieldUtils.readField(env, "catalogManager", true);
+    var catalogs = Mockito.mock(CatalogManager.class);
+    var catalog = Mockito.mock(BaseCatalog.class);
+    Mockito.when(catalog.capability()).thenReturn(Capability.DEFAULT);
+    CatalogTestUtils.mockDoWithCatalog(catalogs, catalog);
+    FieldUtils.writeField(env, "catalogManager", catalogs, true);
+  }
+
+  @AfterEach
+  void restoreCatalog() throws Exception {
+    FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", previousCatalogs, true);
+  }
 
   @TestTemplate
   void termRetirementIsBatchedByBindingAndPreservesArticles() throws Exception {

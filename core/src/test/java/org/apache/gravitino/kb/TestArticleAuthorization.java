@@ -64,6 +64,7 @@ import org.apache.gravitino.authorization.SecurableObjects;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.capability.Capability;
+import org.apache.gravitino.connector.capability.CapabilityResult;
 import org.apache.gravitino.domain.DefinitionMember;
 import org.apache.gravitino.domain.DefinitionMemberPage;
 import org.apache.gravitino.domain.Domain;
@@ -122,6 +123,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
 import org.mockito.AdditionalAnswers;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 /** Exercises Article operations against real role, principal and owner rows. */
@@ -1392,6 +1394,140 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void columnEditsBatchResolutionAndLockedRevalidation() throws Exception {
+    installAssetCatalog();
+    createAndInsertCatalog(LAKE, "warehouse");
+    createAndInsertSchema(LAKE, "warehouse", "sales");
+    List<ColumnEntity> columns = new ArrayList<>();
+    List<ArticleObjectIdentifier> targets = new ArrayList<>();
+    for (int i = 0; i < 32; i++) {
+      String name = "field." + i;
+      columns.add(
+          ColumnEntity.builder()
+              .withId(ids.incrementAndGet())
+              .withName(name)
+              .withPosition(i)
+              .withDataType(Types.IntegerType.get())
+              .withNullable(true)
+              .withAutoIncrement(false)
+              .withAuditInfo(AUDIT_INFO)
+              .build());
+      targets.add(
+          ArticleObjectIdentifier.of(
+              MetadataObject.Type.COLUMN, List.of("warehouse", "sales", "orders"), name));
+    }
+    backend.insert(
+        TableEntity.builder()
+            .withId(ids.incrementAndGet())
+            .withName("orders")
+            .withNamespace(Namespace.of(LAKE, "warehouse", "sales"))
+            .withColumns(columns)
+            .withAuditInfo(AUDIT_INFO)
+            .build(),
+        false);
+    var objects = targets.toArray(ArticleObjectIdentifier[]::new);
+    as(
+        "lakeOwner",
+        () -> {
+          try (var queries = ArticleQueries.record()) {
+            manager.createArticle(
+                LAKE,
+                ArticleCreate.builder()
+                    .withTitle("Guide")
+                    .withBody(ArticleBody.of(ArticleBody.Format.MARKDOWN, "body"))
+                    .addObjects(objects)
+                    .build());
+            assertEquals(2, queries.count("selectColumnIdsByTableIdAndNames"));
+            assertEquals(0, queries.count("selectColumnIdByTableIdAndName"));
+          }
+          assertEquals(targets, manager.listAssetBindings(LAKE, "guide", 32, 0).objects());
+          try (var queries = ArticleQueries.record()) {
+            manager.alterArticle(
+                LAKE, "guide", null, KnowledgeBaseArticleChange.removeObjects(objects));
+            assertEquals(2, queries.count("selectColumnIdsByTableIdAndNames"));
+            assertEquals(0, queries.count("selectColumnIdByTableIdAndName"));
+          }
+          assertTrue(manager.listAssetBindings(LAKE, "guide", 32, 0).objects().isEmpty());
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void assetPreviewWithLegacyAuthorizerPreservesStoredBindings() throws Exception {
+    installAssetCatalog();
+    var glossary = new GlossaryManager(ids::incrementAndGet, true);
+    as("lakeOwner", () -> glossary.createTerm(LAKE, TermSpec.builder("Cost").build()));
+    createAndInsertCatalog(LAKE, "warehouse");
+    createAndInsertSchema(LAKE, "warehouse", "sales");
+    backend.insert(
+        createTableEntity(
+            ids.incrementAndGet(), Namespace.of(LAKE, "warehouse", "sales"), "orders", AUDIT_INFO),
+        false);
+    var table =
+        ArticleObjectIdentifier.of(
+            MetadataObject.Type.TABLE, List.of("warehouse", "sales"), "orders");
+    as(
+        "lakeOwner",
+        () -> {
+          var created =
+              manager.createArticle(
+                  LAKE,
+                  ArticleCreate.builder()
+                      .withTitle("Guide")
+                      .withBody(ArticleBody.of(ArticleBody.Format.MARKDOWN, "original"))
+                      .addTerms("Cost")
+                      .addObjects(table)
+                      .build());
+          var provider =
+              Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(nodeA));
+          Mockito.doReturn(false).when(provider).supportsResolvedTargetAuthorization();
+          env.setGravitinoAuthorizer(provider);
+          var loaded = manager.loadArticle(LAKE, "guide").article();
+          assertTrue(loaded.objects().isEmpty());
+          assertFalse(loaded.objectsHasMore());
+          var body = ArticleBody.of(ArticleBody.Format.MARKDOWN, "edited");
+          var edited =
+              manager.alterArticle(
+                  LAKE,
+                  "guide",
+                  created.revisionToken(),
+                  KnowledgeBaseArticleChange.updateBody(body));
+          assertTrue(edited.article().objects().isEmpty());
+          assertEquals(created.article().terms(), edited.article().terms());
+          assertEquals(1, edited.article().bindings().size());
+          assertEquals("GLOSSARY_TERM", edited.article().bindings().iterator().next().targetType());
+          assertEquals(created.article().revision() + 1, edited.article().revision());
+          assertEquals(body, manager.getArticleContent(LAKE, "guide").body());
+          var catalogManager = env.catalogManager();
+          Mockito.clearInvocations(catalogManager);
+          assertThrows(
+              ForbiddenException.class,
+              () ->
+                  manager.createArticle(
+                      LAKE,
+                      ArticleCreate.builder()
+                          .withTitle("Other")
+                          .withBody(body)
+                          .addObjects(table)
+                          .build()));
+          assertThrows(
+              ForbiddenException.class, () -> manager.listAssetBindings(LAKE, "guide", 1, 0));
+          assertThrows(
+              ForbiddenException.class,
+              () -> manager.listArticlesForObject(LAKE, table, true, 1, 0));
+          assertThrows(
+              ForbiddenException.class,
+              () ->
+                  manager.alterArticle(
+                      LAKE, "guide", null, KnowledgeBaseArticleChange.removeObjects(table)));
+          Mockito.verifyNoInteractions(catalogManager);
+          env.setGravitinoAuthorizer(nodeA);
+          assertEquals(List.of(table), manager.loadArticle(LAKE, "guide").article().objects());
+          return null;
+        });
+  }
+
+  @TestTemplate
   void assetPrivilegesFilterBindingsBeforeOffsetAndRecheckNoOps() throws Exception {
     installAssetCatalog();
     createAndInsertCatalog(LAKE, "warehouse");
@@ -1429,7 +1565,19 @@ class TestArticleAuthorization extends TestJDBCBackend {
     as(
         "assetEditor",
         () -> {
+          var observed =
+              Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(nodeA));
+          env.setGravitinoAuthorizer(observed);
           var first = manager.listAssetBindings(LAKE, "guide", 1, 0);
+          var contexts = ArgumentCaptor.forClass(AuthorizationRequestContext.class);
+          Mockito.verify(observed, Mockito.atLeast(3))
+              .isOwner(
+                  Mockito.any(),
+                  Mockito.eq(LAKE),
+                  Mockito.eq(MetadataObjects.of(List.of("warehouse"), MetadataObject.Type.CATALOG)),
+                  contexts.capture());
+          assertEquals(1, contexts.getAllValues().stream().distinct().count());
+          env.setGravitinoAuthorizer(nodeA);
           assertEquals(List.of(targets.get(0)), first.objects());
           assertTrue(first.hasMore());
           var last = manager.loadArticle(LAKE, "guide", 1, 1).article();
@@ -1528,7 +1676,15 @@ class TestArticleAuthorization extends TestJDBCBackend {
 
   @TestTemplate
   void columnUsesTableReadPermissionAndChecksTheCurrentTableId() throws Exception {
-    installAssetCatalog();
+    var catalog = installAssetCatalog();
+    Mockito.when(catalog.capability())
+        .thenReturn(
+            new Capability() {
+              @Override
+              public CapabilityResult caseSensitiveOnName(Scope scope) {
+                return CapabilityResult.unsupported("case insensitive");
+              }
+            });
     createAndInsertCatalog(LAKE, "warehouse");
     createAndInsertSchema(LAKE, "warehouse", "sales");
     var ns = Namespace.of(LAKE, "warehouse", "sales");
@@ -1576,9 +1732,12 @@ class TestArticleAuthorization extends TestJDBCBackend {
     assertEquals(
         List.of(column),
         as("ordersReaderUser", () -> manager.loadArticle(LAKE, "guide")).article().objects());
+    var alias =
+        ArticleObjectIdentifier.of(
+            MetadataObject.Type.COLUMN, List.of("warehouse", "sales", "ORDERS"), "total.amount");
     assertEquals(
         "guide",
-        as("ordersReaderUser", () -> manager.listArticlesForObject(LAKE, column, false, 1, 0))
+        as("ordersReaderUser", () -> manager.listArticlesForObject(LAKE, alias, false, 1, 0))
             .articles()
             .get(0)
             .name());
@@ -1639,7 +1798,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
     assertEquals(created.revisionToken(), loaded.revisionToken());
   }
 
-  private void installAssetCatalog() throws Exception {
+  private BaseCatalog<?> installAssetCatalog() throws Exception {
     // Role loading resolves the catalog's case and table-name rules for its securable objects.
     var manager = Mockito.mock(CatalogManager.class);
     var catalog = Mockito.mock(BaseCatalog.class);
@@ -1652,6 +1811,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
         .when(manager)
         .doWithCatalog(Mockito.any(), Mockito.any());
     FieldUtils.writeField(env, "catalogManager", manager, true);
+    return catalog;
   }
 
   private static KnowledgeBaseArticleChange domains(String... names) {
