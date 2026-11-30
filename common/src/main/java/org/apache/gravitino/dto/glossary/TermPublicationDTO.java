@@ -44,7 +44,15 @@ public final class TermPublicationDTO {
   @JsonInclude(JsonInclude.Include.ALWAYS)
   private final @Nullable Long candidateVersionId;
 
-  /** Creates the wire representation of the publication result. */
+  /**
+   * Creates the wire representation of the publication result.
+   *
+   * @param termId stable ID shared by all versions of the term
+   * @param versionId version number of the returned snapshot
+   * @param state lifecycle state of the returned version
+   * @param publishedVersionId current published version, or {@code null} before first publication
+   * @param candidateVersionId current candidate version, or {@code null} if no candidate is visible
+   */
   @JsonCreator
   public TermPublicationDTO(
       @JsonProperty("termId") long termId,
@@ -59,7 +67,12 @@ public final class TermPublicationDTO {
     this.candidateVersionId = candidateVersionId;
   }
 
-  /** Projects the business version independently of the live concurrency revision. */
+  /**
+   * Projects the business version independently of the live concurrency revision.
+   *
+   * @param publication publication result to convert
+   * @return the wire representation of the returned version and its publication pointers
+   */
   public static TermPublicationDTO from(TermPublication publication) {
     return new TermPublicationDTO(
         publication.termId(),
