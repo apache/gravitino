@@ -96,7 +96,17 @@ public final class LiveEndpointService {
     SessionUtils.clearSessionCache();
     var resolver = new RelationalEntityStoreIdResolver();
     for (Endpoint endpoint : endpoints) {
-      var current = resolver.getEntityIds(endpoint.identifier(), endpoint.type());
+      NamespacedEntityId current;
+      try {
+        current = resolver.getEntityIds(endpoint.identifier(), endpoint.type());
+      } catch (NoSuchEntityException missing) {
+        // A leaf lookup may identify only the column name. Keep the full target for batch callers.
+        throw new NoSuchEntityException(
+            missing,
+            NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
+            endpoint.type(),
+            endpoint.identifier());
+      }
       if (!Arrays.equals(current.fullIds(), endpoint.ids().fullIds())) {
         throw missing(endpoint.identifier(), endpoint.type());
       }

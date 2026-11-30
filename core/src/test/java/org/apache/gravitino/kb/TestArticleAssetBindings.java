@@ -32,11 +32,18 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Entity.EntityType;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.connector.BaseCatalog;
+import org.apache.gravitino.connector.capability.Capability;
+import org.apache.gravitino.connector.capability.CapabilityResult;
 import org.apache.gravitino.domain.Domain;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.UnapprovedTermException;
 import org.apache.gravitino.glossary.GlossaryManager;
@@ -51,6 +58,9 @@ import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.TableMetaService;
+import org.apache.gravitino.utils.ThrowableFunction;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
 import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
@@ -60,6 +70,71 @@ class TestArticleAssetBindings extends TestJDBCBackend {
   private static final Namespace NS = Namespace.of(LAKE, "cat", "sales");
   private final AtomicLong ids = new AtomicLong(100);
   private final ArticleManager articles = new ArticleManager(ids::incrementAndGet, 1024);
+
+  private final BaseCatalog<?> catalog = Mockito.mock(BaseCatalog.class);
+  private CatalogManager previousCatalogs;
+
+  @BeforeEach
+  void installCatalog() throws Exception {
+    var env = GravitinoEnv.getInstance();
+    previousCatalogs = (CatalogManager) FieldUtils.readField(env, "catalogManager", true);
+    var catalogs = Mockito.mock(CatalogManager.class);
+    Mockito.when(catalog.capability()).thenReturn(Capability.DEFAULT);
+    Mockito.when(catalogs.doWithCatalog(Mockito.any(), Mockito.any()))
+        .thenAnswer(
+            call -> {
+              ThrowableFunction<BaseCatalog<?>, Object> operation = call.getArgument(1);
+              return operation.apply(catalog);
+            });
+    FieldUtils.writeField(env, "catalogManager", catalogs, true);
+  }
+
+  @AfterEach
+  void restoreCatalog() throws Exception {
+    FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", previousCatalogs, true);
+  }
+
+  @TestTemplate
+  void catalogRulesApplyToEditsAndReverseLookup() throws Exception {
+    Mockito.when(catalog.capability())
+        .thenReturn(
+            new Capability() {
+              @Override
+              public CapabilityResult caseSensitiveOnName(Scope scope) {
+                return CapabilityResult.unsupported("case insensitive");
+              }
+            });
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "cat");
+    createAndInsertSchema(LAKE, "cat", "sales");
+    backend.insert(table(10, "orders", 11), false);
+    var created =
+        articles.createArticle(
+            LAKE, request("guide").addObjects(object("TABLE", "ORDERS"), column("ORDERS")).build());
+    assertEquals(
+        Set.of(object("TABLE", "orders"), column("orders")),
+        Set.copyOf(created.article().objects()));
+    for (var name : List.of("orders", "ORDERS")) {
+      for (var target : List.of(object("TABLE", name), column(name))) {
+        assertEquals(
+            "guide",
+            articles.listArticlesForObject(LAKE, target, false, 1, 0).articles().get(0).name());
+      }
+    }
+    var removed =
+        articles.alterArticle(
+            LAKE,
+            "guide",
+            created.revisionToken(),
+            KnowledgeBaseArticleChange.removeObjects(column("ORDERS")));
+    assertEquals(List.of(object("TABLE", "orders")), removed.article().objects());
+    var missing =
+        assertThrows(
+            NoSuchMetadataObjectException.class,
+            () -> articles.listArticlesForObject(LAKE, object("TABLE", "missing"), false, 1, 0));
+    assertTrue(missing.getMessage().contains("missing"));
+    assertTrue(missing.getCause() instanceof NoSuchEntityException);
+  }
 
   @TestTemplate
   void nineTypesResolveAndRoundTripInBoundedPages() throws Exception {
@@ -302,15 +377,18 @@ class TestArticleAssetBindings extends TestJDBCBackend {
           .getTableIdBySchemaIdAndName(Mockito.anyLong(), Mockito.eq("orders"));
       try (var services = Mockito.mockStatic(TableMetaService.class)) {
         services.when(TableMetaService::getInstance).thenReturn(intercepted);
-        assertThrows(
-            NoSuchMetadataObjectException.class,
-            () ->
-                articles.alterArticle(
-                    LAKE,
-                    "guide",
-                    guide.revisionToken(),
-                    KnowledgeBaseArticleChange.updateTitle("Changed"),
-                    KnowledgeBaseArticleChange.addObjects(object("TABLE", "orders"))));
+        var failure =
+            assertThrows(
+                NoSuchMetadataObjectException.class,
+                () ->
+                    articles.alterArticle(
+                        LAKE,
+                        "guide",
+                        guide.revisionToken(),
+                        KnowledgeBaseArticleChange.updateTitle("Changed"),
+                        KnowledgeBaseArticleChange.addObjects(object("TABLE", "orders"))));
+        assertTrue(failure.getMessage().contains(original.nameIdentifier().toString()));
+        assertTrue(failure.getCause() instanceof NoSuchEntityException);
       }
       assertEquals(guide.revisionToken(), articles.loadArticle(LAKE, "guide").revisionToken());
       assertTrue(articles.listAssetBindings(LAKE, "guide", 1, 0).objects().isEmpty());
