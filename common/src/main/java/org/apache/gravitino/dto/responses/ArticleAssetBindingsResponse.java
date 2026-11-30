@@ -20,6 +20,7 @@ package org.apache.gravitino.dto.responses;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -47,9 +48,9 @@ public class ArticleAssetBindingsResponse extends BaseResponse {
   @JsonCreator
   private ArticleAssetBindingsResponse(
       @JsonProperty("objects") List<ArticleObjectDTO> objects,
-      @JsonProperty("hasMore") boolean hasMore) {
+      @JsonProperty(value = "hasMore", required = true) Boolean hasMore) {
     super(0);
     this.objects = ImmutableList.copyOf(objects);
-    this.hasMore = hasMore;
+    this.hasMore = Preconditions.checkNotNull(hasMore, "hasMore is required");
   }
 }

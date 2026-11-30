@@ -47,6 +47,9 @@ import org.apache.gravitino.listener.api.event.domain.DetachDomainPreEvent;
 import org.apache.gravitino.listener.api.event.domain.GetDomainEvent;
 import org.apache.gravitino.listener.api.event.domain.GetDomainFailureEvent;
 import org.apache.gravitino.listener.api.event.domain.GetDomainPreEvent;
+import org.apache.gravitino.listener.api.event.domain.ListDomainDefinitionMembersEvent;
+import org.apache.gravitino.listener.api.event.domain.ListDomainDefinitionMembersFailureEvent;
+import org.apache.gravitino.listener.api.event.domain.ListDomainDefinitionMembersPreEvent;
 import org.apache.gravitino.listener.api.event.domain.ListDomainMembersEvent;
 import org.apache.gravitino.listener.api.event.domain.ListDomainMembersFailureEvent;
 import org.apache.gravitino.listener.api.event.domain.ListDomainMembersPreEvent;
@@ -357,9 +360,21 @@ public final class DomainEventDispatcher implements DomainDispatcher {
   @Override
   public DefinitionMemberPage listDefinitionMembers(
       String metalake, String name, int limit, int offset, Consumer<DomainEntity> authorize) {
-    return dispatcher.listDefinitionMembers(metalake, name, limit, offset, authorize);
+    String user = PrincipalUtils.getCurrentUserName();
+    eventBus.dispatchEvent(new ListDomainDefinitionMembersPreEvent(user, metalake, name));
+    try {
+      DefinitionMemberPage page =
+          dispatcher.listDefinitionMembers(metalake, name, limit, offset, authorize);
+      eventBus.dispatchEvent(
+          new ListDomainDefinitionMembersEvent(user, metalake, name, page.members().size()));
+      return page;
+    } catch (RuntimeException e) {
+      eventBus.dispatchEvent(new ListDomainDefinitionMembersFailureEvent(user, metalake, name, e));
+      throw e;
+    }
   }
 
+  /** {@inheritDoc} */
   @Override
   public DomainMember[] listMembers(String metalake, String name, DomainMemberFilter filter) {
     String user = PrincipalUtils.getCurrentUserName();

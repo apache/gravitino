@@ -294,17 +294,20 @@ def test_nonempty_domain_guard_with_hidden_draft_and_steward(lake):
         {"name": n, "domains": [d], "status": "DRAFT"},
         user="author",
     )["term"]
+    lake.call("PATCH", "domains/" + d, {"status": "draft"}, user="steward")
     error = lake.call("DELETE", "domains/" + d, user="steward", status=409)
     assert error["type"] == "NonEmptyDomainException"
     assert (
         n not in error["message"] and "membership" in error["message"].lower()
     )
+    lake.call("PATCH", "domains/" + d, {"status": "published"}, user="steward")
     lake.alter(n, edit("removeDomain", domain=d), user="steward", status=404)
     assert (
         lake.term(n, node=1, user="author")["revisionToken"]
         == before["revisionToken"]
     )
     lake.alter(n, edit("removeDomain", domain=d), user="author")
+    lake.call("PATCH", "domains/" + d, {"status": "draft"}, user="steward")
     assert lake.call("DELETE", "domains/" + d, user="steward")["dropped"]
     after = lake.term(n, node=1, user="author")
     assert (after["status"], after["domains"], after["version"]) == (

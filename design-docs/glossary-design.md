@@ -282,7 +282,7 @@ not as an implementation prerequisite.
   lookup results, nested terms, and create/alter responses. A readable term remains readable
   even if some or all of its domains are hidden; its returned domain list can be empty. Filtering
   a response never changes stored membership or reveals a hidden-domain count.
-- Dropping a domain that still has terms fails with 409 `NonEmptyDomainException`. This is the same
+- Dropping a draft domain that still has terms fails with 409 `NonEmptyDomainException`. This is the same
   as a domain with subdomains. Removing the terms silently would change how they are grouped, and in
   Step 2 who manages them. The change is one more check in `DomainManager#dropDomain`.
 - **Clearing a non-empty domain**: the caller dropping it may not be able to see every member
@@ -1507,9 +1507,9 @@ The users for these cases:
 - T7.2 Create in a domain without `USE_DOMAIN` on it fails with 403, and no term is created.
 - T7.3 `domain=Sales` returns the terms of Sales and of its subdomains that the caller can see. It
   leaves out the terms of hidden subdomains.
-- T7.4 Dropping a domain with terms fails with 409 (`NonEmptyDomainException`). After
-  `removeDomain`, the drop works. **(guard)**
-- T7.5 Race: one thread adds a term to a domain while another drops the domain. Either the term is
+- T7.4 Dropping a published domain with terms fails with 400. After unpublishing, deletion fails
+  with 409 (`NonEmptyDomainException`). After `removeDomain`, the drop works. **(guard)**
+- T7.5 Race: one thread adds a term to a draft domain while another drops the domain. Either the term is
   added and the drop fails with 409, or the drop wins and the add fails with 404.
 - T7.6 Under the selected explicit-relation design, a tag on a term never changes its domains,
   even if the tag backs a domain.
