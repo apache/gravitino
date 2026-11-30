@@ -1279,6 +1279,45 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testHistoryFilterUsesCallerVisiblePublication() throws Exception {
+    GlossaryTermEntity live = create("published");
+    GlossaryManager gated = new GlossaryManager(ids::incrementAndGet, true, lake -> true);
+    GlossaryManager filtered =
+        gated.withTermVisibility(
+            term -> term.publication() == null || term.publication().candidateVersionId() == null);
+    long id = live.id();
+    long published = live.publication().versionId();
+    assertEquals(List.of(published), as("viewer", () -> filtered.listTermVersions(LAKE, id)));
+
+    GlossaryTermEntity draft =
+        as(
+            "lakeOwner",
+            () ->
+                gated.alterTerm(
+                    LAKE, "published", TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
+    long candidate = draft.publication().versionId();
+    assertEquals(List.of(published), as("viewer", () -> filtered.listTermVersions(LAKE, id)));
+    TermPublication publication =
+        as("viewer", () -> filtered.getTermVersion(LAKE, id, published)).term().publication();
+    assertEquals(published, publication.versionId());
+    assertNull(publication.candidateVersionId());
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("viewer", () -> filtered.getTermVersion(LAKE, id, candidate)));
+
+    assertEquals(
+        candidate,
+        as("lakeOwner", () -> gated.getTermVersion(LAKE, id, published))
+            .term()
+            .publication()
+            .candidateVersionId());
+    assertTrue(as("lakeOwner", () -> filtered.listTermVersions(LAKE, id)).isEmpty());
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("lakeOwner", () -> filtered.getTermVersion(LAKE, id, published)));
+  }
+
+  @TestTemplate
   void testViewerCannotSubmitPrivateDraftOrDistinguishVersionNumbers() throws Exception {
     GlossaryTermEntity live = create("published");
     GlossaryManager gated = new GlossaryManager(ids::incrementAndGet, true, lake -> true);

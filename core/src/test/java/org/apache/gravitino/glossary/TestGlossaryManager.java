@@ -240,6 +240,29 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testRejectCandidateRequiresVisibleLiveTerm() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryTermEntity live = manager.createTerm(LAKE, TermSpec.builder("hidden").build());
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity candidate = gated.alterTerm(LAKE, "hidden", TermChange.rename("visible"));
+    long version = candidate.publication().versionId();
+    GlossaryManager filtered = gated.withTermVisibility(term -> !term.name().equals("hidden"));
+
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> filtered.getTermVersion(LAKE, live.id(), version));
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> filtered.rejectCandidate(LAKE, live.id(), version));
+
+    GlossaryTermEntity retained = gated.getTermVersion(LAKE, live.id(), version).term();
+    Assertions.assertEquals("visible", retained.name());
+    Assertions.assertEquals(TermPublication.State.SUBMITTED, retained.publication().state());
+    Assertions.assertEquals(version, retained.publication().candidateVersionId());
+    Assertions.assertEquals(live.revisionToken(), manager.getTerm(LAKE, "hidden").revisionToken());
+    Assertions.assertEquals(
+        TermPublication.State.REJECTED, gated.rejectCandidate(LAKE, live.id(), version).state());
+  }
+
+  @TestTemplate
   void testPublicationFailurePreservesCandidateAndLiveGraph() throws IOException {
     createAndInsertMakeLake(LAKE);
     GlossaryManager gated = approvalManager();
