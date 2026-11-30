@@ -35,6 +35,7 @@ import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.meta.GlossaryTermNames;
 import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper.Head;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper.Version;
@@ -121,19 +122,56 @@ public final class GlossaryTermVersions {
   /** Freezes the proposed definition and its final relationships in one transaction. */
   public static Snapshot captureSnapshot(
       long lake, GlossaryTermEntity term, Set<Long> domains, Set<Long> broader, Set<Long> related) {
+    return captureSnapshot(
+        GlossaryTermMetaService.getInstance().toPO(term, lake),
+        List.of(term.synonyms()),
+        domains,
+        broader,
+        related);
+  }
+
+  private static Snapshot captureSnapshot(
+      GlossaryTermPO definition,
+      List<String> synonyms,
+      Set<Long> domains,
+      Set<Long> broader,
+      Set<Long> related) {
     Map<Long, String> names = new HashMap<>();
     for (DomainPO domain : loadDomainsById(domains)) {
       names.put(domain.domainId(), domain.domainName());
     }
-    return new Snapshot(
-        GlossaryTermMetaService.getInstance().toPO(term, lake),
-        List.of(term.synonyms()),
-        names,
-        broader,
-        related,
-        Set.of(),
-        Map.of(),
-        null);
+    return new Snapshot(definition, synonyms, names, broader, related, Set.of(), Map.of(), null);
+  }
+
+  /**
+   * Returns the version head of a locked live term, recording its pre-change definition as the
+   * first published version when it predates version history. Bindings are outside the snapshot.
+   */
+  public static Head loadOrCreateVersionHead(long lake, long termId) {
+    return SessionUtils.getWithoutCommit(
+        GlossaryTermVersionMapper.class,
+        versions -> {
+          Head head = versions.getVersionHeadByMetalakeAndTermId(lake, termId);
+          if (head != null) {
+            return head;
+          }
+          Snapshot baseline =
+              SessionUtils.getWithoutCommit(
+                  GlossaryTermMetaMapper.class,
+                  terms -> {
+                    GlossaryTermPO definition = terms.getByIdForUpdate(lake, termId);
+                    GlossaryTermRelService relations = GlossaryTermRelService.getInstance();
+                    return captureSnapshot(
+                        definition,
+                        terms.synonyms(termId),
+                        GlossaryTermDomainService.getInstance().domainIds(lake, termId),
+                        relations.listBroader(lake, termId),
+                        relations.listRelated(lake, termId));
+                  });
+          recordTermVersion(
+              lake, baseline, baseline.definition().getCurrentVersion(), State.PUBLISHED, null);
+          return versions.getVersionHeadByMetalakeAndTermId(lake, termId);
+        });
   }
 
   /** Decodes the exact version previously recorded. */
