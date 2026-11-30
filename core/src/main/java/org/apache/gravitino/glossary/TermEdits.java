@@ -71,6 +71,14 @@ final class TermEdits {
 
   static GlossaryTermEntity toPublicationView(
       GlossaryTermEntity term, String[] domains, @Nullable TermPublication publication) {
+    return toPublicationView(term, domains, publication, term.version());
+  }
+
+  static GlossaryTermEntity toPublicationView(
+      GlossaryTermEntity term,
+      String[] domains,
+      @Nullable TermPublication publication,
+      long revision) {
     GlossaryTerm.Status status =
         publication != null && publication.state() != TermPublication.State.PUBLISHED
             ? GlossaryTerm.Status.DRAFT
@@ -87,7 +95,7 @@ final class TermEdits {
         .withProperties(term.properties())
         .withSourceRef(term.sourceRef())
         .withAuditInfo(term.auditInfo())
-        .withVersion(term.version())
+        .withVersion(revision)
         .withDomains(domains)
         .build();
   }
