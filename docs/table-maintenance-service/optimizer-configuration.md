@@ -261,8 +261,11 @@ and
 [Secured Gravitino and Iceberg REST](./optimizer.md#secured-gravitino-and-iceberg-rest-object-storage).
 
 Passwords and OAuth credentials in `updater_options` (and secrets in `spark_conf`) travel with
-the job command line and `jobConf`; avoid logging raw `jobConf` (the submit-update-stats CLI
-redacts them in DRY-RUN / SUBMIT output).
+the job command line and `jobConf`; avoid logging raw `jobConf`. The submit-update-stats CLI
+redacts credential-like keys in DRY-RUN / SUBMIT output with the same keyword substring matching
+as [`gravitino.secret.sensitiveKeyKeywords`](../gravitino-server-config.md#sensitive-property-key-matching)
+(default keywords include `password`, `token`, and `credential`), so names such as
+`gravitino.optimizer.jdbcMetrics.jdbcPassword` are masked.
 
 Everything under `gravitino.optimizer.jobSubmitterConfig.` becomes the `jobConf` of jobs this CLI submits, so the two layers carry the same keys under different names.
 
@@ -281,7 +284,7 @@ A direct job submission carries its own `jobConf`. This is `builtin-iceberg-upda
   "catalog_name": "rest_catalog",
   "table_identifier": "db.t1",
   "update_mode": "all",
-  "updater_options": "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"test\",\"statistics_updater\":\"gravitino-statistics-updater\",\"metrics_updater\":\"gravitino-metrics-updater\",\"auth_type\":\"basic\",\"username\":\"admin\",\"password\":\"YourSecureGravitinoPassword\"}",
+  "updater_options": "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"test\",\"statistics_updater\":\"gravitino-statistics-updater\",\"metrics_updater\":\"gravitino-metrics-updater\",\"gravitino.optimizer.jdbcMetrics.jdbcUrl\":\"jdbc:postgresql://localhost:5432/optimizer\",\"gravitino.optimizer.jdbcMetrics.jdbcUser\":\"postgres\",\"gravitino.optimizer.jdbcMetrics.jdbcPassword\":\"postgres\",\"gravitino.optimizer.jdbcMetrics.jdbcDriver\":\"org.postgresql.Driver\",\"auth_type\":\"basic\",\"username\":\"admin\",\"password\":\"YourSecureGravitinoPassword\"}",
   "spark_conf": "{\"spark.hadoop.fs.defaultFS\":\"file:///\"}",
   "spark_master": "local[2]",
   "spark_executor_instances": "1",
@@ -478,15 +481,16 @@ The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`
   "content": {
     "olderThanDays": 3,
     "dryRun": true,
-    "timeTrigger": "0 0 3 * * ?",
-    "minIntervalMs": 86400000
+    "timeTrigger": "0 0 3 * * ?"
   }
 }
 ```
 
 Optional TMS peer fields on content (`timeTrigger`, `commitTrigger`, `minIntervalMs`, `jobOptions`,
-`updaterOptions`) are shared with other maintenance policy types. `commitTrigger` is not allowed for
-orphan cleanup. See [Iceberg compaction policy](../iceberg-compaction-policy.md),
+`updaterOptions`) are shared with other maintenance policy types. A policy may set at most one of
+`timeTrigger` or `commitTrigger=true`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+Orphan cleanup is timeTrigger-only (`commitTrigger=true` and therefore `minIntervalMs` are
+rejected). See [Iceberg compaction policy](../iceberg-compaction-policy.md),
 [Iceberg snapshot expiration policy](../iceberg-snapshot-expiration-policy.md), and
 [Iceberg orphan file removal policy](../iceberg-orphan-file-removal-policy.md) for peer-field
 semantics. `olderThanDays` defaults to 3 (1–36500). The adapter always emits `older_than` as an
