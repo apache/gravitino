@@ -62,6 +62,7 @@ public class DomainPO {
   private Long backingTagId;
   @EqualsAndHashCode.Exclude private String backingTagName;
   @EqualsAndHashCode.Exclude private String parentName;
+  @EqualsAndHashCode.Exclude private Long parentId;
   private String backingTagValue;
   private String properties;
   private String auditInfo;
@@ -145,7 +146,7 @@ public class DomainPO {
    * @return The domain entity.
    */
   public static DomainEntity fromDomainPO(DomainPO domainPO, Namespace namespace) {
-    return fromDomainPO(domainPO, namespace, domainPO.parentName());
+    return fromDomainPO(domainPO, namespace, domainPO.parentName(), domainPO.parentId());
   }
 
   /**
@@ -157,9 +158,17 @@ public class DomainPO {
    * @param parentName The name of the parent domain, or null if the domain is top-level.
    * @return The domain entity.
    */
-  @SuppressWarnings("unchecked")
   public static DomainEntity fromDomainPO(
       DomainPO domainPO, Namespace namespace, @Nullable String parentName) {
+    return fromDomainPO(domainPO, namespace, parentName, null);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static DomainEntity fromDomainPO(
+      DomainPO domainPO,
+      Namespace namespace,
+      @Nullable String parentName,
+      @Nullable Long parentId) {
     try {
       return DomainEntity.builder()
           .withId(domainPO.domainId())
@@ -168,6 +177,7 @@ public class DomainPO {
           .withComment(domainPO.comment())
           .withStatus(Domain.Status.valueOf(domainPO.status()))
           .withParent(parentName)
+          .withParentId(parentId)
           .withBackingTagId(domainPO.backingTagId())
           .withBackingTagName(domainPO.backingTagName())
           .withBackingTagValue(domainPO.backingTagValue())
