@@ -49,14 +49,19 @@ final class ArticleAssetAccess {
 
   private ArticleAssetAccess(String metalake) {
     this.metalake = metalake;
-    authorizer = GravitinoEnv.getInstance().gravitinoAuthorizer();
-    if (!authorizer.supportsResolvedTargetAuthorization()) {
-      throw new ForbiddenException("The configured authorizer cannot check asset bindings by ID");
-    }
+    authorizer = bindingAuthorizer();
     principal = PrincipalUtils.getCurrentPrincipal();
     context =
         new AuthorizationRequestContext(
             metalake, scope -> Optional.ofNullable(observed.get(scope)));
+  }
+
+  static GravitinoAuthorizer bindingAuthorizer() {
+    var authorizer = GravitinoEnv.getInstance().gravitinoAuthorizer();
+    if (!authorizer.supportsResolvedTargetAuthorization()) {
+      throw new ForbiddenException("The configured authorizer cannot check asset bindings by ID");
+    }
+    return authorizer;
   }
 
   static BiPredicate<ArticleObjectIdentifier, NamespacedEntityId> forSnapshot(

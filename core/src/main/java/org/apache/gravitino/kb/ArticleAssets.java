@@ -90,16 +90,18 @@ final class ArticleAssets {
   }
 
   Plan plan(List<Edit> edits) {
-    Map<ArticleObjectIdentifier, Endpoint> targets = new HashMap<>();
-    edits.forEach(
-        edit -> edit.objects().forEach(object -> targets.computeIfAbsent(object, this::resolve)));
-    return new Plan(edits, targets);
+    if (authorization) {
+      ArticleAssetAccess.bindingAuthorizer();
+    }
+    var objects = edits.stream().flatMap(edit -> edit.objects().stream()).distinct().toList();
+    return new Plan(edits, resolve(objects));
   }
 
   Set<Binding> lock(long lake, Plan plan) {
     if (plan.targets().isEmpty()) {
       return Set.of();
     }
+    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
     try {
       LiveEndpointService.lockLiveEndpoints(plan.targets().values());
     } catch (NoSuchEntityException missing) {
@@ -107,13 +109,13 @@ final class ArticleAssets {
           missing, "Article binding target no longer exists: %s", missing.getMessage());
     }
     Set<Binding> locked = new HashSet<>();
-    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
     plan.targets().values().forEach(endpoint -> locked.add(check(lake, endpoint, access)));
     return locked;
   }
 
   Binding readableTarget(long lake, ArticleObjectIdentifier object) {
-    return check(lake, resolve(object), ArticleAssetAccess.forSnapshot(metalake, authorization));
+    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
+    return check(lake, resolve(List.of(object)).get(object), access);
   }
 
   record Window(AssetBindingPage page, Set<Binding> ids) {}
@@ -177,29 +179,51 @@ final class ArticleAssets {
 
   record Target(ArticleObjectIdentifier object, NamespacedEntityId ids) {}
 
-  private Endpoint resolve(ArticleObjectIdentifier object) {
+  private Map<ArticleObjectIdentifier, Endpoint> resolve(List<ArticleObjectIdentifier> objects) {
+    Map<ArticleObjectIdentifier, Endpoint> targets = new HashMap<>();
+    Map<ArticleObjectIdentifier, NameIdentifier> columns = new HashMap<>();
+    var resolver = new RelationalEntityStoreIdResolver();
+    for (var object : objects) {
+      var type = EntityType.valueOf(object.type().name());
+      try {
+        var name = normalizedName(object);
+        if (type == EntityType.COLUMN) {
+          columns.put(object, name);
+        } else {
+          targets.put(object, new Endpoint(name, type, resolver.getEntityIds(name, type)));
+        }
+      } catch (NotFoundException missing) {
+        throw new NoSuchMetadataObjectException(
+            missing, "Article binding target %s does not exist", object);
+      }
+    }
+    try {
+      var ids = LiveEndpointService.resolveColumnIds(columns.values());
+      columns.forEach(
+          (object, name) ->
+              targets.put(object, new Endpoint(name, EntityType.COLUMN, ids.get(name))));
+    } catch (NoSuchEntityException missing) {
+      throw new NoSuchMetadataObjectException(
+          missing, "Article binding target does not exist: %s", missing.getMessage());
+    }
+    return targets;
+  }
+
+  private NameIdentifier normalizedName(ArticleObjectIdentifier object) {
     List<String> components = new ArrayList<>();
     components.add(metalake);
     components.addAll(object.namespace());
     components.add(object.name());
-    NameIdentifier name = NameIdentifier.of(components.toArray(String[]::new));
-    EntityType type = EntityType.valueOf(object.type().name());
-    try {
-      if (type != EntityType.CATALOG) {
-        GravitinoEnv env = GravitinoEnv.getInstance();
-        name =
-            CapabilityHelpers.normalizeMetadataIdentifier(
-                name,
-                Capability.Scope.valueOf(type.name()),
-                env.catalogManager(),
-                env::entityStore);
-      }
-      return new Endpoint(
-          name, type, new RelationalEntityStoreIdResolver().getEntityIds(name, type));
-    } catch (NotFoundException missing) {
-      throw new NoSuchMetadataObjectException(
-          missing, "Article binding target %s does not exist", object);
+    var name = NameIdentifier.of(components.toArray(String[]::new));
+    if (object.type() == MetadataObject.Type.CATALOG) {
+      return name;
     }
+    var env = GravitinoEnv.getInstance();
+    return CapabilityHelpers.normalizeMetadataIdentifier(
+        name,
+        Capability.Scope.valueOf(object.type().name()),
+        env.catalogManager(),
+        env::entityStore);
   }
 
   private static Binding check(

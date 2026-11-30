@@ -19,10 +19,13 @@
 package org.apache.gravitino.storage.relational.service;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Multimaps;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeMap;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
@@ -62,6 +65,37 @@ public final class LiveEndpointService {
 
   record Row(int depth, Entity.EntityType type, long id) {}
 
+  /**
+   * Resolves normalized column identifiers by their exact stored names, in batches per table. Each
+   * result includes the table's current identity chain.
+   */
+  public static Map<NameIdentifier, NamespacedEntityId> resolveColumnIds(
+      Collection<NameIdentifier> columns) {
+    Map<NameIdentifier, NamespacedEntityId> result = new HashMap<>();
+    var resolver = new RelationalEntityStoreIdResolver();
+    Multimaps.index(columns, NameIdentifier::namespace)
+        .asMap()
+        .forEach(
+            (namespace, group) -> {
+              var table = NameIdentifier.of(namespace.levels());
+              try {
+                var tableIds = resolver.getEntityIds(table, Entity.EntityType.TABLE);
+                var names = group.stream().map(NameIdentifier::name).distinct().toList();
+                var ids =
+                    TableColumnMetaService.getInstance()
+                        .getColumnIdsByTableIdAndNames(tableIds.entityId(), names);
+                for (NameIdentifier column : group) {
+                  result.put(
+                      column, new NamespacedEntityId(ids.get(column.name()), tableIds.fullIds()));
+                }
+              } catch (NoSuchEntityException missing) {
+                throw new NoSuchEntityException(
+                    missing, "Cannot resolve column in table %s: %s", table, missing.getMessage());
+              }
+            });
+    return result;
+  }
+
   /** Locks the union of the endpoint chains in hierarchy and ID order and checks every identity. */
   public static void lockLiveEndpoints(Collection<Endpoint> endpoints) {
     Preconditions.checkState(
@@ -94,13 +128,23 @@ public final class LiveEndpointService {
     }
     rows.forEach((row, name) -> lock(name, row.type(), row.id()));
     SessionUtils.clearSessionCache();
+    var columns =
+        endpoints.stream()
+            .filter(e -> e.type() == Entity.EntityType.COLUMN)
+            .map(Endpoint::identifier)
+            .distinct()
+            .toList();
+    var columnIds = resolveColumnIds(columns);
     var resolver = new RelationalEntityStoreIdResolver();
     for (Endpoint endpoint : endpoints) {
       NamespacedEntityId current;
       try {
-        current = resolver.getEntityIds(endpoint.identifier(), endpoint.type());
+        current =
+            endpoint.type() == Entity.EntityType.COLUMN
+                ? columnIds.get(endpoint.identifier())
+                : resolver.getEntityIds(endpoint.identifier(), endpoint.type());
       } catch (NoSuchEntityException missing) {
-        // A leaf lookup may identify only the column name. Keep the full target for batch callers.
+        // Storage lookups can report only the leaf name. Keep the full target for batch callers.
         throw new NoSuchEntityException(
             missing,
             NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,

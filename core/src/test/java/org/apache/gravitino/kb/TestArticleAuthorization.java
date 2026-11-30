@@ -1281,6 +1281,65 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void columnEditsBatchResolutionAndLockedRevalidation() throws Exception {
+    installAssetCatalog();
+    createAndInsertCatalog(LAKE, "warehouse");
+    createAndInsertSchema(LAKE, "warehouse", "sales");
+    List<ColumnEntity> columns = new ArrayList<>();
+    List<ArticleObjectIdentifier> targets = new ArrayList<>();
+    for (int i = 0; i < 32; i++) {
+      String name = "field." + i;
+      columns.add(
+          ColumnEntity.builder()
+              .withId(ids.incrementAndGet())
+              .withName(name)
+              .withPosition(i)
+              .withDataType(Types.IntegerType.get())
+              .withNullable(true)
+              .withAutoIncrement(false)
+              .withAuditInfo(AUDIT_INFO)
+              .build());
+      targets.add(
+          ArticleObjectIdentifier.of(
+              MetadataObject.Type.COLUMN, List.of("warehouse", "sales", "orders"), name));
+    }
+    backend.insert(
+        TableEntity.builder()
+            .withId(ids.incrementAndGet())
+            .withName("orders")
+            .withNamespace(Namespace.of(LAKE, "warehouse", "sales"))
+            .withColumns(columns)
+            .withAuditInfo(AUDIT_INFO)
+            .build(),
+        false);
+    var objects = targets.toArray(ArticleObjectIdentifier[]::new);
+    as(
+        "lakeOwner",
+        () -> {
+          try (var queries = ArticleQueries.record()) {
+            manager.createArticle(
+                LAKE,
+                ArticleCreate.builder()
+                    .withTitle("Guide")
+                    .withBody(ArticleBody.of(ArticleBody.Format.MARKDOWN, "body"))
+                    .addObjects(objects)
+                    .build());
+            assertEquals(2, queries.count("selectColumnIdsByTableIdAndNames"));
+            assertEquals(0, queries.count("selectColumnIdByTableIdAndName"));
+          }
+          assertEquals(targets, manager.listAssetBindings(LAKE, "guide", 32, 0).objects());
+          try (var queries = ArticleQueries.record()) {
+            manager.alterArticle(
+                LAKE, "guide", null, KnowledgeBaseArticleChange.removeObjects(objects));
+            assertEquals(2, queries.count("selectColumnIdsByTableIdAndNames"));
+            assertEquals(0, queries.count("selectColumnIdByTableIdAndName"));
+          }
+          assertTrue(manager.listAssetBindings(LAKE, "guide", 32, 0).objects().isEmpty());
+          return null;
+        });
+  }
+
+  @TestTemplate
   void assetPreviewWithLegacyAuthorizerPreservesStoredBindings() throws Exception {
     installAssetCatalog();
     var glossary = new GlossaryManager(ids::incrementAndGet, true);
@@ -1326,6 +1385,18 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertEquals("GLOSSARY_TERM", edited.article().bindings().iterator().next().targetType());
           assertEquals(created.article().revision() + 1, edited.article().revision());
           assertEquals(body, manager.getArticleContent(LAKE, "guide").body());
+          var catalogManager = env.catalogManager();
+          Mockito.clearInvocations(catalogManager);
+          assertThrows(
+              ForbiddenException.class,
+              () ->
+                  manager.createArticle(
+                      LAKE,
+                      ArticleCreate.builder()
+                          .withTitle("Other")
+                          .withBody(body)
+                          .addObjects(table)
+                          .build()));
           assertThrows(
               ForbiddenException.class, () -> manager.listAssetBindings(LAKE, "guide", 1, 0));
           assertThrows(
@@ -1336,6 +1407,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
               () ->
                   manager.alterArticle(
                       LAKE, "guide", null, KnowledgeBaseArticleChange.removeObjects(table)));
+          Mockito.verifyNoInteractions(catalogManager);
           env.setGravitinoAuthorizer(nodeA);
           assertEquals(List.of(table), manager.loadArticle(LAKE, "guide").article().objects());
           return null;

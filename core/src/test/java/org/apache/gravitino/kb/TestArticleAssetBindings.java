@@ -58,6 +58,7 @@ import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.TableMetaService;
+import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.ThrowableFunction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -134,6 +135,50 @@ class TestArticleAssetBindings extends TestJDBCBackend {
             () -> articles.listArticlesForObject(LAKE, object("TABLE", "missing"), false, 1, 0));
     assertTrue(missing.getMessage().contains("missing"));
     assertTrue(missing.getCause() instanceof NoSuchEntityException);
+  }
+
+  @TestTemplate
+  void columnNamesMustMatchExactlyBeforeAndAfterLocking() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "cat");
+    createAndInsertSchema(LAKE, "cat", "sales");
+    var original = table(10, "orders", 11);
+    backend.insert(original, false);
+    var exact = column("orders");
+    var padded = ArticleObjectIdentifier.of(exact.type(), exact.namespace(), exact.name() + " ");
+    var guide = articles.createArticle(LAKE, request("guide").addObjects(exact).build());
+
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () ->
+            articles.alterArticle(
+                LAKE,
+                "guide",
+                guide.revisionToken(),
+                KnowledgeBaseArticleChange.removeObjects(padded)));
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> articles.listArticlesForObject(LAKE, padded, false, 1, 0));
+    assertEquals(guide.revisionToken(), articles.loadArticle(LAKE, "guide").revisionToken());
+    assertEquals(List.of(exact), articles.listAssetBindings(LAKE, "guide", 1, 0).objects());
+
+    var assets = new ArticleAssets(LAKE, false);
+    var plan = assets.plan(List.of(new ArticleAssets.Edit(false, List.of(exact))));
+    long lakeId = plan.targets().get(exact).ids().namespaceIds()[0];
+    backend.update(
+        original.nameIdentifier(), EntityType.TABLE, old -> table(10, "orders", 11, padded.name()));
+    assertEquals(List.of(padded), articles.listAssetBindings(LAKE, "guide", 1, 0).objects());
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> SessionUtils.doMultipleWithCommit(() -> assets.lock(lakeId, plan)));
+
+    // Restoring the original name with a new ID must also invalidate the plan.
+    backend.update(
+        original.nameIdentifier(), EntityType.TABLE, old -> table(10, "orders", 12, exact.name()));
+    assertTrue(articles.listAssetBindings(LAKE, "guide", 1, 0).objects().isEmpty());
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> SessionUtils.doMultipleWithCommit(() -> assets.lock(lakeId, plan)));
   }
 
   @TestTemplate
@@ -433,10 +478,14 @@ class TestArticleAssetBindings extends TestJDBCBackend {
   }
 
   private static TableEntity table(long id, String name, long columnId) {
+    return table(id, name, columnId, "total.amount");
+  }
+
+  private static TableEntity table(long id, String name, long columnId, String columnName) {
     var column =
         ColumnEntity.builder()
             .withId(columnId)
-            .withName("total.amount")
+            .withName(columnName)
             .withPosition(0)
             .withDataType(Types.IntegerType.get())
             .withNullable(true)
