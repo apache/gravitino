@@ -393,6 +393,17 @@ class TestArticleOperations extends BaseOperationsTest {
   }
 
   @Test
+  void detachRejectsInvalidDomainNamesBeforeLookup() {
+    for (String invalid : List.of("bad.name", "system")) {
+      assertError(
+          target(BASE + "/draft/domains/" + invalid).request().delete(),
+          400,
+          "IllegalArgumentException");
+    }
+    verifyNoInteractions(manager);
+  }
+
+  @Test
   void detachRequiresAuthorityOnTheNamedDomain() {
     var path = target(BASE + "/missing/domains/Finance");
     doThrow(

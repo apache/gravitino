@@ -63,6 +63,7 @@ import org.apache.gravitino.metrics.MetricNames;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
 import org.apache.gravitino.server.web.Utils;
+import org.apache.gravitino.utils.NameValidationUtils;
 
 /**
  * Metalake-scoped Knowledge Base Articles. The interceptor checks metalake membership, and the
@@ -296,6 +297,7 @@ public class ArticleOperations {
         metalake,
         article,
         () -> {
+          NameValidationUtils.validateName("domain", domain);
           manager.detachDomain(metalake, article, domain);
           return Utils.ok(new BaseResponse());
         });

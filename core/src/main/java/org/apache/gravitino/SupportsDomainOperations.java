@@ -246,10 +246,14 @@ public interface SupportsDomainOperations {
    * @return The member types and names on the requested page.
    * @throws IOException If the definitions cannot be read.
    * @throws NoSuchEntityException If the Domain does not exist.
+   * @throws UnsupportedOperationException If the store does not support listing definition members.
    */
-  DefinitionMemberPage listDefinitionMembers(
+  default DefinitionMemberPage listDefinitionMembers(
       NameIdentifier domain, int limit, int offset, Consumer<DomainEntity> authorize)
-      throws IOException;
+      throws IOException {
+    throw new UnsupportedOperationException(
+        "This store does not support listing Domain definition members.");
+  }
 
   /**
    * Lists the sub-domains of a domain.
