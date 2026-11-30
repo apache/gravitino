@@ -50,6 +50,7 @@ import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService;
@@ -99,6 +100,141 @@ class TestGlossaryManager extends TestJDBCBackend {
           }
         };
     return new GlossaryManager(ids::incrementAndGet, false, policy);
+  }
+
+  @TestTemplate
+  void testWriteVisibilityRejectsHiddenCreateAndRenameBeforePersistence() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    AtomicLong writes = new AtomicLong();
+    GlossaryManager filtered =
+        new GlossaryManager(
+                ids::incrementAndGet,
+                false,
+                (before, after, persist) -> {
+                  writes.incrementAndGet();
+                  persist.run();
+                })
+            .withTermVisibility(term -> !term.name().equals("hidden"));
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () -> filtered.createTerm(LAKE, TermSpec.builder("hidden").build()));
+    GlossaryTermEntity root = manager.createTerm(LAKE, TermSpec.builder("root").build());
+    manager.createTerm(LAKE, TermSpec.builder("peer").build());
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () ->
+            filtered.alterTerm(
+                LAKE,
+                "root",
+                root.revisionToken(),
+                TermChange.rename("hidden"),
+                TermChange.addRelated("peer")));
+    Assertions.assertEquals(0, writes.get());
+    Assertions.assertEquals(root.revisionToken(), manager.getTerm(LAKE, "root").revisionToken());
+    Assertions.assertEquals(List.of(1L), manager.listTermVersions(LAKE, root.id()));
+    Assertions.assertTrue(
+        manager
+            .listRelations(LAKE, "peer", GlossaryManager.Direction.RELATED, false, null)
+            .isEmpty());
+    Assertions.assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "hidden"));
+    Assertions.assertEquals(
+        "allowed",
+        filtered
+            .alterTerm(LAKE, "root", TermChange.rename("hidden"), TermChange.rename("allowed"))
+            .name());
+    Assertions.assertEquals(1, writes.get());
+  }
+
+  @TestTemplate
+  void testWriteVisibilityChecksPendingVersionBeforeSupersedingCandidate() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryManager gated = approvalManager();
+    GlossaryManager approvedOnly =
+        gated.withTermVisibility(term -> term.status() == GlossaryTerm.Status.APPROVED);
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () -> approvedOnly.createTerm(LAKE, TermSpec.builder("candidate").build()));
+    GlossaryTermEntity submitted = gated.createTerm(LAKE, TermSpec.builder("candidate").build());
+    GlossaryManager submittedOnly =
+        gated.withTermVisibility(
+            term ->
+                term.publication() == null
+                    || term.publication().state() == TermPublication.State.SUBMITTED);
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> submittedOnly.publishCandidate(LAKE, submitted.id(), 1L));
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> submittedOnly.rejectCandidate(LAKE, submitted.id(), 1L));
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> approvedOnly.publishCandidate(LAKE, submitted.id(), 1L));
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> approvedOnly.rejectCandidate(LAKE, submitted.id(), 1L));
+    GlossaryManager filtered = gated.withTermVisibility(term -> !term.name().equals("hidden"));
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () ->
+            filtered.alterTerm(
+                LAKE, "candidate", submitted.revisionToken(), TermChange.rename("hidden")));
+    Assertions.assertEquals(List.of(1L), gated.listTermVersions(LAKE, submitted.id()));
+    gated.publishCandidate(LAKE, submitted.id(), 1L);
+    Assertions.assertEquals("candidate", manager.getTerm(LAKE, "candidate").name());
+
+    GlossaryManager oneVersion =
+        gated.withTermVisibility(
+            term -> term.publication() == null || term.publication().versionId() == 1);
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () -> oneVersion.alterTerm(LAKE, "candidate", TermChange.updateDefinition("revised")));
+    Assertions.assertEquals(List.of(1L), gated.listTermVersions(LAKE, submitted.id()));
+    Assertions.assertNull(manager.getTerm(LAKE, "candidate").definition());
+    GlossaryTermEntity draft =
+        oneVersion.createTerm(
+            LAKE, TermSpec.builder("draft").withStatus(GlossaryTerm.Status.DRAFT).build());
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> oneVersion.submitDraft(LAKE, draft.id(), 1));
+    Assertions.assertEquals(
+        TermPublication.State.DRAFT,
+        gated.getTermVersion(LAKE, draft.id(), 1).term().publication().state());
+  }
+
+  @TestTemplate
+  void testWriteVisibilityPreservesUnversionedTermInOuterTransaction() throws IOException {
+    long lake = createAndInsertMakeLake(LAKE).id();
+    GlossaryTermEntity legacy =
+        TermEdits.create(
+            ids.incrementAndGet(),
+            NamespaceUtil.ofGlossaryTerm(LAKE),
+            TermSpec.builder("legacy").build());
+    GlossaryTermMetaService.getInstance().insert(legacy, false);
+    GlossaryManager filtered =
+        approvalManager().withTermVisibility(term -> term.publication() == null);
+    SessionUtils.doMultipleWithCommit(
+        () -> {
+          Assertions.assertThrows(
+              NoSuchTermException.class,
+              () -> filtered.alterTerm(LAKE, "legacy", TermChange.updateDefinition(null)));
+          Assertions.assertThrows(
+              NoSuchTermException.class,
+              () -> filtered.alterTerm(LAKE, "legacy", TermChange.updateDefinition("new")));
+        });
+    Assertions.assertNull(
+        SessionUtils.getWithoutCommit(
+            GlossaryTermVersionMapper.class,
+            mapper -> mapper.getVersionHeadByMetalakeAndTermId(lake, legacy.id())));
+    Assertions.assertEquals(
+        legacy.revisionToken(), manager.getTerm(LAKE, "legacy").revisionToken());
+    GlossaryManager allowsSecondVersion =
+        approvalManager()
+            .withTermVisibility(
+                term ->
+                    term.publication() == null
+                        || (term.publication().versionId() == 2
+                            && Long.valueOf(1).equals(term.publication().publishedVersionId())));
+    Assertions.assertEquals(
+        2L,
+        allowsSecondVersion
+            .alterTerm(LAKE, "legacy", TermChange.updateDefinition("new"))
+            .publication()
+            .versionId());
   }
 
   @TestTemplate

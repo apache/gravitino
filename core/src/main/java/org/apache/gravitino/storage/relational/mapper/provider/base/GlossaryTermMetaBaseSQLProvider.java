@@ -264,7 +264,12 @@ public class GlossaryTermMetaBaseSQLProvider {
         WHERE t.metalake_id=#{metalakeId} AND t.deleted_at=0
         <if test="after != null">AND t.term_id &gt; #{after}</if>
         <if test="status != null">AND t.status=#{status}</if>
-        <if test="pattern != null">AND t.name_key LIKE #{pattern} %s</if>
+        <if test="pattern != null">AND
+          <choose>
+            <when test='pattern.contains("σ")'>REPLACE(t.name_key, 'ς', 'σ')</when>
+            <otherwise>t.name_key</otherwise>
+          </choose> LIKE #{pattern} %s
+        </if>
         <if test="!wordKeys.isEmpty()">AND (t.name_key IN
           <foreach collection="wordKeys" item="k" open="(" separator="," close=")">#{k}</foreach>
           OR t.term_id IN (SELECT s.term_id FROM %s s

@@ -91,7 +91,7 @@ final class GlossaryTermQuery {
       return;
     }
     Set<String> keys = new HashSet<>(wordKeys.values());
-    String literal = fragment == null ? null : fragment.toLowerCase(Locale.ROOT);
+    String literal = fragment == null ? null : foldNameFragment(fragment);
     // The stored key uses Java's Unicode case mapping on every backend. Its whitespace is
     // collapsed, so recheck literal spacing on the lightweight rows before hydrating definitions.
     String pattern =
@@ -355,6 +355,11 @@ final class GlossaryTermQuery {
         .collect(Collectors.toCollection(ArrayList::new));
   }
 
+  private static String foldNameFragment(String name) {
+    // ROOT lowercasing chooses final sigma from the surrounding word, which a fragment can omit.
+    return name.toLowerCase(Locale.ROOT).replace('ς', 'σ');
+  }
+
   private List<GlossaryTermPO> candidates(
       @Nullable Collection<Long> domains,
       @Nullable String pattern,
@@ -380,7 +385,7 @@ final class GlossaryTermQuery {
           literal == null
               ? page
               : page.stream()
-                  .filter(row -> row.getName().toLowerCase(Locale.ROOT).contains(literal))
+                  .filter(row -> foldNameFragment(row.getName()).contains(literal))
                   .toList();
       if (budget != null) {
         budget.consume(eligible.size());

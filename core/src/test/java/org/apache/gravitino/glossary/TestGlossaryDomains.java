@@ -388,6 +388,28 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testUnicodeNameFragmentsMatchMedialAndFinalSigma() throws Exception {
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    create("ΑΣΤ");
+    create("ΦΩΣ");
+    create("ΑΤΤ");
+    as(
+        "viewer",
+        () -> {
+          for (String fragment : List.of("ΑΣ", "ασ", "ας")) {
+            assertArrayEquals(
+                new String[] {"ΑΣΤ"}, views.listTermNames(LAKE, null, fragment, null));
+          }
+          assertArrayEquals(
+              new String[] {"ΦΩΣ"},
+              Arrays.stream(views.listTerms(LAKE, null, "ωσ", null, List.of("ΦΩΣ"), false))
+                  .map(TermDTO::getName)
+                  .toArray(String[]::new));
+          return null;
+        });
+  }
+
+  @TestTemplate
   void testLookupRelationProjectionExhaustsSharedBudgetWithoutBindings() throws Exception {
     GlossaryTermViews views = new GlossaryTermViews(manager);
     as(
@@ -1109,6 +1131,12 @@ class TestGlossaryDomains extends TestJDBCBackend {
                 gated.createTerm(
                     LAKE, TermSpec.builder("removeDomain").withDomains("Sales").build()));
     env.internalDomainDispatcher().alterDomain(LAKE, "Sales", DomainChange.rename("Revenue"));
+    GlossaryManager salesOnly =
+        gated.withTermVisibility(term -> Arrays.asList(term.domains()).contains("Sales"));
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("lakeOwner", () -> salesOnly.publishCandidate(LAKE, renamedCandidate.id(), 1)));
+    assertTrue(observedAfterDomains.isEmpty());
     as("lakeOwner", () -> gated.publishCandidate(LAKE, renamedCandidate.id(), 1));
     assertEquals(1, observedAfterDomains.size());
     assertArrayEquals(new String[] {"Revenue"}, observedAfterDomains.get(0));
@@ -1287,27 +1315,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
 
   @TestTemplate
   void testAlterResponseFollowsRenamedMemberWhenOldNameIsReused() throws Exception {
-    GlossaryTermEntity before =
-        as(
-            "writer",
-            () ->
-                manager.createTerm(LAKE, TermSpec.builder("Churn").withDomains("Retail").build()));
-    GravitinoAuthorizer observed =
-        Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
-    env.setGravitinoAuthorizer(observed);
-    // Between the initial term read and the domain locks, the member is renamed and its old
-    // name is reused by a different domain outside the writer's visible Sales hierarchy.
-    Mockito.doAnswer(
-            call -> {
-              env.internalDomainDispatcher()
-                  .alterDomain(LAKE, "Retail", DomainChange.rename("Stores"));
-              GlossaryDomainFixtures.insertDomain(
-                  LAKE, "Retail", Domain.Status.PUBLISHED, null, AUDIT_INFO);
-              return AdditionalAnswers.delegatesTo(authorizer).answer(call);
-            })
-        .when(observed)
-        .isGlossaryTermOwner(
-            Mockito.any(), Mockito.eq(LAKE), Mockito.eq(before.id()), Mockito.any());
+    GlossaryTermEntity before = termWithDomainRenamedDuringEdit();
     GlossaryManager writer =
         new GlossaryManager(
             ids::incrementAndGet,
@@ -1330,6 +1338,30 @@ class TestGlossaryDomains extends TestJDBCBackend {
     assertArrayEquals(new String[] {"Sales", "Stores"}, edited.domains());
     assertArrayEquals(
         edited.domains(), as("writer", () -> manager.getTerm(LAKE, "Churn")).domains());
+  }
+
+  @TestTemplate
+  void testWriteVisibilityRechecksTheOriginalAfterDomainLocks() throws Exception {
+    GlossaryTermEntity before = termWithDomainRenamedDuringEdit();
+    GlossaryManager filtered =
+        manager.withTermVisibility(
+            term ->
+                Arrays.stream(term.domains())
+                    .anyMatch(name -> name.equals("Retail") || name.equals("Sales")));
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            as(
+                "writer",
+                () ->
+                    filtered.alterTerm(
+                        LAKE,
+                        "Churn",
+                        TermChange.updateDefinition("changed"),
+                        TermChange.addDomain("Sales"))));
+    assertEquals(
+        before.revisionToken(),
+        as("lakeOwner", () -> manager.getTerm(LAKE, "Churn")).revisionToken());
   }
 
   @TestTemplate
@@ -1640,6 +1672,31 @@ class TestGlossaryDomains extends TestJDBCBackend {
       Thread.currentThread().interrupt();
       throw new AssertionError(e);
     }
+  }
+
+  private GlossaryTermEntity termWithDomainRenamedDuringEdit() throws Exception {
+    GlossaryTermEntity before =
+        as(
+            "writer",
+            () ->
+                manager.createTerm(LAKE, TermSpec.builder("Churn").withDomains("Retail").build()));
+    GravitinoAuthorizer observed =
+        Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
+    env.setGravitinoAuthorizer(observed);
+    // Between the initial term read and the domain locks, the member is renamed and its old
+    // name is reused by a different domain outside the writer's visible Sales hierarchy.
+    Mockito.doAnswer(
+            call -> {
+              env.internalDomainDispatcher()
+                  .alterDomain(LAKE, "Retail", DomainChange.rename("Stores"));
+              GlossaryDomainFixtures.insertDomain(
+                  LAKE, "Retail", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+              return AdditionalAnswers.delegatesTo(authorizer).answer(call);
+            })
+        .when(observed)
+        .isGlossaryTermOwner(
+            Mockito.any(), Mockito.eq(LAKE), Mockito.eq(before.id()), Mockito.any());
+    return before;
   }
 
   private GlossaryTermEntity create(String name, String... domains) throws Exception {
