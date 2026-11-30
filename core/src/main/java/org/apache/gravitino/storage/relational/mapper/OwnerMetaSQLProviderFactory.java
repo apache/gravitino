@@ -197,12 +197,14 @@ public class OwnerMetaSQLProviderFactory {
     return getProvider().softDeleteOwnerRelByMetalakeId(metalakeId);
   }
 
-  public static String softDeleteOwnerRelByCatalogId(@Param("catalogId") Long catalogId) {
-    return getProvider().softDeleteOwnerRelByCatalogId(catalogId);
+  public static String softDeleteOwnerRelByCatalogId(
+      @Param("metalakeId") Long metalakeId, @Param("catalogId") Long catalogId) {
+    return getProvider().softDeleteOwnerRelByCatalogId(metalakeId, catalogId);
   }
 
-  public static String softDeleteOwnerRelBySchemaIds(@Param("schemaIds") List<Long> schemaIds) {
-    return getProvider().softDeleteOwnerRelBySchemaIds(schemaIds);
+  public static String softDeleteOwnerRelBySchemaIds(
+      @Param("metalakeId") Long metalakeId, @Param("schemaIds") List<Long> schemaIds) {
+    return getProvider().softDeleteOwnerRelBySchemaIds(metalakeId, schemaIds);
   }
 
   public static String softDeleteOwnerRelOfJobsByTemplateId(
