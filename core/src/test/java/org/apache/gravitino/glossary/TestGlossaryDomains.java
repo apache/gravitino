@@ -79,6 +79,7 @@ import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.exceptions.NonEmptyDomainException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
 import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.json.JsonUtils;
@@ -308,6 +309,34 @@ class TestGlossaryDomains extends TestJDBCBackend {
         NoSuchTermException.class,
         () -> as("replacementSteward", () -> manager.getTerm(LAKE, term.name())));
     assertEquals(term.id(), as("salesAuthor", () -> manager.getTerm(LAKE, term.name())).id());
+  }
+
+  @TestTemplate
+  void testReusedParentNameConflictsWithinOneAuthorizationRequest() throws Exception {
+    DomainEntity first =
+        store.get(
+            NameIdentifierUtil.ofDomain(LAKE, "Retail"),
+            Entity.EntityType.DOMAIN,
+            DomainEntity.class);
+    GlossaryDomainFixtures.insertDomain(
+        LAKE, "Payroll", Domain.Status.PUBLISHED, "Finance", AUDIT_INFO);
+    as(
+        "viewer",
+        () -> {
+          GlossaryAccess access = GlossaryAccess.forRequest(LAKE, true);
+          assertTrue(access.canUseDomain(first));
+          env.internalDomainDispatcher()
+              .alterDomain(LAKE, "Sales", DomainChange.rename("Commerce"));
+          env.internalDomainDispatcher().alterDomain(LAKE, "Finance", DomainChange.rename("Sales"));
+          DomainEntity second =
+              store.get(
+                  NameIdentifierUtil.ofDomain(LAKE, "Payroll"),
+                  Entity.EntityType.DOMAIN,
+                  DomainEntity.class);
+          assertThrows(OptimisticLockException.class, () -> access.canUseDomain(second));
+          assertFalse(GlossaryAccess.forRequest(LAKE, true).canUseDomain(second));
+          return null;
+        });
   }
 
   @TestTemplate

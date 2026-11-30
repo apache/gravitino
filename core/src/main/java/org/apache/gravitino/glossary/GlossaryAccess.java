@@ -38,6 +38,7 @@ import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Privilege.Name;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.storage.relational.service.DomainMetaService;
@@ -179,17 +180,25 @@ public final class GlossaryAccess {
   }
 
   private DomainEntity rememberDomain(DomainEntity domain) {
-    domains.put(domain.name(), domain);
     // A parent can be renamed while its child is locked. Keep the name and ID from the same row.
     if (domain.parentId() != null) {
-      context.rememberTargetId(
-          metalake,
-          MetadataObjects.of(null, domain.parent().orElseThrow(), MetadataObject.Type.DOMAIN),
-          domain.parentId());
+      rememberDomainId(domain.parent().orElseThrow(), domain.parentId());
     }
-    context.rememberTargetId(
-        metalake, MetadataObjects.of(null, domain.name(), MetadataObject.Type.DOMAIN), domain.id());
+    rememberDomainId(domain.name(), domain.id());
+    domains.put(domain.name(), domain);
     return domain;
+  }
+
+  private void rememberDomainId(String name, long id) {
+    MetadataObject scope = MetadataObjects.of(null, name, MetadataObject.Type.DOMAIN);
+    Long previous = context.observedTargetId(metalake, scope);
+    // Privilege decisions are cached by name. They cannot be reused for a different domain.
+    if (previous != null && previous != id) {
+      throw new OptimisticLockException(
+          "A glossary domain changed during authorization in metalake %s. Retry the operation.",
+          metalake);
+    }
+    context.rememberTargetId(metalake, scope, id);
   }
 
   @Nullable
