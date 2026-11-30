@@ -1018,6 +1018,13 @@ CREATE TABLE IF NOT EXISTS glossary_term_binding (
     KEY idx_glossary_binding_deleted (deleted_at, term_id, target_type, target_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'glossary term bindings to metadata objects and semantic-model metrics';
 
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'table_column_version_info' AND index_name = 'idx_column_id_live_version'),
+    'SELECT 1', 'CREATE INDEX idx_column_id_live_version ON table_column_version_info (column_id, deleted_at, table_id, table_version)');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 CREATE TABLE IF NOT EXISTS kb_article_meta (
     article_id BIGINT PRIMARY KEY COMMENT 'Stable Article ID',
     metalake_id BIGINT NOT NULL COMMENT 'Owning metalake ID',
@@ -1055,10 +1062,17 @@ CREATE TABLE IF NOT EXISTS kb_article_relation_meta (
     INDEX idx_kba_relation_deleted (deleted_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Current Article bindings';
 
-SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.statistics
-    WHERE table_schema = DATABASE() AND table_name = 'table_column_version_info' AND index_name = 'idx_column_liveness'),
-    'SELECT 1',
-    'CREATE INDEX idx_column_liveness ON table_column_version_info (column_id, deleted_at, table_id, table_version)');
+-- Scope cascading owner cleanup to live rows in one metalake. Earlier 2.0 snapshots
+-- can already have the single-column index under the same name.
+SET @ddl = (SELECT CASE
+    WHEN COUNT(*) = 2 AND MIN(non_unique) = 1 AND SUM(
+        (seq_in_index = 1 AND column_name = 'metalake_id') OR
+        (seq_in_index = 2 AND column_name = 'deleted_at')) = 2 THEN 'SELECT 1'
+    WHEN COUNT(*) = 1 AND MIN(non_unique) = 1 AND MAX(column_name) = 'metalake_id' THEN
+        'ALTER TABLE owner_meta DROP INDEX idx_owner_meta_metalake, ADD INDEX idx_owner_meta_metalake (metalake_id, deleted_at)'
+    ELSE 'ALTER TABLE owner_meta ADD INDEX idx_owner_meta_metalake (metalake_id, deleted_at)'
+    END FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'owner_meta' AND index_name = 'idx_owner_meta_metalake');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
