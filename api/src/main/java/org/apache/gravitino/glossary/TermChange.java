@@ -100,7 +100,8 @@ public interface TermChange {
   }
 
   /**
-   * Creates a change to add the term to a domain.
+   * Assigns a governing domain. Adding a domain to a term governed by General replaces General. To
+   * move from another domain, remove it in the same request.
    *
    * @param domain The name of the domain.
    * @return The term change.
@@ -112,7 +113,7 @@ public interface TermChange {
   }
 
   /**
-   * Creates a change to remove the term from a domain.
+   * Removes the governing domain. If no domain remains, the term moves to General.
    *
    * @param domain The name of the domain.
    * @return The term change.

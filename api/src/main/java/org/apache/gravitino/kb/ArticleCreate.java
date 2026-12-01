@@ -29,8 +29,8 @@ import javax.annotation.Nullable;
 import org.apache.gravitino.annotation.Evolving;
 
 /**
- * The request for creating a Knowledge Base Article with its initial Domains and bindings, matching
- * the single-save create form.
+ * The request for creating a Knowledge Base Article with its initial governing Domain and bindings,
+ * matching the single-save create form.
  *
  * <p>The title, comment and source reference must be free of U+0000.
  *
@@ -105,7 +105,7 @@ public class ArticleCreate {
   }
 
   /**
-   * @return the initial Domain names
+   * @return the selected governing Domain, or an empty list for General
    */
   public List<String> domains() {
     return domains;
@@ -236,7 +236,7 @@ public class ArticleCreate {
     }
 
     /**
-     * Adds Domains by name.
+     * Selects the governing Domain by name. At most one name may be supplied.
      *
      * @param domains the Domain names
      * @return this builder

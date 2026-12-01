@@ -41,6 +41,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
@@ -96,6 +97,7 @@ import org.apache.gravitino.server.authorization.expression.AuthorizationExpress
 import org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
+import org.apache.gravitino.storage.relational.mapper.DomainMemberMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.service.DomainMetaService;
 import org.apache.gravitino.storage.relational.service.DomainRelService;
@@ -338,16 +340,24 @@ class TestArticleAuthorization extends TestJDBCBackend {
     as(
         "lakeOwner",
         () -> {
-          var refund =
-              ArticleCreate.builder()
-                  .withTitle("Refund")
-                  .addTerms("Revenue", "Internal")
-                  .addDomains("Private")
-                  .withBody(ArticleBody.of(ArticleBody.Format.MARKDOWN, "body"));
-          manager.createArticle(LAKE, refund.withName("hidden-domain").build());
-          manager.createArticle(LAKE, refund.withName("visible").addDomains("Billing").build());
+          Supplier<ArticleCreate.Builder> refund =
+              () ->
+                  ArticleCreate.builder()
+                      .withTitle("Refund")
+                      .addTerms("Revenue", "Internal")
+                      .withBody(ArticleBody.of(ArticleBody.Format.MARKDOWN, "body"));
           manager.createArticle(
-              LAKE, refund.withName("draft").withStatus(ArticleStatus.DRAFT).build());
+              LAKE, refund.get().addDomains("Private").withName("hidden-domain").build());
+          manager.createArticle(
+              LAKE, refund.get().withName("visible").addDomains("Billing").build());
+          manager.createArticle(
+              LAKE,
+              refund
+                  .get()
+                  .addDomains("Private")
+                  .withName("draft")
+                  .withStatus(ArticleStatus.DRAFT)
+                  .build());
           return glossary.alterTerm(
               LAKE, "Internal", TermChange.setStatus(GlossaryTerm.Status.DRAFT));
         });
@@ -868,7 +878,12 @@ class TestArticleAuthorization extends TestJDBCBackend {
     assertThrows(
         ForbiddenException.class, () -> as("viewer", () -> guarded.createArticle(LAKE, request)));
     var draft = as("writer", () -> guarded.createArticle(LAKE, request));
-    Mockito.verify(policy).onChange(null, draft.article());
+    Mockito.verify(policy)
+        .onChange(
+            Mockito.isNull(),
+            Mockito.argThat(
+                article ->
+                    article.id().equals(draft.article().id()) && article.domainIds().size() == 1));
     var object = MetadataObjects.of(null, "draft", MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE);
     assertEquals("writer", as("writer", () -> owners.getOwner(LAKE, object)).orElseThrow().name());
     assertThrows(
@@ -1038,7 +1053,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
             grants.authorize(
                 Mockito.any(),
                 Mockito.eq(LAKE),
-                Mockito.any(),
+                Mockito.eq(MetadataObjects.of(null, Domain.GENERAL, MetadataObject.Type.DOMAIN)),
                 Mockito.eq(Privilege.Name.CREATE_DEFINITION),
                 Mockito.any()))
         .thenAnswer(
@@ -1072,11 +1087,11 @@ class TestArticleAuthorization extends TestJDBCBackend {
     }
     assertThrows(
         NoSuchKnowledgeBaseArticleException.class,
-        () -> as("outsider", () -> reader.loadArticle(LAKE, "guide")));
+        () -> as("denied", () -> reader.loadArticle(LAKE, "guide")));
     assertThrows(
         NoSuchKnowledgeBaseArticleException.class,
-        () -> as("outsider", () -> reader.getArticleContent(LAKE, "guide")));
-    assertTrue(as("outsider", () -> reader.listArticles(LAKE)).isEmpty());
+        () -> as("denied", () -> reader.getArticleContent(LAKE, "guide")));
+    assertTrue(as("denied", () -> reader.listArticles(LAKE)).isEmpty());
     Mockito.verifyNoInteractions(storage);
 
     NoSuchEntityException failure = new NoSuchEntityException("Owner lookup failed");
@@ -1163,7 +1178,9 @@ class TestArticleAuthorization extends TestJDBCBackend {
     role(
         "salesReader",
         SecurableObjects.parse(
-            "Sales", MetadataObject.Type.DOMAIN, List.of(Privileges.allow("USE_DOMAIN"))));
+            "Sales",
+            MetadataObject.Type.DOMAIN,
+            List.of(Privileges.allow("USE_DOMAIN"), Privileges.deny("CREATE_DEFINITION"))));
     user("author", "create", "salesReader");
     var glossary = new GlossaryManager(ids::incrementAndGet, true);
     as(
@@ -1385,23 +1402,27 @@ class TestArticleAuthorization extends TestJDBCBackend {
   void domainVisibilityAndOrderedReplacements() throws Exception {
     insertDomain(LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);
     long retail = insertDomain(LAKE, "Retail", Domain.Status.PUBLISHED, "Sales", AUDIT_INFO);
-    long hidden = insertDomain(LAKE, "Secret", Domain.Status.DRAFT, "Sales", AUDIT_INFO);
+    insertDomain(LAKE, "Secret", Domain.Status.DRAFT, "Sales", AUDIT_INFO);
     role(
         "salesReader",
         SecurableObjects.parse(
             "Sales", MetadataObject.Type.DOMAIN, List.of(Privileges.allow("USE_DOMAIN"))));
-    user("editor", "manage", "salesReader");
+    role(
+        "retailManage",
+        SecurableObjects.parse(
+            "Retail",
+            MetadataObject.Type.DOMAIN,
+            List.of(Privileges.ManageDefinitions.allow(), Privileges.CreateDefinition.deny())));
+    user("editor", "retailManage", "salesReader");
     var initial =
         as(
             "lakeOwner",
-            () ->
-                manager.createArticle(
-                    LAKE, article("guide", ArticleStatus.PUBLISHED, "Secret", "Retail")));
+            () -> manager.createArticle(LAKE, article("guide", ArticleStatus.PUBLISHED, "Retail")));
     as(
         "lakeOwner",
         () ->
             manager.createArticle(LAKE, article("secretOnly", ArticleStatus.PUBLISHED, "Secret")));
-    assertEquals(List.of("Retail", "Secret"), initial.article().domains());
+    assertEquals(List.of("Retail"), initial.article().domains());
     as(
         "editor",
         () -> {
@@ -1419,7 +1440,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertThrows(
               ForbiddenException.class, () -> manager.alterArticle(LAKE, "guide", null, domains()));
           assertThrows(
-              ForbiddenException.class,
+              IllegalArgumentException.class,
               () ->
                   manager.alterArticle(
                       LAKE, "guide", null, domains("Sales", "Retail"), domains("Retail")));
@@ -1428,16 +1449,17 @@ class TestArticleAuthorization extends TestJDBCBackend {
               () -> manager.createArticle(LAKE, article("denied", ArticleStatus.DRAFT, "Retail")));
           return null;
         });
-    assertTrue(as("outsider", () -> manager.listArticles(LAKE, "missing")).isEmpty());
+    assertThrows(
+        NoSuchDomainException.class,
+        () -> as("outsider", () -> manager.listArticles(LAKE, "missing")));
     as(
         "lakeOwner",
         () -> {
-          assertEquals(
-              Set.of(retail, hidden), manager.loadArticle(LAKE, "guide").article().domainIds());
+          assertEquals(Set.of(retail), manager.loadArticle(LAKE, "guide").article().domainIds());
           assertEquals(
               initial.revisionToken(),
               manager
-                  .alterArticle(LAKE, "guide", null, domains(), domains("Secret", "Retail"))
+                  .alterArticle(LAKE, "guide", null, domains(), domains("Retail"))
                   .revisionToken());
           assertThrows(
               NoSuchDomainException.class,
@@ -1547,12 +1569,20 @@ class TestArticleAuthorization extends TestJDBCBackend {
             "Sales",
             MetadataObject.Type.DOMAIN,
             List.of(Privileges.allow("MANAGE_DOMAIN"), Privileges.deny("USE_DOMAIN"))));
-    user("steward", "create", "salesSteward");
+    user("steward", "manage", "salesSteward");
+    as(
+        "lakeOwner",
+        () -> manager.createArticle(LAKE, article("guide", ArticleStatus.PUBLISHED, "Sales")));
+    insertDomain(LAKE, "Hidden", Domain.Status.DRAFT, null, AUDIT_INFO);
     as(
         "steward",
         () -> {
-          manager.createArticle(LAKE, article("guide", ArticleStatus.PUBLISHED));
-          var added = manager.alterArticle(LAKE, "guide", null, domains("Sales"));
+          assertThrows(
+              NoSuchDomainException.class, () -> manager.detachDomain(LAKE, "guide", "Hidden"));
+          assertThrows(
+              ForbiddenException.class,
+              () -> manager.createArticle(LAKE, article("new", ArticleStatus.PUBLISHED, "Sales")));
+          var added = manager.loadArticle(LAKE, "guide");
           var retained = manager.alterArticle(LAKE, "guide", null, domains("Sales"));
           assertEquals(added.revisionToken(), retained.revisionToken());
           assertTrue(added.article().domains().isEmpty());
@@ -1566,7 +1596,113 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void domainAdminDetachesHiddenDraftWithoutArticlePrivileges() throws Exception {
+  void hiddenLegacyDestinationMustBeReadableWhenItBecomesSoleGovernor() throws Exception {
+    long hidden = insertDomain(LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    var article =
+        as("lakeOwner", () -> manager.createArticle(LAKE, article("legacy", ArticleStatus.DRAFT)));
+    long lake = backend.get(NameIdentifier.of(LAKE), Entity.EntityType.METALAKE).id();
+    SessionUtils.doWithCommit(
+        DomainMemberMapper.class,
+        mapper ->
+            mapper.add(
+                lake,
+                DomainMemberMapper.MemberType.KNOWLEDGE_BASE_ARTICLE,
+                article.article().id(),
+                hidden,
+                "{}"));
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("admin", () -> manager.alterArticle(LAKE, "legacy", null, domains("Sales"))));
+    assertEquals(
+        List.of(Domain.GENERAL, "Sales"),
+        as("lakeOwner", () -> manager.loadArticle(LAKE, "legacy")).article().domains());
+  }
+
+  @TestTemplate
+  void searchSkipsHiddenDraftsAcrossWindowsWithEqualTitles() throws Exception {
+    as(
+        "writer2",
+        () -> {
+          for (int n = 0; n < 66; n++) {
+            manager.createArticle(
+                LAKE,
+                ArticleCreate.builder()
+                    .withName("a-" + n)
+                    .withTitle("Same")
+                    .withStatus(ArticleStatus.DRAFT)
+                    .withBody(ArticleBody.of(ArticleBody.Format.MARKDOWN, "body"))
+                    .build());
+          }
+          for (String name : List.of("b", "c", "d")) {
+            manager.createArticle(
+                LAKE,
+                ArticleCreate.builder()
+                    .withName(name)
+                    .withTitle("Same")
+                    .withBody(ArticleBody.of(ArticleBody.Format.MARKDOWN, "body"))
+                    .build());
+          }
+          return null;
+        });
+    var filter = ArticleListFilter.builder().withLimit(1).withOffset(1).build();
+    var page = as("viewer", () -> manager.listArticleSummaries(LAKE, filter));
+    assertEquals(List.of("c"), summaryNames(page));
+    assertTrue(page.hasMore());
+  }
+
+  @TestTemplate
+  void generalGovernsDefaultArticlesAndMovesWithoutMetalakeGrants() throws Exception {
+    insertDomain(LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    role(
+        "salesDefinition",
+        SecurableObjects.parse(
+            "Sales",
+            MetadataObject.Type.DOMAIN,
+            List.of(Privileges.ManageDefinitions.allow(), Privileges.UseDomain.allow())));
+    role(
+        "generalDefinition",
+        SecurableObjects.parse(
+            Domain.GENERAL,
+            MetadataObject.Type.DOMAIN,
+            List.of(Privileges.CreateDefinition.allow(), Privileges.UseDomain.allow())));
+    user("salesOnly", "salesDefinition");
+    user("both", "generalDefinition", "salesDefinition");
+    user("generalOnly", "generalDefinition");
+    as(
+        "salesOnly",
+        () -> manager.createArticle(LAKE, article("local", ArticleStatus.DRAFT, "Sales")));
+    as(
+        "salesOnly",
+        () ->
+            assertThrows(
+                ForbiddenException.class, () -> manager.detachDomain(LAKE, "local", "Sales")));
+    as(
+        "both",
+        () -> {
+          manager.detachDomain(LAKE, "local", "Sales");
+          return null;
+        });
+    assertEquals(
+        List.of(Domain.GENERAL),
+        as("lakeOwner", () -> manager.loadArticle(LAKE, "local")).article().domains());
+    as(
+        "generalOnly",
+        () -> manager.createArticle(LAKE, article("global", ArticleStatus.PUBLISHED)));
+    assertEquals(
+        List.of("global"),
+        summaryNames(
+            as(
+                "generalOnly",
+                () ->
+                    manager.listArticleSummaries(
+                        LAKE, ArticleListFilter.builder().withDomain(Domain.GENERAL).build()))));
+    assertThrows(
+        NoSuchKnowledgeBaseArticleException.class,
+        () -> as("salesOnly", () -> manager.loadArticle(LAKE, "global")));
+  }
+
+  @TestTemplate
+  void domainAdminCannotDetachHiddenDraftWithoutArticlePrivileges() throws Exception {
     insertDomain(LAKE, "Sales", Domain.Status.DRAFT, null, AUDIT_INFO);
     role("domainAdmin", Privileges.allow("MANAGE_DOMAIN"));
     user("steward", "domainAdmin");
@@ -1574,31 +1710,31 @@ class TestArticleAuthorization extends TestJDBCBackend {
         as(
             "lakeOwner",
             () -> manager.createArticle(LAKE, article("draft", ArticleStatus.DRAFT, "Sales")));
+    for (String caller : List.of("outsider", "steward")) {
+      as(
+          caller,
+          () -> {
+            assertThrows(
+                NoSuchKnowledgeBaseArticleException.class,
+                () -> manager.detachDomain(LAKE, "missing", "Sales"));
+            assertThrows(
+                NoSuchKnowledgeBaseArticleException.class,
+                () -> manager.detachDomain(LAKE, "draft", "Sales"));
+            return null;
+          });
+    }
+    assertEquals(
+        draft.revisionToken(),
+        as("lakeOwner", () -> manager.loadArticle(LAKE, "draft")).revisionToken());
     as(
-        "outsider",
+        "lakeOwner",
         () -> {
-          assertThrows(
-              NoSuchDomainException.class, () -> manager.detachDomain(LAKE, "missing", "Sales"));
-          return null;
-        });
-    as(
-        "steward",
-        () -> {
-          assertThrows(
-              NoSuchKnowledgeBaseArticleException.class, () -> manager.loadArticle(LAKE, "draft"));
-          manager.detachDomain(LAKE, "missing", "Sales");
           manager.detachDomain(LAKE, "draft", "Sales");
-          try (var queries = ArticleQueries.record()) {
-            manager.detachDomain(LAKE, "draft", "Sales");
-            assertEquals(1, queries.count("domains"));
-            assertEquals(0, queries.count("bindings"));
-          }
           return null;
         });
     var after = as("lakeOwner", () -> manager.loadArticle(LAKE, "draft"));
     assertEquals(draft.article().revision() + 1, after.article().revision());
-    assertEquals("steward", after.article().auditInfo().lastModifier());
-    assertTrue(after.article().domainIds().isEmpty());
+    assertEquals(List.of(Domain.GENERAL), after.article().domains());
     assertTrue(
         DomainMetaService.getInstance().deleteDomain(NameIdentifierUtil.ofDomain(LAKE, "Sales")));
   }
@@ -1610,8 +1746,16 @@ class TestArticleAuthorization extends TestJDBCBackend {
     role(
         "salesAdmin",
         SecurableObjects.parse(
-            "Sales", MetadataObject.Type.DOMAIN, List.of(Privileges.allow("MANAGE_DOMAIN"))));
-    user("salesWriter", "manage", "salesAdmin");
+            "Sales",
+            MetadataObject.Type.DOMAIN,
+            List.of(Privileges.allow("MANAGE_DEFINITIONS"), Privileges.UseDomain.allow())));
+    role(
+        "generalEdit",
+        SecurableObjects.parse(
+            Domain.GENERAL,
+            MetadataObject.Type.DOMAIN,
+            List.of(Privileges.ManageDefinitions.allow())));
+    user("salesWriter", "generalEdit", "salesAdmin", "view");
     for (boolean detach : List.of(false, true)) {
       String name = detach ? "detach" : "alter";
       insertDomain(LAKE, name, Domain.Status.PUBLISHED, "Sales", AUDIT_INFO);
@@ -1637,7 +1781,9 @@ class TestArticleAuthorization extends TestJDBCBackend {
                           call.getArgument(0),
                           LAKE,
                           call.getArgument(2),
-                          Privilege.Name.MANAGE_DOMAIN,
+                          (detach
+                              ? Privilege.Name.MANAGE_DEFINITIONS
+                              : Privilege.Name.CREATE_DEFINITION),
                           call.getArgument(4));
                   if (granted && moved.compareAndSet(false, true)) {
                     worker
@@ -1658,7 +1804,10 @@ class TestArticleAuthorization extends TestJDBCBackend {
                 Mockito.any(),
                 Mockito.eq(LAKE),
                 Mockito.eq(MetadataObjects.of(null, "Sales", MetadataObject.Type.DOMAIN)),
-                Mockito.eq(Privilege.Name.MANAGE_DOMAIN),
+                Mockito.eq(
+                    (detach
+                        ? Privilege.Name.MANAGE_DEFINITIONS
+                        : Privilege.Name.CREATE_DEFINITION)),
                 Mockito.any());
         env.setGravitinoAuthorizer(observed);
         as(

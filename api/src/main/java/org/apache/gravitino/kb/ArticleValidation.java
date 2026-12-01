@@ -80,6 +80,8 @@ final class ArticleValidation {
   }
 
   static List<String> domainNames(List<String> values) {
+    Preconditions.checkArgument(
+        values.size() <= 1, "An Article can have only one governing domain");
     for (String value : values) {
       Preconditions.checkArgument(
           value != null && !value.trim().isEmpty(), "Domain name must not be null or blank");

@@ -28,9 +28,10 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
 
 /**
  * A glossary term defines a business word, such as "Active Customer", in a metalake. A term has a
- * definition, synonyms, links to documentation, and an optional source reference. It can belong to
- * zero or more domains, have several broader terms and any number of related terms, and be bound to
- * the metadata objects and metrics behind it.
+ * definition, synonyms, links to documentation, and an optional source reference. New terms have
+ * one governing domain, defaulting to General. Older terms may retain multiple domain memberships
+ * until an editor chooses their governing domain. A term can have several broader and related terms
+ * and can be bound to metadata objects and metrics.
  *
  * <p>Names and synonyms are compared by a normalized key: spaces at both ends are removed, each run
  * of whitespace becomes one space, and the text is lower-cased with {@code Locale.ROOT}. So {@code

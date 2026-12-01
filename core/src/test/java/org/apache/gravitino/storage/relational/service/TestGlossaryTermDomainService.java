@@ -59,6 +59,7 @@ public class TestGlossaryTermDomainService extends TestJDBCBackend {
   private static final Namespace NS =
       Namespace.of(LAKE, Entity.SYSTEM_CATALOG_RESERVED_NAME, "glossary_term");
   private final GlossaryTermDomainService service = GlossaryTermDomainService.getInstance();
+  private long general;
   private long sales;
   private long finance;
 
@@ -76,12 +77,18 @@ public class TestGlossaryTermDomainService extends TestJDBCBackend {
     run(() -> service.add(LAKE_ID, 101, finance));
     run(() -> service.add(LAKE_ID, 102, sales));
     Assertions.assertEquals(
-        Map.of(101L, List.of("Finance", "Sales"), 102L, List.of("Sales")),
+        Map.of(
+            101L,
+            List.of("Finance", Domain.GENERAL, "Sales"),
+            102L,
+            List.of(Domain.GENERAL, "Sales"),
+            103L,
+            List.of(Domain.GENERAL)),
         read(() -> service.domainNames(LAKE_ID, List.of(101L, 102L, 103L))));
     Assertions.assertEquals(
         Set.of(101L, 102L), read(() -> service.termIds(LAKE_ID, Set.of(sales))));
     run(() -> service.remove(LAKE_ID, 101, sales));
-    Assertions.assertEquals(Set.of(finance), read(() -> service.domainIds(LAKE_ID, 101)));
+    Assertions.assertEquals(Set.of(general, finance), read(() -> service.domainIds(LAKE_ID, 101)));
   }
 
   @TestTemplate
@@ -100,7 +107,7 @@ public class TestGlossaryTermDomainService extends TestJDBCBackend {
       Assertions.assertEquals(
           retained + i, scalar("SELECT MAX(deleted_at) FROM domain_member_rel"));
     }
-    Assertions.assertTrue(read(() -> service.domainIds(LAKE_ID, 101)).isEmpty());
+    Assertions.assertEquals(Set.of(general), read(() -> service.domainIds(LAKE_ID, 101)));
     Assertions.assertEquals(
         3, scalar("SELECT COUNT(*) FROM domain_member_rel WHERE deleted_at > 0"));
   }
@@ -125,9 +132,10 @@ public class TestGlossaryTermDomainService extends TestJDBCBackend {
     Assertions.assertEquals(
         0, scalar("SELECT COUNT(*) FROM domain_member_rel WHERE deleted_at = 0"));
     GlossaryTermMetaService.getInstance().collect(Long.MAX_VALUE, 1000);
-    Assertions.assertEquals(2, scalar("SELECT COUNT(*) FROM domain_member_rel"));
+    // Three General memberships and the two explicit memberships await the domain collector.
+    Assertions.assertEquals(5, scalar("SELECT COUNT(*) FROM domain_member_rel"));
     Assertions.assertEquals(
-        2, DomainMetaService.getInstance().deleteDomainMetasByLegacyTimeline(Long.MAX_VALUE, 1000));
+        5, DomainMetaService.getInstance().deleteDomainMetasByLegacyTimeline(Long.MAX_VALUE, 1000));
     Assertions.assertEquals(0, scalar("SELECT COUNT(*) FROM domain_member_rel"));
   }
 
@@ -172,9 +180,15 @@ public class TestGlossaryTermDomainService extends TestJDBCBackend {
           Membership salesArticle = new Membership(article, 101, sales);
           Assertions.assertEquals(List.of(salesArticle), mapper.list(LAKE_ID, article));
           List<Membership> terms = mapper.list(LAKE_ID, term);
-          Assertions.assertEquals(2, terms.size());
+          Assertions.assertEquals(5, terms.size());
           Assertions.assertEquals(
-              Set.of(salesTerm, new Membership(term, 103, finance)), Set.copyOf(terms));
+              Set.of(
+                  new Membership(term, 101, general),
+                  new Membership(term, 102, general),
+                  new Membership(term, 103, general),
+                  salesTerm,
+                  new Membership(term, 103, finance)),
+              Set.copyOf(terms));
           Assertions.assertEquals(List.of(salesTerm), mapper.members(LAKE_ID, sales, 1, 0));
           Assertions.assertEquals(List.of(salesArticle), mapper.members(LAKE_ID, sales, 1, 1));
           Assertions.assertTrue(mapper.members(LAKE_ID, sales, 1, 2).isEmpty());
@@ -279,6 +293,7 @@ public class TestGlossaryTermDomainService extends TestJDBCBackend {
               .build(),
           false);
     }
+    general = service.findDomain(LAKE_ID, Domain.GENERAL).domainId();
     sales = domain("Sales");
     finance = domain("Finance");
   }

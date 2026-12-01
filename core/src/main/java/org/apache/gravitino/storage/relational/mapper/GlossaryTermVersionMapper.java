@@ -113,6 +113,15 @@ public interface GlossaryTermVersionMapper {
       @Param("maxVersionId") long maxVersionId,
       @Param("limit") int limit);
 
+  /** Records the effective domain of a legacy candidate before retiring its open state. */
+  @UpdateProvider(
+      type = GlossaryTermVersionSQLProviderFactory.class,
+      method = "freezeLegacySnapshot")
+  void freezeLegacySnapshot(
+      @Param("termId") long termId,
+      @Param("versionId") long versionId,
+      @Param("snapshot") String snapshot);
+
   /** Records the decision without replacing the snapshot. */
   @UpdateProvider(
       type = GlossaryTermVersionSQLProviderFactory.class,

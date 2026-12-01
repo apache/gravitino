@@ -2499,7 +2499,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
             0];
     assertEquals(List.of(), allHidden.getBindings());
     assertEquals(Boolean.FALSE, allHidden.getBindingsTruncated());
-    LookupTooBroadException total = assertLookupStopsAtBindingBudget(views, List.of("group"), 9990);
+    LookupTooBroadException total = assertLookupStopsAtBindingBudget(views, List.of("group"), 9980);
     assertEquals(perTerm.getMessage(), total.getMessage());
     assertEquals(
         10,
@@ -2647,7 +2647,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
     // The first root's trailing metric must not consume the second root's budget.
     List<Integer> fetched = new ArrayList<>();
     try (MockedConstruction<TermLookupBudget> ignored =
-            limitLookupTo(2 + hidden.size() + visible.size() + 1);
+            limitLookupTo(4 + hidden.size() + visible.size() + 1);
         MockedStatic<SqlSessions> reads = observeBindingReads(fetched, new ArrayList<>())) {
       TermDTO[] both =
           as(
@@ -2695,7 +2695,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
     openManager.createTerm(
         LAKE, TermSpec.builder("OldPeer").withStatus(old).withRelated("Root").build());
     GlossaryTermViews views = new GlossaryTermViews(openManager);
-    try (MockedConstruction<TermLookupBudget> ignored = limitLookupTo(4)) {
+    try (MockedConstruction<TermLookupBudget> ignored = limitLookupTo(5)) {
       TermDTO root =
           views
               .listTerms(LAKE, null, null, GlossaryTerm.Status.APPROVED, List.of("Root"), false)[0];
@@ -2733,7 +2733,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
         LAKE,
         TermSpec.builder("Approved")
             .withStatus(GlossaryTerm.Status.APPROVED)
-            .withDomains("Visible", "Private")
+            .withDomains("Visible")
             .build());
     openManager.createTerm(
         LAKE,

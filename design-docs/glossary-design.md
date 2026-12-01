@@ -52,8 +52,7 @@ version comparisons and grants on domains. Implementation Steps lists what each 
    topics and models (where the data is), and to semantic-model metrics (what is computed from it).
    Column bindings in Step 1 support table columns only; views themselves can be bound. A term
    lists its objects, and an object lists its terms. A binding never gives access to data.
-4. **Domains**: a term belongs to zero or more domains. A domain is optional when a term is
-   created. Domains group and filter terms. Definition privileges on a domain apply to its terms.
+4. **Domains**: each term belongs to one governing domain. Omitting it at creation selects General. Domains group and filter terms. Definition privileges on a domain apply to its terms.
 5. **OSS default status policy**: terms can be `DRAFT`, `APPROVED` or `DEPRECATED`. New terms are
    `APPROVED`. Anyone who can edit a
    term can set its status, in the create or update call. There are no transition rules. Glossary
@@ -257,10 +256,10 @@ any depth. That is why this design needs the cycle check and the hierarchy lock.
 
 ### Domain membership
 
-A term belongs to zero or more domains. In Step 1 the definition privileges are granted on the
-metalake only, so a domain groups and filters terms but does not change who can see or manage them.
-In Step 2, domains also become the scope of grants (see Implementation Steps). Then membership
-decides who manages a term. **Decision: Option A, explicit relations**, decided in
+Every term and KB article belongs to one governing domain. Omitting the domain selects General. A grant on the
+governing domain or its current parent applies to the term. Asset and metric bindings can show
+where a term is used without granting definition privileges to other domains.
+**Decision: Option A, explicit relations**, decided in
 [review](https://github.com/apache/gravitino/pull/14239#discussion_r4512415347).
 Step 1 and Step 2 use this single membership source.
 Backing tags (Option B) are retained under [Alternatives Considered](#alternatives-considered),
@@ -272,15 +271,15 @@ not as an implementation prerequisite.
   `domain_id`, `member_type` and `member_id`, plus common store metadata. Each row references a
   real Domain and a member in the same metalake. Glossary uses `GLOSSARY_TERM` and the stable
   term ID. Term reads, writes and cleanup match both member type and ID.
-- The term API changes memberships through `domains` on create, `addDomain`, `removeDomain`
-  and the Domain detach endpoint. All changes go through `TermChangeHandler`.
-- Creating a term with Domains or changing membership in an alter requires the usual term
-  create or edit authority and effective `MANAGE_DOMAIN` on each changed Domain. In Step 2,
-  adding a membership also requires `CREATE_DEFINITION` on the destination Domain.
-- In Step 1, a Domain administrator with effective `MANAGE_DOMAIN` may explicitly detach a
-  named Term without term edit permission. The operation changes only the named membership.
-  An effective detach advances the term revision once and records the actor. A missing
-  membership is a no-op. In Step 2, the review workflow applies before any detach takes effect.
+- Creation accepts zero or one domain. An editor can move a term by sending `removeDomain` and
+  `addDomain` in one alter. The server validates the final membership under the term and domain
+  locks. An immediate move or a draft move requires `CREATE_DEFINITION` on the destination.
+  Clearing the final domain moves the definition to General.
+- An editor can propose moving an approved term under a review policy. The destination's holder
+  of `MANAGE_DEFINITIONS` can inspect the submitted candidate and decide it. The live term and
+  published history continue using their existing governing domain until approval.
+- Earlier versions supported multiple stored memberships. Existing reads and content edits
+  preserve those memberships. An editor selects their replacement explicitly in one change.
 - **Terms of a domain** (`GET /terms?domain=`) use the same scope as the Domain design: terms in
   the domain, and terms in its subdomains that the caller can see.
 - **Domains in a response**: every `TermDTO.domains` contains only domains the caller can see
@@ -297,9 +296,10 @@ not as an implementation prerequisite.
   names or counts. With effective `MANAGE_DOMAIN`, the administrator can use the shared
   `GET /domains/{domain}/definition-members` list to find direct members. The list includes
   hidden drafts and returns only `type` and the current `name` per live member. Term content
-  reads use the Glossary definition permissions. An absent Term or membership gets the same
-  success response as an effective detach. In Step 2, proposed detachments must be approved
-  before the Domain can be dropped.
+  reads and membership changes use Glossary definition permissions. A term editor can move the
+  term to an authorized destination. Clearing it under immediate publication or for a draft
+  requires creation authority on General. For an approved term under review, the source editor
+  can propose clearing it and a General steward must approve the move.
 - **Descriptive tags** on terms use the existing tag APIs and `APPLY_TAG`. A tag on a term never
   changes its domains, even when the tag backs a domain.
 
@@ -308,7 +308,7 @@ not as an implementation prerequisite.
 1. **In Step 2, the domain decides who can read and manage a term.** For an asset, being in a domain
    gives nobody any permission. That is why the Domain design lets anyone with `APPLY_TAG` add an
    asset. It is also why the Domain design does not allow access grants on domains. Terms are the
-   opposite case: in Step 2, the grants on a term's domains decide who can see, edit and approve
+   opposite case: in Step 2, the grants on a term's governing domain decide who can see, edit and approve
    it. With Option B, adding a tag would change these permissions.
 2. **Tag permissions go to other people.** In the Domain design, admins give `APPLY_TAG` on a
    domain's tag to the owners of the tables in that domain. With Option B in Step 2, any of these
@@ -328,9 +328,8 @@ not as an implementation prerequisite.
    Option B makes terms taggable, adds a member type, and adds term-only rules to the shared tag
    code.
 
-The cost: the terms of a domain are listed by `GET /terms?domain=`, not by
-`GET /domains/{domain}/objects`. Both use the same rules: a term can be in several domains, and a
-domain includes its subdomains.
+The term list accepts a domain filter and includes its visible subdomains. The domain's object
+list uses the backing tag to identify assets.
 
 ### Bindings
 
@@ -620,16 +619,16 @@ In Step 1, the three privileges are granted on the metalake:
   deleting requires effective MANAGE. A deny on MANAGE removes the all-term path, but leaves
   effective CREATE usable on own terms. The metalake owner always passes these privilege checks;
   Step 2 workflow conditions still apply.
-- **Domain management**: the Domain definition member list and Step 1 detach use only the
-  Domain management check. Both require effective `MANAGE_DOMAIN` on the requested Domain.
+- **Domain management**: the Domain definition member list checks Domain management authority.
+  Term editors use the glossary API to change a term's governing domain.
 - **Bindings** are written on the object, by the object admin (`APPROVED` terms only) or by the
   term editor. See Bindings.
 - **Owner** (a user or a group), set through `/owners/glossary_term/{term}`. When a group owns a
   term, all its members count as the owner. Transfers retain the existing owner API's current-owner
   or metalake-owner checks. MANAGE_DEFINITIONS and MANAGE_GRANTS do not replace that check.
   For glossary terms, resolve ownership from the store rather than shared owner/name caches.
-- **Create** needs `CREATE_DEFINITION` on the metalake, and `MANAGE_DOMAIN` on each Domain in the
-  request. The creator becomes the owner.
+- **Create** needs effective `CREATE_DEFINITION` at the selected domain including General when
+  the caller omits a domain. The creator becomes the owner.
 - **Implementation**: add shared glossary authorization checks for effective VIEW, CREATE and
   MANAGE on the metalake, and for reading, editing and deleting a term using the rules above.
   REST endpoints and request-body checks use these same checks. Do not use
@@ -695,10 +694,8 @@ updates in one transaction, and hold the locks until commit or rollback. If a re
 the plan needs an earlier lock or an additional term row that would break ID order, roll back
 and rebuild the plan before writing.
 
-In Step 1, Term creation with Domains, `addDomain`, `removeDomain` and explicit detach all
-recheck `MANAGE_DOMAIN` in the write transaction for each affected Domain after locking it.
-Use each Domain's current parent relationship to evaluate inherited privileges, as in existing
-Domain mutations. Apply changes only after all checks pass and hold the locks through commit.
+A term update resolves the final destination while holding the relevant domain locks. Recheck
+the source edit permission and use the destination's current parent for inherited privileges.
 
 | Operation                                           | Locks                                                                                                                 | Conflict it prevents                                    |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
@@ -757,7 +754,6 @@ All paths are under `/api/metalakes/{metalake}`. They follow the Tag, Policy and
 | Get                    | `GET /terms/{term}?status=`                                                      | -> `TermResponse`                                                        |
 | Alter                  | `PUT /terms/{term}`                                                              | `TermUpdatesRequest` -> `TermResponse`                                   |
 | Drop                   | `DELETE /terms/{term}`                                                           | -> `DropResponse`                                                        |
-| Detach from a Domain   | `DELETE /terms/{term}/domains/{domain}`                                          | No body -> `200` with `code: 0`                                          |
 | List Domain members    | `GET /domains/{domain}/definition-members`                                       | `limit`, `offset` -> `members`, `hasMore`                                |
 | Hierarchy              | `GET /terms/{term}/hierarchy?direction=BROADER\|NARROWER&status=`                | -> `TermTreeResponse`                                                    |
 | Bindings of a term     | `GET /terms/{term}/objects?kind=&types=&status=`                                 | -> `TermBindingListResponse`                                             |
@@ -775,9 +771,8 @@ On a Domain page, clients can use `/domains/{domain}/objects?types=TABLE` to sho
 tables and `/domains/{domain}/definition-members` in the administrator's membership view to
 find direct Term and Article members to detach.
 
-For the Domain definition member list and Step 1 detach, resolve the Domain and check
-`MANAGE_DOMAIN` before looking up members. A successful detach, missing Term or absent
-membership all return HTTP `200` with `{"code":0}`.
+The Domain definition member list checks Domain management authority before looking up members.
+Use the ordinary term update to move or clear a glossary term's governing domain.
 
 The Domain definition member list uses `limit=20` and `offset=0` by default, with limits
 from 1 to 1,000 and nonnegative offsets. Resolve live names from `domain_member_rel` by member
@@ -885,7 +880,7 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
 - **Clients** (Java, Python):
   - `GlossaryOperations` on `GravitinoMetalake`: `listTerms`, `listTermsInfo`, `getTerm`,
     `createTerm`, `alterTerm` (also sets the status), its optional-expected-revision-token overload,
-    `dropTerm`, `detachTermDomain`, and `matchTerms(words, domain)` with an optional
+    `dropTerm`, and `matchTerms(words, domain)` with an optional
     `includeBindings` variant.
     Lookup returns approved terms with bindings by default; callers can request definitions
     without binding expansion. It is also usable by agents that do not use MCP.
@@ -1255,9 +1250,8 @@ and their hierarchies as the metalake owner, and checks rules 2, 4 and 5.
 The design does not say these things. The tests use the answers below. If a reviewer wants a
 different answer, change it here first.
 
-1. **Order of checks**: the Domain definition member list and Step 1 detach check Domain
-   management before resolving the member. For ordinary Term operations, if the caller cannot
-   see the term, 404. If the caller can see it but has no privilege for the action, 403. For
+1. **Order of checks**: the Domain definition member list checks Domain management. Removing a
+   Term membership uses the ordinary Term alter API. If the caller cannot see the term, 404. If the caller can see it but has no privilege for the action, 403. For
    example, CREATE dropping its own term gets 403 in every
    status, while MANAGE can delete it in every status. If the caller has the privilege but the
    change breaks a rule, 400 or 409. Binding uses the two-path checks in Bindings: a hidden draft
@@ -1536,7 +1530,7 @@ The users for these cases:
 
 **T7. Domain membership**
 
-- T7.1 Create with two Domains the caller can manage. Get returns both.
+- T7.1 Creating with two Domains returns 400. Creating with a single authorized Domain returns that Domain.
 - T7.2 Use a `PUBLISHED` Domain. The caller has Term create or edit permission and only
   `USE_DOMAIN` on the target Domain. Verify that creating a Term with this Domain returns
   `403` and creates no Term. Verify that an alter combining `updateDefinition` and `addDomain`
@@ -1546,7 +1540,7 @@ The users for these cases:
 - T7.4 An authorized caller drops a `PUBLISHED` Domain with a Term member and no subdomains.
   Verify `400` with an instruction to unpublish first. Unpublish the Domain and verify the
   same drop now fails with `409 NonEmptyDomainException`. After a Term editor with
-  `MANAGE_DOMAIN` uses `removeDomain`, the drop works if no other live member remains.
+  `CREATE_DEFINITION` on General clears the term’s governing domain, the drop works if no other live member remains.
   When testing shared membership with another member type, verify its row survives Term removal
   and still blocks the drop. **(guard)**
 - T7.5 Race: one thread adds a Term to a `DRAFT` Domain with no subdomains while another drops
@@ -1557,7 +1551,7 @@ The users for these cases:
 - T7.7 Extend T5.16 with `addDomain` in the mixed alter and domains in the create. Domain rows
   are locked only after all term rows, and a rejected request leaves membership, content,
   relations and revisions unchanged.
-- T7.8 A readable term belongs to Sales and a domain the caller cannot see. Only Sales appears
+- T7.8 A readable legacy term belongs to Sales and a domain the caller cannot see. Only Sales appears
   in its returned domains, using the shared domain-filtering check. With both domains hidden,
   the term stays readable and its domain list is empty. Returned data contains no hidden-domain
   name, ID or count; stored membership stays intact, and reads do not change the revision.
@@ -1566,17 +1560,10 @@ The users for these cases:
   with a hidden draft Term. The error returns no Term name or count. Use the same caller to
   obtain the draft's type and name from the Domain member list and verify a direct Term read
   returns `404`.
-  Detach the Term explicitly. Verify `200` with `{"code":0}` on success, retry and for an absent Term.
-  Verify the draft, other memberships and bindings remain intact, the revision advances once,
-  and the now-empty Domain can be dropped.
-  The same caller cannot use the ordinary alter to edit or add membership. **(guard)**
-- T7.10 Use published Domains Finance, Risk and Trading, with Trading initially under Finance.
-  Give a Term editor `MANAGE_DOMAIN` on Finance only. Run the race for an explicit detach
-  from Trading and, with a fresh fixture, for a mixed alter that updates a Term's definition
-  and adds it to Trading. In each case, pause the write after its initial management check.
-  Move Trading under Risk in another session and commit before the write obtains the Domain
-  lock. Verify `403` and confirm that the definition, membership and Term revision are
-  unchanged. **(guard)**
+  Clear the domain as the term editor with destination authority. Verify the term, its bindings,
+  and the next revision before deleting the empty domain.
+- T7.10 Move a destination subdomain during a term update. Verify that the locked check uses
+  current parent grants and that a rejected move leaves the definition and revision unchanged.
 
 **T8. REST**
 
@@ -1922,8 +1909,8 @@ parallel once the tasks they depend on are merged.
       terms inside relation lists. No Step 1 approval capability. Depends on: T4.
 - [ ] **T7. Add domain membership** (`core/`, `scripts/`, `server/`). Introduce the shared `domain_member_rel`
       schema and mapper as a standalone storage change for reuse by Article T2. Add and remove
-      term memberships on create and alter with the Domain management check. Support explicit
-      detach by the Domain administrator. Provide the shared Domain member list and Term
+      term memberships on create and alter with the destination definition privilege check. Support explicit
+      moves by term editors. Provide the shared Domain member list and Term
       name resolution for reuse by Article. Check all live member types on Domain drop.
       Shared domain filtering on term results and mixed relation/domain lock-order tests.
       Depends on: T4, T5, T6, prerequisites.
@@ -2048,7 +2035,7 @@ publication. Public request/response shapes remain reusable; write behavior inte
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | Term model           | Terms with definitions, synonyms, owner, links, properties and source reference                                           | Same terms                                                                               |
 | Relations            | Several broader terms, related terms, cycle check, cleanup                                                                | Relation changes are reviewed                                                            |
-| Domain membership    | Explicit relations (Option A); zero or more domains, optional on create; filters and cleanup                              | Same membership source; changes are reviewed and domains become the scope of grants      |
+| Domain membership    | Explicit relations (Option A); one optional governing domain; filters and cleanup                                         | Same membership source; changes are reviewed and domains become the scope of grants      |
 | Tags                 | Ordinary tags on terms through the existing tag APIs                                                                      | Same                                                                                     |
 | Bindings             | Catalogs, schemas, tables, views, table columns, filesets, topics, models and metrics; both privilege paths               | Binding changes are reviewed, on both paths                                              |
 | Privileges           | Metalake grants; CREATE maintains own terms; MANAGE reads, edits and deletes any term; private drafts, deny and filtering | MANAGE retains scoped administration and adds approval/rejection; grants also on domains |

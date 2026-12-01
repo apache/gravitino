@@ -283,10 +283,11 @@ draft = domain.unpublish()
 
 ### Delete a Domain
 
-To detach a glossary term, the caller must be able to edit the term and read the domain, and must
-have effective `VIEW_DEFINITION` and `CREATE_DEFINITION` on that domain. If a term owner relies on
-the domain being published for access, have them remove the membership **before** the domain
-administrator unpublishes it.
+Every metalake has a built-in `General` domain. It is created published and cannot be renamed
+or deleted. Removing a term or KB Article from its governing domain moves it to `General`.
+An immediate move requires edit access to the definition and effective `CREATE_DEFINITION`
+on `General`. For an approved term under a review policy, a source editor can propose the move
+and a steward with effective `MANAGE_DEFINITIONS` on `General` decides it.
 
 Unpublish the domain before deleting it. Deleting a published domain returns HTTP 400, even when
 it has children or definition members. Before deleting the draft, detach or delete its subdomains
@@ -417,9 +418,10 @@ children = domain.list_subdomains_info()
 ### Attach or Move a Domain
 
 Attach Planning_US under Finance, replacing any current parent. The destination must be top-level
-and cannot be the domain itself. A domain with children cannot become a child; a published child
-requires a published destination. Tags and assignments remain intact; membership roll-ups and
-inherited permissions follow the new parent immediately. Attaching to the current parent is a no-op.
+and cannot be the domain itself. The built-in `General` domain and domains with children must
+stay top-level. A published child requires a published destination. Tags and assignments remain
+intact. Membership roll-ups and inherited permissions follow the new parent immediately. Attaching
+to the current parent is a no-op.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -485,10 +487,10 @@ detached = child.detach_from_parent()
 
 Creation always requires an explicit backing tag:
 
-| Intent | Java | Python | REST `backingTag` |
-| --- | --- | --- | --- |
-| Create a new valueless tag | `"finance", true` | `"finance", True` | `{"name":"finance","create":true}` |
-| Bind an existing tag | `"finance_data", false` | `"finance_data", False` | `{"name":"finance_data","create":false}` |
+| Intent                     | Java                    | Python                  | REST `backingTag`                        |
+| -------------------------- | ----------------------- | ----------------------- | ---------------------------------------- |
+| Create a new valueless tag | `"finance", true`       | `"finance", True`       | `{"name":"finance","create":true}`       |
+| Bind an existing tag       | `"finance_data", false` | `"finance_data", False` | `{"name":"finance_data","create":false}` |
 
 New backing tags allow no values and are owned by the creator. Creation never implicitly adopts an
 existing tag: `create=true` with an existing name conflicts. Any existing tag can be bound, whatever

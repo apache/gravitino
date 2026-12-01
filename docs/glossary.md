@@ -162,7 +162,7 @@ and the [Glossary REST specification](./open-api/terms.yaml).
 ### Access and ownership
 
 With authorization enabled, grant definition privileges on the metalake or on a domain. A term
-inherits grants from each member domain and its current parent. An explicit deny on any of these
+inherits grants from its governing domain and that domain's current parent. An explicit deny on any of these
 scopes or on the metalake overrides an allow for that privilege. The metalake owner can access all terms.
 
 `VIEW_DEFINITION` reads approved and deprecated terms. `CREATE_DEFINITION` includes view, permits
@@ -173,12 +173,28 @@ a term also requires management access. With the default policy, omitting the st
 publishes an approved term and makes the registered creator its owner.
 See [glossary privileges](./security/access-control.md#glossary-privileges).
 
-When creating a term with member domains, or adding or removing a membership, the caller needs
-read access and effective `VIEW_DEFINITION` and `CREATE_DEFINITION` on each affected domain.
-Changing an existing term also requires edit access to the term. A term can belong to several
-domains or none. A domain’s backing tag classifies data objects separately. Responses include
-only the domains the caller can read. Published domains require `USE_DOMAIN` and draft domains
-require `MANAGE_DOMAIN`, subject to ownership.
+Each term and Knowledge Base Article belongs to one governing domain. Creating a metalake also
+creates its published `General` domain. Omitting the domain or sending an empty `domains` array
+assigns the definition to `General`.
+Reads only return domains visible to the caller.
+Selecting a domain other than `General` also requires Domain read access (`USE_DOMAIN` for a
+published domain or `MANAGE_DOMAIN` for a draft). Create a term with effective `CREATE_DEFINITION` at
+its destination. To move an existing term,
+send `removeDomain` and `addDomain` together in one update. When moving from `General`,
+`addDomain` alone selects the new domain. For an immediate move or a draft
+move the editor needs effective `CREATE_DEFINITION` at the destination. To clear the domain,
+send only `removeDomain` to move the term to `General`. Under an approval policy the editor
+can propose moving an approved term, and a steward with effective `MANAGE_DEFINITIONS` at the
+destination approves or rejects the proposal. Its published domain applies until approval.
+If the destination is deleted before approval, publication fails. A steward with effective
+`MANAGE_DEFINITIONS` on the published term can still reject the proposal.
+
+Before upgrading a development database, rename any user-created domain called `General` so its
+grants stay with the original domain. Choose one governing domain for each term or article
+that has several and remove the other memberships. The 1.3.0-to-2.0.0 upgrade creates a
+`General` domain in each existing metalake and assigns definitions without a membership to it. Until a legacy definition has one governing domain, reads retain its stored
+memberships and their deny rules. Binding a term to another domain's assets
+does not change its governing domain or grant privileges on the term.
 
 For bindings, a caller who can
 edit the term can associate it with a readable target. A caller with administrative authority on

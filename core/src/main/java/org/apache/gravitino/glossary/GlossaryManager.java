@@ -362,7 +362,7 @@ public final class GlossaryManager {
         ns,
         lake -> {
           GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
-          if (spec == null || spec.domains().length == 0 || access.lakeViewDenied()) {
+          if (spec == null || access.lakeViewDenied()) {
             access.requireCreate(List.of());
           }
           GlossaryTermEntity term = TermEdits.create(ids.nextId(), ns, spec);
@@ -380,7 +380,8 @@ public final class GlossaryManager {
             edits.add(new TermRelations.Edit(RelationType.RELATED, name, true));
           }
           List<TermDomains.Edit> domainEdits = new ArrayList<>();
-          for (String domain : spec.domains()) {
+          for (String domain :
+              spec.domains().length == 0 ? new String[] {Domain.GENERAL} : spec.domains()) {
             domainEdits.add(new TermDomains.Edit(domain, true));
           }
           return withRelationPlan(
@@ -391,7 +392,7 @@ public final class GlossaryManager {
               true,
               ignored -> {},
               (fresh, plan) -> {
-                LockedDomains lockedDomains = planDomains(lake, term, domainEdits, access);
+                LockedDomains lockedDomains = planDomains(lake, term, domainEdits, access, false);
                 TermDomains domains = lockedDomains.plan();
                 GlossaryAccess lockedAccess = lockedDomains.access();
                 GlossaryTermEntity created =
@@ -403,8 +404,7 @@ public final class GlossaryManager {
                 terms.validateTermNameSynonymsAndSourceRef(created);
                 checkTermNameReservation(lake, created);
                 if (state == State.PUBLISHED) {
-                  handler.handle(
-                      null, created, () -> persistNewTerm(metalake, created, plan, domains));
+                  handler.handle(null, created, () -> persistNewTerm(metalake, created, plan));
                 }
                 Snapshot snapshot =
                     GlossaryTermVersions.captureSnapshot(
@@ -1286,8 +1286,7 @@ public final class GlossaryManager {
           Snapshot draft = GlossaryTermVersions.decodeSnapshot(row);
           long lake = draft.definition().getMetalakeId();
           GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
-          lockAuthorityDomains(
-              lake, termId, head.getPublishedVersion() == null ? draft : null, access);
+          lockAuthorityDomains(lake, termId, draft, access);
           if (!canReadTermVersion(head, row, access, draft, draft.term(namespace)))
             throw new NoSuchTermException("Glossary draft does not exist");
           GlossaryTermEntity base = null;
@@ -1299,6 +1298,17 @@ public final class GlossaryManager {
               throw staleCandidateConflict();
             }
             base = live.get(0);
+            if (!draft.domainIds().equals(DOMAINS.domainIds(lake, termId))) {
+              TermDomains.checkSingleDomain(draft.domainIds().size());
+              String[] destination = draft.currentDomainNames();
+              if (destination.length != draft.domainIds().size()) {
+                throw new NoSuchDomainException("The proposed governing domain no longer exists");
+              }
+              requireMoveDestination(
+                  access, destination, base.status() != GlossaryTerm.Status.APPROVED);
+            }
+          } else {
+            TermDomains.checkSingleDomain(draft.domainIds().size());
           }
           restoreDraftDefinitionStatus(draft, base);
           if (hasTermVisibilityFilter()) {
@@ -1475,9 +1485,26 @@ public final class GlossaryManager {
         planCandidateDomains(lake, term.id(), liveMembers, previous.domains(), domainEdits, access);
     TermDomains domains = lockedDomains.plan();
     GlossaryAccess lockedAccess = lockedDomains.access();
-    if ((!liveMembers.isEmpty() || !previous.domains().isEmpty())
+    if (live != null) {
+      // A destination steward may read the proposal. Editing still requires source authority.
+      requireEdit(
+          lockedAccess, ident, publishedTerm(lockedAccess, term.namespace(), lake, term.id()));
+      if (hasTermVisibilityFilter() && !isVisibleVersion(term, publication)) {
+        throw missingRelationRoot(ident);
+      }
+    } else if (!previous.domains().isEmpty()
         && !canReadTermVersion(head, row, lockedAccess, previous, term)) {
       throw missingRelationRoot(ident);
+    }
+    boolean isMove = live == null ? domains.changed() : !liveMembers.equals(domains.ids());
+    if (!domainEdits.isEmpty() || (state == State.SUBMITTED && (live == null || isMove))) {
+      domains.checkSingleDomain();
+    }
+    if (isMove) {
+      requireMoveDestination(
+          lockedAccess,
+          domains.names(),
+          live == null || live.status() != GlossaryTerm.Status.APPROVED);
     }
     boolean domainsChanged = domains.changed() || !previous.domainIds().equals(domains.ids());
     GlossaryTermEntity edited =
@@ -1564,7 +1591,8 @@ public final class GlossaryManager {
                   checkRevision(ident, locked, conditional, token);
                 },
                 (locked, plan) -> {
-                  LockedDomains lockedDomains = planDomains(lake, locked, domainEdits, access);
+                  LockedDomains lockedDomains =
+                      planDomains(lake, locked, domainEdits, access, approval);
                   return applyChanges(
                       approval,
                       ident,
@@ -1591,7 +1619,7 @@ public final class GlossaryManager {
           LockedDomains lockedDomains =
               domainEdits.isEmpty() && before.domains().length == 0
                   ? new LockedDomains(null, access)
-                  : planDomains(lakeOf(ident), before, domainEdits, access);
+                  : planDomains(lakeOf(ident), before, domainEdits, access, approval);
           return applyChanges(
               approval,
               ident,
@@ -1864,10 +1892,16 @@ public final class GlossaryManager {
     } else {
       GlossaryTermEntity current = live.get(0);
       GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
-      if (!readable.test(current)
-          || !access.canRead(current)
-          || (requireEditor && !access.canEdit(current)))
+      if (!readable.test(current) || (requireEditor && !access.canEdit(current)))
         throw new NoSuchTermException("Glossary term does not exist");
+      if (!access.canRead(current)) {
+        if (head == null || head.getCandidateVersion() == null)
+          throw new NoSuchTermException("Glossary term does not exist");
+        Version row = mapper.getVersionByTermIdAndVersionId(id, head.getCandidateVersion());
+        Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
+        if (!canReviewMove(head, row, access, snapshot, snapshot.term(current.namespace())))
+          throw new NoSuchTermException("Glossary term does not exist");
+      }
       if (head == null) {
         if (!mayInitialize) return null;
         head = GlossaryTermVersions.loadOrCreateVersionHead(lake, current.id());
@@ -1954,9 +1988,15 @@ public final class GlossaryManager {
       @Nullable Map<Long, Long> currentUserIds) {
     if (access.lakeViewDenied()) return false;
     GlossaryTermEntity authority = versionAuthority(access, head, snapshot, term);
-    if (State.PUBLISHED.name().equals(row.getLifecycle()))
-      return access.canRead(term.id(), term.status(), List.of(authority.domains()));
-    if (head.getPublishedVersion() != null) return access.canEdit(authority);
+    if (State.PUBLISHED.name().equals(row.getLifecycle())) {
+      // A steward who can only review the move cannot read the source term's published history.
+      return term.status() == GlossaryTerm.Status.DRAFT
+          ? access.canEdit(authority)
+          : access.canRead(authority);
+    }
+    if (head.getPublishedVersion() != null) {
+      return access.canEdit(authority) || canReviewMove(head, row, access, snapshot, term);
+    }
     if (access.canManage(authority)) return true;
     String currentUser = PrincipalUtils.getCurrentUserName();
     if (!term.auditInfo().creator().equals(currentUser)) return false;
@@ -1975,6 +2015,19 @@ public final class GlossaryManager {
       }
     }
     return currentUserId != null && currentUserId.equals(snapshot.creatorUserId());
+  }
+
+  private boolean canReviewMove(
+      Head head,
+      Version row,
+      GlossaryAccess access,
+      Snapshot snapshot,
+      GlossaryTermEntity proposed) {
+    if (!Objects.equals(head.getCandidateVersion(), row.getVersionId())
+        || !State.SUBMITTED.name().equals(row.getLifecycle())) return false;
+    String[] destination = snapshot.currentDomainNames();
+    return destination.length == snapshot.domainIds().size()
+        && access.canManage(TermEdits.withDomains(proposed, destination));
   }
 
   private GlossaryTermEntity versionAuthority(
@@ -2000,10 +2053,10 @@ public final class GlossaryManager {
   // The caller holds the term or unpublished version head lock. A domain can still move or
   // be renamed until its own row is locked. Resolve privileges only after acquiring these locks.
   private static void lockAuthorityDomains(
-      long lake, long termId, @Nullable Snapshot unpublished, GlossaryAccess access) {
+      long lake, long termId, @Nullable Snapshot candidate, GlossaryAccess access) {
     if (!access.needsDomainScopes()) return;
-    Set<Long> members = unpublished == null ? DOMAINS.domainIds(lake, termId) : Set.of();
-    Set<Long> candidateIds = unpublished == null ? Set.of() : unpublished.domainIds();
+    Set<Long> members = DOMAINS.domainIds(lake, termId);
+    Set<Long> candidateIds = candidate == null ? Set.of() : candidate.domainIds();
     if (!members.isEmpty() || !candidateIds.isEmpty()) {
       DOMAINS.lockDomains(lake, members, candidateIds, Set.of(), ignored -> {});
     }
@@ -2026,7 +2079,7 @@ public final class GlossaryManager {
                   Version row = mapper.getVersionByTermIdAndVersionId(termId, candidateVersionId);
                   if (!State.SUBMITTED.name().equals(row.getLifecycle()))
                     throw staleCandidateConflict();
-                  Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
+                  Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row, mapper);
                   Set<Long> locks = new HashSet<>();
                   if (outcome == State.PUBLISHED) {
                     locks.addAll(snapshot.related());
@@ -2069,11 +2122,7 @@ public final class GlossaryManager {
                           GlossaryAccess access =
                               GlossaryAccess.forRequest(metalake, authorizationEnabled);
                           if (outcome == State.REJECTED) {
-                            lockAuthorityDomains(
-                                lake,
-                                termId,
-                                locked.getPublishedVersion() == null ? snapshot : null,
-                                access);
+                            lockAuthorityDomains(lake, termId, snapshot, access);
                           }
                           GlossaryTermEntity before = null;
                           if (locked.getPublishedVersion() != null
@@ -2083,8 +2132,20 @@ public final class GlossaryManager {
                               throw new NoSuchTermException("Glossary term does not exist");
                             }
                           }
-                          if (!access.canManage(
-                              versionAuthority(access, locked, snapshot, after))) {
+                          String[] destination = snapshot.currentDomainNames();
+                          boolean missingDestination =
+                              destination.length != snapshot.domainIds().size();
+                          if (locked.getPublishedVersion() != null
+                              && missingDestination
+                              && outcome == State.PUBLISHED) {
+                            throw new NoSuchDomainException(
+                                "The proposed governing domain no longer exists");
+                          }
+                          GlossaryTermEntity decisionTarget =
+                              missingDestination && outcome == State.REJECTED
+                                  ? versionAuthority(access, locked, snapshot, after)
+                                  : TermEdits.withDomains(after, destination);
+                          if (!access.canManage(decisionTarget)) {
                             throw new ForbiddenException(
                                 "Deciding a glossary candidate requires MANAGE_DEFINITIONS");
                           }
@@ -2142,10 +2203,6 @@ public final class GlossaryManager {
     for (long domain : current) {
       DomainPO target = domainRows.get(domain);
       oldNames.put(domain, target.domainName());
-      if (!snapshot.domainIds().contains(domain)) {
-        requireAccessToResolvedDomain(target.domainName(), target, lockedAccess);
-        lockedAccess.requireCreate(List.of(target.domainName()));
-      }
     }
     for (long domain : snapshot.domainIds()) {
       DomainPO target = domainRows.get(domain);
@@ -2153,19 +2210,18 @@ public final class GlossaryManager {
       if (target == null) {
         throw new NoSuchDomainException("Domain %s does not exist", frozenName);
       }
-      if (!current.contains(domain)) {
-        requireAccessToResolvedDomain(frozenName, target, lockedAccess);
+      if (before == null) {
+        if (!Domain.GENERAL.equals(target.domainName()))
+          requireAccessToResolvedDomain(frozenName, target, lockedAccess);
         lockedAccess.requireCreate(List.of(target.domainName()));
       }
       newNames.put(domain, target.domainName());
     }
     TermDomains domains = new TermDomains(lake, id, oldNames);
     domains.replace(newNames);
+    if (before == null || domains.changed()) domains.checkSingleDomain();
     if (before != null) {
       before = withVisibleLockedDomains(id, before, domains);
-      if (!lockedAccess.canManage(before)) {
-        throw new ForbiddenException("Publishing a glossary term requires MANAGE_DEFINITIONS");
-      }
     }
     if (before == null && authorizationEnabled) {
       lockCandidateCreator(lake, after.auditInfo().creator(), snapshot.creatorUserId());
@@ -2186,7 +2242,7 @@ public final class GlossaryManager {
         finalBefore,
         resolvedAfter,
         () -> {
-          if (finalBefore == null) persistNewTerm(metalake, resolvedAfter, relations, domains);
+          if (finalBefore == null) persistNewTerm(metalake, resolvedAfter, relations);
           else {
             persistDefinition(finalBefore.nameIdentifier(), resolvedAfter);
             relations.persist();
@@ -2222,7 +2278,7 @@ public final class GlossaryManager {
   }
 
   private void persistNewTerm(
-      String metalake, GlossaryTermEntity term, @Nullable TermRelations plan, TermDomains domains) {
+      String metalake, GlossaryTermEntity term, @Nullable TermRelations plan) {
     try {
       terms.insert(term, false);
     } catch (EntityAlreadyExistsException e) {
@@ -2233,7 +2289,6 @@ public final class GlossaryManager {
     if (plan != null) {
       plan.persist();
     }
-    domains.persist();
     if (authorizationEnabled) {
       OwnerMetaService.getInstance()
           .setOwner(
@@ -2334,17 +2389,24 @@ public final class GlossaryManager {
   record LockedDomains(@Nullable TermDomains plan, GlossaryAccess access) {}
 
   /**
-   * Resolves, authorizes and locks every requested domain after all term rows of the request are
-   * locked. A missing domain and a hidden draft domain report the same error.
+   * Locks domains after the term rows, checks visibility for newly selected domains, and authorizes
+   * the final membership. An editor can remove a known source membership even when it is hidden.
    */
   private LockedDomains planDomains(
-      long lake, GlossaryTermEntity term, List<TermDomains.Edit> edits, GlossaryAccess termAccess) {
+      long lake,
+      GlossaryTermEntity term,
+      List<TermDomains.Edit> edits,
+      GlossaryAccess termAccess,
+      boolean approval) {
     long termId = term.id();
     Set<Long> members = term.domains().length == 0 ? Set.of() : DOMAINS.domainIds(lake, termId);
     Set<String> requested = new HashSet<>();
+    Set<String> additions = new HashSet<>();
     for (TermDomains.Edit edit : edits) {
       requested.add(edit.domain());
+      if (edit.add()) additions.add(edit.domain());
     }
+    if (edits.stream().anyMatch(edit -> !edit.add())) requested.add(Domain.GENERAL);
     if (members.isEmpty() && requested.isEmpty()) {
       return new LockedDomains(new TermDomains(lake, termId, Map.of()), termAccess);
     }
@@ -2358,7 +2420,9 @@ public final class GlossaryManager {
             requested,
             domain -> {
               String name = domain.domainName();
-              requireVisibleDomain(name, domain, access);
+              if (!Domain.GENERAL.equals(name)
+                  && (additions.contains(name) || !members.contains(domain.domainId())))
+                requireVisibleDomain(name, domain, access);
               targets.put(name, domain);
             });
     Map<Long, String> current = new HashMap<>();
@@ -2371,8 +2435,15 @@ public final class GlossaryManager {
     }
     for (TermDomains.Edit edit : edits) {
       DomainPO target = targets.get(edit.domain());
-      access.requireCreate(List.of(target.domainName()));
       plan.edit(edit, target.domainId(), target.domainName());
+    }
+    if (!edits.isEmpty()) {
+      if (plan.ids().isEmpty()) plan.defaultToGeneral(targets.get(Domain.GENERAL).domainId());
+      plan.checkSingleDomain();
+      if (plan.changed()) {
+        requireMoveDestination(
+            access, plan.names(), !approval || term.status() != GlossaryTerm.Status.APPROVED);
+      }
     }
     return new LockedDomains(plan, access);
   }
@@ -2390,6 +2461,7 @@ public final class GlossaryManager {
     for (TermDomains.Edit edit : edits) {
       if (edit.add() || !snapshotIdsByName.containsKey(edit.domain())) requested.add(edit.domain());
     }
+    if (edits.stream().anyMatch(edit -> !edit.add())) requested.add(Domain.GENERAL);
     if (liveMembers.isEmpty() && previousDomains.isEmpty() && requested.isEmpty()) {
       return new LockedDomains(new TermDomains(lake, termId, Map.of()), termAccess);
     }
@@ -2404,7 +2476,7 @@ public final class GlossaryManager {
             requested,
             domain -> {
               String name = domain.domainName();
-              requireVisibleDomain(name, domain, access);
+              if (!Domain.GENERAL.equals(name)) requireVisibleDomain(name, domain, access);
               targets.put(name, domain);
             });
     Map<Long, String> current = new HashMap<>(previousDomains);
@@ -2421,13 +2493,13 @@ public final class GlossaryManager {
       Long originalId = snapshotIdsByName.get(edit.domain());
       DomainPO target = originalId == null ? targets.get(edit.domain()) : locked.get(originalId);
       if (target != null) {
-        requireAccessToResolvedDomain(edit.domain(), target, access);
-        access.requireCreate(List.of(target.domainName()));
         plan.edit(edit, target.domainId(), target.domainName());
       } else if (!edit.add() && originalId != null) {
         plan.edit(edit, originalId, edit.domain());
       }
     }
+    if (!edits.isEmpty() && plan.ids().isEmpty())
+      plan.defaultToGeneral(targets.get(Domain.GENERAL).domainId());
     for (long id : plan.ids()) {
       if (!locked.containsKey(id)) {
         throw new NoSuchDomainException("Domain %s does not exist", current.get(id));
@@ -2466,6 +2538,18 @@ public final class GlossaryManager {
       }
     }
     return scope;
+  }
+
+  private static void requireMoveDestination(
+      GlossaryAccess access, String[] destination, boolean requireCreate) {
+    for (String name : destination) {
+      if (!Domain.GENERAL.equals(name) && !access.canUseDomain(name)) {
+        // A legacy membership retained by removal may have been hidden from the editor.
+        throw new ForbiddenException(
+            "Selecting a governing domain requires read access to the destination");
+      }
+    }
+    if (requireCreate) access.requireCreate(List.of(destination));
   }
 
   private static void requireVisibleDomain(

@@ -68,7 +68,7 @@ final class ArticleDomains {
     List<Set<Long>> steps = new ArrayList<>();
     for (List<String> replacement : replacements) {
       Set<Long> step = new HashSet<>();
-      for (String name : replacement) {
+      for (String name : replacement.isEmpty() ? List.of(Domain.GENERAL) : replacement) {
         step.add(ids.computeIfAbsent(name, key -> find(key).domainId()));
       }
       steps.add(step);
@@ -79,47 +79,26 @@ final class ArticleDomains {
   Set<Long> check(Replacement plan, Set<Long> current, boolean lock) {
     Set<Long> targets = new TreeSet<>(current);
     targets.addAll(plan.named().keySet());
-    Set<Long> result = new HashSet<>();
+    Set<Long> result = plan.steps().get(plan.steps().size() - 1);
+    DomainEntity destination = null;
     for (long id : targets) {
       String name = plan.named().get(id);
       DomainEntity domain = currentDomain(id, name, lock);
-      boolean member = current.contains(id);
-      // An ordinary replacement edits the visible set. Hidden assignments require explicit detach.
-      if (member && name == null && !readable(domain)) {
-        result.add(id);
-        continue;
+      if (result.contains(id)) destination = domain;
+      if (authorization
+          && name != null
+          && !Domain.GENERAL.equals(name)
+          && (!current.contains(id) || (!result.equals(current) && result.contains(id)))) {
+        requireReadable(domain);
       }
-      boolean changed = false;
-      for (Set<Long> step : plan.steps()) {
-        boolean next = step.contains(id);
-        changed |= member != next;
-        member = next;
-      }
-      if (changed) {
-        requireManage(domain, name);
-      } else if (name != null && !readable(domain)) {
-        // A manager can retain an assignment even when USE_DOMAIN is explicitly denied.
-        requireManage(domain, name);
-      }
-      if (member) {
-        result.add(id);
+    }
+    if (!result.equals(current) && authorization) {
+      if (!ArticleAccess.forRequest(metalake).canCreate(destination)) {
+        throw new ForbiddenException(
+            "Assigning an Article requires CREATE_DEFINITION on its governing domain");
       }
     }
     return result;
-  }
-
-  long manage(String name) {
-    DomainPO row = find(name);
-    requireManage(entity(row), name);
-    return row.domainId();
-  }
-
-  void lockManaged(long lake, long id, String name) {
-    DomainPO locked = lockDomain(id);
-    if (locked == null || locked.metalakeId() != lake) {
-      throw new NoSuchDomainException("Domain %s does not exist", name);
-    }
-    requireManage(currentDomain(id, name, false), name);
   }
 
   Set<Long> scope(String name) {
@@ -207,6 +186,13 @@ final class ArticleDomains {
     return entity(row);
   }
 
+  boolean matchesSource(String name, Set<Long> current) {
+    DomainPO row = find(name);
+    if (current.contains(row.domainId())) return true;
+    requireReadable(entity(row));
+    return false;
+  }
+
   private DomainPO find(String name) {
     DomainPO row =
         SessionUtils.getWithoutCommit(
@@ -232,16 +218,6 @@ final class ArticleDomains {
 
   private DomainEntity entity(DomainPO row) {
     return DomainPO.fromDomainPO(row, NamespaceUtil.ofDomain(metalake));
-  }
-
-  private void requireManage(DomainEntity domain, @Nullable String named) {
-    if (!allowed(domain, Name.MANAGE_DOMAIN)) {
-      if (named != null && domain.status() == Domain.Status.DRAFT) {
-        throw new NoSuchDomainException("Domain %s does not exist", named);
-      }
-      // A removed membership may have been hidden from the caller.
-      throw new ForbiddenException("Changing Article membership requires MANAGE_DOMAIN");
-    }
   }
 
   private void requireReadable(DomainEntity domain) {

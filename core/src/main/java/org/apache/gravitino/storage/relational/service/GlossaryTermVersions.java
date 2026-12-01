@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.storage.relational.service;
 
+import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.HashMap;
@@ -29,6 +30,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.glossary.TermPublication;
 import org.apache.gravitino.glossary.TermPublication.State;
 import org.apache.gravitino.json.JsonUtils;
@@ -176,8 +178,41 @@ public final class GlossaryTermVersions {
 
   /** Decodes the exact version previously recorded. */
   public static Snapshot decodeSnapshot(Version version) {
+    return decodeSnapshot(version, null);
+  }
+
+  /** Freezes an open legacy candidate's default domain before its lifecycle changes. */
+  public static Snapshot decodeSnapshot(
+      Version version, @Nullable GlossaryTermVersionMapper lockedMapper) {
     try {
-      return JsonUtils.anyFieldMapper().readValue(version.getSnapshot(), Snapshot.class);
+      Snapshot snapshot =
+          JsonUtils.anyFieldMapper().readValue(version.getSnapshot(), Snapshot.class);
+      if (!snapshot.domains().isEmpty()
+          || !(State.DRAFT.name().equals(version.getLifecycle())
+              || State.SUBMITTED.name().equals(version.getLifecycle()))) return snapshot;
+      // An open proposal written before General existed used an empty set as its destination.
+      DomainPO general =
+          GlossaryTermDomainService.getInstance()
+              .findDomain(snapshot.definition().getMetalakeId(), Domain.GENERAL);
+      Preconditions.checkState(
+          general != null, "Missing built-in General domain; complete the metastore upgrade");
+      Snapshot normalized =
+          new Snapshot(
+              snapshot.definition(),
+              snapshot.synonyms(),
+              Map.of(general.domainId(), Domain.GENERAL),
+              snapshot.broader(),
+              snapshot.related(),
+              snapshot.baseRelated(),
+              snapshot.referenceNames(),
+              snapshot.creatorUserId());
+      if (lockedMapper != null) {
+        lockedMapper.freezeLegacySnapshot(
+            snapshot.definition().getTermId(),
+            version.getVersionId(),
+            JsonUtils.anyFieldMapper().writeValueAsString(normalized));
+      }
+      return normalized;
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
@@ -196,6 +231,8 @@ public final class GlossaryTermVersions {
             head = mapper.getVersionHeadByMetalakeAndTermId(lake, id);
           }
           if (head.getCandidateVersion() != null) {
+            decodeSnapshot(
+                mapper.getVersionByTermIdAndVersionId(id, head.getCandidateVersion()), mapper);
             mapper.updateVersionLifecycle(id, head.getCandidateVersion(), State.SUPERSEDED.name());
           }
           TermPublication result = nextPublication(id, head, state, false);

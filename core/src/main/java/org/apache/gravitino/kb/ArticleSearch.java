@@ -63,6 +63,7 @@ final class ArticleSearch {
       throw new NoSuchMetalakeException(missing, "Metalake %s does not exist", metalake);
     }
 
+    ArticleAccess access = authorization ? ArticleAccess.forRequest(metalake) : null;
     List<Binding> targets = new ArrayList<>();
     if (filter.term() != null) {
       targets.add(
@@ -71,17 +72,45 @@ final class ArticleSearch {
     if (filter.object() != null) {
       targets.add(new ArticleAssets(metalake, authorization).readableTarget(lake, filter.object()));
     }
-    ArticleAccess access = authorization ? ArticleAccess.forRequest(metalake) : null;
-    if (access != null && !access.canView()) {
-      return ArticlePage.of(List.of(), false);
-    }
+    if (access != null && access.lakeViewDenied()) return ArticlePage.of(List.of(), false);
     Set<Long> scope = filter.domain() == null ? null : domains.scope(filter.domain());
-    boolean mayIncludeDrafts =
-        targets.isEmpty() && (filter.status() == null || filter.status() == ArticleStatus.DRAFT);
-    boolean allDrafts = mayIncludeDrafts && (access == null || access.canManage());
-    ArticleOwnerIds ownerIds =
-        mayIncludeDrafts && !allDrafts ? access.draftOwnerIds() : ArticleOwnerIds.NONE;
-    var rows = ArticleSearchService.search(lake, filter, scope, targets, allDrafts, ownerIds);
+    if (access == null) {
+      return page(
+          lake,
+          ArticleSearchService.search(lake, filter, scope, targets, true, ArticleOwnerIds.NONE),
+          filter.limit());
+    }
+    // SQL filters by targets/status first. Count the client offset only after checking the
+    // governing domain so a hidden Article can neither displace a result nor affect hasMore.
+    scope = access.readableDomainIds(scope);
+    if (scope != null && scope.isEmpty()) return ArticlePage.of(List.of(), false);
+    List<KnowledgeBaseArticlePO> rows = new ArrayList<>();
+    int skip = filter.offset();
+    int batch = Math.max(64, filter.limit() + 1);
+    KnowledgeBaseArticlePO cursor = null;
+    while (rows.size() <= filter.limit()) {
+      var candidates =
+          ArticleSearchService.search(
+              lake, filter, scope, targets, true, ArticleOwnerIds.NONE, batch, 0, cursor);
+      access.preload(lake, candidates.stream().map(KnowledgeBaseArticlePO::getArticleId).toList());
+      access.preloadOwners(
+          candidates.stream()
+              .filter(c -> ArticleStatus.DRAFT.name().equals(c.getStatus()))
+              .map(KnowledgeBaseArticlePO::getArticleId)
+              .toList());
+      for (var candidate : candidates) {
+        if (!access.canRead(candidate.getArticleId(), ArticleStatus.valueOf(candidate.getStatus())))
+          continue;
+        if (skip > 0) {
+          skip--;
+          continue;
+        }
+        rows.add(candidate);
+        if (rows.size() > filter.limit()) break;
+      }
+      if (candidates.size() < batch) break;
+      cursor = candidates.get(candidates.size() - 1);
+    }
     return page(lake, rows, filter.limit());
   }
 

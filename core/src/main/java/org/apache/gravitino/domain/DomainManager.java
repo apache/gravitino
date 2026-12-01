@@ -419,6 +419,9 @@ public class DomainManager implements DomainDispatcher {
         !Objects.equals(domain.id(), parent.id()),
         "Domain %s cannot be its own parent",
         domain.name());
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(domain.name()),
+        "The built-in General domain cannot be attached to another domain");
     if (domain.parent().filter(parent.name()::equals).isPresent()) {
       return;
     }

@@ -174,8 +174,11 @@ public class DomainIT extends BaseIT {
     String name = "Finance_US_East";
     Domain draft = create(name);
     assertEquals(name, metalake.getDomain(name).name());
-    assertEquals(Set.of(name), Set.of(metalake.listDomains()));
-    assertEquals(name, metalake.listDomainsInfo()[0].name());
+    Set<String> expectedNames = Set.of(Domain.GENERAL, name);
+    assertEquals(expectedNames, Set.of(metalake.listDomains()));
+    assertEquals(
+        expectedNames,
+        Arrays.stream(metalake.listDomainsInfo()).map(Domain::name).collect(Collectors.toSet()));
     assertEquals(Domain.Status.DRAFT, draft.status());
 
     // Mutations return a fresh snapshot and leave previously loaded state unchanged.
@@ -757,7 +760,11 @@ public class DomainIT extends BaseIT {
         metalake.createDomain(
             "value-contract", "original", Map.of("key", "value"), "value-contract-tag", true);
     Domain loaded = metalake.getDomain(created.name());
-    Domain listed = metalake.listDomainsInfo()[0];
+    Domain listed =
+        Arrays.stream(metalake.listDomainsInfo())
+            .filter(domain -> domain.name().equals(created.name()))
+            .findFirst()
+            .orElseThrow();
     assertEquals(created, loaded);
     assertEquals(loaded, listed);
     assertEquals(created.hashCode(), loaded.hashCode());
