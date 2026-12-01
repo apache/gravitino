@@ -100,7 +100,8 @@ public interface TermChange {
   }
 
   /**
-   * Assigns a governing domain. To move a term, remove its previous domain in the same request.
+   * Assigns a governing domain. Adding a domain to a term governed by General replaces General. To
+   * move from another domain, remove it in the same request.
    *
    * @param domain The name of the domain.
    * @return The term change.

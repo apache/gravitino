@@ -812,7 +812,6 @@ CREATE TABLE IF NOT EXISTS `semantic_model_source_rel` (
   COMMENT 'versioned semantic model dataset source associations';
 
 CREATE TABLE IF NOT EXISTS `domain_meta` (
-    is_general BOOLEAN NOT NULL DEFAULT FALSE,
     `domain_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'domain id',
     `domain_name` VARCHAR(128) NOT NULL COMMENT 'domain name',
     `metalake_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'metalake id',
@@ -825,6 +824,7 @@ CREATE TABLE IF NOT EXISTS `domain_meta` (
     `current_version` INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'domain current version',
     `last_version` INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'domain last version',
     `deleted_at` BIGINT(20) UNSIGNED NOT NULL DEFAULT 0 COMMENT 'domain deleted at',
+    `is_general` BOOLEAN NOT NULL DEFAULT FALSE COMMENT 'whether this is the built-in General domain of the metalake',
     PRIMARY KEY (`domain_id`),
     UNIQUE KEY `uk_mi_dn_del` (`metalake_id`, `domain_name`, `deleted_at`),
     KEY `domain_meta_idx_backing_tag` (`metalake_id`, `backing_tag_id`, `backing_tag_value`, `deleted_at`)

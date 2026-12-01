@@ -170,8 +170,8 @@ public interface Domain extends Auditable {
    * @throws NoSuchDomainException If this domain or the parent does not exist or is not visible to
    *     the caller.
    * @throws IllegalArgumentException If this domain cannot be attached to the parent, for example
-   *     because the parent is this domain or a sub-domain, this domain has sub-domains, or this
-   *     domain is published and the parent is not.
+   *     because this is the built-in General domain, the parent is this domain or a sub-domain,
+   *     this domain has sub-domains, or this domain is published and the parent is not.
    */
   Domain attachToParent(String parent) throws NoSuchDomainException, IllegalArgumentException;
 

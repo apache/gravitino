@@ -180,11 +180,14 @@ Reads only return domains visible to the caller.
 Selecting a domain other than `General` also requires Domain read access (`USE_DOMAIN` for a
 published domain or `MANAGE_DOMAIN` for a draft). Create a term with effective `CREATE_DEFINITION` at
 its destination. To move an existing term,
-send `removeDomain` and `addDomain` together in one update. For an immediate move or a draft
+send `removeDomain` and `addDomain` together in one update. When moving from `General`,
+`addDomain` alone selects the new domain. For an immediate move or a draft
 move the editor needs effective `CREATE_DEFINITION` at the destination. To clear the domain,
 send only `removeDomain` to move the term to `General`. Under an approval policy the editor
 can propose moving an approved term, and a steward with effective `MANAGE_DEFINITIONS` at the
 destination approves or rejects the proposal. Its published domain applies until approval.
+If the destination is deleted before approval, publication fails. A steward with effective
+`MANAGE_DEFINITIONS` on the published term can still reject the proposal.
 
 Before upgrading a development database, rename any user-created domain called `General` so its
 grants stay with the original domain. Choose one governing domain for each term or article
