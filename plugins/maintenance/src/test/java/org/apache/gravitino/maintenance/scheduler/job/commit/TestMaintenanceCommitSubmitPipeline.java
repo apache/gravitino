@@ -114,6 +114,19 @@ class TestMaintenanceCommitSubmitPipeline {
   }
 
   @Test
+  void testSubmitSkipsWhenBoundJobStillHoldsSlot() {
+    MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
+    TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
+
+    // A bound job that has not finished, or is inside its claim timeout grace, keeps the slot.
+    pipeline(Set.of(), Set.of(POLICY_ID), actions, mgr, false)
+        .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(30_000L));
+
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
+    verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
+  }
+
+  @Test
   void testSubmitSkipsWhenMinIntervalMsMissing() {
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
@@ -163,9 +176,20 @@ class TestMaintenanceCommitSubmitPipeline {
       TableMaintenanceActionMetaService actions,
       MaintenanceJobManager mgr,
       boolean coolingDown) {
+    return pipeline(inFlightPolicies, Set.of(), actions, mgr, coolingDown);
+  }
+
+  private static MaintenanceCommitSubmitPipeline pipeline(
+      Set<Long> inFlightPolicies,
+      Set<Long> boundPolicies,
+      TableMaintenanceActionMetaService actions,
+      MaintenanceJobManager mgr,
+      boolean coolingDown) {
     TableMaintenanceActionMetaService gateMeta = mock(TableMaintenanceActionMetaService.class);
     when(gateMeta.hasLiveUnboundClaim(anyLong(), anyLong(), anyLong()))
         .thenAnswer(inv -> inFlightPolicies.contains((Long) inv.getArgument(1)));
+    when(gateMeta.hasActiveBoundAction(anyLong(), anyLong(), anyLong()))
+        .thenAnswer(inv -> boundPolicies.contains((Long) inv.getArgument(1)));
     when(gateMeta.listInFlight(anyLong(), anyLong())).thenReturn(List.of());
     when(gateMeta.hasFinishedWithin(anyLong(), anyLong(), anyLong())).thenReturn(coolingDown);
     // MaintenanceActionManager is final; drive isOccupied via a stub meta service.
