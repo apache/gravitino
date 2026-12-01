@@ -88,10 +88,11 @@ public interface KnowledgeBaseArticleOperations {
 
   /**
    * Creates an article with current content and initial bindings. The governing Domain defaults to
-   * General and requires effective CREATE_DEFINITION. The creator becomes Owner when authorization
-   * is enabled. Newly bound Terms must be approved, and each bound object must be readable by the
-   * caller; otherwise the request fails without creating anything. A derived name that keeps
-   * colliding after the implementation's bounded retries also fails the request.
+   * General and requires effective CREATE_DEFINITION. Selecting another Domain also requires read
+   * access to it. The creator becomes Owner when authorization is enabled. Newly bound Terms must
+   * be approved, and each bound object must be readable by the caller; otherwise the request fails
+   * without creating anything. A derived name that keeps colliding after the implementation's
+   * bounded retries also fails the request.
    *
    * @param articleCreate the create request
    * @return the created article
@@ -122,8 +123,9 @@ public interface KnowledgeBaseArticleOperations {
   /**
    * Applies all changes atomically. Domain replacement requires Article edit authority and
    * effective CREATE_DEFINITION at the final destination, including General for an empty selection.
-   * After authorization, compare a supplied token against the locked Article before detecting a
-   * no-op. A matching no-op retains the token.
+   * Selecting a new destination other than General also requires read access to it. After
+   * authorization, compare a supplied token against the locked Article before detecting a no-op. A
+   * matching no-op retains the token.
    *
    * @param name the article name
    * @param changes the changes, including any binding deltas

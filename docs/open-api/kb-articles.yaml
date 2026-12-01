@@ -119,7 +119,8 @@ paths:
       summary: Create a Knowledge Base Article
       description: Creates the Article and its initial Domain, Term and asset relations in one transaction.
         A single governing domain is allowed. Omitting it or supplying an empty list selects General.
-        Creation requires effective CREATE_DEFINITION at the destination.
+        Creation requires effective CREATE_DEFINITION at the destination. Selecting a domain other than General also
+        requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
         The server generates a name from the title if the caller omits it. New Term bindings
         require approved Terms.
       requestBody:
@@ -179,7 +180,9 @@ paths:
       summary: Alter a Knowledge Base Article
       description: Applies all changes atomically. Supplying expectedRevision makes the edit conditional on
         the Article identity and revision. Changing the governing domain requires Article edit access and
-        effective CREATE_DEFINITION at the final destination. Clearing the list moves the Article to General.
+        effective CREATE_DEFINITION at the final destination. A new destination other than General also
+        requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
+        Clearing the list moves the Article to General.
         A matching no-op preserves the revision.
       requestBody:
         required: true
