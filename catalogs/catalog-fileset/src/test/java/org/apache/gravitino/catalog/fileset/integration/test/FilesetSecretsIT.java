@@ -122,6 +122,26 @@ public class FilesetSecretsIT extends BaseIT {
   }
 
   @Test
+  public void testPreCreateTestConnectionWithSecretBindings() {
+    String name = GravitinoITUtils.genRandomName("secret_probe_cat");
+
+    // Goes through client -> REST -> dispatchers -> CatalogManager with the in-memory provider.
+    Assertions.assertDoesNotThrow(
+        () ->
+            metalake.testConnection(
+                name,
+                Catalog.Type.FILESET,
+                "hadoop",
+                "comment",
+                ImmutableMap.of("location", baseLocation),
+                ImmutableMap.of("custom-secret", new SecretBinding("memory", "probe-plaintext")),
+                ImmutableMap.of()));
+
+    // The test must not create the catalog or leave anything behind.
+    Assertions.assertFalse(metalake.catalogExists(name));
+  }
+
+  @Test
   public void testAlterSchemaSecretBinding() throws IOException {
     String name = GravitinoITUtils.genRandomName("secret_schema");
     catalog
