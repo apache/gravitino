@@ -76,31 +76,39 @@ public interface TableMaintenanceActionMapper {
       @Param("claimTimeoutMs") long claimTimeoutMs);
 
   /**
-   * Closes the open row for the table and policy when its bound job is in a terminal state.
+   * Closes the open row for the table and policy when its bound job reached a terminal state at
+   * least {@code claimTimeoutMs} ago.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
+   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
    * @return number of rows closed
    */
   @UpdateProvider(
       type = TableMaintenanceActionSQLProviderFactory.class,
       method = "reclaimTerminalJobAction")
-  int reclaimTerminalJobAction(@Param("tableId") long tableId, @Param("policyId") long policyId);
+  int reclaimTerminalJobAction(
+      @Param("tableId") long tableId,
+      @Param("policyId") long policyId,
+      @Param("claimTimeoutMs") long claimTimeoutMs);
 
   /**
    * Returns the open row for the table and policy while its bound job has not reached a terminal
-   * state.
+   * state, or reached one less than {@code claimTimeoutMs} ago.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @return the open row bound to a live job, or null
+   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
+   * @return the open row bound to a live or recently finished job, or null
    */
   @Nullable
   @SelectProvider(
       type = TableMaintenanceActionSQLProviderFactory.class,
       method = "selectActiveBoundByTableAndPolicy")
   TableMaintenanceActionPO selectActiveBoundByTableAndPolicy(
-      @Param("tableId") long tableId, @Param("policyId") long policyId);
+      @Param("tableId") long tableId,
+      @Param("policyId") long policyId,
+      @Param("claimTimeoutMs") long claimTimeoutMs);
 
   /**
    * Returns the open unbound claim for the table and policy.
@@ -236,11 +244,10 @@ public interface TableMaintenanceActionMapper {
    * Releases the occupancy slot of a bound action row.
    *
    * @param actionId action row id
-   * @param finishedAt finish time in epoch millis, must be positive
    * @return number of rows updated
    */
   @UpdateProvider(type = TableMaintenanceActionSQLProviderFactory.class, method = "markFinished")
-  int markFinished(@Param("actionId") long actionId, @Param("finishedAt") long finishedAt);
+  int markFinished(@Param("actionId") long actionId);
 
   /**
    * Deletes the action row with the given id.
@@ -291,11 +298,14 @@ public interface TableMaintenanceActionMapper {
    *
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @return the latest finish time in epoch millis, or null if none
+   * @param minIntervalMs cooldown length in milliseconds
+   * @return number of completed rows that finished within the cooldown
    */
-  @Nullable
   @SelectProvider(
       type = TableMaintenanceActionSQLProviderFactory.class,
-      method = "selectMaxFinishedAt")
-  Long selectMaxFinishedAt(@Param("tableId") long tableId, @Param("policyId") long policyId);
+      method = "selectFinishedWithinCooldown")
+  long selectFinishedWithinCooldown(
+      @Param("tableId") long tableId,
+      @Param("policyId") long policyId,
+      @Param("minIntervalMs") long minIntervalMs);
 }

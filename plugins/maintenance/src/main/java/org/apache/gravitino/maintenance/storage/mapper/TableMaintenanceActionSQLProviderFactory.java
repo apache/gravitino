@@ -83,21 +83,28 @@ public class TableMaintenanceActionSQLProviderFactory {
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
+   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
    * @return UPDATE statement that closes an open row bound to a terminal job
    */
   public static String reclaimTerminalJobAction(
-      @Param("tableId") long tableId, @Param("policyId") long policyId) {
-    return getProvider().reclaimTerminalJobAction(tableId, policyId);
+      @Param("tableId") long tableId,
+      @Param("policyId") long policyId,
+      @Param("claimTimeoutMs") long claimTimeoutMs) {
+    return getProvider().reclaimTerminalJobAction(tableId, policyId, claimTimeoutMs);
   }
 
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
+   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
    * @return SELECT statement for an open row bound to a job that has not reached a terminal state
+   *     or finished recently
    */
   public static String selectActiveBoundByTableAndPolicy(
-      @Param("tableId") long tableId, @Param("policyId") long policyId) {
-    return getProvider().selectActiveBoundByTableAndPolicy(tableId, policyId);
+      @Param("tableId") long tableId,
+      @Param("policyId") long policyId,
+      @Param("claimTimeoutMs") long claimTimeoutMs) {
+    return getProvider().selectActiveBoundByTableAndPolicy(tableId, policyId, claimTimeoutMs);
   }
 
   /**
@@ -205,12 +212,10 @@ public class TableMaintenanceActionSQLProviderFactory {
 
   /**
    * @param actionId action id
-   * @param finishedAt finish millis
    * @return UPDATE statement
    */
-  public static String markFinished(
-      @Param("actionId") long actionId, @Param("finishedAt") long finishedAt) {
-    return getProvider().markFinished(actionId, finishedAt);
+  public static String markFinished(@Param("actionId") long actionId) {
+    return getProvider().markFinished(actionId);
   }
 
   /**
@@ -252,11 +257,14 @@ public class TableMaintenanceActionSQLProviderFactory {
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @return SELECT statement
+   * @param minIntervalMs cooldown length in milliseconds
+   * @return SELECT statement counting completed rows inside the cooldown
    */
-  public static String selectMaxFinishedAt(
-      @Param("tableId") long tableId, @Param("policyId") long policyId) {
-    return getProvider().selectMaxFinishedAt(tableId, policyId);
+  public static String selectFinishedWithinCooldown(
+      @Param("tableId") long tableId,
+      @Param("policyId") long policyId,
+      @Param("minIntervalMs") long minIntervalMs) {
+    return getProvider().selectFinishedWithinCooldown(tableId, policyId, minIntervalMs);
   }
 
   static TableMaintenanceActionBaseSQLProvider getProvider() {

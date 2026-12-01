@@ -57,6 +57,50 @@ public final class TableMaintenanceActionTestUtils {
   }
 
   /**
+   * Moves a completed action's {@code finished_at} by {@code deltaMs} on the database clock, so a
+   * test can place a finish in the past without sleeping.
+   *
+   * @param actionId the action row id
+   * @param deltaMs the signed shift in milliseconds
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void shiftFinishedAt(long actionId, long deltaMs) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement(
+                    "UPDATE table_maintenance_action SET finished_at = finished_at + ? "
+                        + "WHERE action_id = ? AND finished_at > 0")) {
+      statement.setLong(1, deltaMs);
+      statement.setLong(2, actionId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
+
+  /**
+   * Sets the job's {@code job_finished_at}, the time its terminal state was recorded.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @param finishedAt the finish time in epoch millis
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void setJobFinishedAt(long jobId, long finishedAt) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement(
+                    "UPDATE job_run_meta SET job_finished_at = ? WHERE job_run_id = ?")) {
+      statement.setLong(1, finishedAt);
+      statement.setLong(2, jobId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
+
+  /**
    * Moves a job to a status without going through {@code JobManager}, so a test can place a bound
    * action's job in a terminal state the way a cancel or a driver crash does.
    *

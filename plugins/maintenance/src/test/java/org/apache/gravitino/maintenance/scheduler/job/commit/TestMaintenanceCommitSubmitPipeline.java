@@ -129,9 +129,7 @@ class TestMaintenanceCommitSubmitPipeline {
   void testSubmitSkipsWhenFinishedInsideMinInterval() {
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
-    long finishedAt = System.currentTimeMillis();
-
-    pipeline(Set.of(), actions, mgr, finishedAt)
+    pipeline(Set.of(), actions, mgr, true)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(30_000L));
 
     verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
@@ -147,9 +145,7 @@ class TestMaintenanceCommitSubmitPipeline {
     when(actions.tryAcquireInFlightBatch(
             eq(TABLE_ID), eq(List.of(POLICY_ID)), eq(CLAIM_TIMEOUT_MS)))
         .thenReturn(Optional.of(claims));
-    long finishedAt = System.currentTimeMillis() - 60_000L;
-
-    pipeline(Set.of(), actions, mgr, finishedAt)
+    pipeline(Set.of(), actions, mgr, false)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(30_000L));
 
     verify(mgr).submitAndBind(eq("ml"), anyMap(), eq(claims));
@@ -159,21 +155,19 @@ class TestMaintenanceCommitSubmitPipeline {
       Set<Long> inFlightPolicies,
       TableMaintenanceActionMetaService actions,
       MaintenanceJobManager mgr) {
-    return pipeline(inFlightPolicies, actions, mgr, null);
+    return pipeline(inFlightPolicies, actions, mgr, false);
   }
 
   private static MaintenanceCommitSubmitPipeline pipeline(
       Set<Long> inFlightPolicies,
       TableMaintenanceActionMetaService actions,
       MaintenanceJobManager mgr,
-      @Nullable Long lastFinishedAt) {
+      boolean coolingDown) {
     TableMaintenanceActionMetaService gateMeta = mock(TableMaintenanceActionMetaService.class);
     when(gateMeta.hasLiveUnboundClaim(anyLong(), anyLong(), anyLong()))
         .thenAnswer(inv -> inFlightPolicies.contains((Long) inv.getArgument(1)));
     when(gateMeta.listInFlight(anyLong(), anyLong())).thenReturn(List.of());
-    if (lastFinishedAt != null) {
-      when(gateMeta.maxFinishedAt(anyLong(), anyLong())).thenReturn(lastFinishedAt);
-    }
+    when(gateMeta.hasFinishedWithin(anyLong(), anyLong(), anyLong())).thenReturn(coolingDown);
     // MaintenanceActionManager is final; drive isOccupied via a stub meta service.
     MaintenanceActionManager actionManager =
         new MaintenanceActionManager(gateMeta, CLAIM_TIMEOUT_MS);

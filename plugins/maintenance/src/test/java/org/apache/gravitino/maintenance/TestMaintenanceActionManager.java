@@ -19,7 +19,9 @@
 package org.apache.gravitino.maintenance;
 
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.expireClaim;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobFinishedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobRunStatus;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.shiftFinishedAt;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -70,15 +72,14 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
     Assertions.assertFalse(actionManager.canStart(table.id(), policyId, 3_600_000L));
 
-    long finishedAt = System.currentTimeMillis();
-    actions.markFinished(claim.actionId(), finishedAt);
+    actions.markFinished(claim.actionId());
     Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
-    Assertions.assertEquals(
-        finishedAt, actions.getByJobIdAndTableId(7001L, table.id()).finishedAt());
+    long finishedAt = actions.getByJobIdAndTableId(7001L, table.id()).finishedAt();
+    Assertions.assertTrue(finishedAt > 0L);
   }
 
   @TestTemplate
-  void testMinIntervalUsesActionFinishedAtOnly() throws IOException {
+  void testMinIntervalUsesActionFinishedAtOnly() throws Exception {
     String metalakeName = "maint_occ_ml2";
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, "cat");
@@ -96,8 +97,9 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
             .orElseThrow();
     long jobId = 8001L;
     actions.bindJobId(claim, jobId);
-    long finishedAt = System.currentTimeMillis() - 1_000L;
-    actions.markFinished(claim.actionId(), finishedAt);
+    actions.markFinished(claim.actionId());
+    // Move the finish 10s into the past on the database clock, so a 500ms window has elapsed.
+    shiftFinishedAt(claim.actionId(), -10_000L);
 
     Assertions.assertTrue(actionManager.isCoolingDown(table.id(), policyId, 60_000L));
     Assertions.assertFalse(actionManager.isCoolingDown(table.id(), policyId, 500L));
@@ -163,6 +165,8 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
       Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId), terminal.name());
 
       setJobRunStatus(job.id(), terminal.name());
+      // Terminal alone is not enough: the driver gets a grace period to finish exiting.
+      setJobFinishedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
       Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId), terminal.name());
       Assertions.assertTrue(actionManager.canStart(table.id(), policyId, 0L));
       // The occupancy check only reads; closing the row is left to the acquire below.
@@ -179,6 +183,40 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
       Assertions.assertNull(closed.afterMetricsId());
       Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId), terminal.name());
     }
+  }
+
+  @TestTemplate
+  void testTerminalJobHoldsSlotDuringClaimTimeoutAfterFinish() throws Exception {
+    String metalakeName = "maint_occ_ml6";
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, "cat");
+    createAndInsertSchema(metalakeName, "cat", "sch");
+    TableEntity table = createAndInsertTableEntity(Namespace.of(metalakeName, "cat", "sch"), "tbl");
+    JobTemplateEntity template =
+        createAndInsertShellJobTemplateEntity("maint-template", "comment", metalakeName);
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
+    MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
+    long policyId = insertPolicy(metalakeName, "occ-policy-grace").id();
+    JobEntity job = insertJob(metalakeName, template.name());
+    OccupancyClaim claim =
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).orElseThrow();
+    actions.bindJobId(claim, job.id());
+
+    // A cancelled driver may still be exiting, so the slot stays held for the grace period.
+    setJobRunStatus(job.id(), JobHandle.Status.CANCELLED.name());
+    setJobFinishedAt(job.id(), System.currentTimeMillis());
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isEmpty());
+
+    // After the grace period the slot is free, and the next acquire closes the old row.
+    setJobFinishedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isPresent());
+    Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
   }
 
   @TestTemplate
