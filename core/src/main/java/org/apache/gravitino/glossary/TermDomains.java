@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.glossary;
 
+import com.google.common.base.Preconditions;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -74,6 +75,17 @@ final class TermDomains {
 
   boolean changed() {
     return !before.keySet().equals(after.keySet());
+  }
+
+  /** Validates the final membership after all edits in the request have been applied. */
+  void checkSingleDomain() {
+    checkSingleDomain(after.size());
+  }
+
+  static void checkSingleDomain(int count) {
+    Preconditions.checkArgument(
+        count <= 1,
+        "A glossary term can have at most one governing domain. Remove the previous domain in the same request.");
   }
 
   /** Returns the original membership using the names observed under the domain locks. */

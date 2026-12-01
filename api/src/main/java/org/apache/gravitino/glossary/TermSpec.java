@@ -112,9 +112,9 @@ public final class TermSpec {
   }
 
   /**
-   * Returns the names of the domains the term belongs to.
+   * Returns the governing domain selected for this term.
    *
-   * @return The names of the domains, or an empty array.
+   * @return The governing domain name, or an empty array for the metalake.
    */
   public String[] domains() {
     return domains.clone();
@@ -269,13 +269,16 @@ public final class TermSpec {
     }
 
     /**
-     * Sets the names of the domains the term belongs to.
+     * Sets the optional governing domain. Supply an empty array for a metalake-governed term.
      *
-     * @param domains The names of the domains.
+     * @param domains Zero or one domain name.
      * @return This builder.
      */
     public Builder withDomains(String... domains) {
-      this.domains = copyNames(domains, "Domain name");
+      String[] copy = copyNames(domains, "Domain name");
+      Preconditions.checkArgument(
+          copy.length <= 1, "A glossary term can have at most one governing domain");
+      this.domains = copy;
       return this;
     }
 

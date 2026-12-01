@@ -2733,7 +2733,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
         LAKE,
         TermSpec.builder("Approved")
             .withStatus(GlossaryTerm.Status.APPROVED)
-            .withDomains("Visible", "Private")
+            .withDomains("Visible")
             .build());
     openManager.createTerm(
         LAKE,

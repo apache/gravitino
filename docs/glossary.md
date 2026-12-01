@@ -162,7 +162,7 @@ and the [Glossary REST specification](./open-api/terms.yaml).
 ### Access and ownership
 
 With authorization enabled, grant definition privileges on the metalake or on a domain. A term
-inherits grants from each member domain and its current parent. An explicit deny on any of these
+inherits grants from its governing domain and that domain's current parent. An explicit deny on any of these
 scopes or on the metalake overrides an allow for that privilege. The metalake owner can access all terms.
 
 `VIEW_DEFINITION` reads approved and deprecated terms. `CREATE_DEFINITION` includes view, permits
@@ -173,12 +173,21 @@ a term also requires management access. With the default policy, omitting the st
 publishes an approved term and makes the registered creator its owner.
 See [glossary privileges](./security/access-control.md#glossary-privileges).
 
-When creating a term with member domains, or adding or removing a membership, the caller needs
-read access and effective `VIEW_DEFINITION` and `CREATE_DEFINITION` on each affected domain.
-Changing an existing term also requires edit access to the term. A term can belong to several
-domains or none. A domain’s backing tag classifies data objects separately. Responses include
-only the domains the caller can read. Published domains require `USE_DOMAIN` and draft domains
-require `MANAGE_DOMAIN`, subject to ownership.
+A term has at most one governing domain. On creation, an empty `domains` array selects the metalake.
+Reads only return domains visible to the caller.
+Selecting a domain uses the same visibility rules as Domain REST (`USE_DOMAIN` for a published
+domain or `MANAGE_DOMAIN` for a draft). Create a term with effective `CREATE_DEFINITION` at
+its destination. To move an existing term,
+send `removeDomain` and `addDomain` together in one update. For an immediate move or a draft
+move the editor needs effective `CREATE_DEFINITION` at the destination. To clear the domain,
+send only `removeDomain`; the destination is the metalake. Under an approval policy the editor
+can propose moving an approved term, and a steward with effective `MANAGE_DEFINITIONS` at the
+destination approves or rejects the proposal. Its published domain applies until approval.
+
+When upgrading from a multi-domain version, choose the governing domain for each existing
+multi-domain term and remove the other memberships together. Existing reads retain the stored
+memberships and their deny rules until that change. Binding a term to another domain's assets
+does not change its governing domain or grant privileges on the term.
 
 For bindings, a caller who can
 edit the term can associate it with a readable target. A caller with administrative authority on

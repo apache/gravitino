@@ -630,8 +630,8 @@ public class DomainMetaService {
                 DomainMemberMapper.class, mapper -> mapper.hasMembers(domainId))) {
               throw new NonEmptyDomainException(
                   "Domain %s under metalake %s contains definition members. Remove their memberships first."
-                      + " For glossary terms, ask a term editor with read access to this domain and effective"
-                      + " VIEW_DEFINITION and CREATE_DEFINITION on it to remove the membership.",
+                      + " For glossary terms, move the term to another governing domain or clear its domain."
+                      + " Clearing requires metalake creation authority or, for an approved term under review, metalake approval.",
                   identifier.name(), identifier.namespace().level(0));
             }
             deleteDomainWithVersion(identifier, lockedDomainPO);

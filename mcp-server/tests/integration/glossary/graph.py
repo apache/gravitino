@@ -43,7 +43,7 @@ STATUS = {
 }
 
 MEMBERS = {
-    LEAF: ["Sales", "Retail", "Finance"],
+    LEAF: ["Retail"],
     "RetailAlt": ["Retail"],
     "FinanceAlt": ["Finance"],
     "WholesaleAlt": ["Wholesale"],

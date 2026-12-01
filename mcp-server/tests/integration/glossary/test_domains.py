@@ -325,7 +325,7 @@ def assert_scoped_names(lake, root, expected):
         assert sorted(scoped["names"]) == sorted(expected_names), user
 
 
-def test_wide_domain_scope_shared_membership_and_hidden_children(lake):
+def test_wide_domain_scope_and_hidden_children(lake):
     root = "WideScope"
     lake.domain(root)
     lake.role(
@@ -351,8 +351,6 @@ def test_wide_domain_scope_shared_membership_and_hidden_children(lake):
             domains=[domain],
             synonyms=[alias] if i in (0, 497, 500) else [],
         )
-        if i in (0, 500):
-            lake.alter(both, edit("addDomain", domain=domain))
         expected["admin"].append(name)
         if not (draft_term or draft_domain):
             expected["scope_reader"].append(name)
@@ -375,9 +373,7 @@ def test_wide_domain_scope_shared_membership_and_hidden_children(lake):
             lake.lookup(user, node=1, domain=root, nameContains="Term500")
         ) == ["ScopeTerm500"]
         term = next(t for t in scoped if t["name"] == both)
-        assert sorted(term["domains"]) == sorted(
-            [root, "ScopeD000", "ScopeD500"]
-        )
+        assert term["domains"] == [root]
         assert term["bindings"] == []
 
 
@@ -387,7 +383,7 @@ def test_term_move_and_hidden_membership_survives_ordinary_edit(lake):
     first = lake.create(
         n,
         definition="one",
-        domains=["Retail", "Finance"],
+        domains=["Retail"],
         synonyms=[alias],
         broader=["Concept"],
     )
@@ -401,10 +397,7 @@ def test_term_move_and_hidden_membership_survives_ordinary_edit(lake):
     r = lake.alter(
         n, edit("updateDefinition", newDefinition="two"), user="manager"
     )["term"]
-    assert r["domains"] == [] and sorted(lake.term(n, node=1)["domains"]) == [
-        "Finance",
-        "Retail",
-    ]
+    assert r["domains"] == [] and lake.term(n, node=1)["domains"] == ["Retail"]
     assert by_alias(lake, alias, "Sales", user="sales", node=1) == [n]
     body = {
         "expectedRevision": r["revisionToken"],
@@ -417,7 +410,7 @@ def test_term_move_and_hidden_membership_survives_ordinary_edit(lake):
     assert moved["version"] == r["version"] + 1
     assert by_alias(lake, alias, "Sales", user="sales", node=1) == []
     assert by_alias(lake, alias, "Ops", node=1) == [n]
-    assert by_alias(lake, alias, "Finance", node=1) == [n]
+    assert by_alias(lake, alias, "Finance", node=1) == []
     assert lake.term(n, node=1, user="sales")["domains"] == []
     assert lake.term(n, node=1, user="sales")["broader"] == ["Concept"]
     assert (
