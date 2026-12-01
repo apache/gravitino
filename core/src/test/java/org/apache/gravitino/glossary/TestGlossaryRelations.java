@@ -509,7 +509,7 @@ class TestGlossaryRelations extends TestJDBCBackend {
         assertThrows(NoSuchTermException.class, () -> get(renamed));
         if (!creating) {
           assertEquals(1, get(source).version());
-          assertArrayEquals(new String[0], get(source).domains());
+          assertArrayEquals(new String[] {Domain.GENERAL}, get(source).domains());
         }
       } else {
         assertTrue(manager.listRelations(LAKE, renamed, BROADER, false, null).isEmpty());

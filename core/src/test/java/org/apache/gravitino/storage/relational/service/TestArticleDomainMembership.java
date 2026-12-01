@@ -65,6 +65,7 @@ import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaS
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
+import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.ibatis.session.SqlSession;
@@ -88,7 +89,8 @@ public class TestArticleDomainMembership extends TestJDBCBackend {
             .withProperties(Map.of("payload", "x".repeat(65536)))
             .withBindings(bindings)
             .build();
-    var plain = article(Set.of()).toBuilder().withId(61L).withName("plain").build();
+    var plain =
+        article(Set.of(generalDomainId())).toBuilder().withId(61L).withName("plain").build();
     ARTICLES.insert(wide, false);
     ARTICLES.insert(plain, false);
     SessionUtils.doMultipleWithCommit(
@@ -125,7 +127,7 @@ public class TestArticleDomainMembership extends TestJDBCBackend {
     long lake = createAndInsertMakeLake("lake").id();
     DomainEntity domain = domain("lake", 20);
     DomainEntity other = domain("lake", 21);
-    KnowledgeBaseArticleEntity article = article(Set.of(domain.id(), other.id()));
+    KnowledgeBaseArticleEntity article = article(Set.of(domain.id()));
     ARTICLES.insert(article, false);
     assertEquals(article, ARTICLES.get(article.nameIdentifier()));
     assertEquals(List.of(article), ARTICLES.list(article.namespace()));
@@ -145,26 +147,26 @@ public class TestArticleDomainMembership extends TestJDBCBackend {
         ARTICLES.update(
             article.nameIdentifier(),
             (KnowledgeBaseArticleEntity a) ->
-                a.toBuilder().withDomainIds(Set.of(domain.id())).withTitle("Edited").build());
+                a.toBuilder().withDomainIds(Set.of(other.id())).withTitle("Edited").build());
     assertEquals(2, edited.revision());
     ARTICLES.insert(edited, true);
     assertEquals(2, ARTICLES.get(article.nameIdentifier()).revision());
-    assertTrue(DomainMetaService.getInstance().deleteDomain(other.nameIdentifier()));
+    assertEquals(
+        List.of(new Membership(GLOSSARY_TERM, article.id(), domain.id())),
+        members(lake, domain.id()));
     DomainEntity renamed =
         DomainMetaService.getInstance()
             .updateDomain(
-                domain.nameIdentifier(),
+                other.nameIdentifier(),
                 (DomainEntity d) -> d.toBuilder().withName("renamed").build());
     assertEquals(Set.of(renamed.id()), ARTICLES.get(article.nameIdentifier()).domainIds());
     assertTrue(ARTICLES.delete(article.nameIdentifier()));
     ARTICLES.insert(article(Set.of()).toBuilder().withId(61L).build(), false);
-    assertTrue(ARTICLES.get(article.nameIdentifier()).domainIds().isEmpty());
-    assertEquals(
-        List.of(new Membership(GLOSSARY_TERM, article.id(), renamed.id())),
-        members(lake, renamed.id()));
+    assertEquals(Set.of(generalDomainId()), ARTICLES.get(article.nameIdentifier()).domainIds());
+    assertTrue(DomainMetaService.getInstance().deleteDomain(renamed.nameIdentifier()));
     assertThrows(
         NonEmptyDomainException.class,
-        () -> DomainMetaService.getInstance().deleteDomain(renamed.nameIdentifier()));
+        () -> DomainMetaService.getInstance().deleteDomain(domain.nameIdentifier()));
     assertTrue(backend.delete(NameIdentifier.of("lake"), EntityType.METALAKE, true));
     assertTrue(members(lake, domain.id()).isEmpty());
     DomainMetaService.getInstance().deleteDomainMetasByLegacyTimeline(Long.MAX_VALUE, 100);
@@ -234,7 +236,7 @@ public class TestArticleDomainMembership extends TestJDBCBackend {
   void testDeleteConflictsWhenBeforeChangeAddsDomain() throws IOException {
     long lake = createAndInsertMakeLake("lake").id();
     var domain = domain("lake", 20);
-    var original = article(Set.of());
+    var original = article(Set.of(generalDomainId()));
     var ident = original.nameIdentifier();
     ARTICLES.insert(original, false);
     TransactionHook hook =
@@ -413,7 +415,7 @@ public class TestArticleDomainMembership extends TestJDBCBackend {
   void testDropCommitsBeforeAdd() throws Exception {
     createAndInsertMakeLake("lake");
     DomainEntity domain = domain("lake", 20);
-    KnowledgeBaseArticleEntity article = article(Set.of());
+    KnowledgeBaseArticleEntity article = article(Set.of(generalDomainId()));
     ARTICLES.insert(article, false);
     CountDownLatch locked = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
@@ -446,6 +448,12 @@ public class TestArticleDomainMembership extends TestJDBCBackend {
     assertTrue(drop.get(15, TimeUnit.SECONDS));
     add.get(15, TimeUnit.SECONDS);
     assertEquals(article, ARTICLES.get(article.nameIdentifier()));
+  }
+
+  private static long generalDomainId() {
+    return DomainMetaService.getInstance()
+        .getDomainByIdentifier(NameIdentifierUtil.ofDomain("lake", Domain.GENERAL))
+        .id();
   }
 
   private static List<Membership> members(long lake, long domain) {
