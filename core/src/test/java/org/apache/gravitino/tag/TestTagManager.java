@@ -1389,24 +1389,33 @@ public class TestTagManager {
         0, tagManager.listMetadataObjectsForTag(METALAKE, tag.name(), "dev").length);
   }
 
+  /** Verifies append-only constraints preserve existing assignments and reject other modes. */
   @Test
   public void testAppendAllowedValuesPreservesAssignments() {
     String name = "append_allowed";
     tagManager.createTag(METALAKE, name, null, null, TagValueConstraint.ofAllowedValues("finance"));
-    MetadataObject object = NameIdentifierUtil.toMetadataObject(
-        NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE), Entity.EntityType.TABLE);
+    MetadataObject object =
+        NameIdentifierUtil.toMetadataObject(
+            NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE), Entity.EntityType.TABLE);
     tagManager.associateTagValuesForMetadataObject(
         METALAKE, object, new TagValue[] {TagValue.of(name, "finance")}, null);
-    Tag updated = tagManager.alterTag(
-        METALAKE, name, TagChange.addAllowedValues("risk", "finance"), TagChange.addAllowedValues("ops"));
+    Tag updated =
+        tagManager.alterTag(
+            METALAKE,
+            name,
+            TagChange.addAllowedValues("risk", "finance"),
+            TagChange.addAllowedValues("ops"));
     Assertions.assertArrayEquals(
         new String[] {"finance", "risk", "ops"}, updated.valueConstraint().allowedValues());
-    assertAssignmentValues(tagManager.getTagForMetadataObject(METALAKE, object, name), new String[] {"finance"});
+    assertAssignmentValues(
+        tagManager.getTagForMetadataObject(METALAKE, object, name), new String[] {"finance"});
     tagManager.createTag(METALAKE, "unconstrained", null, null);
-    Assertions.assertThrows(IllegalArgumentException.class,
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
         () -> tagManager.alterTag(METALAKE, "unconstrained", TagChange.addAllowedValues("risk")));
     tagManager.createTag(METALAKE, "valueless", null, null, TagValueConstraint.noValue());
-    Assertions.assertThrows(IllegalArgumentException.class,
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
         () -> tagManager.alterTag(METALAKE, "valueless", TagChange.addAllowedValues("risk")));
   }
 

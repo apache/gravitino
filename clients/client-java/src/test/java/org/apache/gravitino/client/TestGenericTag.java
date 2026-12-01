@@ -43,12 +43,6 @@ import org.junit.jupiter.api.Test;
 
 public class TestGenericTag extends TestBase {
 
-  @Test
-  public void testAppendAllowedValuesConversion() {
-    TagChange change = TagChange.addAllowedValues("Finance", "finance");
-    Assertions.assertEquals(change, DTOConverters.toTagUpdateRequest(change).tagChange());
-  }
-
   private static String metalakeName = "metalake1";
 
   private static TagDTO tagDTO =
@@ -88,6 +82,13 @@ public class TestGenericTag extends TestBase {
   public static void tearDown() {
     TestBase.tearDown();
     gravitinoClient.close();
+  }
+
+  /** Checks that the Java client preserves the append-only change in its request DTO. */
+  @Test
+  public void testAppendAllowedValuesConversion() {
+    TagChange change = TagChange.addAllowedValues("Finance", "finance");
+    Assertions.assertEquals(change, DTOConverters.toTagUpdateRequest(change).tagChange());
   }
 
   @Test

@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 
 public class TestTagUpdatesRequest {
 
+  /** Checks append request round trips and rejects invalid value lists. */
   @Test
   public void testAppendAllowedValuesSerDe() throws JsonProcessingException {
     TagUpdateRequest request =
