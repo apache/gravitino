@@ -11,7 +11,7 @@ The secret manager stores connection secrets outside the entity property JSON. A
 
 This is separate from [credential vending](credential-vending.md). Credential vending issues temporary or static credentials when an engine accesses data. The secret manager stores the long-lived secret that Gravitino itself uses to connect, and returns it only through the secrets API.
 
-`gravitino.secret.sensitiveKeyKeywords` only decides which property names look sensitive on load and list. It does not store a value in the secret manager. See [Sensitive property key matching](../gravitino-server-config.md#sensitive-property-key-matching).
+`gravitino.secret.sensitiveKeyKeywords` decides which property names look sensitive on load and list, and which undeclared names `getSecrets` returns. It does not store a value in the secret manager. See [Sensitive property key matching](../gravitino-server-config.md#sensitive-property-key-matching).
 
 ## Server Configuration
 
@@ -22,11 +22,11 @@ gravitino.secret.providers = memory
 gravitino.secret.provider.memory.className = org.apache.gravitino.secret.memory.InMemorySecretsProvider
 ```
 
-| Configuration item                           | Description                                                                                                | Default value |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------- |
-| `gravitino.secret.providers`                 | Comma-separated provider instance names.                                                                   | (none)        |
-| `gravitino.secret.provider.<name>.className` | `SecretProvider` implementation class for that instance. Required for each name.                           | (none)        |
-| `gravitino.secret.provider.<name>.*`         | Extra non-secret settings for that instance. `uri` is the optional endpoint exposed by provider discovery. | (none)        |
+| Configuration item                           | Description                                                                                                     | Default value |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------- |
+| `gravitino.secret.providers`                 | Comma-separated provider instance names.                                                                        | (none)        |
+| `gravitino.secret.provider.<name>.className` | `SecretProvider` implementation class for that instance. Required for each name.                                | (none)        |
+| `gravitino.secret.provider.<name>.*`         | Extra non-secret settings passed to that instance. `uri` is optional and is not returned by provider discovery. | (none)        |
 
 A provider name must start with a letter or digit and may contain letters, digits, `_`, and `-`. An unknown provider name on a binding or reference is rejected.
 
@@ -60,7 +60,7 @@ Catalog, schema, and fileset create and alter requests accept `secretBindings` a
 | Read plaintext secrets   | `GET /api/metalakes/{metalake}/objects/{metadataObjectType}/{metadataObjectFullName}/secrets` |
 | List providers           | `GET /api/metalakes/{metalake}/secrets/providers`                                             |
 
-Create a catalog with a write-through password and an external reference:
+Create a catalog with a write-through password. This request works with the in-memory provider configured above:
 
 ```shell
 curl -X POST "http://localhost:8090/api/metalakes/{metalake}/catalogs" \
@@ -81,16 +81,21 @@ curl -X POST "http://localhost:8090/api/metalakes/{metalake}/catalogs" \
         "provider": "memory",
         "plaintext": "db-password"
       }
-    },
-    "secretReferences": {
-      "ssl-keystore-password": {
-        "provider": "memory",
-        "attributes": {
-          "path": "app/ssl-keystore"
-        }
-      }
     }
   }'
+```
+
+An external reference uses `secretReferences` on the same create request. The in-memory provider rejects it. The named provider must already hold the secret and must accept external references:
+
+```json
+"secretReferences": {
+  "ssl-keystore-password": {
+    "provider": "<provider>",
+    "attributes": {
+      "path": "app/ssl-keystore"
+    }
+  }
+}
 ```
 
 Schema and fileset creates use the same two objects. Schema and fileset alters use the same `@type` values on their own update paths.
@@ -113,7 +118,7 @@ curl -X PUT "http://localhost:8090/api/metalakes/{metalake}/catalogs/jdbc_catalo
   }'
 ```
 
-Point a property at an external secret:
+Point a property at an external secret. The in-memory provider rejects this update. Use a provider that accepts external references:
 
 ```shell
 curl -X PUT "http://localhost:8090/api/metalakes/{metalake}/catalogs/jdbc_catalog" \
@@ -124,7 +129,7 @@ curl -X PUT "http://localhost:8090/api/metalakes/{metalake}/catalogs/jdbc_catalo
       {
         "@type": "setSecretReference",
         "property": "ssl-keystore-password",
-        "provider": "memory",
+        "provider": "<provider>",
         "attributes": {
           "path": "app/ssl-keystore"
         }
@@ -187,7 +192,7 @@ curl -X GET "http://localhost:8090/api/metalakes/example/objects/catalog/jdbc_ca
 
 Supported types are `metalake`, `catalog`, `schema`, `fileset`, `table`, `topic`, `view`, and `model`. The full name uses `.` between name parts, for example `jdbc_catalog.sales.orders` for a table.
 
-The map includes secret URNs resolved through their providers, and stored plaintext whose key name matches the sensitive-name list. Declared hidden properties whose names do not match that list stay masked on load and are absent here.
+The map includes every secret URN, resolved through its provider. Inline plaintext uses two separate rules. A declared hidden property that is not reserved is included even when its name matches none of the sensitive keywords. An undeclared property is included only when its name matches that keyword list. Reserved hidden properties, and declared properties that are not hidden, stay out of this map.
 
 With authorization enabled, a caller who can load the object but lacks `USE_SECRETS` receives HTTP 200 and an empty map. Canonical static credential keys also require `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership. Missing that privilege omits those keys. It does not return HTTP 403. The privilege table is in [Access Control](access-control.md#governance-and-administrative-privileges).
 
