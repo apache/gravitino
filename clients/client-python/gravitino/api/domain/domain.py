@@ -115,8 +115,7 @@ class Domain(Auditable):
 
         When the binding changes, the tag must accept an assignment without a
         value; a tag with allowed values raises IllegalArgumentException.
-        Setting the current backing tag again, when the domain is bound to it
-        without a value, is a no-op.
+        Setting the current backing tag again is a no-op.
         """
         raise NotImplementedError
 
