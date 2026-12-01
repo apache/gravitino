@@ -177,8 +177,8 @@ Each term and Knowledge Base Article belongs to one governing domain. Creating a
 creates its published `General` domain. Omitting the domain or sending an empty `domains` array
 assigns the definition to `General`.
 Reads only return domains visible to the caller.
-Selecting a domain uses the same visibility rules as Domain REST (`USE_DOMAIN` for a published
-domain or `MANAGE_DOMAIN` for a draft). Create a term with effective `CREATE_DEFINITION` at
+Selecting a domain other than `General` also requires Domain read access (`USE_DOMAIN` for a
+published domain or `MANAGE_DOMAIN` for a draft). Create a term with effective `CREATE_DEFINITION` at
 its destination. To move an existing term,
 send `removeDomain` and `addDomain` together in one update. For an immediate move or a draft
 move the editor needs effective `CREATE_DEFINITION` at the destination. To clear the domain,

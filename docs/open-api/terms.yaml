@@ -107,7 +107,7 @@ paths:
         With authorization enabled, the registered caller
         becomes the owner on publication. The caller needs effective VIEW_DEFINITION and
         CREATE_DEFINITION on the selected domain, including General when no domain is selected.
-        The selected domain and each referenced term must also be readable. Under immediate
+        Referenced terms and selected domains other than General must also be readable. Under immediate
         publication, explicit APPROVED and DEPRECATED require MANAGE_DEFINITIONS.
         With authorization disabled, creation leaves the owner unset.
       requestBody:
@@ -188,10 +188,10 @@ paths:
         definition or source reference requires an explicit null. With authorization enabled,
         editing requires effective VIEW_DEFINITION and either MANAGE_DEFINITIONS or
         current ownership with CREATE_DEFINITION. Move a term by removing its old domain and adding its new domain in one update.
-        Immediate and draft moves require effective CREATE_DEFINITION at the final destination, or
-        on General when clearing the domain. Moving an approved term under review requires
+        Clearing the domain moves the term to General. Immediate and draft moves require effective
+        CREATE_DEFINITION at the destination. Moving an approved term under review requires
         MANAGE_DEFINITIONS at the destination for approval. Referenced terms and newly selected
-        domains must be readable.
+        domains other than General must be readable.
         Moving a term to APPROVED or DEPRECATED requires effective MANAGE_DEFINITIONS.
       requestBody:
         required: true

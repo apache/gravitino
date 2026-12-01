@@ -327,8 +327,8 @@ Changing a term's governing domain requires edit access to the existing term. Im
 and draft moves require effective `CREATE_DEFINITION` at the final destination, including
 `General` when removing the current domain. A proposal to move an approved term requires a reviewer with
 effective `MANAGE_DEFINITIONS` at that destination. Source permissions govern the published term
-until approval. A caller selecting a domain must also be able to see it. A content edit preserves
-membership. See [Glossary](../glossary.md#access-and-ownership) for the upgrade procedure.
+until approval. A caller selecting a domain other than `General` must also be able to see it.
+A content edit preserves membership. See [Glossary](../glossary.md#access-and-ownership) for the upgrade procedure.
 
 For example, grant a role access to published terms in Finance and its subdomains:
 
