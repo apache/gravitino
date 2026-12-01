@@ -163,6 +163,27 @@ class GravitinoClient(
         """Test an existing catalog connection with optional proposed changes."""
         self.get_metalake().test_connection(name, *changes)
 
+    def test_connection_before_create(
+        self,
+        name: str,
+        catalog_type: Catalog.Type,
+        provider: str,
+        comment: str,
+        properties: Dict[str, str],
+        secret_bindings: Mapping[str, SecretBinding] = _EMPTY_SECRET_BINDINGS,
+        secret_references: Mapping[str, SecretReference] = _EMPTY_SECRET_REFERENCES,
+    ) -> None:
+        """Test whether a catalog can be created with the given parameters, without creating it."""
+        self.get_metalake().test_connection_before_create(
+            name,
+            catalog_type,
+            provider,
+            comment,
+            properties,
+            secret_bindings,
+            secret_references,
+        )
+
     def list_job_templates(self) -> List[JobTemplate]:
         """Lists all job templates in the current metalake.
 
