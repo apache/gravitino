@@ -371,7 +371,7 @@ paths:
       summary: Set or remove the backing tag
       operationId: setDomainBackingTag
       description: >-
-        Binds an existing tag by name, or removes the binding when backingTag is null. When the binding changes, the new tag must accept an assignment without a value; a tag with an allowed-values list returns 400. Setting the current backing tag again is a no-op and returns 200 without validation. A tag backs at most one domain. Members are not migrated; previous tag assignments remain unchanged. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Binding a tag additionally requires ownership of that tag or the metalake; removing a binding needs no tag privilege. Hidden drafts return 404; other permission failures return 403.
+        Binds an existing tag by name, or removes the binding when backingTag is null. When the binding changes, the new tag must accept an assignment without a value; a tag with an allowed-values list returns 400. Setting the current backing tag again is a no-op and returns 200 without validation only when the domain's binding has no value; a binding with a value from an earlier 2.0 development build is validated and, if accepted, rebound without a value. A tag backs at most one domain. Members are not migrated; previous tag assignments remain unchanged. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Binding a tag additionally requires ownership of that tag or the metalake; removing a binding needs no tag privilege. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:

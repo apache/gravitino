@@ -61,7 +61,10 @@ Removing a tag from a leaf changes only its own assignment; it is not an opt-out
 The nearest remaining assignment of the backing tag then decides: if it is on the schema or catalog
 and has no value, the leaf remains a member through inheritance; if it has a value, such as
 `dept=risk` on the schema, the leaf is not a member. To remove inherited membership, remove the
-assignment at its source.
+assignment at its source. If another ancestor still carries the tag without a value, for example the
+catalog after the schema assignment is removed, the leaf stays a member and its source changes to
+that ancestor. For a backing tag that accepts any value, an inherited membership can also be
+overridden on a single leaf by assigning the tag to it with a value.
 
 ## Relations and sources
 
