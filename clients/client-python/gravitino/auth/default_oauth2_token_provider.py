@@ -182,10 +182,11 @@ class DefaultOAuth2TokenProvider(OAuth2TokenProvider):
             received_at = time.monotonic()
             received_wall = time.time()
             payload = json.loads(resp.body)
-            if not isinstance(payload, dict):
-                raise GravitinoRuntimeException("Invalid OAuth2 token response")
-            oauth2_resp = OAuth2TokenResponse.from_dict(payload, infer_missing=True)
-            oauth2_resp.validate()
+            oauth2_resp = (
+                OAuth2TokenResponse.from_dict(payload, infer_missing=True)
+                if isinstance(payload, dict)
+                else None
+            )
         except RESTException as error:
             # Only the exact built-in type has a known safe field contract.
             # pylint: disable-next=unidiomatic-typecheck
@@ -215,6 +216,9 @@ class DefaultOAuth2TokenProvider(OAuth2TokenProvider):
         # Raise outside the handler so the original secret-bearing context is not retained.
         if failure is not None:
             raise failure
+        if oauth2_resp is None:
+            raise GravitinoRuntimeException("Invalid OAuth2 token response")
+        oauth2_resp.validate()
         return self._create_token(oauth2_resp, received_at, received_wall)
 
     @staticmethod

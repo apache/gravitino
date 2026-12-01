@@ -19,6 +19,7 @@ import unittest
 import base64
 import json
 import sys
+import warnings
 from threading import Barrier, Event, Lock, Thread
 from time import monotonic
 from unittest.mock import patch
@@ -360,6 +361,45 @@ class TestOAuth2TokenExpiry(unittest.TestCase):
                     self.assertEqual(503, caught.exception.status_code)
                     self.assertEqual("POST", caught.exception.request_method)
                     self.assertEqual("http://localhost", caught.exception.endpoint)
+
+    def test_invalid_response_reports_safe_validation_message(self):
+        cases = [
+            (
+                mock_base.TestResponse(b"[]", 200),
+                GravitinoRuntimeException,
+                "Invalid OAuth2 token response",
+            ),
+            (
+                token_response("", expires_in=60),
+                IllegalArgumentException,
+                "Invalid access token",
+            ),
+            (
+                token_response("old", expires_in=60, token_type="client:secret"),
+                IllegalArgumentException,
+                'Invalid token type (must be "bearer")',
+            ),
+        ]
+        for response, error_type, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaises(error_type) as caught:
+                    self.provider(response)
+                self.assertEqual(message, str(caught.exception))
+                self.assertIsNone(caught.exception.__context__)
+                self.assertIsNone(caught.exception.__cause__)
+                self.assertNotIn("secret", str(caught.exception))
+
+    def test_response_scope_is_optional(self):
+        for scope in (None, "catalog:read"):
+            with self.subTest(scope=scope):
+                payload = {"code": 0, "access_token": "token", "token_type": "bearer"}
+                if scope is not None:
+                    payload["scope"] = scope
+                with warnings.catch_warnings(record=True) as recorded:
+                    warnings.simplefilter("always")
+                    decoded = OAuth2TokenResponse.from_dict(payload, infer_missing=True)
+                self.assertEqual(scope, decoded._scope)
+                self.assertFalse(any("_scope" in str(w.message) for w in recorded))
 
     def test_renewal_failure_preserves_cache_and_recovers(self):
         cases = [

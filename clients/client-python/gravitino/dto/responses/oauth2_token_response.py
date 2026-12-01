@@ -47,7 +47,7 @@ class OAuth2TokenResponse(BaseResponse):
     _expires_in: Optional[int] = field(
         metadata=config(field_name="expires_in", decoder=_optional_integer)
     )
-    _scope: str = field(metadata=config(field_name="scope"))
+    _scope: Optional[str] = field(metadata=config(field_name="scope"))
     _refresh_token: Optional[str] = field(
         repr=False, metadata=config(field_name="refresh_token")
     )
