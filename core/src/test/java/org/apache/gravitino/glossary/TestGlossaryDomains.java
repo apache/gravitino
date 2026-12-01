@@ -671,13 +671,12 @@ class TestGlossaryDomains extends TestJDBCBackend {
         as("editor", () -> gated.submitDraft(LAKE, term.id(), draft.publication().versionId()))
             .versionId();
     env.internalDomainDispatcher().unpublishDomain(LAKE, "Destination");
-    env.internalDomainDispatcher().deleteDomain(LAKE, "Destination");
-    assertThrows(
-        NoSuchDomainException.class,
-        () -> as("admin", () -> gated.rejectCandidate(LAKE, term.id(), submitted)));
+    assertTrue(env.internalDomainDispatcher().deleteDomain(LAKE, "Destination"));
     assertThrows(
         NoSuchDomainException.class,
         () -> as("admin", () -> gated.publishCandidate(LAKE, term.id(), submitted)));
+    TermPublication rejected = as("admin", () -> gated.rejectCandidate(LAKE, term.id(), submitted));
+    assertEquals(TermPublication.State.REJECTED, rejected.state());
     assertArrayEquals(
         new String[] {"Finance"},
         as("lakeOwner", () -> manager.getTerm(LAKE, term.name())).domains());
