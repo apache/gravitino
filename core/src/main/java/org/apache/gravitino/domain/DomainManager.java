@@ -687,14 +687,22 @@ public class DomainManager implements DomainDispatcher {
         !Objects.equals(name, parent), "Domain %s cannot be its own parent", name);
   }
 
-  // Checks that the locked backing tag allows the value, if any, and that no other domain has a
-  // binding of the tag that conflicts with it: a tag has either one binding without a value, or
-  // bindings with values where each value backs at most one domain. A binding without a value
-  // matches every assignment of the tag, so it is accepted whatever values the tag allows.
+  // Checks that the locked backing tag allows the value, and that no other domain has a binding of
+  // the tag that conflicts with it: a tag has either one binding without a value, or bindings with
+  // values where each value backs at most one domain. A binding without a value matches only
+  // assignments without a value, so the tag must accept an assignment without a value.
   private static void checkBinding(
       DomainEntity domain, Optional<String> value, LockedDomainState state) {
     TagEntity tag = lockedBackingTag(state);
-    value.ifPresent(v -> tag.validateAllowedValue(TagValue.of(tag.name(), v)));
+    // The binding follows the same rule as an assignment of the tag with the same value.
+    TagValue binding =
+        value.map(v -> TagValue.of(tag.name(), v)).orElseGet(() -> TagValue.noValue(tag.name()));
+    try {
+      tag.validateAllowedValue(binding);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(
+          String.format("%s, so it cannot back domain %s", e.getMessage(), domain.name()), e);
+    }
 
     for (DomainEntity bound : state.backingTagBindings()) {
       if (Objects.equals(bound.id(), domain.id())) {
