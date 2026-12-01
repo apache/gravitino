@@ -45,7 +45,7 @@ Catalog, schema, and fileset create requests accept these maps. An alter request
 
 ## Create and Alter Requests
 
-Catalog, schema, and fileset create requests accept `secretBindings` and `secretReferences`. An alter request uses `setSecretBinding` or `setSecretReference` in `updates`. Connection tests, plaintext reads, and provider discovery use these paths:
+Connection tests, plaintext reads, and provider discovery use these paths:
 
 | Operation                | Method and path                                                                               |
 | ------------------------ | --------------------------------------------------------------------------------------------- |
