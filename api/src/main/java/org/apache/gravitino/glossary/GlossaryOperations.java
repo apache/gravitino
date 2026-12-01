@@ -126,13 +126,13 @@ public interface GlossaryOperations {
    *
    * <p>The caller needs effective {@code VIEW_DEFINITION}, plus effective {@code
    * MANAGE_DEFINITIONS} or current ownership with effective {@code CREATE_DEFINITION}. Read access
-   * to referenced terms and the destination domain is also required. Move a term by removing its
-   * previous domain and adding the destination in one request. An immediate move or a draft move
-   * requires effective {@code CREATE_DEFINITION} at the destination, or on the metalake when
-   * clearing the domain. An approved term under review may be proposed by its editor and requires
-   * {@code MANAGE_DEFINITIONS} at the destination for approval. Approving or deprecating a term
-   * requires {@code MANAGE_DEFINITIONS}. Returned domains and relations follow the same visibility
-   * rules as reads.
+   * to referenced terms and to destinations other than {@code General} is also required. Move a
+   * term by removing its previous domain and adding the destination in one request. Removing the
+   * current domain without adding another moves the term to {@code General}. Immediate and draft
+   * moves require effective {@code CREATE_DEFINITION} on the destination domain. An approved term
+   * under review may be proposed by its editor and requires {@code MANAGE_DEFINITIONS} at the
+   * destination for approval. Approving or deprecating a term requires {@code MANAGE_DEFINITIONS}.
+   * Returned domains and relations follow the same visibility rules as reads.
    *
    * @param name The name of the term.
    * @param changes The changes to apply.
