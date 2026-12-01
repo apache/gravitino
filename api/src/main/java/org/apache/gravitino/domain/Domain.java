@@ -189,8 +189,7 @@ public interface Domain extends Auditable {
   /**
    * Replaces the current backing tag of this domain, or removes it, whatever backing tag this
    * snapshot shows. Members are not migrated: objects that carry only the old backing tag are no
-   * longer members of the domain. Setting the current backing tag has no effect when the domain is
-   * bound to it without a value.
+   * longer members of the domain. Setting the current backing tag has no effect.
    *
    * @param backingTag The name of the existing tag that backs the domain, or null to remove the
    *     backing tag.

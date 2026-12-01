@@ -502,8 +502,8 @@ with a value, such as `finance_data=risk`, does not make the object a member, an
 overrides an assignment without a value inherited from its schema or catalog.
 
 `domain.updateBackingTag("finance_data")` or Python `domain.update_backing_tag("finance_data")`
-replaces the binding with an existing tag. Pass `null` / `None` to remove it. Repeating a binding
-without a value is a no-op. Removing a binding does not delete the tag, change assignments, or remove child membership
+replaces the binding with an existing tag. Pass `null` / `None` to remove it. Repeating a binding is
+a no-op. Removing a binding does not delete the tag, change assignments, or remove child membership
 roll-ups. Replacing it does not migrate members: only objects carrying the new tag contribute the
 domain's own members.
 
