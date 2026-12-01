@@ -31,12 +31,14 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
+import javax.annotation.Nullable;
 import javax.sql.DataSource;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.MaintenanceActionManager;
 import org.apache.gravitino.maintenance.MaintenanceJobManager;
 import org.apache.gravitino.maintenance.TableMaintenanceConfig;
+import org.apache.gravitino.maintenance.policy.MaintenanceMinIntervalConfigs;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.scheduler.job.commit.MaintenanceCommitSubmitPipeline;
 import org.apache.gravitino.maintenance.scheduler.job.cron.CronJobClient;
@@ -45,6 +47,7 @@ import org.apache.gravitino.maintenance.scheduler.policy.NearestPolicyTableEnume
 import org.apache.gravitino.maintenance.scheduler.policy.expand.MaintenanceExpandSubmitPipeline;
 import org.apache.gravitino.maintenance.scheduler.policy.expand.PolicyExpandPlanner;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
+import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.storage.relational.service.PolicyMetaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -163,7 +166,8 @@ public class MaintenanceSchedulerPools implements AutoCloseable {
             actionMetaService,
             jobManager,
             new MaintenanceJobConfBuilder(gravitinoConfig),
-            config.claimTimeoutMs());
+            config.claimTimeoutMs(),
+            policyId -> defaultCommitMinIntervalMs(gravitinoConfig, policyMetaService, policyId));
     COMMIT_SUBMIT.set(commitSubmit::submit);
 
     List<Scheduler> built =
@@ -300,6 +304,24 @@ public class MaintenanceSchedulerPools implements AutoCloseable {
               }
               return (executionComplete, executionOperations) -> executionOperations.remove();
             });
+  }
+
+  /**
+   * Default {@code minIntervalMs} of a commit-chain policy, used when a queued task has none.
+   *
+   * @param config server config that carries the per-type interval overrides
+   * @param policyMetaService policy lookup
+   * @param policyId policy entity id
+   * @return the default interval, or {@code null} when the policy no longer exists
+   */
+  @Nullable
+  static Long defaultCommitMinIntervalMs(
+      Config config, PolicyMetaService policyMetaService, long policyId) {
+    PolicyEntity policy = policyMetaService.getPolicyById(policyId);
+    if (policy == null) {
+      return null;
+    }
+    return MaintenanceMinIntervalConfigs.minIntervalMs(config, policy);
   }
 
   private static BiConsumer<String, MaintenanceJobSpec> unconfiguredSubmit(String pool) {

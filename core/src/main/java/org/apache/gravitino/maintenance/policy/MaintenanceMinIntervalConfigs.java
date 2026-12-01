@@ -24,6 +24,8 @@ import org.apache.gravitino.Config;
 import org.apache.gravitino.config.ConfigBuilder;
 import org.apache.gravitino.config.ConfigConstants;
 import org.apache.gravitino.config.ConfigEntry;
+import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.policy.ExecutablePolicyContent;
 import org.apache.gravitino.policy.Policy;
 
 /**
@@ -111,6 +113,24 @@ public final class MaintenanceMinIntervalConfigs {
     Preconditions.checkArgument(
         entry != null, "No minIntervalMs config for built-in policy type: %s", builtInType);
     return entry;
+  }
+
+  /**
+   * Returns the effective {@code minIntervalMs} for a policy: content value, then server config
+   * entry (with code default).
+   *
+   * @param config gravitino server config
+   * @param policy maintenance policy entity
+   * @return interval in milliseconds
+   */
+  public static long minIntervalMs(Config config, PolicyEntity policy) {
+    Preconditions.checkNotNull(policy, "policy cannot be null");
+    Long contentMinInterval = null;
+    if (policy.content() instanceof ExecutablePolicyContent) {
+      contentMinInterval =
+          ((ExecutablePolicyContent) policy.content()).executionSpec().minIntervalMs();
+    }
+    return resolve(config, policy.policyType(), contentMinInterval);
   }
 
   /**
