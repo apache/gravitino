@@ -1013,13 +1013,16 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
           SecretPropertyUtils.copyEntityProperties(
               buildCatalogConf(provider, properties), secretBindings, secretReferences);
       // Same resolution as createCatalog, but the test never stages or commits secret versions, so
-      // the plaintext is kept in memory and substituted for the URNs in the probe config only.
+      // binding plaintext is kept in memory instead of being read back from the secret store.
       Map<String, String> secretPlaintexts =
           secretManager.assembleSecretPlaintexts(
               properties, mergedConfig, "catalog", DUMMY_ID.id(), secretBindings, secretReferences);
       secretManager.validateProposedSecrets(mergedConfig, secretPlaintexts);
-      Map<String, String> probeConfig = new HashMap<>(mergedConfig);
-      probeConfig.putAll(secretPlaintexts);
+      // Binding plaintext replaces its URN; reference URNs are then resolved by their provider, so
+      // the probe config holds only plaintext values and nothing is persisted.
+      Map<String, String> proposedConfig = new HashMap<>(mergedConfig);
+      proposedConfig.putAll(secretPlaintexts);
+      Map<String, String> probeConfig = secretManager.toPlaintextProperties(proposedConfig);
 
       Instant now = Instant.now();
       String creator = PrincipalUtils.getCurrentPrincipal().getName();

@@ -2823,6 +2823,43 @@ public class TestCatalogManager {
   }
 
   @Test
+  void testConnectionResolvesSecretReferencesWithoutPersisting() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_pre_create_reference_probe");
+      CatalogManager.CatalogWrapper probeWrapper =
+          Mockito.mock(CatalogManager.CatalogWrapper.class);
+      AtomicReference<CatalogEntity> probeEntity = new AtomicReference<>();
+      Mockito.doAnswer(
+              invocation -> {
+                probeEntity.set(invocation.getArgument(0));
+                return probeWrapper;
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false));
+      Mockito.doReturn(null).when(probeWrapper).doWithCatalogOps(any());
+
+      manager.testConnection(
+          ident,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(),
+          Map.of(
+              PROPERTY_KEY4, new SecretReference("reference", Map.of("path", "external-secret"))));
+
+      // The probe sees the value resolved from the external reference, not the reference URN.
+      Assertions.assertEquals(
+          "resolved-external-secret", probeEntity.get().getProperties().get(PROPERTY_KEY4));
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+      Mockito.verify(probeWrapper).close();
+    }
+  }
+
+  @Test
   void testSecretRollback() throws Exception {
     try (SecretManager secrets = memorySecretManager()) {
       IdGenerator ids = new AtomicLong(4242L)::getAndIncrement;
