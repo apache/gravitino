@@ -68,6 +68,7 @@ import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.ErrorConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.dto.secret.SecretBindingDTO;
+import org.apache.gravitino.dto.secret.SecretReferenceDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
@@ -78,6 +79,7 @@ import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.rest.RESTUtils;
 import org.apache.gravitino.secret.SecretBinding;
+import org.apache.gravitino.secret.SecretReference;
 import org.glassfish.hk2.utilities.binding.AbstractBinder;
 import org.glassfish.jersey.client.HttpUrlConnectorProvider;
 import org.glassfish.jersey.server.ResourceConfig;
@@ -422,11 +424,16 @@ public class TestCatalogOperations extends BaseOperationsTest {
   }
 
   @Test
-  public void testConnectionForwardsSecretBindings() {
+  public void testConnectionForwardsSecretBindingsAndReferences() {
     Map<String, SecretBindingDTO> bindings =
         ImmutableMap.of(
             "jdbc-password",
             SecretBindingDTO.fromSecretBinding(new SecretBinding("vault", "pw-plaintext")));
+    Map<String, SecretReferenceDTO> refs =
+        ImmutableMap.of(
+            "jdbc-user",
+            SecretReferenceDTO.fromSecretReference(
+                new SecretReference("vault", ImmutableMap.of("path", "secret/jdbc-user"))));
     CatalogCreateRequest req =
         new CatalogCreateRequest(
             "catalog1",
@@ -435,7 +442,7 @@ public class TestCatalogOperations extends BaseOperationsTest {
             "comment",
             ImmutableMap.of("key", "value"),
             bindings,
-            null);
+            refs);
     doNothing().when(manager).testConnection(any(), any(), any(), any(), any(), any(), any());
 
     Response resp =
@@ -454,7 +461,10 @@ public class TestCatalogOperations extends BaseOperationsTest {
             eq("comment"),
             eq(ImmutableMap.of("key", "value")),
             eq(ImmutableMap.of("jdbc-password", new SecretBinding("vault", "pw-plaintext"))),
-            any());
+            eq(
+                ImmutableMap.of(
+                    "jdbc-user",
+                    new SecretReference("vault", ImmutableMap.of("path", "secret/jdbc-user")))));
   }
 
   @Test

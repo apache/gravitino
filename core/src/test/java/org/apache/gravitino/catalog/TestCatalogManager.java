@@ -54,6 +54,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -160,8 +161,11 @@ public class TestCatalogManager {
       throw new UnsupportedOperationException("write-through is not supported");
     }
 
+    static final AtomicInteger READS = new AtomicInteger();
+
     @Override
     public String readSecret(SecretUrn urn) {
+      READS.incrementAndGet();
       return "resolved-" + urn.identifierSegments().get(0);
     }
 
@@ -2804,7 +2808,7 @@ public class TestCatalogManager {
                 return probeWrapper;
               })
           .when(manager)
-          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false));
+          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
       Mockito.doReturn(null).when(probeWrapper).doWithCatalogOps(any());
 
       manager.testConnection(
@@ -2834,6 +2838,7 @@ public class TestCatalogManager {
         CatalogManager manager =
             Mockito.spy(
                 new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      TestReferenceSecretsProvider.READS.set(0);
       NameIdentifier ident = NameIdentifier.of("metalake", "secret_pre_create_reference_probe");
       CatalogManager.CatalogWrapper probeWrapper =
           Mockito.mock(CatalogManager.CatalogWrapper.class);
@@ -2846,7 +2851,7 @@ public class TestCatalogManager {
                 return probeWrapper;
               })
           .when(manager)
-          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false));
+          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
       Mockito.doReturn(null).when(probeWrapper).doWithCatalogOps(any());
 
       manager.testConnection(
@@ -2867,7 +2872,39 @@ public class TestCatalogManager {
           SecretPropertyUtils.isSecretProperty(
               PROPERTY_KEY4, validatedProps.get().get(PROPERTY_KEY4)));
       Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+      Assertions.assertEquals(1, TestReferenceSecretsProvider.READS.get());
       Mockito.verify(probeWrapper).close();
+    }
+  }
+
+  @Test
+  void testConnectionKeepsUrnShapedBindingPlaintext() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      TestReferenceSecretsProvider.READS.set(0);
+      TestCatalogOperations.LAST_INIT_CONFIG.set(null);
+      TestCatalogOperations.LAST_PROBE_PROPERTIES.set(null);
+      // Ends with the property key, so a resolver that scans every value would treat it as a URN
+      // and read another credential ("resolved-stolen") from the reference provider.
+      String literal = SecretConstants.URN_PREFIX + "reference:stolen:" + PROPERTY_KEY4;
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_literal_binding_probe");
+
+      manager.testConnection(
+          ident,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", literal)),
+          Map.of());
+
+      Assertions.assertEquals(0, TestReferenceSecretsProvider.READS.get());
+      Assertions.assertEquals(
+          literal, TestCatalogOperations.LAST_INIT_CONFIG.get().get(PROPERTY_KEY4));
+      Assertions.assertEquals(
+          literal, TestCatalogOperations.LAST_PROBE_PROPERTIES.get().get(PROPERTY_KEY4));
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
     }
   }
 
@@ -3043,6 +3080,33 @@ public class TestCatalogManager {
                           new SecretReference("unreadable", Map.of("path", "does-not-exist")))));
       Assertions.assertTrue(ex.getMessage().contains("Secret not found"), ex.getMessage());
       Assertions.assertFalse(manager.catalogExists(ident));
+    }
+  }
+
+  @Test
+  void testConnectionRejectsUnreadableSecretReference() throws Exception {
+    try (SecretManager secrets = unreadableReferenceSecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_missing_ref_probe");
+
+      // The reference cannot be read, so the probe fails before reaching the connector.
+      IllegalArgumentException ex =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  manager.testConnection(
+                      ident,
+                      Catalog.Type.RELATIONAL,
+                      provider,
+                      "comment",
+                      catalogProps(),
+                      Map.of(),
+                      Map.of(
+                          PROPERTY_KEY4,
+                          new SecretReference("unreadable", Map.of("path", "does-not-exist")))));
+      Assertions.assertTrue(ex.getMessage().contains("Secret not found"), ex.getMessage());
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
     }
   }
 

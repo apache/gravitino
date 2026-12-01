@@ -227,10 +227,8 @@ public class FilesetSecretsIT extends BaseIT {
                     "custom-secret",
                     new SecretReference("reference", ImmutableMap.of("path", "external-secret")))));
 
-    // The server resolved the reference through its provider for the probe...
-    Assertions.assertTrue(
-        READ_PATHS.contains("external-secret"),
-        "the reference must be resolved through the provider for the connection test");
+    // The server resolves the reference exactly once for the probe.
+    Assertions.assertEquals(List.of("external-secret"), READ_PATHS);
     // ...and the test must not create the catalog.
     Assertions.assertFalse(metalake.catalogExists(name));
   }
