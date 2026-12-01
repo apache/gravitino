@@ -199,8 +199,10 @@ public class FilesetSecretsIT extends BaseIT {
                 Catalog.Type.FILESET,
                 "hadoop",
                 "comment",
-                ImmutableMap.of("location", baseLocation),
-                ImmutableMap.of("custom-secret", new SecretBinding("memory", "probe-plaintext")),
+                ImmutableMap.of(),
+                // location is required by the fileset probe. Supplying it only as a binding makes
+                // this fail when a dispatcher drops the binding.
+                ImmutableMap.of("location", new SecretBinding("memory", baseLocation)),
                 ImmutableMap.of()));
 
     // The test must not create the catalog or leave anything behind.

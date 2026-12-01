@@ -117,6 +117,7 @@ import org.apache.gravitino.storage.relational.EntityChangeLogListener;
 import org.apache.gravitino.storage.relational.SupportsEntityChangeLog;
 import org.apache.gravitino.storage.relational.po.cache.EntityChangeRecord;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
+import org.apache.gravitino.utils.IsolatedClassLoader;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.gravitino.utils.ThrowableFunction;
 import org.apache.logging.log4j.Level;
@@ -2905,6 +2906,144 @@ public class TestCatalogManager {
       Assertions.assertEquals(
           literal, TestCatalogOperations.LAST_PROBE_PROPERTIES.get().get(PROPERTY_KEY4));
       Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+    }
+  }
+
+  @Test
+  void testConnectionWithoutSecretsDelegatesToPropertiesOnlyMethod() throws Exception {
+    SupportsCatalogs catalogs = Mockito.mock(SupportsCatalogs.class, Mockito.CALLS_REAL_METHODS);
+    NameIdentifier ident = NameIdentifier.of("metalake", "legacy_probe");
+    Map<String, String> properties = Map.of("k", "v");
+
+    catalogs.testConnection(
+        ident, Catalog.Type.RELATIONAL, provider, "comment", properties, Map.of(), null);
+    catalogs.testConnection(
+        ident, Catalog.Type.RELATIONAL, provider, "comment", properties, null, Map.of());
+    Mockito.verify(catalogs, Mockito.times(2))
+        .testConnection(ident, Catalog.Type.RELATIONAL, provider, "comment", properties);
+
+    org.apache.gravitino.SupportsCatalogs apiCatalogs =
+        Mockito.mock(org.apache.gravitino.SupportsCatalogs.class, Mockito.CALLS_REAL_METHODS);
+    apiCatalogs.testConnection("legacy", Catalog.Type.RELATIONAL, provider, "comment", properties);
+    apiCatalogs.testConnection(
+        "legacy", Catalog.Type.RELATIONAL, provider, "comment", properties, null, Map.of());
+    Mockito.verify(apiCatalogs, Mockito.times(2))
+        .testConnection("legacy", Catalog.Type.RELATIONAL, provider, "comment", properties);
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            apiCatalogs.testConnection(
+                "legacy",
+                Catalog.Type.RELATIONAL,
+                provider,
+                "comment",
+                properties,
+                Map.of(PROPERTY_KEY4, new SecretBinding("memory", "secret")),
+                Map.of()));
+  }
+
+  @Test
+  void testConnectionResolvesInheritedSecretReference(@TempDir Path catalogPackage)
+      throws Exception {
+    Path conf = Files.createDirectories(catalogPackage.resolve("conf"));
+    String inheritedUrn = SecretConstants.URN_PREFIX + "reference:inherited:" + PROPERTY_KEY4;
+    Files.write(
+        conf.resolve("probe-conf.conf"),
+        (PROPERTY_KEY4 + "=" + inheritedUrn + "\n").getBytes(StandardCharsets.UTF_8));
+    Map<String, String> properties = new HashMap<>(catalogProps());
+    properties.put(Catalog.PROPERTY_PACKAGE, catalogPackage.toString());
+
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      TestReferenceSecretsProvider.READS.set(0);
+      NameIdentifier ident = NameIdentifier.of("metalake", "inherited_reference_probe");
+      CatalogManager.CatalogWrapper probeWrapper =
+          Mockito.mock(CatalogManager.CatalogWrapper.class);
+      AtomicReference<CatalogEntity> probeEntity = new AtomicReference<>();
+      Mockito.doAnswer(
+              invocation -> {
+                probeEntity.set(invocation.getArgument(0));
+                return probeWrapper;
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
+      Mockito.doReturn(null).when(probeWrapper).doWithCatalogOps(any());
+
+      manager.testConnection(
+          ident, Catalog.Type.RELATIONAL, "probe-conf", "comment", properties, Map.of(), Map.of());
+
+      Assertions.assertEquals(
+          "resolved-inherited", probeEntity.get().getProperties().get(PROPERTY_KEY4));
+      Assertions.assertEquals(1, TestReferenceSecretsProvider.READS.get());
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+    }
+  }
+
+  @Test
+  void testConnectionIsolationKeyBindingDoesNotShareClassLoader() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      List<IsolatedClassLoader> jdbcLoaders = new ArrayList<>();
+      List<IsolatedClassLoader> passwordLoaders = new ArrayList<>();
+      Mockito.doAnswer(
+              invocation -> {
+                CatalogManager.CatalogWrapper wrapper =
+                    Mockito.spy((CatalogManager.CatalogWrapper) invocation.callRealMethod());
+                Mockito.doNothing().when(wrapper).close();
+                IsolatedClassLoader classLoader =
+                    (IsolatedClassLoader) FieldUtils.readField(wrapper, "classLoader", true);
+                Map<String, String> validated = invocation.getArgument(1);
+                if (SecretPropertyUtils.isSecretProperty("jdbc-url", validated.get("jdbc-url"))) {
+                  jdbcLoaders.add(classLoader);
+                } else {
+                  passwordLoaders.add(classLoader);
+                }
+                return wrapper;
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
+
+      manager.testConnection(
+          NameIdentifier.of("metalake", "jdbc_probe_a"),
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of("jdbc-url", new SecretBinding("memory", "jdbc:mysql://a/db")),
+          Map.of());
+      manager.testConnection(
+          NameIdentifier.of("metalake", "jdbc_probe_b"),
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of("jdbc-url", new SecretBinding("memory", "jdbc:mysql://b/db")),
+          Map.of());
+      manager.testConnection(
+          NameIdentifier.of("metalake", "password_probe_a"),
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "password-a")),
+          Map.of());
+      manager.testConnection(
+          NameIdentifier.of("metalake", "password_probe_b"),
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "password-b")),
+          Map.of());
+
+      Assertions.assertEquals(2, jdbcLoaders.size());
+      Assertions.assertNotSame(jdbcLoaders.get(0), jdbcLoaders.get(1));
+      Assertions.assertEquals(2, passwordLoaders.size());
+      Assertions.assertSame(passwordLoaders.get(0), passwordLoaders.get(1));
     }
   }
 

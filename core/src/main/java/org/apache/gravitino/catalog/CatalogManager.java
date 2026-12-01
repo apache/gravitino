@@ -1021,18 +1021,16 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       for (String plaintext : bindingPlaintexts.values()) {
         SecretPropertyUtils.validateAlterSecretBindingPlaintext(plaintext);
       }
-      // Resolve each external reference once, from its URN only. Binding plaintext is not in this
-      // map, so it cannot be read back as someone else's credential.
-      Map<String, String> referenceUrns = new HashMap<>();
-      if (secretReferences != null) {
-        for (String key : secretReferences.keySet()) {
-          referenceUrns.put(key, mergedConfig.get(key));
-        }
-      }
-      Map<String, String> resolvedReferences = secretManager.toPlaintextProperties(referenceUrns);
-      Map<String, String> probeConfig = new HashMap<>(mergedConfig);
+      // Resolve every secret URN except write-through bindings. A provider .conf file can add a
+      // reference that is not in the request maps, and create resolves that URN. Binding keys are
+      // left out so their plaintext, even when it looks like a URN, is used literally and is not
+      // read back as another credential. Each remaining URN is read once.
+      Map<String, String> urnsToResolve = new HashMap<>(mergedConfig);
+      urnsToResolve.keySet().removeAll(bindingPlaintexts.keySet());
+      Map<String, String> resolvedWithoutBindings =
+          secretManager.toPlaintextProperties(urnsToResolve);
+      Map<String, String> probeConfig = new HashMap<>(resolvedWithoutBindings);
       probeConfig.putAll(bindingPlaintexts);
-      probeConfig.putAll(resolvedReferences);
 
       Instant now = Instant.now();
       String creator = PrincipalUtils.getCurrentPrincipal().getName();
@@ -1949,12 +1947,15 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     String provider = entity.getProvider();
     // The pre-create probe stores resolved plaintext on the entity. Build the pool key from the
     // URN properties instead, so an isolation key that is itself a secret (jdbc-url, uri, ...) is
-    // not kept as plaintext in the pool. The ClassLoader is still created from the plaintext
-    // conf, because the catalog package path is read from it.
+    // not kept as plaintext in the pool. A write-through binding on an isolation key cannot use
+    // that key: every pre-create probe shares DUMMY_ID, so two different jdbc-url bindings would
+    // acquire one ClassLoader. Those probes take the non-pooled path. A password binding, and a
+    // reference whose URN already differs per secret, still share a loader. The ClassLoader is
+    // still created from the plaintext conf, because the catalog package path is read from it.
     Map<String, String> keyConf =
         resolvedConf != null && propsToValidate != null ? propsToValidate : conf;
 
-    if (!classLoaderSharingEnabled) {
+    if (!classLoaderSharingEnabled || probeBindsIsolationKey(propsToValidate, resolvedConf)) {
       return createNonPooledCatalogWrapper(
           provider, conf, entity, propsToValidate, validateBackend, resolvedConf);
     }
@@ -1975,6 +1976,31 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       classLoaderPool.release(poolEntry);
       throw e;
     }
+  }
+
+  /**
+   * Returns whether this pre-create probe writes a secret binding onto a ClassLoader isolation key.
+   *
+   * <p>Probe bindings use {@link org.apache.gravitino.StringIdentifier#DUMMY_ID}, so the resulting
+   * write-through URNs do not distinguish two different plaintexts. Sharing a loader in that case
+   * would collapse per-URL driver isolation.
+   *
+   * @param propsToValidate properties used for the pool key, with secrets still as URNs
+   * @param resolvedConf plaintext catalog conf, or null when this is not the pre-create probe
+   * @return true when the probe must not share a ClassLoader
+   */
+  private boolean probeBindsIsolationKey(
+      @Nullable Map<String, String> propsToValidate, @Nullable Map<String, String> resolvedConf) {
+    if (resolvedConf == null || propsToValidate == null) {
+      return false;
+    }
+    for (String key : DEFAULT_ISOLATION_PROPERTY_KEYS) {
+      if (SecretPropertyUtils.isWriteThroughForEntity(
+          key, propsToValidate.get(key), "catalog", DUMMY_ID.id())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private CatalogWrapper createNonPooledCatalogWrapper(

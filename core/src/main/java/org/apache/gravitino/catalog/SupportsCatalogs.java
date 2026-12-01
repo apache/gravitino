@@ -248,6 +248,9 @@ public interface SupportsCatalogs {
    * String, Map, Map, Map)} does.
    *
    * <p>The plaintext of {@code secretBindings} is used only for this test and is never persisted.
+   * When both secret maps are null or empty, this method delegates to {@link
+   * #testConnection(NameIdentifier, Catalog.Type, String, String, Map)} so an implementation that
+   * only supports the properties-only test keeps handling those requests.
    *
    * @param ident The identifier of the catalog to be tested.
    * @param type the type of the catalog.
@@ -269,6 +272,11 @@ public interface SupportsCatalogs {
       Map<String, SecretBinding> secretBindings,
       Map<String, SecretReference> secretReferences)
       throws Exception {
+    if ((secretBindings == null || secretBindings.isEmpty())
+        && (secretReferences == null || secretReferences.isEmpty())) {
+      testConnection(ident, type, provider, comment, properties);
+      return;
+    }
     throw new UnsupportedOperationException(
         "Testing a catalog connection with secrets is not supported");
   }
