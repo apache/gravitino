@@ -117,6 +117,7 @@ import org.apache.gravitino.storage.relational.EntityChangeLogListener;
 import org.apache.gravitino.storage.relational.SupportsEntityChangeLog;
 import org.apache.gravitino.storage.relational.po.cache.EntityChangeRecord;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
+import org.apache.gravitino.utils.ClassLoaderPool;
 import org.apache.gravitino.utils.IsolatedClassLoader;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.gravitino.utils.ThrowableFunction;
@@ -2989,61 +2990,113 @@ public class TestCatalogManager {
                 new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
       List<IsolatedClassLoader> jdbcLoaders = new ArrayList<>();
       List<IsolatedClassLoader> passwordLoaders = new ArrayList<>();
-      Mockito.doAnswer(
-              invocation -> {
-                CatalogManager.CatalogWrapper wrapper =
-                    Mockito.spy((CatalogManager.CatalogWrapper) invocation.callRealMethod());
-                Mockito.doNothing().when(wrapper).close();
-                IsolatedClassLoader classLoader =
-                    (IsolatedClassLoader) FieldUtils.readField(wrapper, "classLoader", true);
-                Map<String, String> validated = invocation.getArgument(1);
-                if (SecretPropertyUtils.isSecretProperty("jdbc-url", validated.get("jdbc-url"))) {
-                  jdbcLoaders.add(classLoader);
-                } else {
-                  passwordLoaders.add(classLoader);
-                }
-                return wrapper;
-              })
-          .when(manager)
-          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
+      List<CatalogManager.CatalogWrapper> wrappers =
+          keepProbeWrappersOpen(manager, jdbcLoaders, passwordLoaders);
+      try {
+        manager.testConnection(
+            NameIdentifier.of("metalake", "jdbc_probe_a"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of("jdbc-url", new SecretBinding("memory", "jdbc:mysql://a/db")),
+            Map.of());
+        manager.testConnection(
+            NameIdentifier.of("metalake", "jdbc_probe_b"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of("jdbc-url", new SecretBinding("memory", "jdbc:mysql://b/db")),
+            Map.of());
+        manager.testConnection(
+            NameIdentifier.of("metalake", "password_probe_a"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(PROPERTY_KEY4, new SecretBinding("memory", "password-a")),
+            Map.of());
+        manager.testConnection(
+            NameIdentifier.of("metalake", "password_probe_b"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(PROPERTY_KEY4, new SecretBinding("memory", "password-b")),
+            Map.of());
 
-      manager.testConnection(
-          NameIdentifier.of("metalake", "jdbc_probe_a"),
-          Catalog.Type.RELATIONAL,
-          provider,
-          "comment",
-          catalogProps(),
-          Map.of("jdbc-url", new SecretBinding("memory", "jdbc:mysql://a/db")),
-          Map.of());
-      manager.testConnection(
-          NameIdentifier.of("metalake", "jdbc_probe_b"),
-          Catalog.Type.RELATIONAL,
-          provider,
-          "comment",
-          catalogProps(),
-          Map.of("jdbc-url", new SecretBinding("memory", "jdbc:mysql://b/db")),
-          Map.of());
-      manager.testConnection(
-          NameIdentifier.of("metalake", "password_probe_a"),
-          Catalog.Type.RELATIONAL,
-          provider,
-          "comment",
-          catalogProps(),
-          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "password-a")),
-          Map.of());
-      manager.testConnection(
-          NameIdentifier.of("metalake", "password_probe_b"),
-          Catalog.Type.RELATIONAL,
-          provider,
-          "comment",
-          catalogProps(),
-          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "password-b")),
-          Map.of());
+        Assertions.assertEquals(2, jdbcLoaders.size());
+        Assertions.assertNotSame(jdbcLoaders.get(0), jdbcLoaders.get(1));
+        Assertions.assertEquals(2, passwordLoaders.size());
+        Assertions.assertSame(passwordLoaders.get(0), passwordLoaders.get(1));
+      } finally {
+        wrappers.forEach(CatalogManager.CatalogWrapper::retire);
+      }
+      ClassLoaderPool pool =
+          (ClassLoaderPool) FieldUtils.readField(manager, "classLoaderPool", true);
+      Assertions.assertEquals(0, pool.size());
+    }
+  }
 
-      Assertions.assertEquals(2, jdbcLoaders.size());
-      Assertions.assertNotSame(jdbcLoaders.get(0), jdbcLoaders.get(1));
-      Assertions.assertEquals(2, passwordLoaders.size());
-      Assertions.assertSame(passwordLoaders.get(0), passwordLoaders.get(1));
+  @Test
+  void testConnectionIsolationKeyReferenceDoesNotShareClassLoader() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      List<IsolatedClassLoader> jdbcLoaders = new ArrayList<>();
+      List<IsolatedClassLoader> passwordLoaders = new ArrayList<>();
+      List<CatalogManager.CatalogWrapper> wrappers =
+          keepProbeWrappersOpen(manager, jdbcLoaders, passwordLoaders);
+      // The same locator keeps the same URN even when the value behind it changes, so a pooled
+      // probe would reuse the first ClassLoader.
+      SecretReference jdbcUrl = new SecretReference("reference", Map.of("path", "same-jdbc-url"));
+      SecretReference password = new SecretReference("reference", Map.of("path", "same-password"));
+      try {
+        manager.testConnection(
+            NameIdentifier.of("metalake", "jdbc_ref_probe_a"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(),
+            Map.of("jdbc-url", jdbcUrl));
+        manager.testConnection(
+            NameIdentifier.of("metalake", "jdbc_ref_probe_b"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(),
+            Map.of("jdbc-url", jdbcUrl));
+        manager.testConnection(
+            NameIdentifier.of("metalake", "password_ref_probe_a"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(),
+            Map.of(PROPERTY_KEY4, password));
+        manager.testConnection(
+            NameIdentifier.of("metalake", "password_ref_probe_b"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(),
+            Map.of(PROPERTY_KEY4, password));
+
+        Assertions.assertEquals(2, jdbcLoaders.size());
+        Assertions.assertNotSame(jdbcLoaders.get(0), jdbcLoaders.get(1));
+        Assertions.assertEquals(2, passwordLoaders.size());
+        Assertions.assertSame(passwordLoaders.get(0), passwordLoaders.get(1));
+      } finally {
+        wrappers.forEach(CatalogManager.CatalogWrapper::retire);
+      }
+      ClassLoaderPool pool =
+          (ClassLoaderPool) FieldUtils.readField(manager, "classLoaderPool", true);
+      Assertions.assertEquals(0, pool.size());
     }
   }
 
@@ -3365,6 +3418,38 @@ public class TestCatalogManager {
     } finally {
       store.close();
     }
+  }
+
+  /**
+   * Keeps each probe wrapper open so the test can compare ClassLoaders, then the caller retires
+   * them.
+   */
+  private static List<CatalogManager.CatalogWrapper> keepProbeWrappersOpen(
+      CatalogManager manager,
+      List<IsolatedClassLoader> jdbcLoaders,
+      List<IsolatedClassLoader> passwordLoaders) {
+    List<CatalogManager.CatalogWrapper> wrappers = new ArrayList<>();
+    Mockito.doAnswer(
+            invocation -> {
+              CatalogManager.CatalogWrapper wrapper =
+                  Mockito.spy((CatalogManager.CatalogWrapper) invocation.callRealMethod());
+              // testConnection closes the wrapper before returning. Leave it open until the test
+              // has compared the loaders.
+              Mockito.doNothing().when(wrapper).close();
+              wrappers.add(wrapper);
+              IsolatedClassLoader classLoader =
+                  (IsolatedClassLoader) FieldUtils.readField(wrapper, "classLoader", true);
+              Map<String, String> validated = invocation.getArgument(1);
+              if (SecretPropertyUtils.isSecretProperty("jdbc-url", validated.get("jdbc-url"))) {
+                jdbcLoaders.add(classLoader);
+              } else {
+                passwordLoaders.add(classLoader);
+              }
+              return wrapper;
+            })
+        .when(manager)
+        .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
+    return wrappers;
   }
 
   private static Map<String, String> catalogProps() {

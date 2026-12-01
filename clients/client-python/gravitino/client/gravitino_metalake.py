@@ -552,7 +552,9 @@ class GravitinoMetalake(
         Raises:
             ConnectionFailedException: If the catalog cannot reach its external system.
             UnsupportedOperationException: If the catalog does not define a connection probe.
-            IllegalArgumentException: If the parameters are invalid.
+            IllegalArgumentException: If the server rejects the parameters.
+            ValueError: If local validation rejects the request before any HTTP call, for
+                example when the catalog name is empty.
         """
         catalog_create_request = CatalogCreateRequest(
             name=name,

@@ -225,6 +225,19 @@ class TestMetalake(unittest.TestCase):
             error_handler=CATALOG_ERROR_HANDLER,
         )
 
+    def test_connection_before_create_rejects_empty_name_locally(self):
+        rest_client = MagicMock()
+        metalake = GravitinoMetalake(
+            MetalakeDTO("metalake", None, {}, None), rest_client
+        )
+
+        with self.assertRaisesRegex(ValueError, "name"):
+            metalake.test_connection_before_create(
+                "", Catalog.Type.RELATIONAL, "hive", "comment", {}
+            )
+
+        rest_client.post.assert_not_called()
+
     def test_connection_before_create_failure(self):
         rest_client = MagicMock()
         rest_client.post.return_value.body = (

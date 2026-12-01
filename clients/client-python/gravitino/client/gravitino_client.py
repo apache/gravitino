@@ -173,7 +173,15 @@ class GravitinoClient(
         secret_bindings: Mapping[str, SecretBinding] = _EMPTY_SECRET_BINDINGS,
         secret_references: Mapping[str, SecretReference] = _EMPTY_SECRET_REFERENCES,
     ) -> None:
-        """Test whether a catalog can be created with the given parameters, without creating it."""
+        """Test whether a catalog can be created with the given parameters, without creating it.
+
+        Raises:
+            ConnectionFailedException: If the catalog cannot reach its external system.
+            UnsupportedOperationException: If the catalog does not define a connection probe.
+            IllegalArgumentException: If the server rejects the parameters.
+            ValueError: If local validation rejects the request before any HTTP call, for
+                example when the catalog name is empty.
+        """
         self.get_metalake().test_connection_before_create(
             name,
             catalog_type,

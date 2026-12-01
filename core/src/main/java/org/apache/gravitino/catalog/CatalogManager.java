@@ -1947,15 +1947,16 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     String provider = entity.getProvider();
     // The pre-create probe stores resolved plaintext on the entity. Build the pool key from the
     // URN properties instead, so an isolation key that is itself a secret (jdbc-url, uri, ...) is
-    // not kept as plaintext in the pool. A write-through binding on an isolation key cannot use
-    // that key: every pre-create probe shares DUMMY_ID, so two different jdbc-url bindings would
-    // acquire one ClassLoader. Those probes take the non-pooled path. A password binding, and a
-    // reference whose URN already differs per secret, still share a loader. The ClassLoader is
-    // still created from the plaintext conf, because the catalog package path is read from it.
+    // not kept as plaintext in the pool. A secret on an isolation key cannot use that key. A
+    // binding URN always contains DUMMY_ID, and a reference URN stays the same when the value
+    // behind it changes, so either one would reuse a ClassLoader for a different URL. Those
+    // probes take the non-pooled path. A password binding or reference still shares a loader.
+    // The ClassLoader is still created from the plaintext conf, because the catalog package path
+    // is read from it.
     Map<String, String> keyConf =
         resolvedConf != null && propsToValidate != null ? propsToValidate : conf;
 
-    if (!classLoaderSharingEnabled || probeBindsIsolationKey(propsToValidate, resolvedConf)) {
+    if (!classLoaderSharingEnabled || probeSecretsIsolationKey(propsToValidate, resolvedConf)) {
       return createNonPooledCatalogWrapper(
           provider, conf, entity, propsToValidate, validateBackend, resolvedConf);
     }
@@ -1979,24 +1980,24 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
   }
 
   /**
-   * Returns whether this pre-create probe writes a secret binding onto a ClassLoader isolation key.
+   * Returns whether this pre-create probe puts a secret on a ClassLoader isolation key.
    *
-   * <p>Probe bindings use {@link org.apache.gravitino.StringIdentifier#DUMMY_ID}, so the resulting
-   * write-through URNs do not distinguish two different plaintexts. Sharing a loader in that case
-   * would collapse per-URL driver isolation.
+   * <p>A write-through binding uses {@link org.apache.gravitino.StringIdentifier#DUMMY_ID}, so two
+   * different plaintexts share one URN. A reference keeps the same URN when the value behind that
+   * locator changes. Either case would reuse one ClassLoader for two different URLs. Password
+   * secrets are not isolation keys and still share a loader.
    *
    * @param propsToValidate properties used for the pool key, with secrets still as URNs
    * @param resolvedConf plaintext catalog conf, or null when this is not the pre-create probe
    * @return true when the probe must not share a ClassLoader
    */
-  private boolean probeBindsIsolationKey(
+  private boolean probeSecretsIsolationKey(
       @Nullable Map<String, String> propsToValidate, @Nullable Map<String, String> resolvedConf) {
     if (resolvedConf == null || propsToValidate == null) {
       return false;
     }
     for (String key : DEFAULT_ISOLATION_PROPERTY_KEYS) {
-      if (SecretPropertyUtils.isWriteThroughForEntity(
-          key, propsToValidate.get(key), "catalog", DUMMY_ID.id())) {
+      if (SecretPropertyUtils.isSecretProperty(key, propsToValidate.get(key))) {
         return true;
       }
     }
