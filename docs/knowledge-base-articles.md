@@ -66,9 +66,7 @@ check against an order.
 ```
 
 Publish the draft using the revision you reviewed. A second editor who uses the old revision
-gets HTTP 409. Read the current content, compare it with the intended edit, and submit the
-reconciled changes with the new token. An unconditional body replacement can overwrite another
-author's work. Gravitino stores the current body and does not provide a revision history for recovery.
+gets HTTP 409.
 
 ```pycon
 >>> publish = {"@type": "updateStatus", "newStatus": "PUBLISHED"}
@@ -78,12 +76,23 @@ author's work. Gravitino stores the current body and does not provide a revision
 >>> edit = {"@type": "updateBody", "newBody": {"format": "MARKDOWN", "content": "Revised example."}}
 >>> client.put(path, json={"expectedRevision": draft["revisionToken"], "updates": [edit]}).status_code
 409
->>> current = request("GET", path + "/content")
+
+```
+
+`GET /kb-articles/{article}` returns metadata under `article`. To reconcile a body edit, read
+`GET /kb-articles/{article}/content`. Its response contains `body` and `revisionToken` at the
+top level. Compare the stored text with your edit and send that token as `expectedRevision`.
+Gravitino keeps only the current body, so an unconditional replacement can overwrite another
+author's changes.
+
+```pycon
+>>> content_path = path + "/content"
+>>> current = request("GET", content_path)
 >>> current["body"]["content"] == text
 True
 >>> edit["newBody"]["content"] = current["body"]["content"] + " Compare amounts in the order currency."
 >>> updated = request("PUT", path, json={"expectedRevision": current["revisionToken"], "updates": [edit]})["article"]
->>> request("GET", path + "/content")["body"]["content"].endswith("Compare amounts in the order currency.")
+>>> request("GET", content_path)["body"]["content"].endswith("Compare amounts in the order currency.")
 True
 
 ```
