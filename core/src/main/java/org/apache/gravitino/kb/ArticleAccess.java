@@ -39,6 +39,7 @@ import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchKnowledgeBaseArticleException;
 import org.apache.gravitino.glossary.GlossaryAccess;
+import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.storage.relational.mapper.ArticleSummaryMapper;
 import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
 import org.apache.gravitino.storage.relational.po.DomainPO;
@@ -113,9 +114,9 @@ public final class ArticleAccess {
     return definitions.lakeViewDenied();
   }
 
-  boolean canCreate(String domain) {
-    return definitions.effective(Name.VIEW_DEFINITION, List.of(domain))
-        && definitions.effective(Name.CREATE_DEFINITION, List.of(domain));
+  boolean canCreate(DomainEntity domain) {
+    return definitions.effective(Name.VIEW_DEFINITION, domain)
+        && definitions.effective(Name.CREATE_DEFINITION, domain);
   }
 
   @Nullable

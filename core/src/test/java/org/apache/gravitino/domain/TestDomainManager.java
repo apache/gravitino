@@ -668,6 +668,11 @@ public class TestDomainManager {
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> domainManager.alterDomain(METALAKE, Domain.GENERAL, DomainChange.rename("Renamed")));
+    domainManager.createDomain(METALAKE, "Finance", null, null, TagValue.noValue("Finance"), true);
+    domainManager.publishDomain(METALAKE, "Finance");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> domainManager.attachDomain(METALAKE, Domain.GENERAL, "Finance"));
     domainManager.unpublishDomain(METALAKE, Domain.GENERAL);
     try {
       Assertions.assertThrows(

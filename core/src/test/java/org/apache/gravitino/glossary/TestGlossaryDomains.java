@@ -415,6 +415,43 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testSourceStewardCanRejectMoveAfterDestinationIsDeleted() throws Exception {
+    GlossaryDomainFixtures.insertDomain(LAKE, "Staging", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
+    domainRole("financeView", "Finance", Privileges.ViewDefinition.allow());
+    domainRole("useStaging", "Staging");
+    user("financeSteward", "financeManage", "useFinance", "useStaging");
+    user("financeViewer", "financeView", "useFinance");
+    GlossaryTermEntity term = create("Gross margin", "Finance");
+    GlossaryManager gated = approvalManager();
+    long version =
+        as(
+                "financeSteward",
+                () ->
+                    gated.alterTerm(
+                        LAKE,
+                        term.name(),
+                        TermChange.removeDomain("Finance"),
+                        TermChange.addDomain("Staging")))
+            .publication()
+            .versionId();
+    env.internalDomainDispatcher().unpublishDomain(LAKE, "Staging");
+    assertTrue(env.internalDomainDispatcher().deleteDomain(LAKE, "Staging"));
+    assertThrows(
+        NoSuchDomainException.class,
+        () -> as("lakeOwner", () -> gated.publishCandidate(LAKE, term.id(), version)));
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("financeViewer", () -> gated.rejectCandidate(LAKE, term.id(), version)));
+    TermPublication rejected =
+        as("financeSteward", () -> gated.rejectCandidate(LAKE, term.id(), version));
+    assertEquals(TermPublication.State.REJECTED, rejected.state());
+    assertArrayEquals(
+        new String[] {"Finance"},
+        as("lakeOwner", () -> manager.getTerm(LAKE, term.name())).domains());
+  }
+
+  @TestTemplate
   void testDestinationStewardCannotReadPublishedHistoryOfHiddenDraft() throws Exception {
     domainRole("financeView", "Finance", Privileges.ViewDefinition.allow());
     domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
