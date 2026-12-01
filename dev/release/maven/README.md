@@ -74,6 +74,9 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
 - Kotlin 1.9.10: [NOTICE](https://github.com/JetBrains/kotlin/blob/v1.9.10/license/NOTICE.txt),
   limited to the standard library attribution.
 - JAXB 2.3.0: [LICENSE](https://github.com/javaee/jaxb-v2/blob/2.3.0/LICENSE).
+- JAXB API 2.2.12 (pulled in by `jackson-module-jaxb-annotations` 2.22): the binary JAR
+  carries no license text. Its POM declares CDDL 1.1 (dual-licensed with GPL2 w/ CPE),
+  so the CDDL 1.1 text shared with the JAXB entry above is supplemented.
 - H2 2.2.224: [LICENSE](https://github.com/h2database/h2database/blob/version-2.2.224/LICENSE.txt).
 - Jakarta Transactions 1.3.3: [LICENSE](https://github.com/jakartaee/transactions/blob/1.3.3/LICENSE.md)
   and [NOTICE](https://github.com/jakartaee/transactions/blob/1.3.3/NOTICE.md).
