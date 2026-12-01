@@ -198,7 +198,8 @@ public final class GlossaryTermVersions {
           if (head.getCandidateVersion() != null) {
             mapper.updateVersionLifecycle(id, head.getCandidateVersion(), State.SUPERSEDED.name());
           }
-          long next = Math.incrementExact(head.getLastVersion());
+          TermPublication result = nextPublication(id, head, state, false);
+          long next = result.versionId();
           Version row = new Version();
           row.setVersionId(next);
           row.setLifecycle(state.name());
@@ -210,17 +211,30 @@ public final class GlossaryTermVersions {
           }
           mapper.insertTermVersion(id, row);
           head.setLastVersion(next);
-          if (state == State.PUBLISHED) {
-            head.setPublishedVersion(next);
-            head.setCandidateVersion(null);
-            head.setReservedName(null);
-          } else {
-            head.setCandidateVersion(next);
-            head.setReservedName(reservation);
-          }
+          head.setPublishedVersion(result.publishedVersionId());
+          head.setCandidateVersion(result.candidateVersionId());
+          head.setReservedName(state == State.PUBLISHED ? null : reservation);
           mapper.updateVersionHead(head);
-          return toPublicationResult(head, row);
+          return result;
         });
+  }
+
+  /**
+   * Returns the next write's publication metadata while the term is locked. A live term without
+   * history receives a published baseline at version one before the write is recorded.
+   */
+  public static TermPublication nextPublication(
+      long id, @Nullable Head head, State state, boolean existingLiveTerm) {
+    long last = existingLiveTerm ? 1L : 0L;
+    Long published = existingLiveTerm ? 1L : null;
+    if (head != null) {
+      last = head.getLastVersion();
+      published = head.getPublishedVersion();
+    }
+    long next = Math.incrementExact(last);
+    return state == State.PUBLISHED
+        ? new TermPublication(id, next, state, next, null)
+        : new TermPublication(id, next, state, published, next);
   }
 
   /** Identifies the requested snapshot independently of the current pointers. */
