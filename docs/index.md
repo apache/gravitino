@@ -173,6 +173,7 @@ Gravitino provides governance features to manage metadata in a unified way. See:
 * [Business glossary](./glossary.md#business-glossary): define business terms and connect them to data and metrics.
 * [Domains](./domains.md): business groupings, membership and hierarchy.
 * [Manage domains in Gravitino](./manage-domains-in-gravitino.md): Java/Python examples, REST lifecycle and backing tags.
+* [Knowledge Base Articles](./knowledge-base-articles.md): publish explanations and find them from a term or data asset.
 * [Manage tags in Gravitino](./manage-tags-in-gravitino.md): a complete guide to using Gravitino
   to manage tags.
 * [Manage policies in Gravitino](./manage-policies-in-gravitino.md): a complete guide to using Gravitino
