@@ -128,6 +128,47 @@ curl -v -X GET --cacert ./certificate.pem \
   https://localhost:8433/api/version
 ```
 
+## Iceberg REST Clients and Mutual TLS
+
+For an engine using Iceberg's Java REST catalog, configure TLS through JVM system properties
+when launching the engine. Iceberg does not supply a default `TLSConfigurer` implementation, but
+without a custom configurer its HTTP connection manager uses system properties, including
+`javax.net.ssl.keyStore` and `javax.net.ssl.trustStore`. This is the standard way to present a
+client certificate; no additional TLS configurer JAR is required.
+
+Set these JVM options before the engine initializes its REST catalog:
+
+```text
+-Djavax.net.ssl.keyStore=/path/to/client-keystore.p12
+-Djavax.net.ssl.keyStorePassword=<keystore_password>
+-Djavax.net.ssl.keyStoreType=PKCS12
+-Djavax.net.ssl.trustStore=/path/to/client-truststore.p12
+-Djavax.net.ssl.trustStorePassword=<truststore_password>
+-Djavax.net.ssl.trustStoreType=PKCS12
+```
+
+The client key store must contain the client's private key and certificate chain. The client trust
+store must trust the server's certificate authority. When the server requires client authentication
+with `enableClientAuth=true`, its trust store must trust the client's certificate authority. Use
+the `gravitino.iceberg-rest.` prefix for these server settings. TLS client authentication is
+separate from HTTP authentication and authorization; continue to supply any required OAuth token
+or other authentication headers.
+
+For example, in Spark local mode, pass the JVM settings through `--driver-java-options` and use
+an HTTPS catalog URI:
+
+```shell
+spark-sql --master 'local[2]' \
+  --driver-java-options "-Djavax.net.ssl.keyStore=/path/to/client-keystore.p12 -Djavax.net.ssl.keyStorePassword=<keystore_password> -Djavax.net.ssl.keyStoreType=PKCS12 -Djavax.net.ssl.trustStore=/path/to/client-truststore.p12 -Djavax.net.ssl.trustStorePassword=<truststore_password> -Djavax.net.ssl.trustStoreType=PKCS12" \
+  --conf spark.sql.catalog.rest=org.apache.iceberg.spark.SparkCatalog \
+  --conf spark.sql.catalog.rest.type=rest \
+  --conf spark.sql.catalog.rest.uri=https://localhost:9433/iceberg
+```
+
+This assumes the matching Iceberg Spark runtime JAR is already on the engine's classpath. In a
+distributed deployment, supply the options and certificate files to every JVM that creates an
+Iceberg REST client, using the engine's driver and worker configuration.
+
 ## Further Reading
 
 - [Configurations](../gravitino-server-config.md) for the rest of the web server settings
