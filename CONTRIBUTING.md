@@ -95,7 +95,7 @@ Contributors who participate actively and constructively may be invited to becom
 Pull request tests run with GitHub Actions in your fork, not in `apache/gravitino`:
 
 1. Enable GitHub Actions in your fork (the **Actions** tab of your fork).
-2. Push your branch to your fork. **Fork CI** resolves one upstream base commit and every suite tests the same merge of that base and your pushed commit.
+2. Push your branch to your fork. **Fork CI** resolves one upstream base commit and every suite tests the same merge of that base and your pushed commit. Use a separate branch for each open pull request; if multiple open PRs share one branch at the same commit, Fork CI fails until each PR has its own branch.
 3. Open the pull request. Its **Fork CI** check verifies the suite jobs and the exact tested head, base branch and base SHA. A pre-PR run is accepted only if its inferred base matches the PR. After retargeting a PR, push again or ask a committer for a trusted run. The separate **ASF Allowlist Check** scans the PR's workflow YAML using reviewed upstream code.
 4. Keep your branch up to date before merging. Strict branch protection requires an up-to-date branch. If the base changes, update your branch and run CI again. The **Fork CI** check can stay green after the base branch moves on; strict branch protection, not the check, blocks the merge until the branch is updated.
 

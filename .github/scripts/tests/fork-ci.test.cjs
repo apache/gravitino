@@ -2381,3 +2381,21 @@ test('scheduled probes upgrade the old trust hint without repeatedly rewriting t
     }
   }
 }));
+
+test('multiple open PRs on the same branch fail with PR numbers, targets and recovery steps', async () => {
+  for (const repository of ['fork/repo', 'apache/gravitino']) {
+    const ctx = context(repository, repository === 'fork/repo');
+    const main = { ...pr(), number: 15479, head: { sha: A, repo: { full_name: repository } }, base: { ref: 'main', sha: B } };
+    const release = { ...main, number: 15483, base: { ref: 'branch-2.0', sha: C } };
+    const github = {
+      rest: {
+        pulls: { list() {} },
+        repos: { get: async () => ({ data: { fork: repository !== 'apache/gravitino', source: { full_name: 'apache/gravitino' } } }) }
+      },
+      paginate: async () => [main, release]
+    };
+    await assert.rejects(
+      resolve({ github, context: ctx, core: coreFor({}) }),
+      /Branch topic has multiple open PRs at this commit: #15479 \(-> main\), #15483 \(-> branch-2\.0\)\. Fork CI requires one branch per open PR\./);
+  }
+});

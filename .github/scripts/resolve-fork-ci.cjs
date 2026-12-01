@@ -15,6 +15,13 @@
 'use strict';
 const UPSTREAM = 'apache/gravitino';
 
+function multipleOpenPrsError(branch, matches) {
+  const list = matches.map(pr => `#${pr.number} (-> ${pr.base.ref})`).join(', ');
+  return new Error(
+    `Branch ${branch} has multiple open PRs at this commit: ${list}. ` +
+    'Fork CI requires one branch per open PR. Open each PR from its own branch, or close the extra PRs and re-run all jobs.');
+}
+
 async function resolve({ github, context, core }) {
   const repository = `${context.repo.owner}/${context.repo.repo}`;
   let headRepository = repository;
@@ -56,7 +63,7 @@ async function resolve({ github, context, core }) {
         head: `${context.repo.owner}:${baseRef}`, per_page: 100
       });
       const matches = prs.filter(pr => pr.head.sha === headSha && pr.head.repo?.full_name === repository);
-      if (matches.length > 1) throw new Error('More than one open PR matches this pushed commit.');
+      if (matches.length > 1) throw multipleOpenPrsError(baseRef, matches);
       if (matches.length === 1) {
         baseRef = matches[0].base.ref;
       } else {
@@ -104,7 +111,7 @@ async function resolve({ github, context, core }) {
       });
       const matches = prs.filter(pr => pr.head.sha === headSha && pr.head.repo?.full_name === repository);
       if (matches.length === 0) { core.setOutput('valid', 'false'); return; }
-      if (matches.length !== 1) throw new Error('More than one PR matches this branch.');
+      if (matches.length !== 1) throw multipleOpenPrsError(baseRef, matches);
       baseRef = matches[0].base.ref;
       const { data: base } = await github.rest.repos.getBranch({ ...context.repo, branch: baseRef });
       baseSha = base.commit.sha;
