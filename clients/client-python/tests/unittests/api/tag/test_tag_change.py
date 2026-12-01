@@ -21,6 +21,7 @@ from gravitino.api.tag.tag_change import TagChange
 from gravitino.api.tag.tag_value import TagValue
 from gravitino.client.dto_converters import DTOConverters
 from gravitino.dto.requests.tag_update_request import TagUpdateRequest
+from gravitino.dto.requests.tag_associate_request import TagValuePairRequest
 
 
 class TestTagChange(unittest.TestCase):
@@ -49,6 +50,8 @@ class TestTagChange(unittest.TestCase):
         for value in [" value", "value ", "\tvalue", "value\n", "x" * 257]:
             with self.assertRaises(ValueError):
                 TagValue("tag", value)
+            with self.assertRaises(ValueError):
+                TagValuePairRequest("tag", value).validate()
 
     def test_rename(self) -> None:
         expected_new_name = "new_name"

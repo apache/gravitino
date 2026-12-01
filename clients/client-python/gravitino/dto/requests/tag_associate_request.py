@@ -21,6 +21,7 @@ from typing import Optional
 
 from dataclasses_json import config, dataclass_json
 
+from gravitino.api.tag.tag_value import TagValue
 from gravitino.rest.rest_message import RESTRequest
 from gravitino.utils.precondition import Precondition
 from gravitino.utils.string_utils import StringUtils
@@ -59,6 +60,7 @@ class TagValuePairRequest(RESTRequest):
                 len(self._value) <= 256,
                 "Tag value must not be longer than 256 characters",
             )
+            TagValue(self._name, self._value)
 
 
 @dataclass_json
