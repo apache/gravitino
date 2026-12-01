@@ -7,7 +7,7 @@ license: "This software is licensed under the Apache License version 2."
 
 ## Introduction
 
-The secret manager stores connection secrets outside the entity property JSON. A catalog, schema, or fileset property that holds a password is persisted as a secret URN. Load and list responses omit that plaintext.
+The secret manager stores connection secrets outside the entity property JSON. A catalog, schema, or fileset password supplied through `secretBindings` or `secretReferences` is persisted as a secret URN. A password placed only in `properties` stays inline, even when the in-memory provider is configured. Load and list responses omit that plaintext.
 
 This is separate from [credential vending](credential-vending.md). Credential vending issues temporary or static credentials when an engine accesses data. The secret manager stores the long-lived secret that Gravitino itself uses to connect, and returns it only through the secrets API.
 
@@ -41,11 +41,11 @@ Two maps mark a property as a secret. The same property key must not appear in b
 
 Send locator attributes, not a raw `urn:gravitino-secret:...` string. A binding plaintext must be non-blank and must not be the masked placeholder `******`. `credential-providers` cannot be a secret.
 
-Catalog, schema, and fileset create and alter requests accept these maps. `getSecrets` can also return secrets for a metalake, table, topic, view, or model when those objects already store secret URNs or sensitive plaintext.
+Catalog, schema, and fileset create requests accept these maps. An alter request rotates a secret with `setSecretBinding` or `setSecretReference` inside `updates`. `getSecrets` can also return secrets for a metalake, table, topic, view, or model when those objects already store secret URNs or sensitive plaintext.
 
 ## Create and Alter Requests
 
-Catalog, schema, and fileset create and alter requests accept `secretBindings` and `secretReferences`. Connection tests, plaintext reads, and provider discovery use these paths:
+Catalog, schema, and fileset create requests accept `secretBindings` and `secretReferences`. An alter request uses `setSecretBinding` or `setSecretReference` in `updates`. Connection tests, plaintext reads, and provider discovery use these paths:
 
 | Operation                | Method and path                                                                               |
 | ------------------------ | --------------------------------------------------------------------------------------------- |
@@ -168,7 +168,7 @@ curl -X POST "http://localhost:8090/api/metalakes/{metalake}/catalogs/testConnec
 
 A successful probe returns `{ "code": 0 }`. An expected connection failure is also HTTP 200, with a non-zero `code`, `type`, and `message`. Model and generic catalogs do not support connection testing.
 
-`POST /api/metalakes/{metalake}/catalogs/{catalog}/testConnection` probes a catalog that already exists. Omit the body to use the stored configuration. Send a catalog update array, including `setSecretBinding` or `setSecretReference`, to probe proposed changes without saving them.
+`POST /api/metalakes/{metalake}/catalogs/{catalog}/testConnection` probes a catalog that already exists. Omit the body to use the stored configuration. Send the same `{"updates": [...]}` object as the alter request above, including `setSecretBinding` or `setSecretReference`, to probe proposed changes without saving them.
 
 With authorization enabled, the pre-create probe requires `CREATE_CATALOG` or metalake ownership. A probe of the stored configuration requires the same access as loading the catalog. A probe with proposed changes requires ownership, the same as alter. See [Access Control](access-control.md).
 
