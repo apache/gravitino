@@ -443,12 +443,15 @@ final class DomainMembershipResolver {
           continue;
         }
         // A binding without a value matches only an assignment without a value.
-        String[] values = assignmentValues(assignment.tag());
-        if (values.length == 0) {
+        if (!assignment.tag().assignment().map(TagAssignment::hasValues).orElse(false)) {
           addMatch(matches, byValue.get(null), object, assignment.source());
+          continue;
         }
-        for (String value : values) {
-          addMatch(matches, byValue.get(value), object, assignment.source());
+        // Only valued bindings need the assignment values.
+        if (byValue.size() > 1 || !byValue.containsKey(null)) {
+          for (String value : assignmentValues(assignment.tag())) {
+            addMatch(matches, byValue.get(value), object, assignment.source());
+          }
         }
       }
       if (matches.keySet().stream().anyMatch(i -> selected.contains(scope.get(i).id()))) {

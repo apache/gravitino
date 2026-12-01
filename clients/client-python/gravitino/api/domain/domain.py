@@ -113,8 +113,10 @@ class Domain(Auditable):
     def update_backing_tag(self, backing_tag: Optional[str]) -> Domain:
         """Bind an existing tag by name, or remove with None, returning a new snapshot.
 
-        The tag must accept an assignment without a value; a tag with allowed
-        values raises IllegalArgumentException.
+        When the binding changes, the tag must accept an assignment without a
+        value; a tag with allowed values raises IllegalArgumentException.
+        Setting the current backing tag again, when the domain is bound to it
+        without a value, is a no-op.
         """
         raise NotImplementedError
 
