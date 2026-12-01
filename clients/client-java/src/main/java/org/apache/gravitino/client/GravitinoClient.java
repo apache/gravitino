@@ -602,6 +602,21 @@ public class GravitinoClient extends GravitinoClientBase
   }
 
   @Override
+  public void testConnection(
+      String catalogName,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    getMetalake()
+        .testConnection(
+            catalogName, type, provider, comment, properties, secretBindings, secretReferences);
+  }
+
+  @Override
   public void testConnection(String catalogName) throws Exception {
     getMetalake().testConnection(catalogName);
   }
