@@ -14,6 +14,8 @@
  */
 'use strict';
 const { TRUSTED_REQUIRED, NEEDS_ATTENTION, WRONG_BASE } = require('./publish-ci-status.cjs');
+const { readCiDefinitionTree } = require('./ci-definition-tree.cjs');
+const { isDeepStrictEqual } = require('node:util');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const UPSTREAM = { owner: 'apache', repo: 'gravitino' };
@@ -207,16 +209,7 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
   }
   async function ciTree(owner, repo, sha) {
     const key = `${owner}/${repo}@${sha}`;
-    if (!trees.has(key)) trees.set(key, (async () => {
-      const { data: root } = await github.rest.git.getTree({ owner, repo, tree_sha: sha });
-      const entries = Object.fromEntries(root.tree.map(e => [e.path, e]));
-      const githubTree = entries['.github'];
-      const result = { policy: entries['.asf.yaml']?.sha || null };
-      if (!githubTree) return result;
-      const { data: dirs } = await github.rest.git.getTree({ owner, repo, tree_sha: githubTree.sha });
-      for (const name of ['workflows', 'actions', 'scripts']) result[name] = dirs.tree.find(e => e.path === name)?.sha || null;
-      return result;
-    })());
+    if (!trees.has(key)) trees.set(key, readCiDefinitionTree(github, { owner, repo }, sha));
     return trees.get(key);
   }
   async function unchanged(pr) {
@@ -226,7 +219,7 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
       ciTree(UPSTREAM.owner, UPSTREAM.repo, pr.base.sha),
       ciTree(pr.head.repo.owner.login, pr.head.repo.name, pr.head.sha)
     ]);
-    const same = JSON.stringify(base) === JSON.stringify(head);
+    const same = isDeepStrictEqual(base, head);
     definitions.set(key, same);
     return same;
   }

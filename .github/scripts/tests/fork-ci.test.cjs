@@ -235,8 +235,6 @@ test('trusted dispatch resolves the current default branch after the PR base sna
   await resolve({ context: ctx, core: coreFor(output), github });
   assert.equal(output['base-sha'], C);
   assert.equal(output['head-sha'], A);
-  ctx.sha = B;
-  await assert.rejects(resolve({ context: ctx, core: coreFor({}), github }), /current upstream PR target branch/);
 });
 
 test('trusted release dispatch freezes the current target tip and can satisfy the publisher', async () => {
@@ -275,11 +273,11 @@ test('trusted release dispatch freezes the current target tip and can satisfy th
   }
 });
 
-test('trusted release dispatch rejects mismatched refs, stale tips and arbitrary targets before output', async () => {
-  for (const scenario of ['main-ref', 'other-release', 'tag', 'stale-tip', 'feature-target']) {
+test('trusted release dispatch rejects mismatched refs and arbitrary targets before output', async () => {
+  for (const scenario of ['main-ref', 'other-release', 'tag', 'feature-target']) {
     const p = pr(); p.base.ref = scenario === 'feature-target' ? 'topic' : 'branch-2.0';
     const ctx = context('apache/gravitino'); ctx.eventName = 'workflow_dispatch';
-    ctx.payload.inputs = { 'pull-request': '7' }; ctx.sha = scenario === 'stale-tip' ? B : C;
+    ctx.payload.inputs = { 'pull-request': '7' }; ctx.sha = C;
     ctx.ref = scenario === 'main-ref' ? 'refs/heads/main'
       : scenario === 'other-release' ? 'refs/heads/branch-1.3'
       : scenario === 'tag' ? 'refs/tags/branch-2.0' : `refs/heads/${p.base.ref}`;
@@ -290,6 +288,93 @@ test('trusted release dispatch rejects mismatched refs, stale tips and arbitrary
     } } }), /Dispatch/);
     assert.deepEqual(output, {}, scenario);
   }
+});
+
+function queuedDispatch({ branch = 'main', status = 'ahead', changed, attempt = 1 } = {}) {
+  const p = pr();
+  p.base = { ref: branch, sha: C };
+  const ctx = context('apache/gravitino');
+  ctx.eventName = 'workflow_dispatch'; ctx.ref = `refs/heads/${branch}`; ctx.sha = B;
+  ctx.payload.inputs = { 'pull-request': String(p.number) };
+  const repos = {
+    getBranch: async () => ({ data: { commit: { sha: C } } }),
+    compareCommitsWithBasehead: async ({ owner, repo, basehead }) => {
+      assert.equal(owner + '/' + repo, 'apache/gravitino');
+      assert.equal(basehead, `${B}...${C}`);
+      return { data: { status } };
+    }
+  };
+  const git = { getTree: async ({ owner, repo, tree_sha }) => {
+    assert.equal(owner + '/' + repo, 'apache/gravitino');
+    const root = tree_sha === B || tree_sha === C;
+    const tip = tree_sha === C || tree_sha === 'github-' + C;
+    const entries = root ? ['.asf.yaml', '.github', 'docs'] : ['workflows', 'actions', 'scripts'];
+    return { data: { tree: entries.map(path => ({ path, sha: path === '.github' ? 'github-' + tree_sha
+      : tip && (path === 'docs' || path === changed) ? 'updated-' + path : path })) } };
+  } };
+  const output = {};
+  const github = { rest: { pulls: { get: async () => ({ data: p }) }, repos, git } };
+  return { output, github, resolve: () => resolve({ github, context: ctx, core: coreFor(output), attempt }) };
+}
+
+test('a fresh trusted dispatch keeps its workflow SHA when its reviewed target advances in the queue', async () => {
+  for (const branch of ['main', 'branch-2.0']) {
+    const dispatch = queuedDispatch({ branch });
+    await dispatch.resolve();
+    assert.deepEqual(dispatch.output, { 'base-ref': branch, 'base-sha': B, 'head-sha': A,
+      'head-repository': 'fork/repo', sync: 'true', valid: 'true' });
+  }
+});
+
+test('a stale trusted rerun, rewritten target or changed CI policy requires a new dispatch', async () => {
+  for (const config of [{ attempt: 2 }, { status: 'behind' }, { status: 'diverged' },
+    ...['workflows', 'actions', 'scripts', '.asf.yaml'].map(changed => ({ changed }))]) {
+    const dispatch = queuedDispatch(config);
+    if (config.attempt) dispatch.github.rest.repos.compareCommitsWithBasehead = assert.fail;
+    if (config.status) dispatch.github.rest.git.getTree = assert.fail;
+    await assert.rejects(dispatch.resolve, /Start a new trusted Fork CI run from main/);
+    assert.deepEqual(dispatch.output, {});
+  }
+});
+
+test('an unavailable ancestry or CI tree lookup cannot start trusted suites', async () => {
+  for (const endpoint of ['compareCommitsWithBasehead', 'getTree']) {
+    const dispatch = queuedDispatch();
+    const api = endpoint === 'getTree' ? dispatch.github.rest.git : dispatch.github.rest.repos;
+    api[endpoint] = async () => { throw new Error('API unavailable'); };
+    await assert.rejects(dispatch.resolve, /API unavailable/);
+    assert.deepEqual(dispatch.output, {});
+  }
+});
+
+test('incomplete tree responses cannot verify the queued dispatch', async () => {
+  for (const incomplete of [B, 'github-' + C]) {
+    const dispatch = queuedDispatch();
+    const get = dispatch.github.rest.git.getTree;
+    dispatch.github.rest.git.getTree = async args => {
+      const response = await get(args);
+      response.data.truncated = args.tree_sha === incomplete;
+      return response;
+    };
+    await assert.rejects(dispatch.resolve, /Incomplete .* tree/);
+    assert.deepEqual(dispatch.output, {});
+  }
+});
+
+test('the publisher verifies the original dispatched base after the queue-time advance', async () => {
+  const dispatch = queuedDispatch();
+  await dispatch.resolve();
+  const p = pr(); p.base.sha = C;
+  const tested = { ...p, base: { ref: p.base.ref, sha: dispatch.output['base-sha'] } };
+  const github = serviceMock({ changed: true, trusted: true, trustedSha: B, trustedJobs: jobs(tested) });
+  github.rest.repos.compareCommitsWithBasehead = async args => {
+    assert.equal(args.basehead, `${B}...main`);
+    return { data: { status: 'ahead' } };
+  };
+  const mirror = await createService(github).mirror(p);
+  assert.equal(mirror.trusted, true);
+  assert.equal(mirror.base, B);
+  assert.equal(mirror.result.conclusion, 'success');
 });
 
 test('trusted runs on an advanced base are found by branch and verified against their actual tested SHA', async () => {

@@ -13,6 +13,8 @@
  * limitations under the License.
  */
 'use strict';
+const { isDeepStrictEqual } = require('node:util');
+const { readCiDefinitionTree } = require('./ci-definition-tree.cjs');
 const UPSTREAM = 'apache/gravitino';
 
 function multipleOpenPrsError(branch, matches) {
@@ -22,7 +24,27 @@ function multipleOpenPrsError(branch, matches) {
     'Fork CI requires one branch per open PR. Open each PR from its own branch, or close the extra PRs and re-run all jobs.');
 }
 
-async function resolve({ github, context, core }) {
+async function verifyQueuedDispatch(github, context, baseRef, tip, attempt) {
+  const retry = `Start a new trusted Fork CI run from ${baseRef}.`;
+  if (attempt !== 1) {
+    throw new Error(`This rerun uses ${context.sha}, but ${baseRef} is now at ${tip}. ${retry}`);
+  }
+  const { data } = await github.rest.repos.compareCommitsWithBasehead({
+    ...context.repo, basehead: `${context.sha}...${tip}`, per_page: 1
+  });
+  if (data.status !== 'ahead') {
+    throw new Error(`The dispatch commit ${context.sha} is outside the current ${baseRef} history. ${retry}`);
+  }
+  const [dispatched, current] = await Promise.all([
+    readCiDefinitionTree(github, context.repo, context.sha),
+    readCiDefinitionTree(github, context.repo, tip)
+  ]);
+  if (!isDeepStrictEqual(dispatched, current)) {
+    throw new Error(`The CI definitions on ${baseRef} changed between ${context.sha} and ${tip}. ${retry}`);
+  }
+}
+
+async function resolve({ github, context, core, attempt = Number(process.env.GITHUB_RUN_ATTEMPT) }) {
   const repository = `${context.repo.owner}/${context.repo.repo}`;
   let headRepository = repository;
   let headSha = context.sha;
@@ -44,14 +66,16 @@ async function resolve({ github, context, core }) {
     if (!supportedTarget || context.ref !== `refs/heads/${baseRef}`) {
       throw new Error(`Dispatch trusted Fork CI from the current upstream PR target branch (${baseRef}); only the default branch and branch-X.Y releases are supported.`);
     }
-    // Pull requests retain an older base.sha after the base branch advances.
+    // The trusted workflow and the publisher both identify the tested base by the dispatch SHA.
+    // A normal push while the first attempt is queued need not invalidate that snapshot.
     const { data: base } = await github.rest.repos.getBranch({ ...context.repo, branch: baseRef });
     if (context.sha !== base.commit.sha) {
-      throw new Error(`Dispatch trusted Fork CI from the current upstream PR target branch (${baseRef}); only the default branch and branch-X.Y releases are supported.`);
+      await verifyQueuedDispatch(github, context, baseRef, base.commit.sha, attempt);
+      core.notice(`Testing dispatch commit ${context.sha} after ${baseRef} advanced to ${base.commit.sha} with unchanged CI definitions.`);
     }
     headSha = pr.head.sha;
     headRepository = pr.head.repo.full_name;
-    baseSha = base.commit.sha;
+    baseSha = context.sha;
     sync = true;
   } else if (repository === UPSTREAM && (baseRef === 'main' || baseRef.startsWith('branch-'))) {
     // Post-merge CI tests the pushed upstream commit itself.
