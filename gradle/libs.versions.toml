@@ -24,8 +24,8 @@ awssdk = "2.54.17"
 amazon-s3-encryption-client = "4.0.0"
 # AWS SDK v1 is only needed to compile and test against Hadoop 3.3 (hadoop-aws 3.3.x is built on it).
 awssdk-v1 = "1.12.367"
-azure-identity = "1.13.1"
-azure-storage-file-datalake = "12.20.0"
+azure-identity = "1.19.0"
+azure-storage-file-datalake = "12.30.2"
 reactor-netty-http = "1.2.1"
 reactor-netty-core = "1.2.1"
 # JUnit Jupiter 5.x ships with JUnit Platform 1.x of the same minor; bump them together.

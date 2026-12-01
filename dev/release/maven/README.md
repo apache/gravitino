@@ -62,7 +62,8 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   Only the gRPC attribution applies to `grpc-api`; the okhttp/xds portions are
   not bundled. `grpc-context` is an empty compatibility JAR.
 - Azure SDK: [Microsoft MIT license](https://github.com/Azure/azure-sdk-for-java/blob/azure-core_1.50.0/LICENSE.txt),
-  shared by the Azure SDK components in the Azure bundle.
+  shared by the Azure SDK components in the Azure bundle. The POMs of azure-core 1.61.0 and
+  MSAL 1.26.0 declare the same MIT license.
 - MSAL 1.16.1: [LICENSE](https://github.com/AzureAD/microsoft-authentication-library-for-java/blob/v1.16.1/LICENSE);
   persistence extension 1.3.0: [LICENSE](https://github.com/AzureAD/microsoft-authentication-extensions-for-java/blob/master/LICENSE).
 - Legacy Azure keyvault-core 1.0.0: the exact Maven Central sources' `IKey.java`
@@ -89,8 +90,8 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   and [1.0.90 MIT text](https://github.com/wrandelshofer/FastDoubleParser/blob/v1.0.90/LICENSE)
   respectively. Jackson 2.18.3 also needs the Boost text identified by its parser
   NOTICE. Existing fast_float and bigint texts are preserved.
-  Versions 2.9.2/2.13.5 contain neither parser; 2.18.12, 2.21.3, 2.21.8 and 2.22.4 already
-  include their full license texts (identical in all four). These audited versions
+  Version 2.9.2 contains neither parser; 2.18.11, 2.18.12, 2.21.3, 2.21.8 and 2.22.4 already
+  include their full license texts (identical in all five). These audited versions
   require no supplements.
 - Reactive Streams 1.0.4: [MIT-0 LICENSE](https://github.com/reactive-streams/reactive-streams-jvm/blob/v1.0.4/LICENSE).
 - JaCoCo runtime 0.8.8: its binary `about.html` identifies EPL-2.0 and the
@@ -100,15 +101,20 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   Its native libraries include [Snappy 1.1.10](https://github.com/google/snappy/blob/1.1.10/COPYING)
   and [Bitshuffle 0.3.4](https://github.com/kiyo-masui/bitshuffle/blob/0.3.4/LICENSE),
   as recorded by the tagged Makefile and VERSION file.
-- Netty 4.1.109/110/118/140: [NOTICE](https://github.com/netty/netty/blob/netty-4.1.118.Final/NOTICE.txt)
+- Netty 4.1.118/140 and 4.2.19: [NOTICE](https://github.com/netty/netty/blob/netty-4.1.118.Final/NOTICE.txt)
   and [companion license texts](https://github.com/netty/netty/tree/netty-4.1.118.Final/license).
-  The NOTICE and companion texts are identical in 4.1.118 and 4.1.140 (compared file by file),
-  and the selected companions match across these versions. They cover embedded
-  SLF4J/Harmony/JCTools in common, Webbit and Hoehrmann UTF-8 validation in HTTP,
-  Bzip2/FastLZ/libdivsufsort/Protobuf in codec, HPACK implementations in HTTP/2,
-  and Apple's dnsinfo header in the macOS native resolver.
-  Netty tcnative classes 2.0.65.Final use the Java artifact's Netty and Tomcat Native
-  attributions from its [NOTICE](https://github.com/netty/netty-tcnative/blob/netty-tcnative-parent-2.0.65.Final/NOTICE.txt).
+  The NOTICE and companion texts are identical in 4.1.118 and 4.1.140 (compared file by file).
+  In 4.2.19 they are identical apart from trailing whitespace (compared with the license
+  directory shipped in the 4.2.19 `netty-codec-native-quic` jar); the Hoehrmann UTF-8 text is
+  also in the exact `Utf8Validator` source. The selected companions match across these versions.
+  They cover embedded SLF4J/Harmony/JCTools in common, Webbit and Hoehrmann UTF-8 validation in
+  HTTP, Bzip2/FastLZ/libdivsufsort/Protobuf in codec (in 4.2, Bzip2/FastLZ/libdivsufsort moved
+  to `netty-codec-compression`), HPACK implementations in HTTP/2, and Apple's dnsinfo header
+  in the macOS native resolver (the header is byte-identical in 4.1.109, the version audited before, and 4.2.19).
+  Netty tcnative classes 2.0.65.Final and 2.0.84.Final use the Java artifact's Netty and Tomcat
+  Native attributions from its [NOTICE](https://github.com/netty/netty-tcnative/blob/netty-tcnative-parent-2.0.65.Final/NOTICE.txt).
+  The 2.0.84 NOTICE only changes the BoringSSL license wording and drops the AIX entry; both
+  concern the native libraries, which the bundle does not contain.
   The macOS supplement includes the full APSL-2.0 text and a source-availability link.
   The macOS-only dnsinfo inclusion follows [ASF LEGAL-613](https://issues.apache.org/jira/browse/LEGAL-613).
 
