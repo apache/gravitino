@@ -24,7 +24,6 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -677,15 +676,14 @@ public class DomainManager implements DomainDispatcher {
   private static void checkBinding(
       DomainEntity domain, Optional<String> value, LockedDomainState state) {
     TagEntity tag = lockedBackingTag(state);
-    if (value.isPresent()) {
-      tag.validateAllowedValue(TagValue.of(tag.name(), value.get()));
-    } else {
-      Preconditions.checkArgument(
-          tag.valueConstraint().type() != TagValueConstraint.Type.ALLOWED_VALUES,
-          "Tag %s requires assignment values from allowed values %s, so it cannot back domain %s",
-          tag.name(),
-          Arrays.toString(tag.valueConstraint().allowedValues()),
-          domain.name());
+    // The binding follows the same rule as an assignment of the tag with the same value.
+    TagValue binding =
+        value.map(v -> TagValue.of(tag.name(), v)).orElseGet(() -> TagValue.noValue(tag.name()));
+    try {
+      tag.validateAllowedValue(binding);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(
+          String.format("%s, so it cannot back domain %s", e.getMessage(), domain.name()), e);
     }
 
     for (DomainEntity bound : state.backingTagBindings()) {

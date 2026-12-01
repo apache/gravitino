@@ -199,8 +199,8 @@ public interface Domain extends Auditable {
    * @throws BackingTagAlreadyBoundException If the tag already backs another domain.
    * @throws ForbiddenException If a tag is set and the caller owns neither the tag nor the
    *     metalake. Removing the backing tag needs no privilege on the tag.
-   * @throws IllegalArgumentException If the tag name is blank, or the tag has an allowed-values
-   *     list.
+   * @throws IllegalArgumentException If the tag name is blank, or the binding changes to a tag with
+   *     an allowed-values list.
    */
   Domain updateBackingTag(@Nullable String backingTag)
       throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,
@@ -268,11 +268,12 @@ public interface Domain extends Auditable {
    * object is listed once, with all its {@link DomainMember#relations() relations} to this domain.
    *
    * <p>By default the direct members are listed: the objects that carry a backing tag in the scope
-   * themselves, which are leaf objects of the {@link DomainMember#SUPPORTED_TYPES supported types},
-   * catalogs and schemas. A directly tagged descendant is listed even when its catalog or schema
-   * also matches. Descendants that match only through inheritance require expansion. The relations
-   * are {@link DomainRelation.Type#DIRECT} for this domain's own assignments and {@link
-   * DomainRelation.Type#VIA_SUBDOMAIN} for those of its sub-domains.
+   * themselves without a value, which are leaf objects of the {@link DomainMember#SUPPORTED_TYPES
+   * supported types}, catalogs and schemas. An object that carries the backing tag only with a
+   * value, such as {@code finance=risk}, is not listed. A directly tagged descendant is listed even
+   * when its catalog or schema also matches. Descendants that match only through inheritance
+   * require expansion. The relations are {@link DomainRelation.Type#DIRECT} for this domain's own
+   * assignments and {@link DomainRelation.Type#VIA_SUBDOMAIN} for those of its sub-domains.
    *
    * <p>When the filter {@link DomainMemberFilter#expand() expands} the listing, a catalog or schema
    * that carries a backing tag is expanded to the leaf objects under it that Gravitino has

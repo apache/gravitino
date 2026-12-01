@@ -485,11 +485,12 @@ final class DomainMembershipResolver {
     // match exactly.
     for (ResolvedTag assignment : effective) {
       TagEntity tag = assignment.tag();
-      String[] values = assignmentValues(tag);
-      if (Objects.equals(domain.backingTagId(), tag.id())
-          && (domain.backingTagValue() == null
-              ? values.length == 0
-              : Arrays.asList(values).contains(domain.backingTagValue()))) {
+      if (!Objects.equals(domain.backingTagId(), tag.id())) {
+        continue;
+      }
+      if (domain.backingTagValue() == null
+          ? !tag.assignment().map(TagAssignment::hasValues).orElse(false)
+          : Arrays.asList(assignmentValues(tag)).contains(domain.backingTagValue())) {
         return assignment.source().equals(object)
             ? DomainRelation.direct()
             : DomainRelation.inherited(assignment.source());
