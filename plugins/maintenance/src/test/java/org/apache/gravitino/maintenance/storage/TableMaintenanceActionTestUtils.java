@@ -55,4 +55,109 @@ public final class TableMaintenanceActionTestUtils {
     }
     return new OccupancyClaim(claim.actionId(), expiredAt);
   }
+
+  /**
+   * Moves a completed action's {@code finished_at} by {@code deltaMs} on the database clock, so a
+   * test can place a finish in the past without sleeping.
+   *
+   * @param actionId the action row id
+   * @param deltaMs the signed shift in milliseconds
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void shiftFinishedAt(long actionId, long deltaMs) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement(
+                    "UPDATE table_maintenance_action SET finished_at = finished_at + ? "
+                        + "WHERE action_id = ? AND finished_at > 0")) {
+      statement.setLong(1, deltaMs);
+      statement.setLong(2, actionId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
+
+  /**
+   * Sets the job's {@code job_finished_at}, the time its terminal state was recorded.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @param finishedAt the finish time in epoch millis
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void setJobFinishedAt(long jobId, long finishedAt) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement(
+                    "UPDATE job_run_meta SET job_finished_at = ? WHERE job_run_id = ?")) {
+      statement.setLong(1, finishedAt);
+      statement.setLong(2, jobId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
+
+  /**
+   * Soft-deletes a job the way a template or metalake drop does, setting {@code deleted_at}.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @param deletedAt the delete time in epoch millis, must be positive
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void setJobDeletedAt(long jobId, long deletedAt) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement("UPDATE job_run_meta SET deleted_at = ? WHERE job_run_id = ?")) {
+      statement.setLong(1, deletedAt);
+      statement.setLong(2, jobId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
+
+  /**
+   * Removes the {@code job_run_meta} row outright, leaving a bound action pointing at a job that no
+   * longer exists.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void deleteJobRunRow(long jobId) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement("DELETE FROM job_run_meta WHERE job_run_id = ?")) {
+      statement.setLong(1, jobId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
+
+  /**
+   * Moves a job to a status without going through {@code JobManager}, so a test can place a bound
+   * action's job in a terminal state the way a cancel or a driver crash does.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @param status the {@code JobHandle.Status} name to store
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void setJobRunStatus(long jobId, String status) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement(
+                    "UPDATE job_run_meta SET job_run_status = ? WHERE job_run_id = ?")) {
+      statement.setString(1, status);
+      statement.setLong(2, jobId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
 }

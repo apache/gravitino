@@ -41,6 +41,7 @@ public final class TableMaintenanceConfig {
           .stringConf()
           .createWithOptional();
 
+  /** Thread count of the policy-expand scheduler pool. */
   public static final ConfigEntry<Integer> SCHEDULER_EXPAND_THREADS =
       new ConfigBuilder("gravitino.maintenance.scheduler.expandThreads")
           .doc("Thread count for the policy-expand db-scheduler pool")
@@ -49,6 +50,7 @@ public final class TableMaintenanceConfig {
           .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
           .createWithDefault(4);
 
+  /** Thread count of the cron-job scheduler pool. */
   public static final ConfigEntry<Integer> SCHEDULER_CRON_THREADS =
       new ConfigBuilder("gravitino.maintenance.scheduler.cronThreads")
           .doc("Thread count for the cron-job db-scheduler pool")
@@ -57,6 +59,7 @@ public final class TableMaintenanceConfig {
           .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
           .createWithDefault(8);
 
+  /** Thread count of the commit-job scheduler pool. */
   public static final ConfigEntry<Integer> SCHEDULER_COMMIT_THREADS =
       new ConfigBuilder("gravitino.maintenance.scheduler.commitThreads")
           .doc("Thread count for the commit-job db-scheduler pool")
@@ -65,6 +68,7 @@ public final class TableMaintenanceConfig {
           .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
           .createWithDefault(4);
 
+  /** Scheduler poll interval in milliseconds. */
   public static final ConfigEntry<Long> SCHEDULER_POLLING_INTERVAL_MS =
       new ConfigBuilder("gravitino.maintenance.scheduler.pollingIntervalMs")
           .doc("db-scheduler poll interval in milliseconds")
@@ -73,6 +77,7 @@ public final class TableMaintenanceConfig {
           .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
           .createWithDefault(10_000L);
 
+  /** Heartbeat interval in milliseconds while a scheduler callback runs. */
   public static final ConfigEntry<Long> SCHEDULER_HEARTBEAT_INTERVAL_MS =
       new ConfigBuilder("gravitino.maintenance.scheduler.heartbeatIntervalMs")
           .doc("Heartbeat interval while a scheduler callback runs")
@@ -81,6 +86,7 @@ public final class TableMaintenanceConfig {
           .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
           .createWithDefault(60_000L);
 
+  /** Missed heartbeats after which a picked task is considered dead. */
   public static final ConfigEntry<Integer> SCHEDULER_MISSED_HEARTBEATS_LIMIT =
       new ConfigBuilder("gravitino.maintenance.scheduler.missedHeartbeatsLimit")
           .doc("Missed heartbeats before a picked task is considered dead")
@@ -89,6 +95,7 @@ public final class TableMaintenanceConfig {
           .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
           .createWithDefault(6);
 
+  /** Maximum cron jobs scheduled per policy-expand pick. */
   public static final ConfigEntry<Integer> EXPAND_SCHEDULE_BATCH_SIZE =
       new ConfigBuilder("gravitino.maintenance.expand.scheduleBatchSize")
           .doc("Maximum cron-jobs scheduled per policy-expand pick")
@@ -100,6 +107,7 @@ public final class TableMaintenanceConfig {
   /** Default unbound claim TTL ({@code job_id} still null), matching ShedLock-style short locks. */
   public static final long DEFAULT_CLAIM_TIMEOUT_MS = 120_000L;
 
+  /** Maximum age in milliseconds of an unbound occupancy claim before it can be reclaimed. */
   public static final ConfigEntry<Long> OCCUPANCY_CLAIM_TIMEOUT_MS =
       new ConfigBuilder("gravitino.maintenance.occupancy.claimTimeoutMs")
           .doc(

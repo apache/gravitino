@@ -60,6 +60,8 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertEquals(2, spec.getTasks().size());
     Assertions.assertEquals(202L, spec.getTasks().get(0).getPolicyId());
     Assertions.assertEquals("system_iceberg_compaction", spec.getTasks().get(0).getPolicyType());
+    Assertions.assertNull(spec.getTasks().get(0).getMinIntervalMs());
+    Assertions.assertNull(spec.getTasks().get(1).getMinIntervalMs());
     Assertions.assertEquals("iceberg", spec.getTasks().get(0).catalogName());
     Assertions.assertEquals("db.t1", spec.getTasks().get(0).tableIdentifier());
     Assertions.assertEquals("db.t2", spec.getTasks().get(1).tableIdentifier());
