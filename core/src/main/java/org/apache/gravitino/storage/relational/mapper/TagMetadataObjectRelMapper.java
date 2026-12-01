@@ -37,7 +37,9 @@ public interface TagMetadataObjectRelMapper {
   String TAG_METADATA_OBJECT_RELATION_TABLE_NAME = "tag_relation_meta";
 
   /**
-   * Reads selected domain assignments before resolving object names.
+   * Reads selected domain assignments before resolving object names. An assignment matches a
+   * binding only with the same value; a binding without a value matches only assignments without a
+   * value, which are stored as an empty value.
    *
    * @param metalake The containing metalake.
    * @param domainIds Selected domain IDs.
@@ -54,7 +56,7 @@ public interface TagMetadataObjectRelMapper {
     "JOIN tag_relation_meta r ON r.tag_id = t.tag_id",
     "WHERE m.metalake_name = #{metalake} AND m.deleted_at = 0 AND d.deleted_at = 0",
     "AND t.deleted_at = 0 AND r.deleted_at = 0",
-    "AND (d.backing_tag_value IS NULL OR d.backing_tag_value = r.tag_value)",
+    "AND r.tag_value = COALESCE(d.backing_tag_value, '')",
     "AND d.domain_id IN",
     "<foreach collection='domainIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
     "AND r.metadata_object_type IN",
@@ -63,7 +65,7 @@ public interface TagMetadataObjectRelMapper {
     "AND EXISTS (SELECT 1 FROM domain_meta sd JOIN tag_relation_meta sr ON sr.tag_id = sd.backing_tag_id",
     "WHERE sd.metalake_id = m.metalake_id AND sd.deleted_at = 0 AND sr.deleted_at = 0",
     "AND sr.metadata_object_id = r.metadata_object_id AND sr.metadata_object_type = r.metadata_object_type",
-    "AND (sd.backing_tag_value IS NULL OR sd.backing_tag_value = sr.tag_value)",
+    "AND sr.tag_value = COALESCE(sd.backing_tag_value, '')",
     "AND sd.domain_id IN",
     "<foreach collection='candidateDomainIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>)",
     "</if>",

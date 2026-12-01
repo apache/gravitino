@@ -72,8 +72,9 @@ public interface DomainOperations {
    *
    * <p>The backing tag is always given explicitly. With {@code createBackingTag} set, a new tag
    * without values is created with the given name and owned by the caller; otherwise the given
-   * existing tag is bound, whatever values it allows. An existing tag is never adopted implicitly.
-   * A tag backs at most one domain.
+   * existing tag is bound, which must accept an assignment without a value: a tag with an
+   * allowed-values list cannot back a domain. An existing tag is never adopted implicitly. A tag
+   * backs at most one domain.
    *
    * <p>The domain and a new backing tag are created together: if the creation fails, neither is
    * created, and an existing tag to bind is left unchanged.
@@ -91,7 +92,8 @@ public interface DomainOperations {
    * @throws BackingTagAlreadyBoundException If the existing tag already backs another domain.
    * @throws ForbiddenException If the caller does not own the existing backing tag or the metalake,
    *     or may not create tags.
-   * @throws IllegalArgumentException If the backing tag is null or blank.
+   * @throws IllegalArgumentException If the backing tag is null or blank, or the existing backing
+   *     tag has an allowed-values list.
    */
   Domain createDomain(
       String name,

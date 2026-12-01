@@ -1052,48 +1052,66 @@ public class TestDomainManager {
   }
 
   @Test
-  public void testBindTagWithAllowedValuesWithoutValue() throws IOException {
+  public void testBindTagByValueConstraintWithoutValue() throws IOException {
     createTag("region", TagValueConstraint.ofAllowedValues("emea", "apac"));
-    createTag("dept", TagValueConstraint.ofAllowedValues("finance", "markets"));
+    createTag("any_tag", TagValueConstraint.anyValue());
+    createTag("no_value_tag", TagValueConstraint.noValue());
 
-    // A tag that requires values on assignments can still back a domain without a value.
-    DomainEntity emea =
-        domainManager.createDomain(METALAKE, "Emea", null, null, TagValue.noValue("region"), false);
-    Assertions.assertEquals(TagValue.noValue("region"), emea.backingTag().orElse(null));
-    DomainEntity markets =
-        domainManager.createDomain(
-            METALAKE, "Markets", null, null, TagValue.noValue("dept"), false);
+    // A tag that requires values on assignments cannot back a domain without a value.
+    IllegalArgumentException e =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                domainManager.createDomain(
+                    METALAKE, "Emea", null, null, TagValue.noValue("region"), false));
+    Assertions.assertTrue(e.getMessage().contains("cannot back domain Emea"), e.getMessage());
+    Assertions.assertThrows(
+        NoSuchDomainException.class, () -> domainManager.getDomain(METALAKE, "Emea"));
+
+    // A tag that accepts an assignment without a value can.
+    DomainEntity any =
+        domainManager.createDomain(METALAKE, "Any", null, null, TagValue.noValue("any_tag"), false);
+    Assertions.assertEquals(TagValue.noValue("any_tag"), any.backingTag().orElse(null));
     DomainEntity child =
         domainManager.createSubdomain(
-            METALAKE, "Markets", "Child", null, null, TagValue.noValue("plain_child"), true);
-    Assertions.assertEquals(TagValue.noValue("plain_child"), child.backingTag().orElse(null));
+            METALAKE, "Any", "Child", null, null, TagValue.noValue("no_value_tag"), false);
+    Assertions.assertEquals(TagValue.noValue("no_value_tag"), child.backingTag().orElse(null));
 
-    // A tag backs at most one domain, at creation and on update.
+    // The same rule holds for a new sub-domain and a backing tag update.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            domainManager.createSubdomain(
+                METALAKE, "Any", "Apac", null, null, TagValue.noValue("region"), false));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> domainManager.updateBackingTag(METALAKE, "Child", TagValue.noValue("region")));
+    Assertions.assertEquals(
+        TagValue.noValue("no_value_tag"),
+        domainManager.getDomain(METALAKE, "Child").backingTag().orElse(null));
+
+    // A tag backs at most one domain.
     Assertions.assertThrows(
         BackingTagAlreadyBoundException.class,
         () ->
             domainManager.createDomain(
-                METALAKE, "Apac", null, null, TagValue.noValue("region"), false));
+                METALAKE, "Other", null, null, TagValue.noValue("any_tag"), false));
     Assertions.assertThrows(
         BackingTagAlreadyBoundException.class,
-        () ->
-            domainManager.createSubdomain(
-                METALAKE, "Markets", "Apac", null, null, TagValue.noValue("region"), false));
-    Assertions.assertThrows(
-        BackingTagAlreadyBoundException.class,
-        () -> domainManager.updateBackingTag(METALAKE, "Child", TagValue.noValue("region")));
-    Assertions.assertThrows(
-        NoSuchDomainException.class, () -> domainManager.getDomain(METALAKE, "Apac"));
+        () -> domainManager.updateBackingTag(METALAKE, "Child", TagValue.noValue("any_tag")));
+  }
 
-    // A domain can move to a tag with allowed values once no other domain uses that tag.
-    domainManager.updateBackingTag(METALAKE, "Emea", null);
-    Assertions.assertEquals(
-        TagValue.noValue("region"),
-        domainManager
-            .updateBackingTag(METALAKE, "Child", TagValue.noValue("region"))
-            .backingTag()
-            .orElse(null));
-    Assertions.assertEquals(markets, domainManager.getDomain(METALAKE, "Markets"));
+  @Test
+  public void testNewBackingTagAcceptsNoValue() throws IOException {
+    domainManager.createDomain(METALAKE, "Finance", null, null, TagValue.noValue("fin"), true);
+    domainManager.createSubdomain(
+        METALAKE, "Finance", "Tax", null, null, TagValue.noValue("tax"), true);
+    for (String name : new String[] {"fin", "tax"}) {
+      TagEntity tag =
+          entityStore.get(
+              NameIdentifierUtil.ofTag(METALAKE, name), Entity.EntityType.TAG, TagEntity.class);
+      Assertions.assertEquals(TagValueConstraint.noValue(), tag.valueConstraint());
+    }
   }
 
   @Test
