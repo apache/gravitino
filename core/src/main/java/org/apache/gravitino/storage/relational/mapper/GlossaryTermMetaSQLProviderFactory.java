@@ -202,6 +202,12 @@ public class GlossaryTermMetaSQLProviderFactory {
 
   static class GlossaryTermMetaMySQLProvider extends GlossaryTermMetaBaseSQLProvider {
     @Override
+    protected String sigmaFoldedNameKey() {
+      // Shift_JIS can encode medial sigma (σ) but not final sigma (ς).
+      return "REPLACE(t.name_key, _utf8mb4 X'CF82', _utf8mb4 X'CF83')";
+    }
+
+    @Override
     protected String sourceRefPredicate() {
       return "source_ref_key=CAST(#{sourceRef} AS BINARY)";
     }
