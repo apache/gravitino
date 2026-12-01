@@ -170,6 +170,15 @@ tag = client.get_tag("pii")
 
 ### Alter a Tag
 
+Append allowed values using `TagChange.addAllowedValues("risk", "ml")` in Java or
+`TagChange.add_allowed_values("risk", "ml")` in Python. The tag must already have an
+allowed-values list. Existing values and assignments are preserved, and duplicate additions
+are ignored. Removing allowed values is not supported.
+
+The REST update is `{"@type":"addAllowedValues","values":["risk","ml"]}` in `updates`.
+Assignment values, allowed values, and policy selector values are case-sensitive strings of
+1 to 256 UTF-16 code units with no leading or trailing whitespace.
+
 Changes are applied as a list in one request.
 
 | Change             | JSON                                                         | Java                                      | Python                                       |
@@ -308,6 +317,10 @@ its columns is being renamed, and check the column's tags after the rename.
 :::
 
 ### Assign and Remove Tag Values
+
+Adding a tag without a value when the object already carries values succeeds and preserves
+those values. This also applies to the tag-name API. Adding a value to an assignment without
+a value converts it into a valued assignment.
 
 Tag values are updated as pairs of tag name and value. Adding a pair preserves the tag's other
 values; removing a pair removes only that value. Omit `value` to represent an assignment without a

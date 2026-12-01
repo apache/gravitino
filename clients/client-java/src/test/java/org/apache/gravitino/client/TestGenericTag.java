@@ -32,6 +32,7 @@ import org.apache.gravitino.dto.tag.MetadataObjectDTO;
 import org.apache.gravitino.dto.tag.TagDTO;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.tag.Tag;
+import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagValueConstraint;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.http.Method;
@@ -41,6 +42,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 public class TestGenericTag extends TestBase {
+
+  @Test
+  public void testAppendAllowedValuesConversion() {
+    TagChange change = TagChange.addAllowedValues("Finance", "finance");
+    Assertions.assertEquals(change, DTOConverters.toTagUpdateRequest(change).tagChange());
+  }
 
   private static String metalakeName = "metalake1";
 

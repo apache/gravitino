@@ -155,6 +155,7 @@ public class TagValuesAssociateRequest implements RESTRequest {
             "%s tag values must not exceed %s characters",
             fieldName,
             MAX_TAG_VALUE_LENGTH);
+        TagValue.validateValue(tagValue.value);
       }
     }
   }

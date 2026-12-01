@@ -610,6 +610,7 @@ components:
 
     TagUpdateRequest:
       oneOf:
+        - $ref: "#/components/requests/AddAllowedValuesRequest"
         - $ref: "#/components/requests/RenameTagRequest"
         - $ref: "#/components/requests/UpdateTagCommentRequest"
         - $ref: "#/components/requests/SetTagPropertyRequest"
@@ -617,10 +618,27 @@ components:
       discriminator:
         propertyName: "@type"
         mapping:
+          addAllowedValues: "#/components/requests/AddAllowedValuesRequest"
           rename: "#/components/requests/RenameTagRequest"
           updateComment: "#/components/requests/UpdateTagCommentRequest"
           setProperty: "#/components/requests/SetTagPropertyRequest"
           removeProperty: "#/components/requests/RemoveTagPropertyRequest"
+
+    AddAllowedValuesRequest:
+      type: object
+      required: ["@type", values]
+      properties:
+        "@type":
+          type: string
+          enum: [addAllowedValues]
+        values:
+          type: array
+          minItems: 1
+          description: Values to append to an existing allowed-values list; existing assignments are unchanged.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
 
     RenameTagRequest:
       type: object

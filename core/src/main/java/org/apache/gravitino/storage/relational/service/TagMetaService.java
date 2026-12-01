@@ -652,10 +652,13 @@ public class TagMetaService {
           continue;
         }
 
-        validateAllowedValue(tagPO, tagValueToAdd);
         Set<Optional<String>> activeValues =
             activeValuesByTagId.computeIfAbsent(tagPO.getTagId(), ignored -> new LinkedHashSet<>());
         Optional<String> value = tagValueToAdd.value();
+        if (!value.isPresent() && activeValues.stream().anyMatch(Optional::isPresent)) {
+          continue;
+        }
+        validateAllowedValue(tagPO, tagValueToAdd);
         if (activeValues.contains(value)) {
           if (failOnDuplicateValuelessAssignment && !value.isPresent()) {
             throw new EntityAlreadyExistsException(

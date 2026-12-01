@@ -1307,11 +1307,13 @@ public class TestTagManager {
         () ->
             tagManager.associateTagValuesForMetadataObject(
                 METALAKE, tableObject, new TagValue[] {TagValue.of(tag.name(), "pii")}, null));
-    Assertions.assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            tagManager.associateTagValuesForMetadataObject(
-                METALAKE, tableObject, new TagValue[] {TagValue.noValue(tag.name())}, null));
+    tagManager.associateTagValuesForMetadataObject(
+        METALAKE, tableObject, new TagValue[] {TagValue.noValue(tag.name())}, null);
+    tagManager.associateTagsForMetadataObject(
+        METALAKE, tableObject, new String[] {tag.name()}, null);
+    assertAssignmentValues(
+        tagManager.getTagForMetadataObject(METALAKE, tableObject, tag.name()),
+        new String[] {"finance", "risk"});
 
     MetadataObject[] financeObjects =
         tagManager.listMetadataObjectsForTag(METALAKE, tag.name(), "finance");
@@ -1385,6 +1387,27 @@ public class TestTagManager {
         0, tagManager.listTagsInfoForMetadataObject(METALAKE, tableObject).length);
     Assertions.assertEquals(
         0, tagManager.listMetadataObjectsForTag(METALAKE, tag.name(), "dev").length);
+  }
+
+  @Test
+  public void testAppendAllowedValuesPreservesAssignments() {
+    String name = "append_allowed";
+    tagManager.createTag(METALAKE, name, null, null, TagValueConstraint.ofAllowedValues("finance"));
+    MetadataObject object = NameIdentifierUtil.toMetadataObject(
+        NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE), Entity.EntityType.TABLE);
+    tagManager.associateTagValuesForMetadataObject(
+        METALAKE, object, new TagValue[] {TagValue.of(name, "finance")}, null);
+    Tag updated = tagManager.alterTag(
+        METALAKE, name, TagChange.addAllowedValues("risk", "finance"), TagChange.addAllowedValues("ops"));
+    Assertions.assertArrayEquals(
+        new String[] {"finance", "risk", "ops"}, updated.valueConstraint().allowedValues());
+    assertAssignmentValues(tagManager.getTagForMetadataObject(METALAKE, object, name), new String[] {"finance"});
+    tagManager.createTag(METALAKE, "unconstrained", null, null);
+    Assertions.assertThrows(IllegalArgumentException.class,
+        () -> tagManager.alterTag(METALAKE, "unconstrained", TagChange.addAllowedValues("risk")));
+    tagManager.createTag(METALAKE, "valueless", null, null, TagValueConstraint.noValue());
+    Assertions.assertThrows(IllegalArgumentException.class,
+        () -> tagManager.alterTag(METALAKE, "valueless", TagChange.addAllowedValues("risk")));
   }
 
   @Test

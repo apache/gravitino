@@ -22,6 +22,7 @@ import com.google.common.base.Preconditions;
 import java.util.Objects;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.annotation.Evolving;
+import org.apache.gravitino.tag.TagValue;
 
 /** A policy association selector that matches one exact tag assignment value. */
 @Evolving
@@ -44,6 +45,7 @@ public final class TagValueSelector implements PolicyAssociationSelector {
    */
   public static TagValueSelector of(String value) {
     Preconditions.checkArgument(StringUtils.isNotBlank(value), "Selector value cannot be blank");
+    TagValue.validateValue(value);
     return new TagValueSelector(value);
   }
 

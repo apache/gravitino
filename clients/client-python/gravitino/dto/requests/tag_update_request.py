@@ -51,6 +51,22 @@ class TagUpdateRequest:
 
     @dataclass_json
     @dataclass
+    class AddAllowedValuesRequest(TagUpdateRequestBase):
+        """Append allowed values without replacing existing values."""
+
+        values: list[str]
+
+        def __post_init__(self) -> None:
+            self._type = "addAllowedValues"
+
+        def validate(self) -> None:
+            self.tag_change()
+
+        def tag_change(self) -> TagChange.AddAllowedValues:
+            return TagChange.add_allowed_values(*self.values)
+
+    @dataclass_json
+    @dataclass
     class RenameTagRequest(TagUpdateRequestBase):
         """The tag update request for renaming a tag."""
 

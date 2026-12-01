@@ -48,8 +48,23 @@ public final class TagValue {
    */
   public static TagValue of(String name, String value) {
     Preconditions.checkArgument(StringUtils.isNotBlank(name), "Tag name must not be blank");
-    Preconditions.checkArgument(StringUtils.isNotBlank(value), "Tag value must not be blank");
+    validateValue(value);
     return new TagValue(name, value);
+  }
+
+  /**
+   * Validates a case-sensitive assignment, allowed, or selector value without normalizing it.
+   *
+   * @param value The value to validate.
+   * @throws IllegalArgumentException If the value is blank, exceeds 256 UTF-16 code units, or has
+   *     leading or trailing whitespace.
+   */
+  public static void validateValue(String value) {
+    Preconditions.checkArgument(StringUtils.isNotBlank(value), "Tag value must not be blank");
+    Preconditions.checkArgument(value.length() <= 256, "Tag value must not exceed 256 characters");
+    Preconditions.checkArgument(
+        value.equals(StringUtils.strip(value)),
+        "Tag value must not contain leading or trailing whitespace");
   }
 
   /**

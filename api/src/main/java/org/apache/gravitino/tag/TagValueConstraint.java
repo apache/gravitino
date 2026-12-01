@@ -91,6 +91,7 @@ public final class TagValueConstraint {
     for (String allowedValue : allowedValues) {
       Preconditions.checkArgument(
           StringUtils.isNotBlank(allowedValue), "Allowed values must not contain blank values");
+      TagValue.validateValue(allowedValue);
     }
 
     return new TagValueConstraint(Type.ALLOWED_VALUES, allowedValues);

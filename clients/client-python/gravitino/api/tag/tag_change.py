@@ -29,6 +29,27 @@ class TagChange(ABC):
     This interface will be used to provide tag modification operations for each tag."""
 
     @staticmethod
+    def add_allowed_values(*values: str) -> AddAllowedValues:
+        """Append values to an existing allowed-values list without changing assignments."""
+        return TagChange.AddAllowedValues(tuple(values))
+
+    @dataclass(frozen=True)
+    class AddAllowedValues:
+        """An append-only change to an allowed-values constraint."""
+
+        values: tuple[str, ...]
+
+        def __post_init__(self) -> None:
+            from gravitino.api.tag.tag_value import TagValue
+
+            if not self.values:
+                raise ValueError("Allowed values must not be empty")
+            for value in self.values:
+                if value is None:
+                    raise ValueError("Allowed values must not contain null")
+                TagValue("tag", value)
+
+    @staticmethod
     def rename(new_name: str) -> RenameTag:
         """
         Create a tag change instance to rename the tag.

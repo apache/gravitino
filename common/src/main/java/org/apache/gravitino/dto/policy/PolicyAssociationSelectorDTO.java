@@ -29,6 +29,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.policy.AllValuesSelector;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.tag.TagValue;
 
 /** Data transfer object for a policy-to-tag selector. */
 @Getter
@@ -91,6 +92,7 @@ public class PolicyAssociationSelectorDTO {
         value.length() <= MAX_VALUE_LENGTH,
         "Selector value must not exceed %s characters",
         MAX_VALUE_LENGTH);
+    TagValue.validateValue(value);
   }
 
   /**

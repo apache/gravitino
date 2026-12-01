@@ -27,6 +27,31 @@ import org.junit.jupiter.api.Test;
 public class TestTagValue {
 
   @Test
+  void testSharedValueValidation() {
+    for (String invalid :
+        new String[] {" value", "value ", "\tvalue", "value\n", "x".repeat(257)}) {
+      Assertions.assertThrows(IllegalArgumentException.class, () -> TagValue.of("tag", invalid));
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> TagValueConstraint.ofAllowedValues(invalid));
+    }
+    Assertions.assertEquals("x".repeat(256), TagValue.of("tag", "x".repeat(256)).value().get());
+    Assertions.assertNotEquals(TagValue.of("tag", "Value"), TagValue.of("tag", "value"));
+    Assertions.assertEquals("two words", TagValue.of("tag", "two words").value().get());
+  }
+
+  @Test
+  void testAppendAllowedValuesDefensiveCopy() {
+    String[] values = {"finance"};
+    TagChange.AddAllowedValues change =
+        (TagChange.AddAllowedValues) TagChange.addAllowedValues(values);
+    values[0] = "risk";
+    change.getValues()[0] = "changed";
+    Assertions.assertArrayEquals(new String[] {"finance"}, change.getValues());
+    Assertions.assertEquals(TagChange.addAllowedValues("finance"), change);
+    Assertions.assertThrows(IllegalArgumentException.class, () -> TagChange.addAllowedValues());
+  }
+
+  @Test
   void testValuedTagValue() {
     TagValue tagValue = TagValue.of("data_domain", "finance");
 

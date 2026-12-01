@@ -38,6 +38,7 @@ class TagValue:
             or (
                 isinstance(self._value, str)
                 and bool(self._value.strip())
+                and self._value == self._value.strip()
                 # Java String.length() counts UTF-16 code units.
                 and len(self._value.encode("utf-16-le", errors="surrogatepass")) // 2
                 <= 256
