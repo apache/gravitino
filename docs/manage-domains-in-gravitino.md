@@ -418,9 +418,10 @@ children = domain.list_subdomains_info()
 ### Attach or Move a Domain
 
 Attach Planning_US under Finance, replacing any current parent. The destination must be top-level
-and cannot be the domain itself. A domain with children cannot become a child; a published child
-requires a published destination. Tags and assignments remain intact; membership roll-ups and
-inherited permissions follow the new parent immediately. Attaching to the current parent is a no-op.
+and cannot be the domain itself. The built-in `General` domain and domains with children must
+stay top-level. A published child requires a published destination. Tags and assignments remain
+intact. Membership roll-ups and inherited permissions follow the new parent immediately. Attaching
+to the current parent is a no-op.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

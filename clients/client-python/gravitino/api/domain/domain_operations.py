@@ -74,7 +74,7 @@ class DomainOperations(ABC):
         """Delete a draft domain, preserving its backing tag and object tags.
 
         Return False if the domain is missing or hidden from the caller.
-        A published domain raises IllegalArgumentException, even if it has members.
+        A published domain or the built-in General domain raises IllegalArgumentException.
         A draft with subdomains, glossary terms, or Knowledge Base Articles raises
         NonEmptyDomainException.
         """
