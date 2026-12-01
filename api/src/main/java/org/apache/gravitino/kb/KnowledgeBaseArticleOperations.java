@@ -22,6 +22,7 @@ package org.apache.gravitino.kb;
 import javax.annotation.Nullable;
 import org.apache.gravitino.annotation.Evolving;
 import org.apache.gravitino.exceptions.ArticleRevisionConflictException;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.KnowledgeBaseArticleAlreadyExistsException;
 import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchKnowledgeBaseArticleException;
@@ -159,7 +160,14 @@ public interface KnowledgeBaseArticleOperations {
    *
    * @param name the Article name
    * @param domain the Domain name
-   * @throws NoSuchDomainException if the Domain does not exist or is invisible to the caller
+   * @throws NoSuchKnowledgeBaseArticleException if the Article does not exist or is invisible to
+   *     the caller
+   * @throws NoSuchDomainException if the Domain does not exist or is a hidden draft that the
+   *     Article does not belong to
+   * @throws ForbiddenException if the caller lacks Article edit access or effective
+   *     CREATE_DEFINITION on General
+   * @throws IllegalArgumentException if the Article retains multiple legacy Domain memberships
+   * @throws ArticleRevisionConflictException if the Article changes concurrently during the detach
    */
   void detachDomain(String name, String domain) throws NoSuchDomainException;
 

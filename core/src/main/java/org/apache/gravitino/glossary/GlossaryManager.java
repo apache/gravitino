@@ -2133,12 +2133,19 @@ public final class GlossaryManager {
                             }
                           }
                           String[] destination = snapshot.currentDomainNames();
+                          boolean missingDestination =
+                              destination.length != snapshot.domainIds().size();
                           if (locked.getPublishedVersion() != null
-                              && destination.length != snapshot.domainIds().size()) {
+                              && missingDestination
+                              && outcome == State.PUBLISHED) {
                             throw new NoSuchDomainException(
                                 "The proposed governing domain no longer exists");
                           }
-                          if (!access.canManage(TermEdits.withDomains(after, destination))) {
+                          GlossaryTermEntity decisionTarget =
+                              missingDestination && outcome == State.REJECTED
+                                  ? versionAuthority(access, locked, snapshot, after)
+                                  : TermEdits.withDomains(after, destination);
+                          if (!access.canManage(decisionTarget)) {
                             throw new ForbiddenException(
                                 "Deciding a glossary candidate requires MANAGE_DEFINITIONS");
                           }

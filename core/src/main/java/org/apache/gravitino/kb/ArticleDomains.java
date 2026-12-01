@@ -80,9 +80,11 @@ final class ArticleDomains {
     Set<Long> targets = new TreeSet<>(current);
     targets.addAll(plan.named().keySet());
     Set<Long> result = plan.steps().get(plan.steps().size() - 1);
+    DomainEntity destination = null;
     for (long id : targets) {
       String name = plan.named().get(id);
       DomainEntity domain = currentDomain(id, name, lock);
+      if (result.contains(id)) destination = domain;
       if (authorization
           && name != null
           && !Domain.GENERAL.equals(name)
@@ -91,7 +93,6 @@ final class ArticleDomains {
       }
     }
     if (!result.equals(current) && authorization) {
-      String destination = plan.named().get(result.iterator().next());
       if (!ArticleAccess.forRequest(metalake).canCreate(destination)) {
         throw new ForbiddenException(
             "Assigning an Article requires CREATE_DEFINITION on its governing domain");
