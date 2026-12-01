@@ -28,6 +28,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -708,6 +709,89 @@ public class TestDomainMetaService extends TestJDBCBackend {
         List.of(catalog.id()),
         assignments.get(first.id()).stream().map(GenericEntity::id).collect(Collectors.toList()));
     Assertions.assertSame(selectedObject, assignments.get(last.id()).get(0));
+  }
+
+  @TestTemplate
+  void testDomainAssignmentsMatchBindingValue() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity valueless = createAndInsertCatalog(METALAKE_NAME, "valueless");
+    CatalogEntity valued = createAndInsertCatalog(METALAKE_NAME, "valued");
+    TagEntity dept = newTag("dept");
+    backend.insert(dept, false);
+    DomainEntity noValue =
+        newDomain(METALAKE_NAME, "NoValue", null).toBuilder().withBackingTagId(dept.id()).build();
+    DomainEntity finance =
+        newDomain(METALAKE_NAME, "Finance", null).toBuilder()
+            .withBackingTagId(dept.id())
+            .withBackingTagValue("finance")
+            .build();
+    backend.insert(noValue, false);
+    backend.insert(finance, false);
+    TagMetaService tags = TagMetaService.getInstance();
+    tags.associateTagValuesWithMetadataObject(
+        valueless.nameIdentifier(),
+        valueless.type(),
+        new TagValue[] {TagValue.noValue("dept")},
+        new TagValue[0]);
+    tags.associateTagValuesWithMetadataObject(
+        valued.nameIdentifier(),
+        valued.type(),
+        new TagValue[] {TagValue.of("dept", "finance")},
+        new TagValue[0]);
+
+    // A binding without a value matches only the assignment without a value, and a binding with
+    // a value matches only the assignment with that value.
+    Map<Long, List<GenericEntity>> assignments =
+        tags.listDomainAssignments(
+            METALAKE_NAME,
+            List.of(noValue, finance),
+            Set.of(MetadataObject.Type.CATALOG),
+            Collections.emptyMap());
+    Assertions.assertEquals(
+        List.of(valueless.id()),
+        assignments.get(noValue.id()).stream().map(GenericEntity::id).collect(Collectors.toList()));
+    Assertions.assertEquals(
+        List.of(valued.id()),
+        assignments.get(finance.id()).stream().map(GenericEntity::id).collect(Collectors.toList()));
+
+    // The candidate semijoin applies the same rule: a candidate domain bound without a value does
+    // not select an object whose assignment of its tag has a value.
+    TagEntity region = newTag("region");
+    backend.insert(region, false);
+    DomainEntity emea =
+        newDomain(METALAKE_NAME, "Emea", null).toBuilder()
+            .withBackingTagId(region.id())
+            .withBackingTagValue("emea")
+            .build();
+    backend.insert(emea, false);
+    tags.associateTagValuesWithMetadataObject(
+        valued.nameIdentifier(),
+        valued.type(),
+        new TagValue[] {TagValue.of("region", "emea")},
+        new TagValue[0]);
+    GenericEntity valuedObject =
+        GenericEntity.builder()
+            .withId(valued.id())
+            .withName(valued.name())
+            .withEntityType(Entity.EntityType.CATALOG)
+            .build();
+    Map<Long, List<GenericEntity>> joined =
+        tags.listDomainAssignments(
+            METALAKE_NAME,
+            List.of(emea),
+            Set.of(MetadataObject.Type.CATALOG),
+            Map.of(noValue.id(), List.of(valuedObject)));
+    Assertions.assertTrue(joined.getOrDefault(emea.id(), List.of()).isEmpty());
+    // A candidate domain whose binding matches selects it.
+    joined =
+        tags.listDomainAssignments(
+            METALAKE_NAME,
+            List.of(emea),
+            Set.of(MetadataObject.Type.CATALOG),
+            Map.of(finance.id(), List.of(valuedObject)));
+    Assertions.assertEquals(
+        List.of(valued.id()),
+        joined.get(emea.id()).stream().map(GenericEntity::id).collect(Collectors.toList()));
   }
 
   @TestTemplate
