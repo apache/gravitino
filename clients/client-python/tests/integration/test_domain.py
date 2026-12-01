@@ -178,8 +178,11 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
     def test_lifecycle_and_snapshots(self):
         name = "Finance_US_East"
         draft = self._domain(name)
-        self.assertEqual([name], self.lake.list_domains())
-        self.assertEqual(name, self.lake.list_domains_info()[0].name())
+        expected_names = ["General", name]
+        self.assertCountEqual(expected_names, self.lake.list_domains())
+        self.assertCountEqual(
+            expected_names, [domain.name() for domain in self.lake.list_domains_info()]
+        )
         self.assertEqual(name, self.lake.get_domain(name).name())
 
         # Mutations return new snapshots; the original draft retains its loaded state.

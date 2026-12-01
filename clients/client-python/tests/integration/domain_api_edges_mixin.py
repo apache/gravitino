@@ -223,7 +223,11 @@ class DomainApiEdgesMixin:
             True,
         )
         loaded = self.lake.get_domain(created.name())
-        listed = self.lake.list_domains_info()[0]
+        listed = next(
+            domain
+            for domain in self.lake.list_domains_info()
+            if domain.name() == created.name()
+        )
         self.assertEqual(created, loaded)
         self.assertEqual(loaded, listed)
         self.assertEqual(hash(created), hash(loaded))
