@@ -189,7 +189,8 @@ public interface Domain extends Auditable {
   /**
    * Replaces the current backing tag of this domain, or removes it, whatever backing tag this
    * snapshot shows. Members are not migrated: objects that carry only the old backing tag are no
-   * longer members of the domain. Setting the current backing tag has no effect.
+   * longer members of the domain. Setting the current backing tag has no effect when the domain is
+   * bound to it without a value.
    *
    * @param backingTag The name of the existing tag that backs the domain, or null to remove the
    *     backing tag.
@@ -269,11 +270,13 @@ public interface Domain extends Auditable {
    *
    * <p>By default the direct members are listed: the objects that carry a backing tag in the scope
    * themselves without a value, which are leaf objects of the {@link DomainMember#SUPPORTED_TYPES
-   * supported types}, catalogs and schemas. An object that carries the backing tag only with a
-   * value, such as {@code finance=risk}, is not listed. A directly tagged descendant is listed even
-   * when its catalog or schema also matches. Descendants that match only through inheritance
-   * require expansion. The relations are {@link DomainRelation.Type#DIRECT} for this domain's own
-   * assignments and {@link DomainRelation.Type#VIA_SUBDOMAIN} for those of its sub-domains.
+   * supported types}, catalogs and schemas. An assignment of a backing tag with a value, such as
+   * {@code finance=risk}, gives the object no relation to the domain of that tag; the object can
+   * still be listed through another relation, such as a visible sub-domain's backing tag. A
+   * directly tagged descendant is listed even when its catalog or schema also matches. Descendants
+   * that match only through inheritance require expansion. The relations are {@link
+   * DomainRelation.Type#DIRECT} for this domain's own assignments and {@link
+   * DomainRelation.Type#VIA_SUBDOMAIN} for those of its sub-domains.
    *
    * <p>When the filter {@link DomainMemberFilter#expand() expands} the listing, a catalog or schema
    * that carries a backing tag is expanded to the leaf objects under it that Gravitino has
