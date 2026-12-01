@@ -172,8 +172,9 @@ public final class GlossaryManager {
 
   /**
    * Applies an additional visibility filter to every term this manager reads or writes, including
-   * the term an edit targets and the terms a write references. A term the filter rejects is
-   * reported as missing. Filters compose: a term must pass every filter added to this manager.
+   * the original and proposed definitions, the private view of a candidate, and the terms a write
+   * references. A term the filter rejects is reported as missing. Filters compose: a term must pass
+   * every filter added to this manager.
    */
   public GlossaryManager withTermVisibility(Predicate<GlossaryTermEntity> visibility) {
     return new GlossaryManager(
@@ -349,7 +350,8 @@ public final class GlossaryManager {
    *
    * @throws NoSuchMetalakeException if the metalake does not exist
    * @throws ForbiddenException if the caller lacks effective create access
-   * @throws NoSuchTermException if a referenced term is missing or hidden
+   * @throws NoSuchTermException if the proposed term is hidden or a referenced term is missing or
+   *     hidden
    * @throws IllegalArgumentException if the proposed hierarchy or related terms are invalid
    * @throws NoSuchEntityException if the required creator is missing
    * @throws TermAlreadyExistsException if the term name or source reference is already in use
@@ -394,6 +396,7 @@ public final class GlossaryManager {
                 GlossaryAccess lockedAccess = lockedDomains.access();
                 GlossaryTermEntity created =
                     domains.changed() ? TermEdits.withDomains(term, domains.names()) : term;
+                requireVisibleWrite(created.nameIdentifier(), created, null, state, false);
                 if (state == State.PUBLISHED && spec.status().isPresent()) {
                   requireStatusAuthority(lockedAccess, created, spec.status().get());
                 }
@@ -439,7 +442,7 @@ public final class GlossaryManager {
    *
    * @throws ForbiddenException if the term is visible but the caller cannot edit it
    * @throws NoSuchTermException if the metalake is missing, or the term being edited or a
-   *     referenced relation target is missing or hidden
+   *     referenced relation target is missing or hidden, or the proposed definition is hidden
    * @throws TermAlreadyExistsException if the new name or source reference is already in use
    * @throws IllegalArgumentException if the requested edits are invalid
    */
@@ -452,7 +455,7 @@ public final class GlossaryManager {
    *
    * @throws ForbiddenException if the term is visible but the caller cannot edit it
    * @throws NoSuchTermException if the metalake is missing, or the term being edited or a
-   *     referenced relation target is missing or hidden
+   *     referenced relation target is missing or hidden, or the proposed definition is hidden
    * @throws TermVersionConflictException if a valid token does not match the current term
    * @throws TermAlreadyExistsException if the new name or source reference is already in use
    * @throws IllegalArgumentException if the supplied token or requested edits are invalid
@@ -1247,15 +1250,9 @@ public final class GlossaryManager {
           Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
           GlossaryTermEntity term = snapshot.term(NamespaceUtil.ofGlossaryTerm(metalake));
           GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
-          if (!canReadTermVersion(head, row, access, snapshot, term))
-            throw new NoSuchTermException("Glossary version does not exist");
-          TermPublication publication = GlossaryTermVersions.toPublicationResult(head, row);
-          if (head.getPublishedVersion() != null
-              && !access.canEdit(versionAuthority(access, head, snapshot, term))) {
-            publication =
-                new TermPublication(
-                    termId, versionId, publication.state(), head.getPublishedVersion(), null);
-          }
+          TermPublication publication =
+              readablePublication(head, row, access, snapshot, term, null);
+          if (publication == null) throw new NoSuchTermException("Glossary version does not exist");
           GlossaryTermEntity result =
               versionView(snapshot, term, access, publication, term.version());
           if (!authorizationEnabled && readable == ALL_TERMS) {
@@ -1304,6 +1301,10 @@ public final class GlossaryManager {
             base = live.get(0);
           }
           restoreDraftDefinitionStatus(draft, base);
+          if (hasTermVisibilityFilter()) {
+            GlossaryTermEntity proposed = draft.term(NamespaceUtil.ofGlossaryTerm(metalake));
+            requireVisibleWrite(termId, proposed, head, State.SUBMITTED, base != null);
+          }
           return GlossaryTermVersions.recordTermVersion(
               lake, draft, row.getBaseRevision(), State.SUBMITTED, head.getReservedName());
         });
@@ -1490,11 +1491,15 @@ public final class GlossaryManager {
     Preconditions.checkArgument(
         head.getPublishedVersion() != null || edited.status() != GlossaryTerm.Status.DEPRECATED,
         "Omit status to submit a new term or specify DRAFT to save it.");
-    terms.validateTermNameSynonymsAndSourceRef(edited);
-    checkTermNameReservation(lake, edited);
     String key = GlossaryTermNames.key(edited.name());
-    if (edited == term && state == publication.state())
+    if (edited == term && state == publication.state()) {
+      if (hasTermVisibilityFilter()) {
+        requireVisible(ident, TermEdits.toPublicationView(term, term.domains(), publication));
+      }
+      terms.validateTermNameSynonymsAndSourceRef(edited);
+      checkTermNameReservation(lake, edited);
       return versionView(previous, term, lockedAccess, publication, term.version());
+    }
     Snapshot next =
         GlossaryTermVersions.captureSnapshot(
             lake, edited, domains.ids(), relations.broader(), relations.related());
@@ -1505,6 +1510,10 @@ public final class GlossaryManager {
         next.withCandidateReferences(
             edited, previous.referenceNames(), previous.baseRelated(), previous.creatorUserId());
     next.definition().setCurrentVersion(Math.incrementExact(row.getBaseRevision()));
+    GlossaryTermEntity proposed = next.term(ident.namespace());
+    requireVisibleWrite(ident, proposed, head, state, live != null);
+    terms.validateTermNameSynonymsAndSourceRef(edited);
+    checkTermNameReservation(lake, edited);
     TermPublication result =
         GlossaryTermVersions.recordTermVersion(
             lake,
@@ -1513,8 +1522,7 @@ public final class GlossaryManager {
             state,
             head.getPublishedVersion() == null ? key : null);
     return visibleDomains(
-        TermEdits.toPublicationView(next.term(ident.namespace()), domains.names(), result),
-        lockedAccess);
+        TermEdits.toPublicationView(proposed, domains.names(), result), lockedAccess);
   }
 
   private GlossaryTermEntity editPublishedTerm(
@@ -1645,7 +1653,7 @@ public final class GlossaryManager {
     boolean membership = domains != null && domains.changed();
     if (domains != null) {
       // A domain may have been renamed between the initial term read and its domain locks.
-      before = TermEdits.withDomains(before, domains.originalNames());
+      before = withVisibleLockedDomains(ident, before, domains);
     }
     GlossaryTermEntity after =
         TermEdits.apply(
@@ -1669,24 +1677,26 @@ public final class GlossaryManager {
     }
     long lake = lakeOf(ident);
     if (before == after && state != State.DRAFT) {
-      Head head = GlossaryTermVersions.loadOrCreateVersionHead(lake, before.id());
+      Head head = withVersionMapper(m -> m.getVersionHeadByMetalakeAndTermId(lake, after.id()));
+      if (head == null) {
+        requireVisibleWrite(ident, after, null, State.PUBLISHED, false);
+        head = GlossaryTermVersions.loadOrCreateVersionHead(lake, before.id());
+      }
+      long publishedVersion = head.getPublishedVersion();
       Version row =
-          withVersionMapper(
-              m -> m.getVersionByTermIdAndVersionId(after.id(), head.getPublishedVersion()));
+          withVersionMapper(m -> m.getVersionByTermIdAndVersionId(after.id(), publishedVersion));
       Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
+      GlossaryTermEntity saved = snapshot.term(ident.namespace());
+      TermPublication publication = GlossaryTermVersions.toPublicationResult(head, row);
       // Bindings can advance the live revision without creating a business version.
-      return versionView(
-          snapshot,
-          snapshot.term(ident.namespace()),
-          access,
-          GlossaryTermVersions.toPublicationResult(head, row),
-          after.version());
+      if (hasTermVisibilityFilter()) {
+        requireVisible(ident, saved);
+        requireVisible(
+            ident,
+            TermEdits.toPublicationView(saved, saved.domains(), publication, after.version()));
+      }
+      return versionView(snapshot, saved, access, publication, after.version());
     }
-    if (approval || TermEdits.needsHierarchyLock(request)) {
-      terms.validateTermNameSynonymsAndSourceRef(after);
-      checkTermNameReservation(lake, after);
-    }
-    GlossaryTermVersions.loadOrCreateVersionHead(lake, before.id());
     Snapshot frozen = captureTermWithRelationships(lake, after, plan, domains);
     if (state == State.SUBMITTED) {
       restoreDraftDefinitionStatus(frozen, before);
@@ -1694,6 +1704,16 @@ public final class GlossaryManager {
     if (before == after && state == State.DRAFT) {
       frozen.definition().setCurrentVersion(Math.incrementExact(before.version()));
     }
+    GlossaryTermEntity proposed = frozen.term(ident.namespace());
+    if (hasTermVisibilityFilter()) {
+      Head head = withVersionMapper(m -> m.getVersionHeadByMetalakeAndTermId(lake, proposed.id()));
+      requireVisibleWrite(ident, proposed, head, state, true);
+    }
+    if (approval || TermEdits.needsHierarchyLock(request)) {
+      terms.validateTermNameSynonymsAndSourceRef(after);
+      checkTermNameReservation(lake, after);
+    }
+    GlossaryTermVersions.loadOrCreateVersionHead(lake, before.id());
     Snapshot snapshot =
         state == State.PUBLISHED
             ? frozen
@@ -1714,9 +1734,7 @@ public final class GlossaryManager {
           });
     TermPublication result =
         GlossaryTermVersions.recordTermVersion(lake, snapshot, before.version(), state, null);
-    return visibleDomains(
-        TermEdits.toPublicationView(snapshot.term(ident.namespace()), after.domains(), result),
-        access);
+    return visibleDomains(TermEdits.toPublicationView(proposed, after.domains(), result), access);
   }
 
   private GlossaryTermEntity versionView(
@@ -1896,17 +1914,48 @@ public final class GlossaryManager {
       Snapshot snapshot,
       GlossaryTermEntity term,
       @Nullable Map<Long, Long> currentUserIds) {
-    if (!readable.test(term) || access.lakeViewDenied()) return false;
+    if (hasTermVisibilityFilter()) {
+      return readablePublication(head, row, access, snapshot, term, currentUserIds) != null;
+    }
+    return canAccessTermVersion(head, row, access, snapshot, term, currentUserIds);
+  }
+
+  @Nullable
+  private TermPublication readablePublication(
+      Head head,
+      Version row,
+      GlossaryAccess access,
+      Snapshot snapshot,
+      GlossaryTermEntity term,
+      @Nullable Map<Long, Long> currentUserIds) {
+    if (!canAccessTermVersion(head, row, access, snapshot, term, currentUserIds)) return null;
+    TermPublication publication = GlossaryTermVersions.toPublicationResult(head, row);
+    if (publication.candidateVersionId() != null
+        && publication.publishedVersionId() != null
+        && publication.state() == State.PUBLISHED
+        && !access.canEdit(versionAuthority(access, head, snapshot, term))) {
+      publication =
+          new TermPublication(
+              term.id(),
+              row.getVersionId(),
+              State.PUBLISHED,
+              publication.publishedVersionId(),
+              null);
+    }
+    return !hasTermVisibilityFilter() || isVisibleVersion(term, publication) ? publication : null;
+  }
+
+  private boolean canAccessTermVersion(
+      Head head,
+      Version row,
+      GlossaryAccess access,
+      Snapshot snapshot,
+      GlossaryTermEntity term,
+      @Nullable Map<Long, Long> currentUserIds) {
+    if (access.lakeViewDenied()) return false;
     GlossaryTermEntity authority = versionAuthority(access, head, snapshot, term);
     if (State.PUBLISHED.name().equals(row.getLifecycle()))
       return access.canRead(term.id(), term.status(), List.of(authority.domains()));
-    // A candidate's stored definition and its private DRAFT view must both pass the filter.
-    if (readable != ALL_TERMS
-        && !readable.test(
-            TermEdits.toPublicationView(
-                term, term.domains(), GlossaryTermVersions.toPublicationResult(head, row)))) {
-      return false;
-    }
     if (head.getPublishedVersion() != null) return access.canEdit(authority);
     if (access.canManage(authority)) return true;
     String currentUser = PrincipalUtils.getCurrentUserName();
@@ -1934,13 +1983,16 @@ public final class GlossaryManager {
     if (head.getPublishedVersion() == null) {
       return TermEdits.withDomains(term, snapshot.currentDomainNames());
     }
+    return publishedTerm(
+        access, term.namespace(), snapshot.definition().getMetalakeId(), term.id());
+  }
+
+  private GlossaryTermEntity publishedTerm(
+      GlossaryAccess access, Namespace ns, long lake, long termId) {
     return access.publishedTerm(
-        term.id(),
+        termId,
         () ->
-            terms
-                .listTermsByIds(
-                    term.namespace(), snapshot.definition().getMetalakeId(), Set.of(term.id()))
-                .stream()
+            terms.listTermsByIds(ns, lake, Set.of(termId)).stream()
                 .findFirst()
                 .orElseThrow(() -> new NoSuchTermException("Glossary term does not exist")));
   }
@@ -2002,7 +2054,17 @@ public final class GlossaryManager {
                           if (!Objects.equals(locked.getCandidateVersion(), candidateVersionId))
                             throw staleCandidateConflict();
                           GlossaryTermEntity after = snapshot.term(ns);
-                          if (!readable.test(after))
+                          Long published =
+                              outcome == State.PUBLISHED
+                                  ? Long.valueOf(candidateVersionId)
+                                  : locked.getPublishedVersion();
+                          TermPublication decision =
+                              new TermPublication(
+                                  termId, candidateVersionId, outcome, published, null);
+                          if (hasTermVisibilityFilter()
+                              && (!isVisibleVersion(
+                                      after, GlossaryTermVersions.toPublicationResult(locked, row))
+                                  || !isVisibleVersion(after, decision)))
                             throw new NoSuchTermException("Glossary term does not exist");
                           GlossaryAccess access =
                               GlossaryAccess.forRequest(metalake, authorizationEnabled);
@@ -2013,6 +2075,14 @@ public final class GlossaryManager {
                                 locked.getPublishedVersion() == null ? snapshot : null,
                                 access);
                           }
+                          GlossaryTermEntity before = null;
+                          if (locked.getPublishedVersion() != null
+                              && (outcome == State.PUBLISHED || hasTermVisibilityFilter())) {
+                            before = publishedTerm(access, ns, lake, termId);
+                            if (!readable.test(before)) {
+                              throw new NoSuchTermException("Glossary term does not exist");
+                            }
+                          }
                           if (!access.canManage(
                               versionAuthority(access, locked, snapshot, after))) {
                             throw new ForbiddenException(
@@ -2020,15 +2090,15 @@ public final class GlossaryManager {
                           }
                           if (outcome == State.PUBLISHED) {
                             persistCandidateAsLiveTerm(
-                                metalake, lake, locked, row, snapshot, after, access);
-                            locked.setPublishedVersion(candidateVersionId);
+                                metalake, lake, before, row, snapshot, after, decision, access);
                           }
+                          locked.setPublishedVersion(decision.publishedVersionId());
                           locked.setCandidateVersion(null);
                           locked.setReservedName(null);
                           row.setLifecycle(outcome.name());
                           mapper.updateVersionLifecycle(termId, candidateVersionId, outcome.name());
                           mapper.updateVersionHead(locked);
-                          return GlossaryTermVersions.toPublicationResult(locked, row);
+                          return decision;
                         });
                   } catch (NoSuchEntityException missing) {
                     if (!lockedEntered[0]) {
@@ -2043,19 +2113,13 @@ public final class GlossaryManager {
   private void persistCandidateAsLiveTerm(
       String metalake,
       long lake,
-      Head head,
+      @Nullable GlossaryTermEntity before,
       Version row,
       Snapshot snapshot,
       GlossaryTermEntity after,
+      TermPublication decision,
       GlossaryAccess access) {
-    long id = head.getTermId();
-    Namespace ns = after.namespace();
-    GlossaryTermEntity before =
-        head.getPublishedVersion() == null
-            ? null
-            : terms.listTermsByIds(ns, lake, Set.of(id)).get(0);
-    if (before != null && !readable.test(before))
-      throw new NoSuchTermException("Glossary term does not exist");
+    long id = after.id();
     if (before != null
         && (before.version() != row.getBaseRevision()
             || !edges.listRelated(lake, id).equals(snapshot.baseRelated())))
@@ -2098,7 +2162,7 @@ public final class GlossaryManager {
     TermDomains domains = new TermDomains(lake, id, oldNames);
     domains.replace(newNames);
     if (before != null) {
-      before = TermEdits.withDomains(before, domains.originalNames());
+      before = withVisibleLockedDomains(id, before, domains);
       if (!lockedAccess.canManage(before)) {
         throw new ForbiddenException("Publishing a glossary term requires MANAGE_DEFINITIONS");
       }
@@ -2107,6 +2171,11 @@ public final class GlossaryManager {
       lockCandidateCreator(lake, after.auditInfo().creator(), snapshot.creatorUserId());
     }
     GlossaryTermEntity resolvedAfter = TermEdits.withDomains(after, domains.names());
+    if (resolvedAfter != after
+        && hasTermVisibilityFilter()
+        && !isVisibleVersion(resolvedAfter, decision)) {
+      throw new NoSuchTermException("Glossary term %s does not exist", id);
+    }
     if (!lockedAccess.canManage(resolvedAfter)) {
       throw new ForbiddenException("Publishing a glossary term requires MANAGE_DEFINITIONS");
     }
@@ -2206,6 +2275,35 @@ public final class GlossaryManager {
       throw missingRelationRoot(ident);
     }
     return term;
+  }
+
+  private GlossaryTermEntity withVisibleLockedDomains(
+      Object requested, GlossaryTermEntity term, TermDomains domains) {
+    GlossaryTermEntity locked = TermEdits.withDomains(term, domains.originalNames());
+    if (locked != term && !readable.test(locked)) {
+      throw new NoSuchTermException("Term %s does not exist", requested);
+    }
+    return locked;
+  }
+
+  private void requireVisibleWrite(
+      Object requested,
+      GlossaryTermEntity proposed,
+      @Nullable Head head,
+      State state,
+      boolean existingLiveTerm) {
+    if (hasTermVisibilityFilter()) {
+      TermPublication publication =
+          GlossaryTermVersions.nextPublication(proposed.id(), head, state, existingLiveTerm);
+      if (!isVisibleVersion(proposed, publication)) {
+        throw new NoSuchTermException("Term %s does not exist", requested);
+      }
+    }
+  }
+
+  private boolean isVisibleVersion(GlossaryTermEntity term, TermPublication publication) {
+    return readable.test(term)
+        && readable.test(TermEdits.toPublicationView(term, term.domains(), publication));
   }
 
   private GlossaryTermEntity loadRootForView(
