@@ -272,6 +272,8 @@ dependencies {
     exclude("com.sun.jersey")
     exclude("com.fasterxml.jackson")
     exclude("com.fasterxml.jackson.core")
+    // use hadoop from Spark
+    exclude("org.apache.hadoop", "hadoop-common")
   }
   testImplementation("org.scala-lang.modules:scala-collection-compat_$scalaVersion:$scalaCollectionCompatVersion")
   testImplementation("org.apache.spark:spark-catalyst_$scalaVersion:$sparkVersion")

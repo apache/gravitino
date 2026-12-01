@@ -94,7 +94,7 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 tasks.withType<Test>().configureEach {
-  // JaCoCo 0.8.9 cannot instrument classes compiled for the JDK 24 toolchain used here.
+  // Keep JaCoCo instrumentation disabled for the JDK 24 toolchain used here.
   extensions
     .findByType(org.gradle.testing.jacoco.plugins.JacocoTaskExtension::class.java)
     ?.isEnabled = false

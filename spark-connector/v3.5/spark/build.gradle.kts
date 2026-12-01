@@ -254,6 +254,14 @@ dependencies {
     exclude("com.sun.jersey")
     exclude("com.fasterxml.jackson")
     exclude("com.fasterxml.jackson.core")
+    // use hadoop from Spark
+    exclude("org.apache.hadoop", "hadoop-common")
+    // match the exclusions of hive2.common and hive2.metastore above
+    exclude("javax.transaction", "transaction-api")
+    exclude("org.apache.logging.log4j", "log4j-web")
+    exclude("org.apache.parquet", "parquet-hadoop-bundle")
+    exclude("org.eclipse.jetty.aggregate", "jetty-all")
+    exclude("org.eclipse.jetty.orbit", "javax.servlet")
   }
   testImplementation("org.scala-lang.modules:scala-collection-compat_$scalaVersion:$scalaCollectionCompatVersion")
   testImplementation("org.apache.spark:spark-catalyst_$scalaVersion:$sparkVersion")
