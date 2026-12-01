@@ -39,9 +39,11 @@ import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyStore;
+import java.time.OffsetDateTime;
 import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
@@ -259,65 +261,17 @@ class TestAzureBundleSdk {
 
   @Test
   void testAzureSdkHttpClientSendsTlsRequest() throws Exception {
-    File dir = Files.createTempDirectory("azure-bundle-tls").toFile();
-    File keystore = new File(dir, "keystore.p12");
-    Process keytool =
-        new ProcessBuilder(
-                new File(System.getProperty("java.home"), "bin/keytool").getPath(),
-                "-genkeypair",
-                "-alias",
-                "server",
-                "-keyalg",
-                "RSA",
-                "-keysize",
-                "2048",
-                "-validity",
-                "2",
-                "-dname",
-                "CN=localhost",
-                "-ext",
-                "san=dns:localhost,ip:127.0.0.1",
-                "-storetype",
-                "PKCS12",
-                "-storepass",
-                "changeit",
-                "-keystore",
-                keystore.getPath())
-            .redirectErrorStream(true)
-            .start();
-    assertTrue(keytool.waitFor(60, TimeUnit.SECONDS));
-    assertEquals(0, keytool.exitValue());
-
-    KeyStore store = KeyStore.getInstance("PKCS12");
-    try (InputStream in = new FileInputStream(keystore)) {
-      store.load(in, "changeit".toCharArray());
-    }
-    KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-    keys.init(store, "changeit".toCharArray());
-    SSLContext tls = SSLContext.getInstance("TLS");
-    tls.init(keys.getKeyManagers(), null, null);
-
-    HttpsServer server =
-        HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-    server.setHttpsConfigurator(new HttpsConfigurator(tls));
     byte[] body = "secure".getBytes(StandardCharsets.UTF_8);
-    server.createContext(
-        "/ping",
-        exchange -> {
-          exchange.sendResponseHeaders(200, body.length);
-          try (OutputStream out = exchange.getResponseBody()) {
-            out.write(body);
-          }
-        });
-    server.start();
-
-    String trustStore = System.getProperty("javax.net.ssl.trustStore");
-    String trustStoreType = System.getProperty("javax.net.ssl.trustStoreType");
-    String trustStorePassword = System.getProperty("javax.net.ssl.trustStorePassword");
-    System.setProperty("javax.net.ssl.trustStore", keystore.getPath());
-    System.setProperty("javax.net.ssl.trustStoreType", "PKCS12");
-    System.setProperty("javax.net.ssl.trustStorePassword", "changeit");
-    try (URLClassLoader loader = newLoader()) {
+    try (TlsServer server = new TlsServer();
+        URLClassLoader loader = newLoader()) {
+      server.handle(
+          "/ping",
+          exchange -> {
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+              out.write(body);
+            }
+          });
       Class<?> builderClass =
           loader.loadClass("com.azure.core.http.netty.NettyAsyncHttpClientBuilder");
       Class<?> httpClient = loader.loadClass("com.azure.core.http.HttpClient");
@@ -327,11 +281,10 @@ class TestAzureBundleSdk {
       Class<?> context = loader.loadClass("com.azure.core.util.Context");
       Object client =
           builderClass.getMethod("build").invoke(builderClass.getConstructor().newInstance());
-      URL url = new URL("https://localhost:" + server.getAddress().getPort() + "/ping");
       Object request =
           httpRequest
               .getConstructor(httpMethod, URL.class)
-              .newInstance(httpMethod.getField("GET").get(null), url);
+              .newInstance(httpMethod.getField("GET").get(null), new URL(server.url("/ping")));
       Object response =
           httpClient
               .getMethod("sendSync", httpRequest, context)
@@ -339,10 +292,191 @@ class TestAzureBundleSdk {
       assertEquals(200, httpResponse.getMethod("getStatusCode").invoke(response));
       assertEquals(
           "secure", httpResponse.getMethod("getBodyAsBinaryData").invoke(response).toString());
-    } finally {
-      restore("javax.net.ssl.trustStore", trustStore);
-      restore("javax.net.ssl.trustStoreType", trustStoreType);
-      restore("javax.net.ssl.trustStorePassword", trustStorePassword);
+    }
+  }
+
+  /**
+   * Gets a token from a client secret credential and uses it to ask the storage service for a user
+   * delegation key, which is what the ADLS credential vending does. Both services are local TLS
+   * servers.
+   */
+  @Test
+  void testClientSecretCredentialGetsTokenAndUserDelegationKey() throws Exception {
+    AtomicReference<String> tokenRequest = new AtomicReference<>();
+    AtomicReference<String> keyAuthorization = new AtomicReference<>();
+    try (TlsServer server = new TlsServer();
+        URLClassLoader loader = newLoader()) {
+      server.handle(
+          "/",
+          exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            byte[] response;
+            if (path.endsWith("/oauth2/v2.0/token")) {
+              tokenRequest.set(
+                  exchange.getRequestMethod()
+                      + " "
+                      + path
+                      + " "
+                      + new String(readAll(exchange.getRequestBody()), StandardCharsets.UTF_8));
+              response =
+                  ("{\"token_type\":\"Bearer\",\"expires_in\":3600,"
+                          + "\"access_token\":\"fake-token\"}")
+                      .getBytes(StandardCharsets.UTF_8);
+              exchange.getResponseHeaders().add("Content-Type", "application/json");
+            } else {
+              keyAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+              response =
+                  ("<?xml version=\"1.0\" encoding=\"utf-8\"?><UserDelegationKey>"
+                          + "<SignedOid>object-id</SignedOid><SignedTid>tenant-id</SignedTid>"
+                          + "<SignedStart>2024-01-01T00:00:00Z</SignedStart>"
+                          + "<SignedExpiry>2024-01-02T00:00:00Z</SignedExpiry>"
+                          + "<SignedService>b</SignedService>"
+                          + "<SignedVersion>2020-02-10</SignedVersion>"
+                          + "<Value>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</Value>"
+                          + "</UserDelegationKey>")
+                      .getBytes(StandardCharsets.UTF_8);
+              exchange.getResponseHeaders().add("Content-Type", "application/xml");
+            }
+            exchange.sendResponseHeaders(200, response.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+              out.write(response);
+            }
+          });
+      String base = server.url("");
+
+      Class<?> credentialBuilder =
+          loader.loadClass("com.azure.identity.ClientSecretCredentialBuilder");
+      Object builder = credentialBuilder.getConstructor().newInstance();
+      credentialBuilder.getMethod("tenantId", String.class).invoke(builder, "tenant-id");
+      credentialBuilder.getMethod("clientId", String.class).invoke(builder, "client-id");
+      credentialBuilder.getMethod("clientSecret", String.class).invoke(builder, "client-secret");
+      credentialBuilder.getMethod("authorityHost", String.class).invoke(builder, base);
+      credentialBuilder.getMethod("disableInstanceDiscovery").invoke(builder);
+      Object credential = credentialBuilder.getMethod("build").invoke(builder);
+
+      Class<?> tokenCredential = loader.loadClass("com.azure.core.credential.TokenCredential");
+      Class<?> tokenContext = loader.loadClass("com.azure.core.credential.TokenRequestContext");
+      Object scopes = tokenContext.getConstructor().newInstance();
+      tokenContext
+          .getMethod("addScopes", String[].class)
+          .invoke(scopes, (Object) new String[] {"https://storage.azure.com/.default"});
+      Object accessToken =
+          tokenCredential.getMethod("getTokenSync", tokenContext).invoke(credential, scopes);
+      assertEquals("fake-token", accessToken.getClass().getMethod("getToken").invoke(accessToken));
+      assertTrue(tokenRequest.get().contains("/tenant-id/oauth2/v2.0/token"), tokenRequest.get());
+      assertTrue(tokenRequest.get().contains("client_id=client-id"), tokenRequest.get());
+      assertTrue(tokenRequest.get().contains("client_secret=client-secret"), tokenRequest.get());
+
+      Class<?> serviceBuilder =
+          loader.loadClass("com.azure.storage.file.datalake.DataLakeServiceClientBuilder");
+      Object service = serviceBuilder.getConstructor().newInstance();
+      serviceBuilder.getMethod("endpoint", String.class).invoke(service, base);
+      serviceBuilder.getMethod("credential", tokenCredential).invoke(service, credential);
+      Object client = serviceBuilder.getMethod("buildClient").invoke(service);
+      Object key =
+          client
+              .getClass()
+              .getMethod("getUserDelegationKey", OffsetDateTime.class, OffsetDateTime.class)
+              .invoke(
+                  client,
+                  OffsetDateTime.parse("2024-01-01T00:00:00Z"),
+                  OffsetDateTime.parse("2024-01-02T00:00:00Z"));
+      assertEquals("object-id", key.getClass().getMethod("getSignedObjectId").invoke(key));
+      assertEquals("tenant-id", key.getClass().getMethod("getSignedTenantId").invoke(key));
+      assertEquals(
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+          key.getClass().getMethod("getValue").invoke(key));
+      assertEquals("Bearer fake-token", keyAuthorization.get());
+    }
+  }
+
+  private static byte[] readAll(InputStream in) throws java.io.IOException {
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    byte[] buffer = new byte[4096];
+    for (int n = in.read(buffer); n >= 0; n = in.read(buffer)) {
+      out.write(buffer, 0, n);
+    }
+    return out.toByteArray();
+  }
+
+  /**
+   * A local HTTPS server with a self-signed certificate for localhost. While it is open, the JVM
+   * trust store is the certificate, so that clients in the isolated class loader accept it.
+   */
+  private static final class TlsServer implements AutoCloseable {
+    private static final String[] TRUST_PROPERTIES = {
+      "javax.net.ssl.trustStore", "javax.net.ssl.trustStoreType", "javax.net.ssl.trustStorePassword"
+    };
+
+    private final File dir;
+    private final File keystore;
+    private final HttpsServer server;
+    private final String[] previous = new String[TRUST_PROPERTIES.length];
+
+    TlsServer() throws Exception {
+      dir = Files.createTempDirectory("azure-bundle-tls").toFile();
+      keystore = new File(dir, "keystore.p12");
+      Process keytool =
+          new ProcessBuilder(
+                  new File(System.getProperty("java.home"), "bin/keytool").getPath(),
+                  "-genkeypair",
+                  "-alias",
+                  "server",
+                  "-keyalg",
+                  "RSA",
+                  "-keysize",
+                  "2048",
+                  "-validity",
+                  "2",
+                  "-dname",
+                  "CN=localhost",
+                  "-ext",
+                  "san=dns:localhost,ip:127.0.0.1",
+                  "-storetype",
+                  "PKCS12",
+                  "-storepass",
+                  "changeit",
+                  "-keystore",
+                  keystore.getPath())
+              .redirectErrorStream(true)
+              .start();
+      assertTrue(keytool.waitFor(60, TimeUnit.SECONDS));
+      assertEquals(0, keytool.exitValue());
+
+      KeyStore store = KeyStore.getInstance("PKCS12");
+      try (InputStream in = new FileInputStream(keystore)) {
+        store.load(in, "changeit".toCharArray());
+      }
+      KeyManagerFactory keys =
+          KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+      keys.init(store, "changeit".toCharArray());
+      SSLContext tls = SSLContext.getInstance("TLS");
+      tls.init(keys.getKeyManagers(), null, null);
+
+      server = HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+      server.setHttpsConfigurator(new HttpsConfigurator(tls));
+
+      String[] values = {keystore.getPath(), "PKCS12", "changeit"};
+      for (int i = 0; i < TRUST_PROPERTIES.length; i++) {
+        previous[i] = System.getProperty(TRUST_PROPERTIES[i]);
+        System.setProperty(TRUST_PROPERTIES[i], values[i]);
+      }
+    }
+
+    void handle(String path, com.sun.net.httpserver.HttpHandler handler) {
+      server.createContext(path, handler);
+      server.start();
+    }
+
+    String url(String path) {
+      return "https://localhost:" + server.getAddress().getPort() + path;
+    }
+
+    @Override
+    public void close() {
+      for (int i = 0; i < TRUST_PROPERTIES.length; i++) {
+        restore(TRUST_PROPERTIES[i], previous[i]);
+      }
       server.stop(0);
       keystore.delete();
       dir.delete();
