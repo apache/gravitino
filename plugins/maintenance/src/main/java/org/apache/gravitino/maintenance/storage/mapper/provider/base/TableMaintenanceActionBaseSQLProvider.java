@@ -19,9 +19,11 @@
 package org.apache.gravitino.maintenance.storage.mapper.provider.base;
 
 import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TABLE_NAME;
+import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TERMINAL_JOB_RUN_STATUSES;
 
 import java.util.List;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
+import org.apache.gravitino.storage.relational.mapper.JobMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.ibatis.annotations.Param;
 
@@ -99,6 +101,46 @@ public class TableMaintenanceActionBaseSQLProvider {
         + " AND created_at <= ("
         + now
         + ") - #{claimTimeoutMs}";
+  }
+
+  /**
+   * Closes an open row whose bound Gravitino job already reached a terminal state, by setting
+   * {@code finished_at} to the database clock. Spark normally closes the row through the finish
+   * callback; a cancelled or crashed driver never reaches it, so without this the soft slot stays
+   * occupied forever. No metrics pointers are written. The row is retained, and callers then {@code
+   * INSERT} a new in-flight row.
+   *
+   * @param tableId table entity id
+   * @param policyId policy entity id
+   * @return UPDATE statement
+   */
+  public String reclaimTerminalJobAction(
+      @Param("tableId") long tableId, @Param("policyId") long policyId) {
+    return "UPDATE "
+        + TABLE_NAME
+        + " SET finished_at = "
+        + currentTimeMillisExpr()
+        + " WHERE table_id = #{tableId} AND policy_id = #{policyId}"
+        + " AND finished_at = 0 AND "
+        + boundToTerminalJob();
+  }
+
+  /**
+   * Returns the open row for {@code (table_id, policy_id)} only while its bound job can still call
+   * back, i.e. the job has not reached a terminal state. This is the read-only counterpart of
+   * {@link #reclaimTerminalJobAction}.
+   *
+   * @param tableId table entity id
+   * @param policyId policy entity id
+   * @return SELECT statement
+   */
+  public String selectActiveBoundByTableAndPolicy(
+      @Param("tableId") long tableId, @Param("policyId") long policyId) {
+    return selectColumns()
+        + " WHERE table_id = #{tableId} AND policy_id = #{policyId}"
+        + " AND job_id IS NOT NULL AND finished_at = 0 AND NOT ("
+        + boundToTerminalJob()
+        + ")";
   }
 
   /**
@@ -315,6 +357,19 @@ public class TableMaintenanceActionBaseSQLProvider {
     return "SELECT MAX(finished_at) FROM "
         + TABLE_NAME
         + " WHERE table_id = #{tableId} AND policy_id = #{policyId} AND finished_at > 0";
+  }
+
+  /**
+   * Predicate on {@code table_maintenance_action.job_id}: the bound job exists and is terminal. A
+   * bound job whose {@code job_run_meta} row is missing is not matched, so an action is never
+   * closed on the strength of a lookup that found nothing.
+   */
+  private static String boundToTerminalJob() {
+    return "job_id IN (SELECT job_run_id FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " WHERE deleted_at = 0 AND job_run_status IN ("
+        + TERMINAL_JOB_RUN_STATUSES
+        + "))";
   }
 
   private static String selectColumns() {

@@ -83,6 +83,26 @@ public class TableMaintenanceActionSQLProviderFactory {
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
+   * @return UPDATE statement that closes an open row bound to a terminal job
+   */
+  public static String reclaimTerminalJobAction(
+      @Param("tableId") long tableId, @Param("policyId") long policyId) {
+    return getProvider().reclaimTerminalJobAction(tableId, policyId);
+  }
+
+  /**
+   * @param tableId table entity id
+   * @param policyId policy entity id
+   * @return SELECT statement for an open row bound to a job that has not reached a terminal state
+   */
+  public static String selectActiveBoundByTableAndPolicy(
+      @Param("tableId") long tableId, @Param("policyId") long policyId) {
+    return getProvider().selectActiveBoundByTableAndPolicy(tableId, policyId);
+  }
+
+  /**
+   * @param tableId table entity id
+   * @param policyId policy entity id
    * @return SELECT statement
    */
   public static String selectUnboundByTableAndPolicy(

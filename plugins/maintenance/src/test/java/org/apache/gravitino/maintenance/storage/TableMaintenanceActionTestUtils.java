@@ -55,4 +55,26 @@ public final class TableMaintenanceActionTestUtils {
     }
     return new OccupancyClaim(claim.actionId(), expiredAt);
   }
+
+  /**
+   * Moves a job to a status without going through {@code JobManager}, so a test can place a bound
+   * action's job in a terminal state the way a cancel or a driver crash does.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @param status the {@code JobHandle.Status} name to store
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void setJobRunStatus(long jobId, String status) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement(
+                    "UPDATE job_run_meta SET job_run_status = ? WHERE job_run_id = ?")) {
+      statement.setString(1, status);
+      statement.setLong(2, jobId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
 }

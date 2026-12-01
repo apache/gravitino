@@ -21,7 +21,6 @@ package org.apache.gravitino.maintenance;
 import com.google.common.base.Preconditions;
 import javax.annotation.Nullable;
 import org.apache.gravitino.GravitinoEnv;
-import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
 
 /**
@@ -30,8 +29,11 @@ import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMe
  * <p>Reads {@code table_maintenance_action} through {@link TableMaintenanceActionMetaService}.
  * Unbound rows ({@code job_id} null, {@code finished_at = 0}) occupy the soft slot while still
  * within TTL on the database clock. Bound rows stay occupied until Spark closes them via
- * before/after metrics with {@code ?finish=true}. This manager does not reclaim on Gravitino job
- * terminal state, and it does not acquire or release the slot.
+ * before/after metrics with {@code ?finish=true}, or until the bound Gravitino job reaches a
+ * terminal state ({@code CANCELLED}, {@code FAILED}, {@code SUCCEEDED}), after which the driver can
+ * no longer call back. A terminal-job row does not occupy; {@link
+ * TableMaintenanceActionMetaService#tryAcquireInFlight} closes it. This manager only reads, and it
+ * does not acquire or release the slot.
  */
 public final class MaintenanceActionManager {
 
@@ -86,18 +88,12 @@ public final class MaintenanceActionManager {
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @return true when any open row is a live unbound claim or a still-bound soft-slot row
+   * @return true when an open row is a live unbound claim or is bound to a job that has not reached
+   *     a terminal state
    */
   public boolean isOccupied(long tableId, long policyId) {
-    if (actionMetaService.hasLiveUnboundClaim(tableId, policyId, claimTimeoutMs)) {
-      return true;
-    }
-    for (TableMaintenanceActionPO open : actionMetaService.listInFlight(tableId, policyId)) {
-      if (open.jobId() != null) {
-        return true;
-      }
-    }
-    return false;
+    return actionMetaService.hasLiveUnboundClaim(tableId, policyId, claimTimeoutMs)
+        || actionMetaService.hasActiveBoundAction(tableId, policyId);
   }
 
   /**

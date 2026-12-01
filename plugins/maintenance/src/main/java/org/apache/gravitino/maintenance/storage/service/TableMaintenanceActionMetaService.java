@@ -55,8 +55,9 @@ public class TableMaintenanceActionMetaService {
    * Tries to acquire an unbound occupancy claim before {@code runJob}.
    *
    * <ol>
-   *   <li>Abandon an expired unbound row by setting {@code finished_at} to the database clock (row
-   *       is retained; soft slot freed)
+   *   <li>Close a row bound to a job that already reached a terminal state, and abandon an expired
+   *       unbound row, by setting {@code finished_at} to the database clock (rows are retained;
+   *       soft slot freed)
    *   <li>{@code INSERT} a new row with {@code finished_at = 0} and DB {@code created_at}; unique
    *       conflict means lost race
    * </ol>
@@ -86,7 +87,10 @@ public class TableMaintenanceActionMetaService {
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
     SessionUtils.doWithCommit(
         TableMaintenanceActionMapper.class,
-        mapper -> mapper.reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs));
+        mapper -> {
+          mapper.reclaimTerminalJobAction(tableId, policyId);
+          mapper.reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs);
+        });
 
     TableMaintenanceActionPO live =
         SessionUtils.getWithoutCommit(
@@ -161,6 +165,7 @@ public class TableMaintenanceActionMetaService {
       List<Long> policyIds,
       long claimTimeoutMs) {
     for (long policyId : policyIds) {
+      mapper.reclaimTerminalJobAction(tableId, policyId);
       mapper.reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs);
       TableMaintenanceActionPO live =
           mapper.selectLiveUnboundByTableAndPolicy(tableId, policyId, claimTimeoutMs);
@@ -503,6 +508,27 @@ public class TableMaintenanceActionMetaService {
             TableMaintenanceActionMapper.class,
             mapper -> mapper.selectInFlightByTableAndPolicy(tableId, policyId));
     return open == null ? Collections.emptyList() : open;
+  }
+
+  /**
+   * Whether an open row is bound to a Gravitino job that has not reached a terminal state. A row
+   * whose job is {@code CANCELLED}, {@code FAILED} or {@code SUCCEEDED} can no longer be closed by
+   * the Spark finish callback, so it does not hold the soft slot; the next acquire closes it. This
+   * is a pure read.
+   *
+   * @param tableId table entity id
+   * @param policyId policy entity id
+   * @return true when a bound row still waits on a live job
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "hasActiveBoundTableMaintenanceAction")
+  public boolean hasActiveBoundAction(long tableId, long policyId) {
+    TableMaintenanceActionPO active =
+        SessionUtils.getWithoutCommit(
+            TableMaintenanceActionMapper.class,
+            mapper -> mapper.selectActiveBoundByTableAndPolicy(tableId, policyId));
+    return active != null;
   }
 
   /**
