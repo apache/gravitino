@@ -35,16 +35,16 @@ policy. A table with only `data_domain=risk` does not.
 
 ### Policy Types and Content
 
-| Type                                 | Rules                                    | Consumer                  |
-| ------------------------------------ | ---------------------------------------- | ------------------------- |
-| `system_iceberg_compaction`          | Compaction thresholds and scheduling     | Table maintenance service |
-| `system_iceberg_rewrite_manifests`   | Manifest count threshold and target spec | Table maintenance service |
-| `system_iceberg_snapshot_expiration` | Snapshot retention age and retain-last   | Table maintenance service |
-| `system_iceberg_orphan_file_removal` | Orphan-file cleanup options              | Table maintenance service |
-| `system_row_filter`                  | Row-filter expression                    | Experimental Iceberg REST |
-| `system_column_mask`                 | Column-mask expression                   | Experimental Iceberg REST |
+| Type                                 | Rules                                    | Consumer                     |
+| ------------------------------------ | ---------------------------------------- | ---------------------------- |
+| `system_iceberg_compaction`          | Compaction thresholds and scheduling     | Table maintenance service    |
+| `system_iceberg_rewrite_manifests`   | Manifest count threshold and target spec | Table maintenance service    |
+| `system_iceberg_snapshot_expiration` | Snapshot retention age and retain-last   | Table maintenance service    |
+| `system_iceberg_orphan_file_removal` | Orphan-file cleanup options              | Table maintenance service    |
+| `system_row_filter`                  | Row-filter expression                    | Experimental Iceberg REST    |
+| `system_column_mask`                 | Column-mask expression                   | Experimental Iceberg REST    |
 | `system_access_control`              | Privileges and applicable roles          | Built-in authorizer (opt-in) |
-| `custom`                             | A free-form map that you define          | A system that you provide |
+| `custom`                             | A free-form map that you define          | A system that you provide    |
 
 Iceberg maintenance policy fields are documented in
 [Iceberg compaction policy](./iceberg-compaction-policy.md),
@@ -432,7 +432,10 @@ the table. Tags assigned to a column do not grant privileges on its table.
 ### Example: Allow Analysts to Read Certified Tables
 
 Assume the metalake `test`, the role `analyst`, the tag `certified`, and the table
-`lakehouse.finance.orders` already exist. Use an administrator identity with the permissions
+`lakehouse.finance.orders` already exist. The `certified` tag must have the `NO_VALUE` constraint,
+since this example assigns it without a value. Set `"allowedValues": []` when
+[creating the tag](./manage-tags-in-gravitino.md#create-a-tag-with-a-value-constraint).
+Use an administrator identity with the permissions
 described in [Managing Access-Control Policies](./security/access-control.md#managing-access-control-policies).
 Supply the authentication headers required by your deployment with these requests.
 
@@ -510,7 +513,15 @@ old servers do not recognize the internal name prefix and can expose or modify t
 Historical direct object policy associations must be converted with the offline migration tool
 before starting the new server. See [Migration Guide](./migration-guide.md#offline-policy-binding-migration).
 
-To add or remove an association, a user must own the metalake or have the required access to both
-the tag and the policy (`APPLY_TAG` and `APPLY_POLICY`, or ownership of each). Object policy
-reads also respect the caller's access to the returned policies. `VIEW_TAG` and `VIEW_POLICY`
-grant read-only access to tags and policies; `APPLY_TAG` and `APPLY_POLICY` also allow reads.
+When authorization is enabled, a metalake owner can bind or unbind a policy-to-tag association.
+Other callers need ownership or `APPLY_TAG` on the tag or metalake, and ownership or `APPLY_POLICY`
+on the policy or metalake, to unbind any policy or to bind a policy other than an access-control
+policy.
+
+Binding an access-control policy additionally requires metalake `MANAGE_GRANTS`; the tag-side
+check accepts ownership, `VIEW_TAG`, or `APPLY_TAG` on the tag or metalake. The policy-side check
+still requires ownership or `APPLY_POLICY` on the policy or metalake. See
+[Managing Access-Control Policies](./security/access-control.md#managing-access-control-policies).
+
+Object policy reads also respect the caller's access to the returned policies. `VIEW_TAG` and
+`VIEW_POLICY` allow reading tags and policies; `APPLY_TAG` and `APPLY_POLICY` also allow reads.

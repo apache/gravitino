@@ -523,13 +523,13 @@ membership in Gravitino's own relational store rather than an external provider,
 Authorization decides what an authenticated caller may do. It is also off by default, and turning
 it on requires naming the service admins, since that property has no default of its own.
 
-| Configuration Item                       | Description                                                                                | Default Value                                                         |
-|------------------------------------------|--------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|
-| `gravitino.authorization.enable`         | Whether to enforce privileges on metadata operations.                                      | `false`                                                               |
-| `gravitino.authorization.serviceAdmins`  | Comma-separated users who administer the service. Metalake creation is restricted to them. | (none)                                                                |
-| `gravitino.authorization.impl`           | Authorizer implementation.                                                                 | `org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer` |
-| `gravitino.authorization.tagBasedAuthorization.enabled` | Enable [tag-based access control](./policies.md#tag-based-access-control) in the built-in authorizer. Requires authorization to be enabled. | `false` |
-| `gravitino.authorization.threadPoolSize` | Threads serving authorization checks.                                                      | `100`                                                                 |
+| Configuration Item                                      | Description                                                                                                                                 | Default Value                                                         |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `gravitino.authorization.enable`                        | Whether to enforce privileges on metadata operations.                                                                                       | `false`                                                               |
+| `gravitino.authorization.serviceAdmins`                 | Comma-separated users who administer the service. Metalake creation is restricted to them.                                                  | (none)                                                                |
+| `gravitino.authorization.impl`                          | Authorizer implementation.                                                                                                                  | `org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer` |
+| `gravitino.authorization.tagBasedAuthorization.enabled` | Enable [tag-based access control](./policies.md#tag-based-access-control) in the built-in authorizer. Requires authorization to be enabled. | `false`                                                               |
+| `gravitino.authorization.threadPoolSize`                | Threads serving authorization checks.                                                                                                       | `100`                                                                 |
 
 The privilege model these properties switch on, roles, grants, ownership, and the
 `gravitino.authorization.jcasbin.*` tuning of the default authorizer, is described in
