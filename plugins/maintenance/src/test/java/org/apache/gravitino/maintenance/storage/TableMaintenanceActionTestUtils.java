@@ -101,6 +101,45 @@ public final class TableMaintenanceActionTestUtils {
   }
 
   /**
+   * Soft-deletes a job the way a template or metalake drop does, setting {@code deleted_at}.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @param deletedAt the delete time in epoch millis, must be positive
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void setJobDeletedAt(long jobId, long deletedAt) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement("UPDATE job_run_meta SET deleted_at = ? WHERE job_run_id = ?")) {
+      statement.setLong(1, deletedAt);
+      statement.setLong(2, jobId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
+
+  /**
+   * Removes the {@code job_run_meta} row outright, leaving a bound action pointing at a job that no
+   * longer exists.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void deleteJobRunRow(long jobId) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement("DELETE FROM job_run_meta WHERE job_run_id = ?")) {
+      statement.setLong(1, jobId);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
+
+  /**
    * Moves a job to a status without going through {@code JobManager}, so a test can place a bound
    * action's job in a terminal state the way a cancel or a driver crash does.
    *

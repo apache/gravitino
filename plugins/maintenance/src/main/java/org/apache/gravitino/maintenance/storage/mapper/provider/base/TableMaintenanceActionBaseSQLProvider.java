@@ -104,10 +104,11 @@ public class TableMaintenanceActionBaseSQLProvider {
   }
 
   /**
-   * Closes an open row whose bound Gravitino job reached a terminal state at least {@code
-   * claimTimeoutMs} ago, by setting {@code finished_at} to the database clock. Spark normally
-   * closes the row through the finish callback; a cancelled or crashed driver never reaches it, so
-   * without this the soft slot stays occupied forever. No metrics pointers are written. The row is
+   * Closes an open row whose bound Gravitino job is gone (terminal, soft-deleted, or missing from
+   * {@code job_run_meta}) for at least {@code claimTimeoutMs}, by setting {@code finished_at} to
+   * the database clock. See {@link #boundToTerminalJob()} for the exact rule. Spark normally closes
+   * the row through the finish callback; a cancelled or crashed driver never reaches it, so without
+   * this the soft slot stays occupied forever. No metrics pointers are written. The row is
    * retained, and callers then {@code INSERT} a new in-flight row.
    *
    * @param tableId table entity id
@@ -373,24 +374,45 @@ public class TableMaintenanceActionBaseSQLProvider {
   }
 
   /**
-   * Predicate on {@code table_maintenance_action.job_id}: the bound job exists, is terminal, and
-   * finished at least {@code claimTimeoutMs} ago on the database clock. The grace period covers a
-   * driver that is still exiting after a cancel. A bound job whose {@code job_run_meta} row is
-   * missing is not matched, so an action is never closed on the strength of a lookup that found
-   * nothing. A terminal job without a finish time is treated as finished long ago.
+   * Predicate on {@code table_maintenance_action.job_id}: the bound job is gone for good, so its
+   * driver can no longer call back, and the grace period since then has passed on the database
+   * clock. The job counts as gone when it is:
    *
-   * <p>The SQL uses the {@code claimTimeoutMs} parameter, so callers must bind it.
+   * <ul>
+   *   <li>terminal ({@code CANCELLED}, {@code FAILED}, {@code SUCCEEDED}) and finished at least
+   *       {@code claimTimeoutMs} ago; a terminal job without a finish time counts as finished long
+   *       ago;
+   *   <li>soft-deleted, for example by a template or metalake drop, and deleted at least {@code
+   *       claimTimeoutMs} ago; a running driver of such a job may outlive the grace period;
+   *   <li>missing from {@code job_run_meta} altogether; there is no timestamp to start the grace
+   *       from, so it counts as gone at once.
+   * </ul>
+   *
+   * <p>An unbound claim ({@code job_id IS NULL}) never matches. The SQL uses the {@code
+   * claimTimeoutMs} parameter, so callers must bind it.
    *
    * @return predicate on {@code job_id}
    */
   private String boundToTerminalJob() {
-    return "job_id IN (SELECT job_run_id FROM "
+    String now = currentTimeMillisExpr();
+    return "(job_id IS NOT NULL AND ("
+        + "job_id IN (SELECT job_run_id FROM "
         + JobMetaMapper.TABLE_NAME
         + " WHERE deleted_at = 0 AND job_run_status IN ("
         + TERMINAL_JOB_RUN_STATUSES
         + ") AND COALESCE(job_finished_at, 0) <= ("
-        + currentTimeMillisExpr()
-        + ") - #{claimTimeoutMs})";
+        + now
+        + ") - #{claimTimeoutMs})"
+        + " OR job_id IN (SELECT job_run_id FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " WHERE deleted_at > 0 AND deleted_at <= ("
+        + now
+        + ") - #{claimTimeoutMs})"
+        + " OR NOT EXISTS (SELECT 1 FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " jr WHERE jr.job_run_id = "
+        + TABLE_NAME
+        + ".job_id)))";
   }
 
   private static String selectColumns() {

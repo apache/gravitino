@@ -18,7 +18,9 @@
  */
 package org.apache.gravitino.maintenance;
 
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.deleteJobRunRow;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.expireClaim;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobDeletedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobFinishedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobRunStatus;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.shiftFinishedAt;
@@ -48,12 +50,15 @@ import org.junit.jupiter.api.TestTemplate;
 class TestMaintenanceActionManager extends TestJDBCBackend {
 
   @TestTemplate
-  void testUnboundClaimAndBoundSlotOccupyUntilMarkFinished() throws IOException {
+  void testUnboundClaimAndBoundSlotOccupyUntilMarkFinished() throws Exception {
     String metalakeName = "maint_occ_ml";
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, "cat");
     createAndInsertSchema(metalakeName, "cat", "sch");
     TableEntity table = createAndInsertTableEntity(Namespace.of(metalakeName, "cat", "sch"), "tbl");
+    JobTemplateEntity template =
+        createAndInsertShellJobTemplateEntity("maint-template", "comment", metalakeName);
+    JobEntity job = insertJob(metalakeName, template.name());
 
     TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
     MaintenanceActionManager actionManager = new MaintenanceActionManager(actions);
@@ -68,13 +73,13 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
             .orElseThrow();
     Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
 
-    actions.bindJobId(claim, 7001L);
+    actions.bindJobId(claim, job.id());
     Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
     Assertions.assertFalse(actionManager.canStart(table.id(), policyId, 3_600_000L));
 
     actions.markFinished(claim.actionId());
     Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
-    long finishedAt = actions.getByJobIdAndTableId(7001L, table.id()).finishedAt();
+    long finishedAt = actions.getByJobIdAndTableId(job.id(), table.id()).finishedAt();
     Assertions.assertTrue(finishedAt > 0L);
   }
 
@@ -217,6 +222,74 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     Assertions.assertTrue(
         actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isPresent());
     Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
+  }
+
+  @TestTemplate
+  void testSoftDeletedJobHoldsSlotDuringClaimTimeoutThenReleases() throws Exception {
+    String metalakeName = "maint_occ_ml7";
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, "cat");
+    createAndInsertSchema(metalakeName, "cat", "sch");
+    TableEntity table = createAndInsertTableEntity(Namespace.of(metalakeName, "cat", "sch"), "tbl");
+    JobTemplateEntity template =
+        createAndInsertShellJobTemplateEntity("maint-template", "comment", metalakeName);
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
+    MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
+    long policyId = insertPolicy(metalakeName, "occ-policy-soft-del").id();
+    JobEntity job = insertJob(metalakeName, template.name());
+    OccupancyClaim claim =
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).orElseThrow();
+    actions.bindJobId(claim, job.id());
+
+    // A template drop soft-deletes the job row while its driver may still be running.
+    setJobDeletedAt(job.id(), System.currentTimeMillis());
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
+
+    setJobDeletedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isPresent());
+    Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
+  }
+
+  @TestTemplate
+  void testMissingJobRowReleasesSlotAndUnboundClaimIsNotReclaimed() throws Exception {
+    String metalakeName = "maint_occ_ml8";
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, "cat");
+    createAndInsertSchema(metalakeName, "cat", "sch");
+    TableEntity table = createAndInsertTableEntity(Namespace.of(metalakeName, "cat", "sch"), "tbl");
+    JobTemplateEntity template =
+        createAndInsertShellJobTemplateEntity("maint-template", "comment", metalakeName);
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
+    MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
+
+    // An unbound claim has no job at all and must keep its slot until its own TTL expires.
+    long unboundPolicy = insertPolicy(metalakeName, "occ-policy-unbound").id();
+    OccupancyClaim unbound =
+        actions.tryAcquireInFlight(table.id(), unboundPolicy, claimTimeoutMs).orElseThrow();
+    actions.tryAcquireInFlight(table.id(), unboundPolicy, claimTimeoutMs);
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), unboundPolicy));
+    Assertions.assertEquals(0L, actions.getById(unbound.actionId()).finishedAt());
+
+    long policyId = insertPolicy(metalakeName, "occ-policy-missing").id();
+    JobEntity job = insertJob(metalakeName, template.name());
+    OccupancyClaim claim =
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).orElseThrow();
+    actions.bindJobId(claim, job.id());
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
+
+    deleteJobRunRow(job.id());
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isPresent());
+    Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
+    // The unbound claim is still live.
+    Assertions.assertEquals(0L, actions.getById(unbound.actionId()).finishedAt());
   }
 
   @TestTemplate
