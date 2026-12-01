@@ -28,7 +28,6 @@ import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.SelectProvider;
-import org.apache.ibatis.annotations.Update;
 import org.apache.ibatis.annotations.UpdateProvider;
 
 /** Immutable glossary definition snapshots and the pointers protected by the term write lock. */
@@ -115,8 +114,9 @@ public interface GlossaryTermVersionMapper {
       @Param("limit") int limit);
 
   /** Records the effective domain of a legacy candidate before retiring its open state. */
-  @Update(
-      "UPDATE glossary_term_version_info SET snapshot = #{snapshot} WHERE term_id = #{termId} AND version_id = #{versionId}")
+  @UpdateProvider(
+      type = GlossaryTermVersionSQLProviderFactory.class,
+      method = "freezeLegacySnapshot")
   void freezeLegacySnapshot(
       @Param("termId") long termId,
       @Param("versionId") long versionId,
