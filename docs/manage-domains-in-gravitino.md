@@ -620,7 +620,10 @@ for creating constrained tags and assigning them to catalogs or schemas.
 
 Assign the Finance backing tag to the model without a value using normal tag permissions. Only an
 assignment without a value makes the model a member: an assignment with a value, for example
-`{"name":"finance","value":"risk"}` on a tag that allows values, does not. The same API works for leaf,
+`{"name":"finance","value":"risk"}` on a tag that allows values, does not. An object cannot carry the
+tag both with and without a value: if the model already has `finance=risk`, adding `finance` fails
+with HTTP 400. Remove the valued pair and add the valueless one in the same v2 request, or remove the
+tag by name with the v1 API first. The same API works for leaf,
 schema and catalog assignments. A tagged container and its directly tagged descendants
 appear separately. Use `expand=true` to include recorded leaves that inherit the binding.
 Tag-value requests use `application/vnd.gravitino.v2+json`; Domain endpoints use the v1 API.
