@@ -192,35 +192,35 @@ sets the scope of the grant. Binding a privilege to a type not listed for it is 
 
 ### Data Object Privileges
 
-| Privilege            | Grantable On                                                                | What It Allows                                                       |
-|----------------------|-----------------------------------------------------------------------------|----------------------------------------------------------------------|
-| `CREATE_CATALOG`     | Metalake                                                                    | Create catalogs                                                      |
-| `USE_CATALOG`        | Metalake, Catalog                                                           | Use any catalog in scope, and reach the objects inside it            |
-| `CREATE_SCHEMA`      | Metalake, Catalog, Schema                                                   | Create schemas or nested schemas in scope                            |
-| `USE_SCHEMA`         | Metalake, Catalog, Schema                                                   | Use any schema in scope, and reach the objects inside it             |
-| `CREATE_TABLE`       | Metalake, Catalog, Schema                                                   | Create tables in any schema in scope                                 |
-| `PROBE_TABLE_LIKE`   | Metalake, Catalog, Schema, Table, View                                      | Probe whether a table-like object exists without reading its data    |
-| `SELECT_TABLE`       | Metalake, Catalog, Schema, Table                                            | Read any table in scope                                              |
-| `MODIFY_TABLE`       | Metalake, Catalog, Schema, Table                                            | Read and write to, and alter the schema of, any table in scope       |
-| `CREATE_VIEW`        | Metalake, Catalog, Schema                                                   | Create views in any schema in scope                                  |
-| `SELECT_VIEW`        | Metalake, Catalog, Schema, View                                             | Read view metadata in scope                                          |
-| `CREATE_TOPIC`       | Metalake, Catalog, Schema                                                   | Create topics in any schema in scope                                 |
-| `CONSUME_TOPIC`      | Metalake, Catalog, Schema, Topic                                            | Consume from any topic in scope                                      |
-| `PRODUCE_TOPIC`      | Metalake, Catalog, Schema, Topic                                            | Consume from, produce to, and alter any topic in scope               |
-| `CREATE_FILESET`     | Metalake, Catalog, Schema                                                   | Create filesets in any schema in scope                               |
-| `READ_FILESET`       | Metalake, Catalog, Schema, Fileset                                          | Read any fileset in scope                                            |
-| `WRITE_FILESET`      | Metalake, Catalog, Schema, Fileset                                          | Read, write, and alter any fileset in scope                          |
-| `REGISTER_MODEL`     | Metalake, Catalog, Schema                                                   | Register models in any schema in scope                               |
-| `LINK_MODEL_VERSION` | Metalake, Catalog, Schema, Model                                            | Link versions to any model in scope                                  |
-| `USE_MODEL`          | Metalake, Catalog, Schema, Model                                            | Read the metadata of, and download versions of, any model in scope   |
-| `USE_SECRETS`                   | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model | Soft-unlock `getSecrets` (empty map without it, not 403); static credential keys still omitted unless also granted `INCLUDE_CREDENTIAL_SECRETS`; with `INCLUDE_CREDENTIAL_SECRETS`, include static providers on catalog/fileset `getCredentials` |
-| `INCLUDE_CREDENTIAL_SECRETS`    | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model | With `USE_SECRETS`, include static credential properties in `getSecrets` and static providers on catalog/fileset `getCredentials` (token providers need only metadata access; missing privileges soft-filter, not 403) |
-| `REGISTER_FUNCTION`  | Metalake, Catalog, Schema                                                   | Register functions in any schema in scope                            |
-| `EXECUTE_FUNCTION`   | Metalake, Catalog, Schema, Function                                         | Read the metadata of, and execute, any function in scope             |
-| `MODIFY_FUNCTION`    | Metalake, Catalog, Schema, Function                                         | Alter or drop any function in scope                                  |
-| `CREATE_SEMANTIC_MODEL` | Metalake, Catalog, Schema           | Create semantic models in any schema in scope                      |
-| `USE_SEMANTIC_MODEL` | Metalake, Catalog, Schema, Semantic Model | Discover and load the definition of any semantic model in scope |
-| `MODIFY_SEMANTIC_MODEL` | Metalake, Catalog, Schema, Semantic Model | Rename, and alter the definition and metadata of, any semantic model in scope |
+| Privilege                    | Grantable On                                                                  | What It Allows                                                                                                                                                                                                                                   |
+| ---------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CREATE_CATALOG`             | Metalake                                                                      | Create catalogs                                                                                                                                                                                                                                  |
+| `USE_CATALOG`                | Metalake, Catalog                                                             | Use any catalog in scope, and reach the objects inside it                                                                                                                                                                                        |
+| `CREATE_SCHEMA`              | Metalake, Catalog, Schema                                                     | Create schemas or nested schemas in scope                                                                                                                                                                                                        |
+| `USE_SCHEMA`                 | Metalake, Catalog, Schema                                                     | Use any schema in scope, and reach the objects inside it                                                                                                                                                                                         |
+| `CREATE_TABLE`               | Metalake, Catalog, Schema                                                     | Create tables in any schema in scope                                                                                                                                                                                                             |
+| `PROBE_TABLE_LIKE`           | Metalake, Catalog, Schema, Table, View                                        | Probe whether a table-like object exists without reading its data                                                                                                                                                                                |
+| `SELECT_TABLE`               | Metalake, Catalog, Schema, Table                                              | Read any table in scope                                                                                                                                                                                                                          |
+| `MODIFY_TABLE`               | Metalake, Catalog, Schema, Table                                              | Read and write to, and alter the schema of, any table in scope                                                                                                                                                                                   |
+| `CREATE_VIEW`                | Metalake, Catalog, Schema                                                     | Create views in any schema in scope                                                                                                                                                                                                              |
+| `SELECT_VIEW`                | Metalake, Catalog, Schema, View                                               | Read view metadata in scope                                                                                                                                                                                                                      |
+| `CREATE_TOPIC`               | Metalake, Catalog, Schema                                                     | Create topics in any schema in scope                                                                                                                                                                                                             |
+| `CONSUME_TOPIC`              | Metalake, Catalog, Schema, Topic                                              | Consume from any topic in scope                                                                                                                                                                                                                  |
+| `PRODUCE_TOPIC`              | Metalake, Catalog, Schema, Topic                                              | Consume from, produce to, and alter any topic in scope                                                                                                                                                                                           |
+| `CREATE_FILESET`             | Metalake, Catalog, Schema                                                     | Create filesets in any schema in scope                                                                                                                                                                                                           |
+| `READ_FILESET`               | Metalake, Catalog, Schema, Fileset                                            | Read any fileset in scope                                                                                                                                                                                                                        |
+| `WRITE_FILESET`              | Metalake, Catalog, Schema, Fileset                                            | Read, write, and alter any fileset in scope                                                                                                                                                                                                      |
+| `REGISTER_MODEL`             | Metalake, Catalog, Schema                                                     | Register models in any schema in scope                                                                                                                                                                                                           |
+| `LINK_MODEL_VERSION`         | Metalake, Catalog, Schema, Model                                              | Link versions to any model in scope                                                                                                                                                                                                              |
+| `USE_MODEL`                  | Metalake, Catalog, Schema, Model                                              | Read the metadata of, and download versions of, any model in scope                                                                                                                                                                               |
+| `USE_SECRETS`                | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model                 | Soft-unlock `getSecrets` (empty map without it, not 403); static credential keys still omitted unless also granted `INCLUDE_CREDENTIAL_SECRETS`; with `INCLUDE_CREDENTIAL_SECRETS`, include static providers on catalog/fileset `getCredentials` |
+| `INCLUDE_CREDENTIAL_SECRETS` | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model                 | With `USE_SECRETS`, include static credential properties in `getSecrets` and static providers on catalog/fileset `getCredentials` (token providers need only metadata access; missing privileges soft-filter, not 403)                           |
+| `REGISTER_FUNCTION`          | Metalake, Catalog, Schema                                                     | Register functions in any schema in scope                                                                                                                                                                                                        |
+| `EXECUTE_FUNCTION`           | Metalake, Catalog, Schema, Function                                           | Read the metadata of, and execute, any function in scope                                                                                                                                                                                         |
+| `MODIFY_FUNCTION`            | Metalake, Catalog, Schema, Function                                           | Alter or drop any function in scope                                                                                                                                                                                                              |
+| `CREATE_SEMANTIC_MODEL`      | Metalake, Catalog, Schema                                                     | Create semantic models in any schema in scope                                                                                                                                                                                                    |
+| `USE_SEMANTIC_MODEL`         | Metalake, Catalog, Schema, Semantic Model                                     | Discover and load the definition of any semantic model in scope                                                                                                                                                                                  |
+| `MODIFY_SEMANTIC_MODEL`      | Metalake, Catalog, Schema, Semantic Model                                     | Rename, and alter the definition and metadata of, any semantic model in scope                                                                                                                                                                    |
 
 Either `SELECT_TABLE` or `MODIFY_TABLE` is enough to load a table's metadata. Topics and filesets
 have similar read/write privilege pairs. Views do not have a modify privilege: `SELECT_VIEW` reads
@@ -232,22 +232,22 @@ they will be removed in a future release. Use the current names in new roles.
 
 ### Governance and Administrative Privileges
 
-| Privilege               | Grantable On                                                                            | What It Allows                                     |
-|-------------------------|-----------------------------------------------------------------------------------------|----------------------------------------------------|
-| `MANAGE_USERS`          | Metalake                                                                                | Add and remove users                               |
-| `MANAGE_GROUPS`         | Metalake                                                                                | Add and remove groups                              |
-| `CREATE_ROLE`           | Metalake                                                                                | Create roles                                       |
-| `MANAGE_GRANTS`         | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model, Function, Semantic Model | Grant and revoke privileges on any object in scope |
-| `CREATE_TAG`            | Metalake                                                                                | Create tags                                        |
-| `VIEW_TAG`              | Metalake, Tag                                                                           | Read tag metadata                                  |
-| `APPLY_TAG`             | Metalake, Tag                                                                           | Attach tags to metadata objects                    |
-| `CREATE_POLICY`         | Metalake                                                                                | Create policies                                    |
-| `VIEW_POLICY`           | Metalake, Policy                                                                        | Read policy metadata                               |
-| `APPLY_POLICY`          | Metalake, Policy                                                                        | Associate policies with tags                       |
-| `VIEW_SECRET_PROVIDERS` | Metalake                                                                                | List configured secrets providers                  |
-| `REGISTER_JOB_TEMPLATE` | Metalake                                                                                | Register job templates                             |
-| `USE_JOB_TEMPLATE`      | Metalake, JobTemplate                                                                   | Run jobs from a job template                       |
-| `RUN_JOB`               | Metalake                                                                                | Run jobs                                           |
+| Privilege                 | Grantable On                                                                              | What It Allows                                       |
+| ------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `MANAGE_USERS`            | Metalake                                                                                  | Add and remove users                                 |
+| `MANAGE_GROUPS`           | Metalake                                                                                  | Add and remove groups                                |
+| `CREATE_ROLE`             | Metalake                                                                                  | Create roles                                         |
+| `MANAGE_GRANTS`           | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model, Function, Semantic Model   | Grant and revoke privileges on any object in scope   |
+| `CREATE_TAG`              | Metalake                                                                                  | Create tags                                          |
+| `VIEW_TAG`                | Metalake, Tag                                                                             | Read tag metadata                                    |
+| `APPLY_TAG`               | Metalake, Tag                                                                             | Attach tags to metadata objects                      |
+| `CREATE_POLICY`           | Metalake                                                                                  | Create policies                                      |
+| `VIEW_POLICY`             | Metalake, Policy                                                                          | Read policy metadata                                 |
+| `APPLY_POLICY`            | Metalake, Policy                                                                          | Associate policies with tags                         |
+| `VIEW_SECRET_PROVIDERS`   | Metalake                                                                                  | List configured secrets providers                    |
+| `REGISTER_JOB_TEMPLATE`   | Metalake                                                                                  | Register job templates                               |
+| `USE_JOB_TEMPLATE`        | Metalake, JobTemplate                                                                     | Run jobs from a job template                         |
+| `RUN_JOB`                 | Metalake                                                                                  | Run jobs                                             |
 
 `MANAGE_GRANTS` bound to a metalake additionally allows granting and revoking roles for users and
 groups across that metalake. Bound to anything else it covers privilege management only, on that
@@ -307,7 +307,7 @@ object access and tag ownership or `APPLY_TAG`; it does not additionally require
 ### Glossary Privileges
 
 Grant glossary privileges on a metalake or on a domain. A term uses the grants on its metalake,
-every domain in its term–domain membership, and each member domain's current parent. An unassigned
+its governing domain, and that domain's current parent. An unassigned
 term uses only the metalake. An allow on any of these scopes grants the privilege unless another
 applicable scope denies it. Domain ownership and backing-tag membership do not grant term access.
 The metalake owner retains access to all terms. Other users receive glossary access through
@@ -323,12 +323,12 @@ a manager can still edit an existing term. A manage deny leaves an owner's effec
 privilege available. The default immediate-publication policy creates an approved term when status
 is omitted. Explicitly approving or deprecating a term requires management.
 
-Adding or removing a domain requires edit access to the existing term and effective
-`VIEW_DEFINITION` and `CREATE_DEFINITION` on each affected domain, inherited from its parent or
-metalake where applicable. Creation checks every selected domain the same way. The caller must
-also be able to see each selected domain (`USE_DOMAIN` for published domains, `MANAGE_DOMAIN`
-for drafts). A Finance author with only `USE_DOMAIN` on Sales cannot attach a term to Sales.
-Unchanged memberships, including hidden domains, are preserved on content edits.
+Changing a term's governing domain requires edit access to the existing term. Immediate changes
+and draft moves require effective `CREATE_DEFINITION` at the final destination, including the
+metalake when clearing the domain. A proposal to move an approved term requires a reviewer with
+effective `MANAGE_DEFINITIONS` at that destination. Source permissions govern the published term
+until approval. A caller selecting a domain must also be able to see it. A content edit preserves
+membership. See [Glossary](../glossary.md#access-and-ownership) for the upgrade procedure.
 
 For example, grant a role access to published terms in Finance and its subdomains:
 
@@ -363,17 +363,17 @@ return only the entries the caller is entitled to see, which for a metalake owne
 
 #### Data Objects
 
-| Object         | Create                  | Load                                            | Alter                   | Drop  |
-|----------------|-------------------------|-------------------------------------------------|-------------------------|-------|
-| Catalog        | `CREATE_CATALOG`        | `USE_CATALOG`                                   | Owner                   | Owner |
-| Schema         | `CREATE_SCHEMA`         | `USE_SCHEMA`                                    | Owner                   | Owner |
-| Table          | `CREATE_TABLE`          | `SELECT_TABLE` or `MODIFY_TABLE`                | `MODIFY_TABLE`          | Owner |
-| View           | `CREATE_VIEW`           | `SELECT_VIEW`                                   | Owner                   | Owner |
-| Topic          | `CREATE_TOPIC`          | `CONSUME_TOPIC` or `PRODUCE_TOPIC`              | `PRODUCE_TOPIC`         | Owner |
-| Fileset        | `CREATE_FILESET`        | `READ_FILESET` or `WRITE_FILESET`               | `WRITE_FILESET`         | Owner |
-| Model          | `REGISTER_MODEL`        | `USE_MODEL`                                     | Owner                   | Owner |
-| Function       | `REGISTER_FUNCTION`     | `EXECUTE_FUNCTION` or `MODIFY_FUNCTION`         | `MODIFY_FUNCTION`       | Owner |
-| Semantic Model | `CREATE_SEMANTIC_MODEL` | `USE_SEMANTIC_MODEL` or `MODIFY_SEMANTIC_MODEL` | `MODIFY_SEMANTIC_MODEL` | Owner |
+| Object           | Create                    | Load                                              | Alter                     | Drop    |
+| ---------------- | ------------------------- | ------------------------------------------------- | ------------------------- | ------- |
+| Catalog          | `CREATE_CATALOG`          | `USE_CATALOG`                                     | Owner                     | Owner   |
+| Schema           | `CREATE_SCHEMA`           | `USE_SCHEMA`                                      | Owner                     | Owner   |
+| Table            | `CREATE_TABLE`            | `SELECT_TABLE` or `MODIFY_TABLE`                  | `MODIFY_TABLE`            | Owner   |
+| View             | `CREATE_VIEW`             | `SELECT_VIEW`                                     | Owner                     | Owner   |
+| Topic            | `CREATE_TOPIC`            | `CONSUME_TOPIC` or `PRODUCE_TOPIC`                | `PRODUCE_TOPIC`           | Owner   |
+| Fileset          | `CREATE_FILESET`          | `READ_FILESET` or `WRITE_FILESET`                 | `WRITE_FILESET`           | Owner   |
+| Model            | `REGISTER_MODEL`          | `USE_MODEL`                                       | Owner                     | Owner   |
+| Function         | `REGISTER_FUNCTION`       | `EXECUTE_FUNCTION` or `MODIFY_FUNCTION`           | `MODIFY_FUNCTION`         | Owner   |
+| Semantic Model   | `CREATE_SEMANTIC_MODEL`   | `USE_SEMANTIC_MODEL` or `MODIFY_SEMANTIC_MODEL`   | `MODIFY_SEMANTIC_MODEL`   | Owner   |
 
 Testing a catalog connection follows the catalog row. Testing a catalog before it is created takes
 `CREATE_CATALOG`. Testing an existing catalog with its stored configuration takes `USE_CATALOG`, the
@@ -419,17 +419,17 @@ support is a missing source (`400`); no unsupported View lookup is attempted.
 
 #### Metalake Objects
 
-| Object           | Create                  | Read                                   | Alter or delete | Use                                                |
-|------------------|-------------------------|----------------------------------------|-----------------|----------------------------------------------------|
-| Metalake         | Service administrator   | Membership                             | Owner           |                                                    |
-| User             | `MANAGE_USERS`          | `MANAGE_USERS`, or the user themselves | `MANAGE_USERS`  |                                                    |
-| Group            | `MANAGE_GROUPS`         | `MANAGE_GROUPS`, or a member           | `MANAGE_GROUPS` |                                                    |
-| Role             | `CREATE_ROLE`           | `MANAGE_GRANTS`, or a holder or owner  | Owner           | Grant or revoke: `MANAGE_GRANTS`                   |
-| Tag              | `CREATE_TAG`            | `VIEW_TAG` or `APPLY_TAG`              | Owner           | Assign: `APPLY_TAG` and access to the object       |
-| Policy           | `CREATE_POLICY`         | `VIEW_POLICY` or `APPLY_POLICY`        | Owner           | Associate with tag: see [governance and administrative privileges](#governance-and-administrative-privileges) |
-| Job template     | `REGISTER_JOB_TEMPLATE` | `USE_JOB_TEMPLATE`                     | Owner           | Run a job: `RUN_JOB` and `USE_JOB_TEMPLATE`        |
-| Job              |                         | Owner                                  | Owner           |                                                    |
-| Secret providers |                         | Owner or `VIEW_SECRET_PROVIDERS`       |                 |                                                    |
+| Object             | Create                    | Read                                     | Alter or delete   | Use                                                                                                           |
+| ------------------ | ------------------------- | ---------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| Metalake           | Service administrator     | Membership                               | Owner             |                                                                                                               |
+| User               | `MANAGE_USERS`            | `MANAGE_USERS`, or the user themselves   | `MANAGE_USERS`    |                                                                                                               |
+| Group              | `MANAGE_GROUPS`           | `MANAGE_GROUPS`, or a member             | `MANAGE_GROUPS`   |                                                                                                               |
+| Role               | `CREATE_ROLE`             | `MANAGE_GRANTS`, or a holder or owner    | Owner             | Grant or revoke: `MANAGE_GRANTS`                                                                              |
+| Tag                | `CREATE_TAG`              | `VIEW_TAG` or `APPLY_TAG`                | Owner             | Assign: `APPLY_TAG` and access to the object                                                                  |
+| Policy             | `CREATE_POLICY`           | `VIEW_POLICY` or `APPLY_POLICY`          | Owner             | Associate with tag: see [governance and administrative privileges](#governance-and-administrative-privileges) |
+| Job template       | `REGISTER_JOB_TEMPLATE`   | `USE_JOB_TEMPLATE`                       | Owner             | Run a job: `RUN_JOB` and `USE_JOB_TEMPLATE`                                                                   |
+| Job                |                           | Owner                                    | Owner             |                                                                                                               |
+| Secret providers   |                           | Owner or `VIEW_SECRET_PROVIDERS`         |                   |                                                                                                               |
 
 The secrets-provider registry is process-global server configuration; the metalake path only scopes
 authorization. Listing providers does not return secret material.
@@ -439,15 +439,15 @@ bulk operations are authorized once before processing the request. Role removal 
 item because each role can be removed by the metalake owner or by the owner of that role. Bulk
 requests report item-level failures in `errors`.
 
-| API                                                 | Required privilege                                 |
-|-----------------------------------------------------|----------------------------------------------------|
-| `POST /api/bulk/metalakes/{metalake}/users/add`     | `OWNER` of the metalake or `MANAGE_USERS`          |
-| `POST /api/bulk/metalakes/{metalake}/users/remove`  | `OWNER` of the metalake or `MANAGE_USERS`          |
-| `POST /api/bulk/metalakes/{metalake}/groups/add`    | `OWNER` of the metalake or `MANAGE_GROUPS`         |
-| `POST /api/bulk/metalakes/{metalake}/groups/remove` | `OWNER` of the metalake or `MANAGE_GROUPS`         |
-| `POST /api/bulk/metalakes/{metalake}/roles/add`     | `OWNER` of the metalake or `CREATE_ROLE`           |
-| `POST /api/bulk/metalakes/{metalake}/roles/remove`  | `OWNER` of the metalake, or `OWNER` of the role    |
-| `GET /api/metalakes/{metalake}/secrets/providers`   | `OWNER` of the metalake or `VIEW_SECRET_PROVIDERS` |
+| API                                                   | Required privilege                                   |
+| ----------------------------------------------------- | ---------------------------------------------------- |
+| `POST /api/bulk/metalakes/{metalake}/users/add`       | `OWNER` of the metalake or `MANAGE_USERS`            |
+| `POST /api/bulk/metalakes/{metalake}/users/remove`    | `OWNER` of the metalake or `MANAGE_USERS`            |
+| `POST /api/bulk/metalakes/{metalake}/groups/add`      | `OWNER` of the metalake or `MANAGE_GROUPS`           |
+| `POST /api/bulk/metalakes/{metalake}/groups/remove`   | `OWNER` of the metalake or `MANAGE_GROUPS`           |
+| `POST /api/bulk/metalakes/{metalake}/roles/add`       | `OWNER` of the metalake or `CREATE_ROLE`             |
+| `POST /api/bulk/metalakes/{metalake}/roles/remove`    | `OWNER` of the metalake, or `OWNER` of the role      |
+| `GET /api/metalakes/{metalake}/secrets/providers`     | `OWNER` of the metalake or `VIEW_SECRET_PROVIDERS`   |
 
 For example, add users in bulk:
 
@@ -544,13 +544,13 @@ needs instead of every role its user has been granted.
 X-Gravitino-Active-Roles: analyst,reader
 ```
 
-| Value               | Meaning                                             |
-|---------------------|-----------------------------------------------------|
-| `analyst`           | Activate one named role                             |
-| `analyst,reader`    | Activate several; access is the union of just these |
-| `ALL`               | Activate every role the caller holds                |
-| `NONE`              | Activate no role                                    |
-| *(absent or empty)* | Same as `ALL`                                       |
+| Value                 | Meaning                                               |
+| --------------------- | ----------------------------------------------------- |
+| `analyst`             | Activate one named role                               |
+| `analyst,reader`      | Activate several; access is the union of just these   |
+| `ALL`                 | Activate every role the caller holds                  |
+| `NONE`                | Activate no role                                      |
+| *(absent or empty)*   | Same as `ALL`                                         |
 
 Role names are matched exactly, and `ALL` and `NONE` are recognized only in upper case, so `all` is
 read as the name of a role. Surrounding whitespace is trimmed and repeated names collapse.
@@ -592,13 +592,13 @@ as before.
 
 ### Errors
 
-| Condition                                                          | Response          |
-|--------------------------------------------------------------------|-------------------|
-| An empty entry, such as the trailing comma in `analyst,`           | `400 Bad Request` |
-| `ALL` or `NONE` combined with anything else, such as `ALL,analyst` | `400 Bad Request` |
-| A malformed escape, such as `%G1`, or a value that is not UTF-8    | `400 Bad Request` |
-| A name that is blank or has a control character after decoding     | `400 Bad Request` |
-| A well-formed value naming a role the caller does not hold         | `403 Forbidden`   |
+| Condition                                                            | Response            |
+| -------------------------------------------------------------------- | ------------------- |
+| An empty entry, such as the trailing comma in `analyst,`             | `400 Bad Request`   |
+| `ALL` or `NONE` combined with anything else, such as `ALL,analyst`   | `400 Bad Request`   |
+| A malformed escape, such as `%G1`, or a value that is not UTF-8      | `400 Bad Request`   |
+| A name that is blank or has a control character after decoding       | `400 Bad Request`   |
+| A well-formed value naming a role the caller does not hold           | `403 Forbidden`     |
 
 A role that does not exist and a role the caller was never granted both return `403`, so the response
 cannot be used to discover which role names exist. An unheld role is rejected rather than ignored,
@@ -877,26 +877,26 @@ schemas, see the [Gravitino REST API](https://gravitino.apache.org/docs/latest/a
 Users, groups, and roles share one shape. Substitute `users`, `groups`, or `roles` for
 `{collection}`, and the user, group, or role name for `{name}`:
 
-| Operation | Method   | Path                   |
-|-----------|----------|------------------------|
-| Create    | `POST`   | `/{collection}`        |
-| List      | `GET`    | `/{collection}`        |
-| Get       | `GET`    | `/{collection}/{name}` |
-| Delete    | `DELETE` | `/{collection}/{name}` |
+| Operation   | Method     | Path                     |
+| ----------- | ---------- | ------------------------ |
+| Create      | `POST`     | `/{collection}`          |
+| List        | `GET`      | `/{collection}`          |
+| Get         | `GET`      | `/{collection}/{name}`   |
+| Delete      | `DELETE`   | `/{collection}/{name}`   |
 
 Add `?details=true` to a list path to get full objects instead of names.
 
 The rest are one of a kind:
 
-| Operation                         | Method       | Path                                                           |
-|-----------------------------------|--------------|----------------------------------------------------------------|
-| Grant privileges to a role        | `PUT`        | `/permissions/roles/{role}/{object_type}/{object_name}/grant`  |
-| Revoke privileges from a role     | `PUT`        | `/permissions/roles/{role}/{object_type}/{object_name}/revoke` |
-| Replace a role's privileges       | `PUT`        | `/permissions/roles/{role}/`                                   |
-| Grant roles to a user or group    | `PUT`        | `/permissions/{collection}/{name}/grant`                       |
-| Revoke roles from a user or group | `PUT`        | `/permissions/{collection}/{name}/revoke`                      |
-| List the roles bound to an object | `GET`        | `/objects/{object_type}/{object_name}/roles`                   |
-| Get or set an object's owner      | `GET`, `PUT` | `/owners/{object_type}/{object_name}`                          |
+| Operation                           | Method         | Path                                                             |
+| ----------------------------------- | -------------- | ---------------------------------------------------------------- |
+| Grant privileges to a role          | `PUT`          | `/permissions/roles/{role}/{object_type}/{object_name}/grant`    |
+| Revoke privileges from a role       | `PUT`          | `/permissions/roles/{role}/{object_type}/{object_name}/revoke`   |
+| Replace a role's privileges         | `PUT`          | `/permissions/roles/{role}/`                                     |
+| Grant roles to a user or group      | `PUT`          | `/permissions/{collection}/{name}/grant`                         |
+| Revoke roles from a user or group   | `PUT`          | `/permissions/{collection}/{name}/revoke`                        |
+| List the roles bound to an object   | `GET`          | `/objects/{object_type}/{object_name}/roles`                     |
+| Get or set an object's owner        | `GET`, `PUT`   | `/owners/{object_type}/{object_name}`                            |
 
 Replacing a role's privileges is destructive: afterwards the role holds exactly what the request body
 contains, and any object absent from it is dropped.
@@ -957,10 +957,10 @@ client.setOwner(schema, "analyst", Owner.Type.USER);
 
 Domains have two privileges, bindable to a metalake or a domain:
 
-| Privilege       | Operations                                                                                                                     |
-|-----------------|--------------------------------------------------------------------------------------------------------------------------------|
-| `USE_DOMAIN`    | Read published domains, list their visible subdomains and accessible members, and discover them from accessible leaf metadata. |
-| `MANAGE_DOMAIN` | Create, alter, delete, publish/unpublish, change parent and change backing tag; also use domains and see drafts.               |
+| Privilege         | Operations                                                                                                                       |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `USE_DOMAIN`      | Read published domains, list their visible subdomains and accessible members, and discover them from accessible leaf metadata.   |
+| `MANAGE_DOMAIN`   | Create, alter, delete, publish/unpublish, change parent and change backing tag; also use domains and see drafts.                 |
 
 A top-level domain is created with `MANAGE_DOMAIN` on the metalake. Creating a subdomain requires
 management on both the metalake and parent. Attaching/moving requires management on the child

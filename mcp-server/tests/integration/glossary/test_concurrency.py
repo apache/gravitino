@@ -44,7 +44,8 @@ def test_domain_delete_races_mixed_term_edit_on_two_nodes(lake):
         domain = f"RaceDomain{i}"
         term = f"RaceMember{i}"
         lake.domain(domain, publish=False)
-        before = lake.create(term)
+        lake.create(term)
+        before = lake.term(term, node=1)
         change = partial(
             lake.send,
             "PUT",
@@ -191,6 +192,7 @@ def test_delete_parent_racing_rename_domain_and_relation(lake):
                 "updates": [
                     edit("rename", newName=renamed),
                     edit("addSynonym", synonym=alias),
+                    edit("removeDomain", domain="Finance"),
                     edit("addDomain", domain="MixedParentRace"),
                     edit("addBroader", broader=parent),
                 ]
@@ -210,9 +212,7 @@ def test_delete_parent_racing_rename_domain_and_relation(lake):
         if changed[0] == 200:
             assert i != 1
             after = lake.term(renamed, node=1)
-            assert sorted(after["domains"]) == sorted(
-                ["Finance", "MixedParentRace"]
-            )
+            assert after["domains"] == ["MixedParentRace"]
             assert after["broader"] == ["Concept"] and after["synonyms"] == [
                 alias
             ]

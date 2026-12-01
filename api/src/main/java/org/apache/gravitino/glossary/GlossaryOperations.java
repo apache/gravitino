@@ -44,7 +44,7 @@ import org.apache.gravitino.exceptions.TermVersionConflictException;
  * and blocks writes even for an owner with create access. Denying create prevents creation even
  * with an allow on manage, but effective manage can still authorize edits. Denying manage removes
  * the all-term path without removing effective create access to own terms. These privileges apply
- * across the metalake, each member domain and its current parent. An explicit deny on any
+ * across the metalake, the governing domain and its current parent. An explicit deny on any
  * applicable scope overrides an allow. The metalake owner can access all terms. The server
  * publication policy also applies to the metalake owner.
  *
@@ -92,8 +92,8 @@ public interface GlossaryOperations {
    * With approval enabled, DRAFT saves without submitting and explicit APPROVED is rejected.
    *
    * <p>The caller needs effective {@code VIEW_DEFINITION}, effective {@code CREATE_DEFINITION}, and
-   * read access to each requested domain ({@code USE_DOMAIN} for published domains, {@code
-   * MANAGE_DOMAIN} for drafts) and referenced broader or related term. Each requested domain
+   * read access to the optional governing domain ({@code USE_DOMAIN} for published domains, {@code
+   * MANAGE_DOMAIN} for drafts) and referenced broader or related term. The governing domain
    * requires effective {@code CREATE_DEFINITION}. An unassigned term requires it on the metalake.
    * Explicitly setting {@code APPROVED} or {@code DEPRECATED} requires effective {@code
    * MANAGE_DEFINITIONS} under immediate publication. Returned domains and relations follow the same
@@ -126,10 +126,13 @@ public interface GlossaryOperations {
    *
    * <p>The caller needs effective {@code VIEW_DEFINITION}, plus effective {@code
    * MANAGE_DEFINITIONS} or current ownership with effective {@code CREATE_DEFINITION}. Read access
-   * to referenced terms and domains is also required. Adding or removing a domain requires
-   * effective {@code CREATE_DEFINITION} on that domain. Approving or deprecating a term requires
-   * {@code MANAGE_DEFINITIONS}. Returned domains and relations follow the same visibility rules as
-   * reads.
+   * to referenced terms and the destination domain is also required. Move a term by removing its
+   * previous domain and adding the destination in one request. An immediate move or a draft move
+   * requires effective {@code CREATE_DEFINITION} at the destination, or on the metalake when
+   * clearing the domain. An approved term under review may be proposed by its editor and requires
+   * {@code MANAGE_DEFINITIONS} at the destination for approval. Approving or deprecating a term
+   * requires {@code MANAGE_DEFINITIONS}. Returned domains and relations follow the same visibility
+   * rules as reads.
    *
    * @param name The name of the term.
    * @param changes The changes to apply.
@@ -138,8 +141,8 @@ public interface GlossaryOperations {
    *     exist or is not visible to the caller.
    * @throws TermAlreadyExistsException If the term is renamed to the name of another term, or its
    *     source reference is set to the one of another term.
-   * @throws NotFoundException If a domain to add or remove is missing or is a draft hidden from the
-   *     caller.
+   * @throws NotFoundException If a domain selected by name cannot be found or is a hidden draft. An
+   *     editor may remove a known source membership even when that domain is hidden.
    * @throws ForbiddenException If the caller can see the term but lacks the required edit or domain
    *     privilege.
    * @throws IllegalArgumentException If a change is not valid, for example a synonym that is the
@@ -180,8 +183,8 @@ public interface GlossaryOperations {
    * @return The published term or candidate resulting from the request.
    * @throws NoSuchTermException If the term or a referenced term is missing or hidden.
    * @throws TermAlreadyExistsException If a name or source reference conflicts with another term.
-   * @throws NotFoundException If a domain to add or remove is missing or is a draft hidden from the
-   *     caller.
+   * @throws NotFoundException If a domain selected by name cannot be found or is a hidden draft. An
+   *     editor may remove a known source membership even when that domain is hidden.
    * @throws ForbiddenException If the caller lacks edit or required domain access.
    * @throws IllegalArgumentException If a supported implementation receives a missing/malformed
    *     token or an invalid change.

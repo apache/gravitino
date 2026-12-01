@@ -105,6 +105,8 @@ public class TestTermSpec {
     Assertions.assertThrows(IllegalArgumentException.class, () -> builder.withSynonyms(" "));
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> builder.withDomains((String[]) null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> builder.withDomains("Finance", "Sales"));
     Assertions.assertThrows(IllegalArgumentException.class, () -> builder.withBroader(""));
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> builder.withRelated("Order", null));

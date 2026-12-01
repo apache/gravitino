@@ -100,7 +100,7 @@ public interface TermChange {
   }
 
   /**
-   * Creates a change to add the term to a domain.
+   * Assigns a governing domain. To move a term, remove its previous domain in the same request.
    *
    * @param domain The name of the domain.
    * @return The term change.
@@ -112,7 +112,7 @@ public interface TermChange {
   }
 
   /**
-   * Creates a change to remove the term from a domain.
+   * Removes the governing domain. If no domain remains, the metalake governs the term.
    *
    * @param domain The name of the domain.
    * @return The term change.
