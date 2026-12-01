@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.maintenance.MaintenanceActionManager;
@@ -54,6 +55,7 @@ class TestMaintenanceCommitSubmitPipeline {
   private static final long POLICY_ID = 202L;
   private static final long EXPIRE_POLICY_ID = 303L;
   private static final long CLAIM_TIMEOUT_MS = 60_000L;
+  private static final long DEFAULT_MIN_INTERVAL_MS = 30_000L;
   private static final String UPDATER =
       "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"ml\"}";
 
@@ -119,7 +121,7 @@ class TestMaintenanceCommitSubmitPipeline {
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
 
     // A bound job that has not finished, or is inside its claim timeout grace, keeps the slot.
-    pipeline(Set.of(), Set.of(POLICY_ID), actions, mgr, false)
+    pipeline(Set.of(), Set.of(POLICY_ID), actions, mgr, false, policyId -> DEFAULT_MIN_INTERVAL_MS)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(30_000L));
 
     verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
@@ -127,11 +129,36 @@ class TestMaintenanceCommitSubmitPipeline {
   }
 
   @Test
-  void testSubmitSkipsWhenMinIntervalMsMissing() {
+  void testSubmitUsesPolicyDefaultWhenMinIntervalMsMissing() {
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
 
-    pipeline(Set.of(), actions, mgr)
+    // A task queued before the interval was recorded still gets claimed, with the policy default.
+    pipeline(Set.of(), Set.of(), actions, mgr, false, policyId -> DEFAULT_MIN_INTERVAL_MS)
+        .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(null));
+
+    verify(actions)
+        .tryAcquireInFlightBatch(eq(TABLE_ID), eq(List.of(POLICY_ID)), eq(CLAIM_TIMEOUT_MS));
+  }
+
+  @Test
+  void testPolicyDefaultMinIntervalAppliesToCooldownWhenMinIntervalMsMissing() {
+    MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
+    TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
+
+    pipeline(Set.of(), Set.of(), actions, mgr, true, policyId -> DEFAULT_MIN_INTERVAL_MS)
+        .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(null));
+
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
+    verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
+  }
+
+  @Test
+  void testSubmitSkipsWhenPolicyGoneAndMinIntervalMsMissing() {
+    MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
+    TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
+
+    pipeline(Set.of(), Set.of(), actions, mgr, false, policyId -> null)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(null));
 
     verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
@@ -176,7 +203,8 @@ class TestMaintenanceCommitSubmitPipeline {
       TableMaintenanceActionMetaService actions,
       MaintenanceJobManager mgr,
       boolean coolingDown) {
-    return pipeline(inFlightPolicies, Set.of(), actions, mgr, coolingDown);
+    return pipeline(
+        inFlightPolicies, Set.of(), actions, mgr, coolingDown, policyId -> DEFAULT_MIN_INTERVAL_MS);
   }
 
   private static MaintenanceCommitSubmitPipeline pipeline(
@@ -184,7 +212,8 @@ class TestMaintenanceCommitSubmitPipeline {
       Set<Long> boundPolicies,
       TableMaintenanceActionMetaService actions,
       MaintenanceJobManager mgr,
-      boolean coolingDown) {
+      boolean coolingDown,
+      Function<Long, Long> defaultMinInterval) {
     TableMaintenanceActionMetaService gateMeta = mock(TableMaintenanceActionMetaService.class);
     when(gateMeta.hasLiveUnboundClaim(anyLong(), anyLong(), anyLong()))
         .thenAnswer(inv -> inFlightPolicies.contains((Long) inv.getArgument(1)));
@@ -200,7 +229,8 @@ class TestMaintenanceCommitSubmitPipeline {
         actions,
         mgr,
         new MaintenanceJobConfBuilder(new Config(false) {}),
-        CLAIM_TIMEOUT_MS);
+        CLAIM_TIMEOUT_MS,
+        defaultMinInterval);
   }
 
   private static MaintenanceJobSpec spec(@Nullable Long minIntervalMs) {
