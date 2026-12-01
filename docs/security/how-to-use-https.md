@@ -169,22 +169,6 @@ This assumes the matching Iceberg Spark runtime JAR is already on the engine's c
 distributed deployment, supply the options and certificate files to every JVM that creates an
 Iceberg REST client, using the engine's driver and worker configuration.
 
-### Different Certificates per Catalog
-
-JVM system properties provide one shared key-store and trust-store configuration for all catalogs
-in that JVM; they do not select a different client certificate per catalog. When catalogs need
-different certificates, implement Iceberg's `org.apache.iceberg.rest.auth.TLSConfigurer`, put its
-JAR on the engine's classpath, and set the Iceberg catalog property
-`rest.client.tls.configurer-impl` to the implementation's class name. For Spark, set it as
-`spark.sql.catalog.<catalog>.rest.client.tls.configurer-impl`. The implementation can read each
-catalog's properties to build its SSL context.
-
-Iceberg's configurer is a separate interface from the Gravitino Java client's
-`org.apache.gravitino.client.TLSConfigurer`. The Gravitino client configurer cannot be passed to
-an Iceberg REST catalog. See Iceberg's
-[HTTP client TLS configuration](https://github.com/apache/iceberg/blob/apache-iceberg-1.11.0/core/src/main/java/org/apache/iceberg/rest/HTTPClient.java)
-for the system-property fallback and configurer loading.
-
 ## Further Reading
 
 - [Configurations](../gravitino-server-config.md) for the rest of the web server settings
