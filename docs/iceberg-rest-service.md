@@ -633,7 +633,9 @@ Omit `iceberg.rest-catalog.session=NONE` because `NONE` is the default value.
 
 #### HTTPS
 
-Refer to [HTTPS Configuration](./security/how-to-use-https.md#apache-iceberg-rest-service-configuration) for how to enable HTTPS for Gravitino Iceberg REST server.
+Refer to [HTTPS Configuration](./security/how-to-use-https.md#configuration) to enable HTTPS for the
+Gravitino Iceberg REST server. For engine-side trust stores and client certificates, see
+[Iceberg REST Clients and Mutual TLS](./security/how-to-use-https.md#iceberg-rest-clients-and-mutual-tls).
 
 #### Backend Authentication
 
