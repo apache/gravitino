@@ -43,7 +43,7 @@ policy. A table with only `data_domain=risk` does not.
 | `system_iceberg_orphan_file_removal` | Orphan-file cleanup options              | Table maintenance service |
 | `system_row_filter`                  | Row-filter expression                    | Experimental Iceberg REST |
 | `system_column_mask`                 | Column-mask expression                   | Experimental Iceberg REST |
-| `system_access_control`              | Privileges and applicable roles          | Not enforced yet          |
+| `system_access_control`              | Privileges and applicable roles          | Built-in authorizer (opt-in) |
 | `custom`                             | A free-form map that you define          | A system that you provide |
 
 Iceberg maintenance policy fields are documented in
@@ -59,9 +59,8 @@ by the experimental Iceberg REST service. Compatible readers enforce those restr
 stable service does not load the experimental provider by default. Access-control policy
 enforcement remains separate.
 
-An access control policy can name only roles that exist in its metalake; creating or updating one
-that names a missing role fails. While a policy names a role, that role cannot be deleted. Remove it
-from the policy first.
+For access-control policy configuration and examples, see
+[Tag-Based Access Control](#tag-based-access-control).
 
 ### Read-Restriction Expressions
 
@@ -400,6 +399,89 @@ matches only through an inherited tag.
 Disabling a policy preserves the policy and its tag associations, but excludes it from object
 policy lookup. Policy and association listings still show it. Enabling it makes matching object
 lookups include it again.
+
+## Tag-Based Access Control
+
+An enabled `system_access_control` policy grants its listed privileges to callers whose active
+roles include any of its `applicableRoles`. Associate the policy with a tag: every object whose
+effective tag matches the association selector receives those grants, in addition to its RBAC
+grants. A policy does not assign a role to a user; the user must already hold an applicable role,
+directly or through a group.
+
+### Enable Tag-Based Authorization
+
+Tag-based authorization is off by default. With the built-in authorizer, add the following to
+`conf/gravitino.conf` and restart the server. Configure service administrators as described in the
+[Access Control quick start](./security/access-control.md#quick-start).
+
+```properties
+gravitino.authorization.enable = true
+gravitino.authorization.tagBasedAuthorization.enabled = true
+```
+
+When the tag-based flag is `false`, access-control policies and their associations can still be
+managed, but they confer no privileges. The flag controls the built-in authorizer; a custom
+authorizer must implement tag-based evaluation itself.
+
+Tag-based grants supplement RBAC allows. An explicit RBAC deny still wins, including denies in
+roles excluded by active-role narrowing. Tags cannot confer ownership or administrative privileges
+such as `MANAGE_GRANTS`, or traversal privileges such as `USE_CATALOG` and `USE_SCHEMA`. Grant
+traversal privileges separately: a table's `SELECT_TABLE` policy alone does not authorize loading
+the table. Tags assigned to a column do not grant privileges on its table.
+
+### Example: Allow Analysts to Read Certified Tables
+
+Assume the metalake `test`, the role `analyst`, the tag `certified`, and the table
+`lakehouse.finance.orders` already exist. Use an administrator identity with the permissions
+described in [Managing Access-Control Policies](./security/access-control.md#managing-access-control-policies).
+Supply the authentication headers required by your deployment with these requests.
+
+Create the policy:
+
+```shell
+curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" -d '{
+  "name": "certified_read",
+  "policyType": "system_access_control",
+  "enabled": true,
+  "content": {
+    "privileges": ["SELECT_TABLE"],
+    "applicableRoles": ["analyst"]
+  }
+}' http://localhost:8090/api/metalakes/test/policies
+```
+
+Associate it with the tag and assign the tag to the table:
+
+```shell
+curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{"selector": {"type": "ALL_VALUES"}}' \
+  http://localhost:8090/api/metalakes/test/tags/certified/policies/certified_read
+
+curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{"tagsToAdd": ["certified"]}' \
+  http://localhost:8090/api/metalakes/test/objects/table/lakehouse.finance.orders/tags
+```
+
+A caller holding the active role `analyst` now receives `SELECT_TABLE` on the table, subject to
+RBAC denies and the usual traversal checks. Assigning `certified` to a schema or catalog also
+covers descendants through tag inheritance. Use a `TAG_VALUE` selector to restrict the association
+to one effective assignment value; the [nearest assignment of the same tag](#effective-tags-and-inheritance)
+determines which values match. Disabling the policy removes its grants without deleting the tag
+or association, and leaves independent RBAC grants in place.
+
+Both content lists must be non-empty. Permitted privileges are `SELECT_TABLE`, `MODIFY_TABLE`,
+`PROBE_TABLE_LIKE`, `SELECT_VIEW`, `READ_FILESET`, `WRITE_FILESET`, `CONSUME_TOPIC`, `PRODUCE_TOPIC`,
+`USE_MODEL`, `EXECUTE_FUNCTION`, `USE_SEMANTIC_MODEL`, and `USE_ONTOLOGY`. Applicable roles must exist
+in the same metalake. A referenced role cannot be deleted until it is removed from every
+access-control policy that names it, including disabled policies.
+
+Before associating an access-control policy with an existing tag, review where that tag is already
+assigned and where it is inherited: the association can grant access to all matching objects at
+once. Restrict who may apply sensitive tags; see
+[Managing Access-Control Policies](./security/access-control.md#managing-access-control-policies).
 
 ## Managing Policies
 

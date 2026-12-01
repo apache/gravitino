@@ -20,6 +20,9 @@ Two things decide the answer:
   a table, `CREATE_SCHEMA` creates a schema in a catalog. A privilege is never given to a person
   directly. Privileges are collected into a role, and the role is granted to users and to groups.
 
+Optionally, [tag-based access-control policies](../policies.md#tag-based-access-control) add grants
+for applicable roles on objects carrying a matching tag. Enable this separately from RBAC.
+
 Three rules govern how those apply:
 
 - **Grants reach downward.** A grant covers everything beneath the object it is made on, both what
@@ -271,6 +274,8 @@ policies, these same permissions are required to bind a policy to a tag.
 Reading a tag requires `VIEW_TAG` or `APPLY_TAG`; reading a policy requires `VIEW_POLICY` or
 `APPLY_POLICY`. List results include only tags and policies the caller can read.
 
+### Managing Access-Control Policies
+
 Access-control policies require metalake `MANAGE_GRANTS` in addition to the usual permissions for
 these operations:
 
@@ -285,6 +290,16 @@ these operations:
 A policy owner can make other edits, including narrowing, disable a policy, or enable an unbound
 policy without the additional `MANAGE_GRANTS` requirement. Explicit denies apply to privilege
 checks.
+
+These checks apply even when tag-based authorization is disabled. They protect policy creation
+and changes that could grant access when the feature is enabled later.
+
+Before binding a policy, review the tag's existing assignments and the descendants that inherit
+it. Binding an access-control policy can grant privileges on all matching objects immediately.
+Keep sensitive tags owned by administrators, and grant tag-level `APPLY_TAG` only to trusted
+roles. Use `DENY_APPLY_TAG` (a `DENY` grant of `APPLY_TAG`) on the sensitive tag to restrict roles
+that would otherwise inherit a metalake-wide allow. Applying a tag still requires the usual
+object access and tag ownership or `APPLY_TAG`; it does not additionally require `MANAGE_GRANTS`.
 
 ### Required Privileges
 
@@ -582,6 +597,7 @@ Settings live in `${GRAVITINO_HOME}/conf/gravitino.conf`. Authorization is off b
 | `enable`                         | Enable or disable authorization                                                                             | `false`  |
 | `serviceAdmins`                  | Comma-separated service administrator usernames. Required when `enable` is `true`                           | (none)   |
 | `impl`                           | Metadata authorization implementation                                                                       | †        |
+| `tagBasedAuthorization.enabled`   | Evaluate access-control policies on effective tags with the built-in authorizer                             | `false`  |
 | `threadPoolSize`                 | Thread pool size for metadata authorization requests                                                        | `10`     |
 | `jcasbin.cacheExpirationSecs`    | How long a cache entry stays valid. Lowering it reduces staleness and increases backend reads               | `3600`   |
 | `jcasbin.roleCacheSize`          | Maximum size of each role-related cache. Applied to three caches, so real memory use is about 3x this value | `10000`  |
