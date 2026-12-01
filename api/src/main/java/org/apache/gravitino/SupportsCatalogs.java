@@ -287,6 +287,39 @@ public interface SupportsCatalogs {
       throws Exception;
 
   /**
+   * Test whether the catalog with specified parameters can be connected to before creating it,
+   * resolving secrets the same way {@link #createCatalog(String, Catalog.Type, String, String, Map,
+   * Map, Map)} does.
+   *
+   * <p>The default implementation rejects create-time secrets. Implementations that support secrets
+   * must override this method.
+   *
+   * @param catalogName the name of the catalog.
+   * @param type the type of the catalog.
+   * @param provider the provider of the catalog.
+   * @param comment the comment of the catalog.
+   * @param properties the properties of the catalog.
+   * @param secretBindings optional property key → binding ({@code provider} + {@code plaintext}).
+   *     The plaintext is used only for this test and is never persisted.
+   * @param secretReferences optional property key → secret locator ({@code provider} plus
+   *     provider-specific attributes).
+   * @throws Exception if the test failed.
+   * @throws UnsupportedOperationException if create-time secrets are not supported.
+   */
+  default void testConnection(
+      String catalogName,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    throw new UnsupportedOperationException(
+        "Testing a catalog connection with secrets is not supported");
+  }
+
+  /**
    * Test the connection of an existing catalog using its stored configuration.
    *
    * @param catalogName the name of the existing catalog.

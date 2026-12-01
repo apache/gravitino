@@ -969,6 +969,32 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       String provider,
       String comment,
       Map<String, String> properties) {
+    testConnection(
+        ident, type, provider, comment, properties, Collections.emptyMap(), Collections.emptyMap());
+  }
+
+  /**
+   * Test whether a catalog can be created with the specified parameters, resolving secrets the same
+   * way {@link #createCatalog} does. Secret plaintext is resolved in memory and used only for this
+   * probe; nothing is staged, persisted, or logged.
+   *
+   * @param ident The identifier of the catalog to be tested.
+   * @param type the type of the catalog.
+   * @param provider the provider of the catalog.
+   * @param comment the comment of the catalog.
+   * @param properties the properties of the catalog.
+   * @param secretBindings optional property key → binding ({@code provider} + {@code plaintext}).
+   * @param secretReferences optional property key → secret locator.
+   */
+  @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences) {
     NameIdentifier metalakeIdent = NameIdentifier.of(ident.namespace().levels());
 
     checkMetalake(metalakeIdent, store);
@@ -976,8 +1002,25 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       if (store.exists(ident, EntityType.CATALOG)) {
         throw new CatalogAlreadyExistsException("Catalog %s already exists", ident);
       }
+      if (secretBindings != null) {
+        checkCredentialProvidersNotSecret(secretBindings.keySet());
+      }
+      if (secretReferences != null) {
+        checkCredentialProvidersNotSecret(secretReferences.keySet());
+      }
 
-      Map<String, String> mergedConfig = buildCatalogConf(provider, properties);
+      Map<String, String> mergedConfig =
+          SecretPropertyUtils.copyEntityProperties(
+              buildCatalogConf(provider, properties), secretBindings, secretReferences);
+      // Same resolution as createCatalog, but the test never stages or commits secret versions, so
+      // the plaintext is kept in memory and substituted for the URNs in the probe config only.
+      Map<String, String> secretPlaintexts =
+          secretManager.assembleSecretPlaintexts(
+              properties, mergedConfig, "catalog", DUMMY_ID.id(), secretBindings, secretReferences);
+      secretManager.validateProposedSecrets(mergedConfig, secretPlaintexts);
+      Map<String, String> probeConfig = new HashMap<>(mergedConfig);
+      probeConfig.putAll(secretPlaintexts);
+
       Instant now = Instant.now();
       String creator = PrincipalUtils.getCurrentPrincipal().getName();
       CatalogEntity dummyEntity =
@@ -988,7 +1031,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
               .withType(type)
               .withProvider(provider)
               .withComment(comment)
-              .withProperties(StringIdentifier.newPropertiesWithId(DUMMY_ID, mergedConfig))
+              .withProperties(StringIdentifier.newPropertiesWithId(DUMMY_ID, probeConfig))
               .withAuditInfo(
                   AuditInfo.builder()
                       .withCreator(creator)
@@ -1002,11 +1045,11 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       // create-time backend probe here: this standalone path performs its own explicit probe
       // below, and letting the wrapper validate as well would probe the backend twice.
       CatalogWrapper wrapper =
-          createCatalogWrapper(dummyEntity, mergedConfig, false /* validateBackend */);
+          createCatalogWrapper(dummyEntity, probeConfig, false /* validateBackend */);
       try {
         wrapper.doWithCatalogOps(
             c -> {
-              c.testConnection(ident, type, provider, comment, mergedConfig);
+              c.testConnection(ident, type, provider, comment, probeConfig);
               return null;
             });
       } finally {

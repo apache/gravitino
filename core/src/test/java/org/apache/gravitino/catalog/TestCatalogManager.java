@@ -2787,6 +2787,42 @@ public class TestCatalogManager {
   }
 
   @Test
+  void testConnectionResolvesSecretBindingsWithoutPersisting() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_pre_create_probe");
+      CatalogManager.CatalogWrapper probeWrapper =
+          Mockito.mock(CatalogManager.CatalogWrapper.class);
+      AtomicReference<CatalogEntity> probeEntity = new AtomicReference<>();
+      Mockito.doAnswer(
+              invocation -> {
+                probeEntity.set(invocation.getArgument(0));
+                return probeWrapper;
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false));
+      Mockito.doReturn(null).when(probeWrapper).doWithCatalogOps(any());
+
+      manager.testConnection(
+          ident,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "probe-secret")),
+          Map.of());
+
+      // The probe sees the resolved plaintext, not a secret URN.
+      Assertions.assertEquals("probe-secret", probeEntity.get().getProperties().get(PROPERTY_KEY4));
+      // Nothing is persisted: no catalog entity is stored and the probe wrapper is closed.
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+      Mockito.verify(probeWrapper).close();
+    }
+  }
+
+  @Test
   void testSecretRollback() throws Exception {
     try (SecretManager secrets = memorySecretManager()) {
       IdGenerator ids = new AtomicLong(4242L)::getAndIncrement;

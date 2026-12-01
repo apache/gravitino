@@ -67,6 +67,7 @@ import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.ErrorConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
+import org.apache.gravitino.dto.secret.SecretBindingDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
@@ -76,6 +77,7 @@ import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.rest.RESTUtils;
+import org.apache.gravitino.secret.SecretBinding;
 import org.glassfish.hk2.utilities.binding.AbstractBinder;
 import org.glassfish.jersey.client.HttpUrlConnectorProvider;
 import org.glassfish.jersey.server.ResourceConfig;
@@ -358,7 +360,7 @@ public class TestCatalogOperations extends BaseOperationsTest {
     // A missing request body never reaches the connection test, so it is reported as a regular
     // HTTP 400 rather than through the HTTP 200 envelope used for connection-test failures.
     assertNullRequestBodyRejected(resp);
-    verify(manager, never()).testConnection(any(), any(), any(), any(), any());
+    verify(manager, never()).testConnection(any(), any(), any(), any(), any(), any(), any());
   }
 
   @Test
@@ -370,7 +372,7 @@ public class TestCatalogOperations extends BaseOperationsTest {
             "test",
             "comment",
             ImmutableMap.of("key", "value"));
-    doNothing().when(manager).testConnection(any(), any(), any(), any(), any());
+    doNothing().when(manager).testConnection(any(), any(), any(), any(), any(), any(), any());
     Response resp =
         target("/metalakes/metalake1/catalogs/testConnection")
             .request(MediaType.APPLICATION_JSON_TYPE)
@@ -386,7 +388,7 @@ public class TestCatalogOperations extends BaseOperationsTest {
     // test throw RuntimeException
     doThrow(new RuntimeException("connection failed"))
         .when(manager)
-        .testConnection(any(), any(), any(), any(), any());
+        .testConnection(any(), any(), any(), any(), any(), any(), any());
     Response resp1 =
         target("/metalakes/metalake1/catalogs/testConnection")
             .request(MediaType.APPLICATION_JSON_TYPE)
@@ -403,7 +405,9 @@ public class TestCatalogOperations extends BaseOperationsTest {
     ConnectionFailedException legacyFailure =
         new ConnectionFailedException(
             new IllegalStateException("database connection detail"), "connection failed");
-    doThrow(legacyFailure).when(manager).testConnection(any(), any(), any(), any(), any());
+    doThrow(legacyFailure)
+        .when(manager)
+        .testConnection(any(), any(), any(), any(), any(), any(), any());
     Response failedResponse =
         target("/metalakes/metalake1/catalogs/testConnection")
             .request(MediaType.APPLICATION_JSON_TYPE)
@@ -415,6 +419,42 @@ public class TestCatalogOperations extends BaseOperationsTest {
     Assertions.assertNotNull(connectionError.getStack());
     Assertions.assertTrue(
         String.join("\n", connectionError.getStack()).contains("database connection detail"));
+  }
+
+  @Test
+  public void testConnectionForwardsSecretBindings() {
+    Map<String, SecretBindingDTO> bindings =
+        ImmutableMap.of(
+            "jdbc-password",
+            SecretBindingDTO.fromSecretBinding(new SecretBinding("vault", "pw-plaintext")));
+    CatalogCreateRequest req =
+        new CatalogCreateRequest(
+            "catalog1",
+            Catalog.Type.RELATIONAL,
+            "test",
+            "comment",
+            ImmutableMap.of("key", "value"),
+            bindings,
+            null);
+    doNothing().when(manager).testConnection(any(), any(), any(), any(), any(), any(), any());
+
+    Response resp =
+        target("/metalakes/metalake1/catalogs/testConnection")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .post(Entity.entity(req, MediaType.APPLICATION_JSON_TYPE));
+
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), resp.getStatus());
+    Assertions.assertEquals(0, resp.readEntity(BaseResponse.class).getCode());
+    verify(manager)
+        .testConnection(
+            eq(NameIdentifier.of("metalake1", "catalog1")),
+            eq(Catalog.Type.RELATIONAL),
+            eq("test"),
+            eq("comment"),
+            eq(ImmutableMap.of("key", "value")),
+            eq(ImmutableMap.of("jdbc-password", new SecretBinding("vault", "pw-plaintext"))),
+            any());
   }
 
   @Test
