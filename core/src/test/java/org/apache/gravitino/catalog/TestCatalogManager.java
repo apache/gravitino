@@ -2825,9 +2825,14 @@ public class TestCatalogManager {
       // The probe sees the resolved plaintext, not a secret URN.
       Assertions.assertEquals("probe-secret", probeEntity.get().getProperties().get(PROPERTY_KEY4));
       // Property validation sees the same input as createCatalog: the secret as a URN.
-      Assertions.assertTrue(
-          SecretPropertyUtils.isSecretProperty(
-              PROPERTY_KEY4, validatedProps.get().get(PROPERTY_KEY4)));
+      String bindingUrn = validatedProps.get().get(PROPERTY_KEY4);
+      Assertions.assertTrue(SecretPropertyUtils.isSecretProperty(PROPERTY_KEY4, bindingUrn));
+      // The probe must not stage a secret version. createCatalog writes one through stageSecrets.
+      Assertions.assertNull(
+          secrets
+              .getRegistry()
+              .getProvider("memory")
+              .currentSecretVersion(SecretUrn.parse(bindingUrn)));
       // Nothing is persisted: no catalog entity is stored and the probe wrapper is closed.
       Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
       Mockito.verify(probeWrapper).close();
