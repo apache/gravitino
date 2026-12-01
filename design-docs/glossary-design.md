@@ -52,8 +52,7 @@ version comparisons and grants on domains. Implementation Steps lists what each 
    topics and models (where the data is), and to semantic-model metrics (what is computed from it).
    Column bindings in Step 1 support table columns only; views themselves can be bound. A term
    lists its objects, and an object lists its terms. A binding never gives access to data.
-4. **Domains**: a term belongs to at most one governing domain. A domain is optional when a term is
-   created. Domains group and filter terms. Definition privileges on a domain apply to its terms.
+4. **Domains**: each term belongs to one governing domain. Omitting it at creation selects General. Domains group and filter terms. Definition privileges on a domain apply to its terms.
 5. **OSS default status policy**: terms can be `DRAFT`, `APPROVED` or `DEPRECATED`. New terms are
    `APPROVED`. Anyone who can edit a
    term can set its status, in the create or update call. There are no transition rules. Glossary
@@ -257,7 +256,7 @@ any depth. That is why this design needs the cycle check and the hierarchy lock.
 
 ### Domain membership
 
-A term has at most one governing domain. Unassigned terms use metalake scope. A grant on the
+Every term and KB article belongs to one governing domain. Omitting the domain selects General. A grant on the
 governing domain or its current parent applies to the term. Asset and metric bindings can show
 where a term is used without granting definition privileges to other domains.
 **Decision: Option A, explicit relations**, decided in
@@ -275,7 +274,7 @@ not as an implementation prerequisite.
 - Creation accepts zero or one domain. An editor can move a term by sending `removeDomain` and
   `addDomain` in one alter. The server validates the final membership under the term and domain
   locks. An immediate move or a draft move requires `CREATE_DEFINITION` on the destination.
-  Clearing the final domain uses the metalake as the destination.
+  Clearing the final domain moves the definition to General.
 - An editor can propose moving an approved term under a review policy. The destination's holder
   of `MANAGE_DEFINITIONS` can inspect the submitted candidate and decide it. The live term and
   published history continue using their existing governing domain until approval.
@@ -299,8 +298,8 @@ not as an implementation prerequisite.
   hidden drafts and returns only `type` and the current `name` per live member. Term content
   reads and membership changes use Glossary definition permissions. A term editor can move the
   term to an authorized destination. Clearing it under immediate publication or for a draft
-  requires metalake creation authority. For an approved term under review, the source editor
-  can propose clearing it and the metalake steward must approve to remove the membership.
+  requires creation authority on General. For an approved term under review, the source editor
+  can propose clearing it and a General steward must approve the move.
 - **Descriptive tags** on terms use the existing tag APIs and `APPLY_TAG`. A tag on a term never
   changes its domains, even when the tag backs a domain.
 
@@ -628,8 +627,8 @@ In Step 1, the three privileges are granted on the metalake:
   term, all its members count as the owner. Transfers retain the existing owner API's current-owner
   or metalake-owner checks. MANAGE_DEFINITIONS and MANAGE_GRANTS do not replace that check.
   For glossary terms, resolve ownership from the store rather than shared owner/name caches.
-- **Create** needs effective `CREATE_DEFINITION` at the selected domain or at the metalake for
-  an unassigned term. The creator becomes the owner.
+- **Create** needs effective `CREATE_DEFINITION` at the selected domain including General when
+  the caller omits a domain. The creator becomes the owner.
 - **Implementation**: add shared glossary authorization checks for effective VIEW, CREATE and
   MANAGE on the metalake, and for reading, editing and deleting a term using the rules above.
   REST endpoints and request-body checks use these same checks. Do not use
@@ -1541,7 +1540,7 @@ The users for these cases:
 - T7.4 An authorized caller drops a `PUBLISHED` Domain with a Term member and no subdomains.
   Verify `400` with an instruction to unpublish first. Unpublish the Domain and verify the
   same drop now fails with `409 NonEmptyDomainException`. After a Term editor with
-  metalake `CREATE_DEFINITION` clears the term’s governing domain, the drop works if no other live member remains.
+  `CREATE_DEFINITION` on General clears the term’s governing domain, the drop works if no other live member remains.
   When testing shared membership with another member type, verify its row survives Term removal
   and still blocks the drop. **(guard)**
 - T7.5 Race: one thread adds a Term to a `DRAFT` Domain with no subdomains while another drops

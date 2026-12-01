@@ -168,6 +168,41 @@ def test_reverse_reads_project_hidden_domains_and_relations_in_each_child(lake):
     assert sorted(lake.term(LEAF)["domains"]) == sorted(MEMBERS[LEAF])
 
 
+def test_general_governs_terms_and_articles_on_both_nodes(lake):
+    domain_grant = allow("USE_DOMAIN", "CREATE_DEFINITION")
+    lake.role("generalauthor", [("DOMAIN", "General", domain_grant)])
+    lake.role("financeauthor", [("DOMAIN", "Finance", domain_grant)])
+    user = "generalauthor"
+    term = lake.call("POST", "terms", {"name": "Company Term"}, user=user)[
+        "term"
+    ]
+    assert term["domains"] == ["General"]
+    body = {
+        "name": "company-guide",
+        "title": "Company Guide",
+        "body": {"format": "MARKDOWN", "content": "Shared guidance"},
+    }
+    lake.call("POST", "kb-articles", body, user=user)
+    article = lake.call("GET", "kb-articles/company-guide", user=user, node=1)[
+        "article"
+    ]
+    assert article["domains"] == ["General"]
+    lake.call(
+        "GET",
+        "kb-articles/company-guide",
+        user="financeauthor",
+        node=1,
+        status=404,
+    )
+    members = lake.call("GET", "domains/General/definition-members", node=1)[
+        "members"
+    ]
+    assert {
+        ("GLOSSARY_TERM", term["name"]),
+        ("KNOWLEDGE_BASE_ARTICLE", article["name"]),
+    } <= {(member["type"], member["name"]) for member in members}
+
+
 def test_move_rename_detach_and_recreate_domain(lake):
     # The reader's only domain grant follows the parent rather than the term.
     src, dst, child, new = (
@@ -256,7 +291,10 @@ def test_domain_classifier_and_glossary_bindings_are_independent(lake):
 
     assert members(child) == {"dw.s.orders": ["direct"]}
     assert members(root) == {"dw.s.orders": ["via_subdomain"]}
-    assert lake.term(n)["domains"] == [] and by_alias(lake, alias, root) == []
+    assert (
+        lake.term(n)["domains"] == ["General"]
+        and by_alias(lake, alias, root) == []
+    )
     lake.alter(n, edit("addDomain", domain=child))
     assert by_alias(lake, alias, root) == [n]
     lake.call(

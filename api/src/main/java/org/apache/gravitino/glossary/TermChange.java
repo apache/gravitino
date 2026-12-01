@@ -112,7 +112,7 @@ public interface TermChange {
   }
 
   /**
-   * Removes the governing domain. If no domain remains, the metalake governs the term.
+   * Removes the governing domain. If no domain remains, the term moves to General.
    *
    * @param domain The name of the domain.
    * @return The term change.

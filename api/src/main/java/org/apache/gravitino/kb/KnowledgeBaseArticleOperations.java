@@ -86,11 +86,11 @@ public interface KnowledgeBaseArticleOperations {
   ArticleContent getArticleContent(String name) throws NoSuchKnowledgeBaseArticleException;
 
   /**
-   * Creates an article with current content and initial bindings. Each added Domain requires
-   * MANAGE_DOMAIN in addition to Article create authority. The creator becomes Owner when
-   * authorization is enabled. Newly bound Terms must be approved, and each bound object must be
-   * readable by the caller; otherwise the request fails without creating anything. A derived name
-   * that keeps colliding after the implementation's bounded retries also fails the request.
+   * Creates an article with current content and initial bindings. The governing Domain defaults to
+   * General and requires effective CREATE_DEFINITION. The creator becomes Owner when authorization
+   * is enabled. Newly bound Terms must be approved, and each bound object must be readable by the
+   * caller; otherwise the request fails without creating anything. A derived name that keeps
+   * colliding after the implementation's bounded retries also fails the request.
    *
    * @param articleCreate the create request
    * @return the created article
@@ -120,8 +120,9 @@ public interface KnowledgeBaseArticleOperations {
 
   /**
    * Applies all changes atomically. Domain replacement requires Article edit authority and
-   * MANAGE_DOMAIN on each added or removed Domain. After authorization, compare a supplied token
-   * against the locked Article before detecting a no-op. A matching no-op retains the token.
+   * effective CREATE_DEFINITION at the final destination, including General for an empty selection.
+   * After authorization, compare a supplied token against the locked Article before detecting a
+   * no-op. A matching no-op retains the token.
    *
    * @param name the article name
    * @param changes the changes, including any binding deltas
@@ -151,10 +152,10 @@ public interface KnowledgeBaseArticleOperations {
   boolean deleteArticle(String name);
 
   /**
-   * Detaches one Article from a Domain. With authorization enabled, this requires MANAGE_DOMAIN on
-   * the Domain, independent of Article edit permission. An absent Article or membership is a no-op.
-   * An effective detach advances the Article revision once, which can invalidate a client's
-   * conditional-edit token read before the detach.
+   * Moves an Article from the selected Domain to General. Requires Article edit access and
+   * effective CREATE_DEFINITION on General. A different current Domain is a no-op. An effective
+   * detach advances the Article revision once, which can invalidate a client's conditional-edit
+   * token read before the detach.
    *
    * @param name the Article name
    * @param domain the Domain name

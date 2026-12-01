@@ -388,7 +388,7 @@ public class ArticleOperations {
   }
 
   /**
-   * Detaches an Article from a Domain using the caller's Domain management permissions.
+   * Moves the matching Article to General after checking source edit and destination create access.
    *
    * @param metalake the metalake name
    * @param article the Article name

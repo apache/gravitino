@@ -164,7 +164,10 @@ public class TestDomainManager {
 
   @AfterEach
   public void cleanUp() throws IOException {
-    DomainEntity[] domains = domainManager.listDomainInfos(METALAKE);
+    DomainEntity[] domains =
+        Arrays.stream(domainManager.listDomainInfos(METALAKE))
+            .filter(domain -> !Domain.GENERAL.equals(domain.name()))
+            .toArray(DomainEntity[]::new);
     // Only drafts can be deleted. Sub-domains first, since a domain with published sub-domains
     // cannot be unpublished and a domain with sub-domains cannot be deleted.
     Arrays.stream(domains)
@@ -295,13 +298,16 @@ public class TestDomainManager {
         () ->
             domainManager.createDomain(
                 METALAKE, name, null, null, TagValue.noValue("reserved-tag"), true));
-    Assertions.assertEquals(0, domainManager.listDomains(METALAKE).length);
+    Assertions.assertArrayEquals(
+        new String[] {Domain.GENERAL}, domainManager.listDomains(METALAKE));
     domainManager.createDomain(METALAKE, "Finance", null, null, TagValue.noValue("Finance"), true);
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> domainManager.alterDomain(METALAKE, "Finance", DomainChange.rename(name)));
     Assertions.assertEquals("Finance", domainManager.getDomain(METALAKE, "Finance").name());
-    Assertions.assertArrayEquals(new String[] {"Finance"}, domainManager.listDomains(METALAKE));
+    Assertions.assertEquals(
+        ImmutableSet.of(Domain.GENERAL, "Finance"),
+        ImmutableSet.copyOf(domainManager.listDomains(METALAKE)));
   }
 
   /**
@@ -336,7 +342,9 @@ public class TestDomainManager {
             NameIdentifierUtil.ofDomain(METALAKE, "Rejected"), Entity.EntityType.DOMAIN));
     Assertions.assertFalse(
         entityStore.exists(NameIdentifierUtil.ofTag(METALAKE, tagName), Entity.EntityType.TAG));
-    Assertions.assertArrayEquals(new String[] {"Finance"}, domainManager.listDomains(METALAKE));
+    Assertions.assertEquals(
+        ImmutableSet.of(Domain.GENERAL, "Finance"),
+        ImmutableSet.copyOf(domainManager.listDomains(METALAKE)));
   }
 
   /** Verifies membership lookups against live stored tags and object lifecycles. */
@@ -538,10 +546,10 @@ public class TestDomainManager {
     Assertions.assertTrue(markets.properties().isEmpty());
 
     Assertions.assertEquals(
-        ImmutableSet.of("Finance", "Markets"),
+        ImmutableSet.of("Finance", "Markets", Domain.GENERAL),
         ImmutableSet.copyOf(domainManager.listDomains(METALAKE)));
     Assertions.assertEquals(
-        ImmutableSet.of(finance, markets),
+        ImmutableSet.of(finance, markets, domainManager.getDomain(METALAKE, Domain.GENERAL)),
         ImmutableSet.copyOf(domainManager.listDomainInfos(METALAKE)));
 
     Assertions.assertThrows(
@@ -654,6 +662,23 @@ public class TestDomainManager {
   }
 
   @Test
+  public void testGeneralDomainLifecycle() {
+    DomainEntity general = domainManager.getDomain(METALAKE, Domain.GENERAL);
+    Assertions.assertEquals(Domain.Status.PUBLISHED, general.status());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> domainManager.alterDomain(METALAKE, Domain.GENERAL, DomainChange.rename("Renamed")));
+    domainManager.unpublishDomain(METALAKE, Domain.GENERAL);
+    try {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
+    } finally {
+      domainManager.publishDomain(METALAKE, Domain.GENERAL);
+    }
+  }
+
+  @Test
   public void testDeleteDomain() {
     domainManager.createDomain(METALAKE, "Finance", null, null, TagValue.noValue("Finance"), true);
     domainManager.createSubdomain(
@@ -667,7 +692,8 @@ public class TestDomainManager {
     Assertions.assertEquals(0, domainManager.listSubdomains(METALAKE, "Finance").length);
     Assertions.assertTrue(domainManager.deleteDomain(METALAKE, "Finance"));
     Assertions.assertFalse(domainManager.deleteDomain(METALAKE, "Finance"));
-    Assertions.assertEquals(0, domainManager.listDomains(METALAKE).length);
+    Assertions.assertArrayEquals(
+        new String[] {Domain.GENERAL}, domainManager.listDomains(METALAKE));
   }
 
   @Test

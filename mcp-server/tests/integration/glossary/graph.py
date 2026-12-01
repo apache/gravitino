@@ -84,7 +84,7 @@ def reachable(root, direction, edges, allowed):
 
 
 def projected_domains(name, user):
-    actual = MEMBERS.get(name, ["Finance"])
+    actual = MEMBERS.get(name, ["Finance"]) or ["General"]
     scope = {
         "admin": set(actual),
         "sales": {"Sales", "Retail"},

@@ -39,6 +39,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.SupportsDomainOperations.LockedDomainState;
 import org.apache.gravitino.domain.DefinitionMemberPage;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.NonEmptyDomainException;
@@ -481,6 +482,10 @@ public class DomainMetaService {
                     + " updateDomainBackingTagAndGet",
                 identifier);
 
+            Preconditions.checkArgument(
+                !Domain.GENERAL.equals(oldDomainEntity.name())
+                    || Domain.GENERAL.equals(updatedDomainEntity.name()),
+                "The built-in General domain cannot be renamed");
             DomainPO newDomainPO = DomainPO.updateDomainPO(lockedDomainPO, updatedDomainEntity);
             updateDomainWithVersion(identifier, mapper, lockedDomainPO, newDomainPO);
             // Domains bypass the entity cache, but peers still cache authorization name-to-ID
@@ -623,6 +628,9 @@ public class DomainMetaService {
             check.accept(
                 DomainRelService.getInstance()
                     .toEntityWithParent(lockedDomainPO, identifier.namespace()));
+            Preconditions.checkArgument(
+                !Domain.GENERAL.equals(lockedDomainPO.domainName()),
+                "The built-in General domain cannot be deleted");
             DomainRelService.getInstance().checkDomainHasNoSubDomains(identifier, domainId);
             // A plain read at read committed sees every membership committed before this
             // exclusive lock: term writers hold a share lock on the domain row while adding.
@@ -631,7 +639,7 @@ public class DomainMetaService {
               throw new NonEmptyDomainException(
                   "Domain %s under metalake %s contains definition members. Remove their memberships first."
                       + " For glossary terms, move the term to another governing domain or clear its domain."
-                      + " Clearing requires metalake creation authority or, for an approved term under review, metalake approval.",
+                      + " Clearing moves the term to General and requires creation authority or approval at that destination.",
                   identifier.name(), identifier.namespace().level(0));
             }
             deleteDomainWithVersion(identifier, lockedDomainPO);
@@ -806,6 +814,10 @@ public class DomainMetaService {
             && Objects.equals(existingDomainPO.backingTagValue(), domainEntity.backingTagValue()),
         "The backing tag of domain %s cannot be changed by replacing it",
         domainEntity.nameIdentifier());
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(existingDomainPO.domainName())
+            || Domain.GENERAL.equals(domainEntity.name()),
+        "The General domain cannot be renamed");
     DomainPO replacementDomainPO = DomainPO.updateDomainPO(existingDomainPO, domainEntity);
     NameIdentifier observedIdentifier =
         NameIdentifier.of(domainEntity.namespace(), existingDomainPO.domainName());

@@ -59,6 +59,9 @@ import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 @Evolving
 public interface Domain extends Auditable {
 
+  /** Name of the built-in governing domain for definitions created without a domain choice. */
+  String GENERAL = "General";
+
   /** The status of a domain. */
   enum Status {
     /**

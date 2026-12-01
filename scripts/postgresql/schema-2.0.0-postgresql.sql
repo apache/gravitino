@@ -1402,6 +1402,7 @@ COMMENT ON COLUMN semantic_model_source_rel.to_version IS 'first revision withou
 COMMENT ON COLUMN semantic_model_source_rel.deleted_at IS 'association retired at';
 
 CREATE TABLE IF NOT EXISTS domain_meta (
+    is_general BOOLEAN NOT NULL DEFAULT FALSE,
     domain_id BIGINT NOT NULL,
     domain_name VARCHAR(128) NOT NULL,
     metalake_id BIGINT NOT NULL,

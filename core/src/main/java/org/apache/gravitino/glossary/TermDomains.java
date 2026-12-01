@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import javax.annotation.Nullable;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.storage.relational.service.GlossaryTermDomainService;
 
 /** The net change to one term's domain membership, calculated while its locks are held. */
@@ -58,10 +59,22 @@ final class TermDomains {
   /** Applies one edit, in request order, to a domain resolved and locked by the caller. */
   void edit(Edit edit, long domainId, String domainName) {
     if (edit.add()) {
+      if (!Domain.GENERAL.equals(domainName)
+          && before.size() == 1
+          && before.containsValue(Domain.GENERAL)
+          && after.size() == 1
+          && after.containsValue(Domain.GENERAL)) {
+        after.values().remove(Domain.GENERAL);
+      }
       after.put(domainId, domainName);
     } else {
       after.remove(domainId);
     }
+  }
+
+  /** An empty final selection assigns the definition to the metalake's built-in domain. */
+  void defaultToGeneral(long domainId) {
+    if (after.isEmpty()) after.put(domainId, Domain.GENERAL);
   }
 
   Set<Long> ids() {
