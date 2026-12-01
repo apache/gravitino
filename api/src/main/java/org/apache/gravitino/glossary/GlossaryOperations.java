@@ -91,10 +91,10 @@ public interface GlossaryOperations {
    * default policy publishes an APPROVED term, and an approval policy submits a private candidate.
    * With approval enabled, DRAFT saves without submitting and explicit APPROVED is rejected.
    *
-   * <p>The caller needs effective {@code VIEW_DEFINITION}, effective {@code CREATE_DEFINITION}, and
-   * read access to the optional governing domain ({@code USE_DOMAIN} for published domains, {@code
-   * MANAGE_DOMAIN} for drafts) and referenced broader or related term. The governing domain
-   * requires effective {@code CREATE_DEFINITION}. Omitting the domain selects General. Explicitly
+   * <p>The caller needs effective {@code VIEW_DEFINITION} and {@code CREATE_DEFINITION} on the
+   * governing domain, which defaults to {@code General}. Referenced broader or related terms must
+   * be readable. Selecting a domain other than {@code General} also requires domain read access
+   * ({@code USE_DOMAIN} for published domains or {@code MANAGE_DOMAIN} for drafts). Explicitly
    * setting {@code APPROVED} or {@code DEPRECATED} requires effective {@code MANAGE_DEFINITIONS}
    * under immediate publication. Returned domains and relations follow the same visibility rules as
    * reads.
