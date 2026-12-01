@@ -810,7 +810,8 @@ subprojects {
       projectName == "client-java" ||
       projectName == "client-cli" ||
       projectName == "common" ||
-      projectName == "filesystem-hadoop3"
+      projectName == "filesystem-hadoop3" ||
+      project.path == ":plugins:maintenance"
     ) {
       options {
         (this as CoreJavadocOptions).addStringOption("Xwerror", "-quiet")
