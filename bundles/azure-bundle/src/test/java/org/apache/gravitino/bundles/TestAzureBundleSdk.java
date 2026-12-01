@@ -24,7 +24,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.lang.reflect.Type;
@@ -33,9 +37,16 @@ import java.net.InetSocketAddress;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.KeyStore;
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.jar.Manifest;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
@@ -146,6 +157,203 @@ class TestAzureBundleSdk {
       assertEquals("hello", binary.toString());
     } finally {
       server.stop(0);
+    }
+  }
+
+  @Test
+  void testClassFilesAreJava8Compatible() throws Exception {
+    // Netty ships JCTools classes for JDK 9+ (VarHandle) and only loads them there.
+    String optional = SHADED.replace('.', '/') + "io/netty/util/internal/shaded/org/jctools/";
+    try (JarFile jar = new JarFile(BUNDLE)) {
+      for (JarEntry entry : (Iterable<JarEntry>) jar.stream()::iterator) {
+        if (!entry.getName().endsWith(".class") || entry.getName().startsWith(optional)) {
+          continue;
+        }
+        try (InputStream in = jar.getInputStream(entry)) {
+          byte[] header = new byte[8];
+          assertEquals(8, in.read(header), entry.getName());
+          int major = ((header[6] & 0xff) << 8) | (header[7] & 0xff);
+          assertTrue(major <= 52, entry.getName() + " needs a newer JDK than 8 (" + major + ")");
+        }
+      }
+    }
+  }
+
+  @Test
+  void testNoMultiReleaseClassesAndNoQuicNatives() throws Exception {
+    try (JarFile jar = new JarFile(BUNDLE)) {
+      Manifest manifest = jar.getManifest();
+      assertFalse(
+          manifest != null
+              && "true".equalsIgnoreCase(manifest.getMainAttributes().getValue("Multi-Release")),
+          "The bundle must not be multi-release");
+      assertFalse(
+          jar.stream().anyMatch(e -> e.getName().startsWith("META-INF/versions/")),
+          "Multi-release classes must be excluded");
+      assertFalse(
+          jar.stream()
+              .anyMatch(
+                  e ->
+                      e.getName().startsWith("META-INF/native/") && e.getName().contains("quiche")),
+          "QUIC native libraries must be excluded");
+      // reactor-netty checks the Quic class on the first TLS connection.
+      assertTrue(
+          jar.stream()
+              .anyMatch(e -> e.getName().endsWith("/io/netty/handler/codec/quic/Quic.class")),
+          "The QUIC classes that reactor-netty checks must stay");
+    }
+  }
+
+  @Test
+  void testDataLakeClientSendsRequestThroughSdkPipeline() throws Exception {
+    HttpServer server =
+        HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    java.util.concurrent.atomic.AtomicReference<String> request =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    server.createContext(
+        "/",
+        exchange -> {
+          request.set(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+          exchange.getResponseHeaders().add("ETag", "\"0x1\"");
+          exchange.getResponseHeaders().add("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT");
+          exchange.sendResponseHeaders(200, -1);
+          exchange.close();
+        });
+    server.start();
+    try (URLClassLoader loader = newLoader()) {
+      Class<?> builderClass =
+          loader.loadClass("com.azure.storage.file.datalake.DataLakeServiceClientBuilder");
+      Object builder = builderClass.getConstructor().newInstance();
+      String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/devstoreaccount1";
+      builderClass.getMethod("endpoint", String.class).invoke(builder, endpoint);
+      builderClass
+          .getMethod("sasToken", String.class)
+          .invoke(builder, "sv=2022-11-02&sig=c2ln&se=2099-01-01T00%3A00%3A00Z&sp=rwdl");
+      Object service = builderClass.getMethod("buildClient").invoke(builder);
+      Object fileSystem =
+          service.getClass().getMethod("getFileSystemClient", String.class).invoke(service, "fs");
+      // exists() sends a properties request and maps a 200 response to true.
+      assertEquals(true, fileSystem.getClass().getMethod("exists").invoke(fileSystem));
+      assertNotNull(request.get());
+      assertTrue(request.get().contains("/fs"), request.get());
+      assertTrue(request.get().contains("sig="), "The SAS token must be sent: " + request.get());
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
+  void testClientSecretCredentialIsBuilt() throws Exception {
+    try (URLClassLoader loader = newLoader()) {
+      Class<?> builderClass = loader.loadClass("com.azure.identity.ClientSecretCredentialBuilder");
+      Object builder = builderClass.getConstructor().newInstance();
+      builderClass.getMethod("tenantId", String.class).invoke(builder, "tenant");
+      builderClass.getMethod("clientId", String.class).invoke(builder, "client");
+      builderClass.getMethod("clientSecret", String.class).invoke(builder, "secret");
+      assertNotNull(builderClass.getMethod("build").invoke(builder));
+      // The MSAL classes that the credential uses are loadable from the bundle.
+      assertNotNull(
+          loader.loadClass(SHADED + "com.microsoft.aad.msal4j.ConfidentialClientApplication"));
+    }
+  }
+
+  @Test
+  void testAzureSdkHttpClientSendsTlsRequest() throws Exception {
+    File dir = Files.createTempDirectory("azure-bundle-tls").toFile();
+    File keystore = new File(dir, "keystore.p12");
+    Process keytool =
+        new ProcessBuilder(
+                new File(System.getProperty("java.home"), "bin/keytool").getPath(),
+                "-genkeypair",
+                "-alias",
+                "server",
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-validity",
+                "2",
+                "-dname",
+                "CN=localhost",
+                "-ext",
+                "san=dns:localhost,ip:127.0.0.1",
+                "-storetype",
+                "PKCS12",
+                "-storepass",
+                "changeit",
+                "-keystore",
+                keystore.getPath())
+            .redirectErrorStream(true)
+            .start();
+    assertTrue(keytool.waitFor(60, TimeUnit.SECONDS));
+    assertEquals(0, keytool.exitValue());
+
+    KeyStore store = KeyStore.getInstance("PKCS12");
+    try (InputStream in = new FileInputStream(keystore)) {
+      store.load(in, "changeit".toCharArray());
+    }
+    KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+    keys.init(store, "changeit".toCharArray());
+    SSLContext tls = SSLContext.getInstance("TLS");
+    tls.init(keys.getKeyManagers(), null, null);
+
+    HttpsServer server =
+        HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    server.setHttpsConfigurator(new HttpsConfigurator(tls));
+    byte[] body = "secure".getBytes(StandardCharsets.UTF_8);
+    server.createContext(
+        "/ping",
+        exchange -> {
+          exchange.sendResponseHeaders(200, body.length);
+          try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
+          }
+        });
+    server.start();
+
+    String trustStore = System.getProperty("javax.net.ssl.trustStore");
+    String trustStoreType = System.getProperty("javax.net.ssl.trustStoreType");
+    String trustStorePassword = System.getProperty("javax.net.ssl.trustStorePassword");
+    System.setProperty("javax.net.ssl.trustStore", keystore.getPath());
+    System.setProperty("javax.net.ssl.trustStoreType", "PKCS12");
+    System.setProperty("javax.net.ssl.trustStorePassword", "changeit");
+    try (URLClassLoader loader = newLoader()) {
+      Class<?> builderClass =
+          loader.loadClass("com.azure.core.http.netty.NettyAsyncHttpClientBuilder");
+      Class<?> httpClient = loader.loadClass("com.azure.core.http.HttpClient");
+      Class<?> httpMethod = loader.loadClass("com.azure.core.http.HttpMethod");
+      Class<?> httpRequest = loader.loadClass("com.azure.core.http.HttpRequest");
+      Class<?> httpResponse = loader.loadClass("com.azure.core.http.HttpResponse");
+      Class<?> context = loader.loadClass("com.azure.core.util.Context");
+      Object client =
+          builderClass.getMethod("build").invoke(builderClass.getConstructor().newInstance());
+      URL url = new URL("https://localhost:" + server.getAddress().getPort() + "/ping");
+      Object request =
+          httpRequest
+              .getConstructor(httpMethod, URL.class)
+              .newInstance(httpMethod.getField("GET").get(null), url);
+      Object response =
+          httpClient
+              .getMethod("sendSync", httpRequest, context)
+              .invoke(client, request, context.getField("NONE").get(null));
+      assertEquals(200, httpResponse.getMethod("getStatusCode").invoke(response));
+      assertEquals(
+          "secure", httpResponse.getMethod("getBodyAsBinaryData").invoke(response).toString());
+    } finally {
+      restore("javax.net.ssl.trustStore", trustStore);
+      restore("javax.net.ssl.trustStoreType", trustStoreType);
+      restore("javax.net.ssl.trustStorePassword", trustStorePassword);
+      server.stop(0);
+      keystore.delete();
+      dir.delete();
+    }
+  }
+
+  private static void restore(String key, String value) {
+    if (value == null) {
+      System.clearProperty(key);
+    } else {
+      System.setProperty(key, value);
     }
   }
 

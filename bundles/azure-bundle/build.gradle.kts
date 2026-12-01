@@ -46,11 +46,11 @@ dependencies {
 }
 
 configurations.runtimeClasspath {
-  // reactor-netty-http 1.3 brings in the optional HTTP/3 support, which includes native QUIC
-  // libraries for five platforms (about 33 MB). The Azure SDK HTTP client only uses HTTP/1.1 and
-  // HTTP/2, so leave HTTP/3 out of the bundle.
-  exclude(group = "io.netty", module = "netty-codec-http3")
-  exclude(group = "io.netty", module = "netty-codec-classes-quic")
+  // reactor-netty-http 1.3 brings in the optional HTTP/3 support. Its Java classes are small and
+  // must stay, because reactor-netty checks them (Http3.isHttp3Available) when it opens the first
+  // TLS connection. The native QUIC libraries for five platforms add about 33 MB and are only
+  // used by HTTP/3, which the Azure SDK client does not use (it uses HTTP/1.1 and HTTP/2), so
+  // leave them out. Without them Quic.isAvailable() returns false.
   exclude(group = "io.netty", module = "netty-codec-native-quic")
 }
 
