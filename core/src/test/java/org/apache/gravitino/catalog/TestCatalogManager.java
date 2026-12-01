@@ -2796,9 +2796,11 @@ public class TestCatalogManager {
       CatalogManager.CatalogWrapper probeWrapper =
           Mockito.mock(CatalogManager.CatalogWrapper.class);
       AtomicReference<CatalogEntity> probeEntity = new AtomicReference<>();
+      AtomicReference<Map<String, String>> validatedProps = new AtomicReference<>();
       Mockito.doAnswer(
               invocation -> {
                 probeEntity.set(invocation.getArgument(0));
+                validatedProps.set(invocation.getArgument(1));
                 return probeWrapper;
               })
           .when(manager)
@@ -2816,6 +2818,10 @@ public class TestCatalogManager {
 
       // The probe sees the resolved plaintext, not a secret URN.
       Assertions.assertEquals("probe-secret", probeEntity.get().getProperties().get(PROPERTY_KEY4));
+      // Property validation sees the same input as createCatalog: the secret as a URN.
+      Assertions.assertTrue(
+          SecretPropertyUtils.isSecretProperty(
+              PROPERTY_KEY4, validatedProps.get().get(PROPERTY_KEY4)));
       // Nothing is persisted: no catalog entity is stored and the probe wrapper is closed.
       Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
       Mockito.verify(probeWrapper).close();
@@ -2832,9 +2838,11 @@ public class TestCatalogManager {
       CatalogManager.CatalogWrapper probeWrapper =
           Mockito.mock(CatalogManager.CatalogWrapper.class);
       AtomicReference<CatalogEntity> probeEntity = new AtomicReference<>();
+      AtomicReference<Map<String, String>> validatedProps = new AtomicReference<>();
       Mockito.doAnswer(
               invocation -> {
                 probeEntity.set(invocation.getArgument(0));
+                validatedProps.set(invocation.getArgument(1));
                 return probeWrapper;
               })
           .when(manager)
@@ -2854,6 +2862,10 @@ public class TestCatalogManager {
       // The probe sees the value resolved from the external reference, not the reference URN.
       Assertions.assertEquals(
           "resolved-external-secret", probeEntity.get().getProperties().get(PROPERTY_KEY4));
+      // Property validation sees the same input as createCatalog: the secret as a URN.
+      Assertions.assertTrue(
+          SecretPropertyUtils.isSecretProperty(
+              PROPERTY_KEY4, validatedProps.get().get(PROPERTY_KEY4)));
       Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
       Mockito.verify(probeWrapper).close();
     }

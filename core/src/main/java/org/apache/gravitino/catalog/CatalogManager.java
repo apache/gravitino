@@ -1046,9 +1046,11 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
 
       // Validate the properties (reserved/required/hidden-mask checks) but do NOT run the
       // create-time backend probe here: this standalone path performs its own explicit probe
-      // below, and letting the wrapper validate as well would probe the backend twice.
+      // below, and letting the wrapper validate as well would probe the backend twice. The
+      // properties validated are the same ones createCatalog validates (secrets as URNs), while
+      // the entity carries the resolved plaintext that the catalog and the probe use.
       CatalogWrapper wrapper =
-          createCatalogWrapper(dummyEntity, probeConfig, false /* validateBackend */);
+          createCatalogWrapper(dummyEntity, mergedConfig, false /* validateBackend */);
       try {
         wrapper.doWithCatalogOps(
             c -> {
