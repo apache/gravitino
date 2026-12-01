@@ -291,8 +291,11 @@ A policy owner can make other edits, including narrowing, disable a policy, or e
 policy without the additional `MANAGE_GRANTS` requirement. Explicit denies apply to privilege
 checks.
 
-These checks apply even when tag-based authorization is disabled. They protect policy creation
-and changes that could grant access when the feature is enabled later.
+With `gravitino.authorization.enable=true`, these checks apply even when
+`gravitino.authorization.tagBasedAuthorization.enabled=false`. They protect policy creation and
+changes that could grant access when tag-based authorization is enabled later. When global
+authorization is disabled, the server uses `PassThroughAuthorizer` and bypasses these permission
+checks, including the `MANAGE_GRANTS` requirement for binding an access-control policy.
 
 Before binding a policy, review the tag's existing assignments and the descendants that inherit
 it. Binding an access-control policy can grant privileges on all matching objects immediately.
@@ -637,18 +640,18 @@ user and groups and never see the declaration, so the header has no effect there
 Settings live in `${GRAVITINO_HOME}/conf/gravitino.conf`. Authorization is off by default; the
 [Quick Start](#quick-start) shows the two settings that turn it on.
 
-| Setting *                        | Description                                                                                                 | Default  |
-|----------------------------------|-------------------------------------------------------------------------------------------------------------|----------|
-| `enable`                         | Enable or disable authorization                                                                             | `false`  |
-| `serviceAdmins`                  | Comma-separated service administrator usernames. Required when `enable` is `true`                           | (none)   |
-| `impl`                           | Metadata authorization implementation                                                                       | †        |
-| `tagBasedAuthorization.enabled`   | Evaluate access-control policies on effective tags with the built-in authorizer                             | `false`  |
-| `threadPoolSize`                 | Thread pool size for metadata authorization requests                                                        | `10`     |
-| `jcasbin.cacheExpirationSecs`    | How long a cache entry stays valid. Lowering it reduces staleness and increases backend reads               | `3600`   |
-| `jcasbin.roleCacheSize`          | Maximum size of each role-related cache. Applied to three caches, so real memory use is about 3x this value | `10000`  |
-| `jcasbin.ownerCacheSize`         | Maximum size of the owner cache                                                                             | `100000` |
-| `jcasbin.metadataIdCacheSize`    | Maximum size of the metadata name-to-ID cache                                                               | `100000` |
-| `jcasbin.changePollIntervalSecs` | How often the server polls for entity and owner changes to invalidate its caches. Must be greater than zero | `3`      |
+| Setting *                          | Description                                                                                                   | Default    |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------- |
+| `enable`                           | Enable or disable authorization                                                                               | `false`    |
+| `serviceAdmins`                    | Comma-separated service administrator usernames. Required when `enable` is `true`                             | (none)     |
+| `impl`                             | Metadata authorization implementation                                                                         | †          |
+| `tagBasedAuthorization.enabled`    | Evaluate access-control policies on effective tags with the built-in authorizer                               | `false`    |
+| `threadPoolSize`                   | Thread pool size for metadata authorization requests                                                          | `10`       |
+| `jcasbin.cacheExpirationSecs`      | How long a cache entry stays valid. Lowering it reduces staleness and increases backend reads                 | `3600`     |
+| `jcasbin.roleCacheSize`            | Maximum size of each role-related cache. Applied to three caches, so real memory use is about 3x this value   | `10000`    |
+| `jcasbin.ownerCacheSize`           | Maximum size of the owner cache                                                                               | `100000`   |
+| `jcasbin.metadataIdCacheSize`      | Maximum size of the metadata name-to-ID cache                                                                 | `100000`   |
+| `jcasbin.changePollIntervalSecs`   | How often the server polls for entity and owner changes to invalidate its caches. Must be greater than zero   | `3`        |
 
 \* Setting names omit the leading `gravitino.authorization.` prefix. Write it out in full in the
 configuration file:
