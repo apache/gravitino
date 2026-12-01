@@ -1947,13 +1947,19 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       @Nullable Map<String, String> resolvedConf) {
     Map<String, String> conf = entity.getProperties();
     String provider = entity.getProvider();
+    // The pre-create probe stores resolved plaintext on the entity. Build the pool key from the
+    // URN properties instead, so an isolation key that is itself a secret (jdbc-url, uri, ...) is
+    // not kept as plaintext in the pool. The ClassLoader is still created from the plaintext
+    // conf, because the catalog package path is read from it.
+    Map<String, String> keyConf =
+        resolvedConf != null && propsToValidate != null ? propsToValidate : conf;
 
     if (!classLoaderSharingEnabled) {
       return createNonPooledCatalogWrapper(
           provider, conf, entity, propsToValidate, validateBackend, resolvedConf);
     }
 
-    ClassLoaderKey key = buildClassLoaderKey(provider, conf);
+    ClassLoaderKey key = buildClassLoaderKey(provider, keyConf);
     PooledClassLoaderEntry poolEntry =
         classLoaderPool.acquire(key, () -> createClassLoader(provider, conf));
     try {
