@@ -69,6 +69,8 @@ import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.EntityChangeLogMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
+import org.apache.gravitino.storage.relational.po.DomainAssignmentPO;
 import org.apache.gravitino.storage.relational.po.DomainPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.cache.EntityChangeRecord;
@@ -753,6 +755,11 @@ public class TestDomainMetaService extends TestJDBCBackend {
     Assertions.assertEquals(
         List.of(valued.id()),
         assignments.get(finance.id()).stream().map(GenericEntity::id).collect(Collectors.toList()));
+    // The query itself returns only the matching rows, before the Java filter in TagMetaService.
+    Assertions.assertEquals(
+        List.of(valueless.id()), listDomainAssignmentRows(noValue.id(), Collections.emptySet()));
+    Assertions.assertEquals(
+        List.of(valued.id()), listDomainAssignmentRows(finance.id(), Collections.emptySet()));
 
     // The candidate semijoin applies the same rule: a candidate domain bound without a value does
     // not select an object whose assignment of its tag has a value.
@@ -782,6 +789,7 @@ public class TestDomainMetaService extends TestJDBCBackend {
             Set.of(MetadataObject.Type.CATALOG),
             Map.of(noValue.id(), List.of(valuedObject)));
     Assertions.assertTrue(joined.getOrDefault(emea.id(), List.of()).isEmpty());
+    Assertions.assertEquals(List.of(), listDomainAssignmentRows(emea.id(), Set.of(noValue.id())));
     // A candidate domain whose binding matches selects it.
     joined =
         tags.listDomainAssignments(
@@ -1739,6 +1747,20 @@ public class TestDomainMetaService extends TestJDBCBackend {
         .withStatus(Domain.Status.DRAFT)
         .withAuditInfo(AUDIT_INFO)
         .build();
+  }
+
+  private List<Long> listDomainAssignmentRows(long domainId, Set<Long> candidateDomainIds) {
+    return SessionUtils.getWithoutCommit(
+            TagMetadataObjectRelMapper.class,
+            mapper ->
+                mapper.listDomainAssignments(
+                    METALAKE_NAME,
+                    Set.of(domainId),
+                    Set.of(MetadataObject.Type.CATALOG),
+                    candidateDomainIds))
+        .stream()
+        .map(DomainAssignmentPO::getMetadataObjectId)
+        .collect(Collectors.toList());
   }
 
   private TagEntity newTag(String name) {

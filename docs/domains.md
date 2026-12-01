@@ -27,7 +27,7 @@ a parent cannot be unpublished while a child is published. See the
 ## Membership through tags
 
 Each domain explicitly binds its own backing tag, and a tag backs at most one domain. Membership
-depends only on the presence of that tag and is derived from
+depends on an assignment of that tag without a value and is derived from
 existing [tag assignments and inheritance](./tags.md), rather than maintained in a separate list.
 Use the [tag API](./manage-tags-in-gravitino.md) to assign/remove a backing tag on a leaf, schema or
 catalog. There is no Domain add-member or remove-member API.
@@ -58,8 +58,10 @@ assignments on the object whatever their values.
 Different tags resolve independently, allowing membership in multiple domains.
 
 Removing a tag from a leaf changes only its own assignment; it is not an opt-out from inheritance.
-If its schema or catalog still assigns that backing tag, the leaf remains a member through
-inheritance. To remove inherited membership, remove the assignment at its source.
+The nearest remaining assignment of the backing tag then decides: if it is on the schema or catalog
+and has no value, the leaf remains a member through inheritance; if it has a value, such as
+`dept=risk` on the schema, the leaf is not a member. To remove inherited membership, remove the
+assignment at its source.
 
 ## Relations and sources
 
