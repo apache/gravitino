@@ -468,10 +468,11 @@ paths:
       description: >-
         Lists members in the domain's scope, including subdomains, once each with all applicable
         relations. By default, lists the objects that directly carry the backing tag of the domain
-        or a visible subdomain, including catalogs and schemas. Directly tagged descendants appear
-        even when their container matches. Relations are DIRECT or VIA_SUBDOMAIN. With
-        expand=true, tagged catalogs and schemas expand to the recorded leaves that inherit the tag,
-        with INHERITED relations where they apply; an empty result does not imply that unrecorded
+        or a visible subdomain without a value, including catalogs and schemas; an assignment with
+        a value matches no domain. Directly tagged descendants appear even when their container
+        matches. Relations are DIRECT or VIA_SUBDOMAIN. With expand=true, catalogs and schemas
+        tagged without a value expand to the recorded leaves whose nearest assignment of the tag
+        has no value, with INHERITED relations where they apply; an empty result does not imply that unrecorded
         external objects are not members. Filters intersect.
         No paging or counts are provided. Only visible domains and objects accessible to the caller are returned. Hidden drafts return 404, and hidden subdomain relations are omitted. No tag privilege is required.
       parameters:
@@ -505,7 +506,7 @@ paths:
             minLength: 1
         - name: expand
           in: query
-          description: Whether to expand tagged catalogs and schemas into the recorded leaves under them that inherit the backing tag. Defaults to false, which lists the objects that carry the backing tag themselves.
+          description: Whether to expand catalogs and schemas that carry the backing tag without a value into the recorded leaves under them whose nearest assignment of the tag has no value. Defaults to false, which lists the objects that carry the backing tag themselves without a value.
           schema:
             type: boolean
             default: false
