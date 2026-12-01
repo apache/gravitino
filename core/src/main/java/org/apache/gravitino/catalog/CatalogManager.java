@@ -840,16 +840,8 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       Map<String, SecretReference> secretReferences)
       throws NoSuchMetalakeException, CatalogAlreadyExistsException {
     NameIdentifier metalakeIdent = NameIdentifier.of(ident.namespace().levels());
-    if (secretBindings != null) {
-      checkCredentialProvidersNotSecret(secretBindings.keySet());
-    }
-    if (secretReferences != null) {
-      checkCredentialProvidersNotSecret(secretReferences.keySet());
-    }
-
     Map<String, String> mergedConfig =
-        SecretPropertyUtils.copyEntityProperties(
-            buildCatalogConf(provider, properties), secretBindings, secretReferences);
+        buildCatalogConf(provider, properties, secretBindings, secretReferences);
     long uid = idGenerator.nextId();
 
     Map<String, String> secretPlaintexts =
@@ -969,6 +961,19 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       String provider,
       String comment,
       Map<String, String> properties) {
+    testConnection(ident, type, provider, comment, properties, Map.of(), Map.of());
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      @Nullable Map<String, SecretBinding> secretBindings,
+      @Nullable Map<String, SecretReference> secretReferences) {
     NameIdentifier metalakeIdent = NameIdentifier.of(ident.namespace().levels());
 
     checkMetalake(metalakeIdent, store);
@@ -977,7 +982,15 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
         throw new CatalogAlreadyExistsException("Catalog %s already exists", ident);
       }
 
-      Map<String, String> mergedConfig = buildCatalogConf(provider, properties);
+      Map<String, String> mergedConfig =
+          buildCatalogConf(provider, properties, secretBindings, secretReferences);
+      Map<String, String> bindingPlaintexts =
+          secretManager.assembleSecretPlaintexts(
+              properties, mergedConfig, "catalog", DUMMY_ID.id(), secretBindings, secretReferences);
+      // Validate the same URNs as create. Only the connector needs the proposed plaintext values.
+      Map<String, String> probeConfig =
+          secretManager.toPlaintextProperties(
+              SecretPropertyUtils.mergeProperties(mergedConfig, bindingPlaintexts));
       Instant now = Instant.now();
       String creator = PrincipalUtils.getCurrentPrincipal().getName();
       CatalogEntity dummyEntity =
@@ -988,7 +1001,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
               .withType(type)
               .withProvider(provider)
               .withComment(comment)
-              .withProperties(StringIdentifier.newPropertiesWithId(DUMMY_ID, mergedConfig))
+              .withProperties(StringIdentifier.newPropertiesWithId(DUMMY_ID, probeConfig))
               .withAuditInfo(
                   AuditInfo.builder()
                       .withCreator(creator)
@@ -1006,7 +1019,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       try {
         wrapper.doWithCatalogOps(
             c -> {
-              c.testConnection(ident, type, provider, comment, mergedConfig);
+              c.testConnection(ident, type, provider, comment, probeConfig);
               return null;
             });
       } finally {
@@ -1772,6 +1785,20 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     Map<String, String> catalogSpecificConfig = loadCatalogSpecificConfig(newProperties, provider);
     return JdbcDriverProperties.withDefaultDriver(
         provider, mergeConf(newProperties, catalogSpecificConfig));
+  }
+
+  private Map<String, String> buildCatalogConf(
+      String provider,
+      @Nullable Map<String, String> properties,
+      @Nullable Map<String, SecretBinding> secretBindings,
+      @Nullable Map<String, SecretReference> secretReferences) {
+    if (secretBindings != null) {
+      checkCredentialProvidersNotSecret(secretBindings.keySet());
+    }
+    if (secretReferences != null) {
+      checkCredentialProvidersNotSecret(secretReferences.keySet());
+    }
+    return new HashMap<>(buildCatalogConf(provider, properties));
   }
 
   private Pair<Map<String, String>, Map<String, String>> getCatalogAlterProperty(

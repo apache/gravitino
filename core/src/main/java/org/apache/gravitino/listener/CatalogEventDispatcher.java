@@ -234,13 +234,29 @@ public class CatalogEventDispatcher implements CatalogDispatcher {
       String comment,
       Map<String, String> properties)
       throws Exception {
+    testConnection(ident, type, provider, comment, properties, Map.of(), Map.of());
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      @Nullable Map<String, SecretBinding> secretBindings,
+      @Nullable Map<String, SecretReference> secretReferences)
+      throws Exception {
     CatalogInfo catalogInfo =
         new CatalogInfo(ident.name(), type, provider, comment, properties, null);
     dispatchTestConnection(
         ident,
         catalogInfo,
         null,
-        () -> dispatcher.testConnection(ident, type, provider, comment, properties));
+        () ->
+            dispatcher.testConnection(
+                ident, type, provider, comment, properties, secretBindings, secretReferences));
   }
 
   @Override

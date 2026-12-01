@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.catalog;
 
+import static org.apache.gravitino.StringIdentifier.DUMMY_ID;
 import static org.apache.gravitino.StringIdentifier.ID_KEY;
 import static org.apache.gravitino.TestCatalog.PROPERTY_HIDDEN_KEY;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY1;
@@ -2712,6 +2713,108 @@ public class TestCatalogManager {
           original.getProperties(),
           entityStore.get(ident, EntityType.CATALOG, CatalogEntity.class).getProperties());
     }
+  }
+
+  @Test
+  void testPreCreateConnectionUsesProposedSecretsWithoutWriting() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "probe_secrets");
+      String referenceKey = PROPERTY_KEY5_PREFIX + "1";
+      Map<String, String> properties = Map.of(PROPERTY_KEY2, "value2");
+      Map<String, SecretBinding> bindings =
+          Map.of(PROPERTY_KEY1, new SecretBinding("memory", "proposed"));
+      Map<String, SecretReference> references =
+          Map.of(referenceKey, new SecretReference("reference", Map.of("path", "external")));
+
+      manager.testConnection(
+          ident, Catalog.Type.RELATIONAL, provider, "comment", properties, bindings, references);
+
+      Mockito.verify(manager)
+          .createCatalogWrapper(
+              Mockito.argThat(
+                  entity ->
+                      "proposed".equals(entity.getProperties().get(PROPERTY_KEY1))
+                          && "resolved-external".equals(entity.getProperties().get(referenceKey))),
+              Mockito.argThat(
+                  props ->
+                      SecretPropertyUtils.isSecretProperty(PROPERTY_KEY1, props.get(PROPERTY_KEY1))
+                          && SecretPropertyUtils.isSecretProperty(
+                              referenceKey, props.get(referenceKey))),
+              eq(false));
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+      Assertions.assertNull(
+          secrets
+              .getRegistry()
+              .getProvider("memory")
+              .currentSecretVersion(writeThroughUrn("catalog", DUMMY_ID.id(), PROPERTY_KEY1)));
+    }
+  }
+
+  @Test
+  void testPreCreateConnectionRejectsInvalidSecretsBeforeProbing() throws Exception {
+    try (SecretManager secrets = unreadableReferenceSecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "invalid_probe_secrets");
+      IllegalArgumentException missing =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  manager.testConnection(
+                      ident,
+                      Catalog.Type.RELATIONAL,
+                      provider,
+                      null,
+                      catalogProps(),
+                      Map.of(),
+                      Map.of(
+                          PROPERTY_KEY4,
+                          new SecretReference("unreadable", Map.of("path", "missing")))));
+      Assertions.assertTrue(
+          missing.getMessage().contains("Secret not found"), missing.getMessage());
+
+      IllegalArgumentException duplicate =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  manager.testConnection(
+                      ident,
+                      Catalog.Type.RELATIONAL,
+                      provider,
+                      null,
+                      catalogProps(),
+                      Map.of(PROPERTY_KEY1, new SecretBinding("memory", "duplicate")),
+                      Map.of()));
+      Assertions.assertTrue(
+          duplicate.getMessage().contains("Duplicate property key"), duplicate.getMessage());
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+    }
+  }
+
+  @Test
+  void testLegacyDispatcherHandlesPreCreateRequestsWithoutSecrets() throws Exception {
+    CatalogDispatcher legacy = Mockito.mock(CatalogDispatcher.class, Mockito.CALLS_REAL_METHODS);
+    NameIdentifier ident = NameIdentifier.of("metalake", "plain_probe");
+    Map<String, String> properties = catalogProps();
+    legacy.testConnection(
+        ident, Catalog.Type.RELATIONAL, provider, null, properties, Map.of(), Map.of());
+    Mockito.verify(legacy)
+        .testConnection(ident, Catalog.Type.RELATIONAL, provider, null, properties);
+
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            legacy.testConnection(
+                ident,
+                Catalog.Type.RELATIONAL,
+                provider,
+                null,
+                properties,
+                Map.of(PROPERTY_KEY4, new SecretBinding("memory", "proposed")),
+                Map.of()));
   }
 
   @Test

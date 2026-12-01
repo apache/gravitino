@@ -67,6 +67,8 @@ import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.ErrorConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
+import org.apache.gravitino.dto.secret.SecretBindingDTO;
+import org.apache.gravitino.dto.secret.SecretReferenceDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
@@ -76,6 +78,8 @@ import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.rest.RESTUtils;
+import org.apache.gravitino.secret.SecretBinding;
+import org.apache.gravitino.secret.SecretReference;
 import org.glassfish.hk2.utilities.binding.AbstractBinder;
 import org.glassfish.jersey.client.HttpUrlConnectorProvider;
 import org.glassfish.jersey.server.ResourceConfig;
@@ -358,19 +362,23 @@ public class TestCatalogOperations extends BaseOperationsTest {
     // A missing request body never reaches the connection test, so it is reported as a regular
     // HTTP 400 rather than through the HTTP 200 envelope used for connection-test failures.
     assertNullRequestBodyRejected(resp);
-    verify(manager, never()).testConnection(any(), any(), any(), any(), any());
+    verify(manager, never()).testConnection(any(), any(), any(), any(), any(), any(), any());
   }
 
   @Test
   public void testConnection() {
+    Map<String, String> properties = Map.of("key", "value");
+    SecretBinding binding = new SecretBinding("memory", "proposed-password");
+    SecretReference reference = new SecretReference("external", Map.of("path", "catalog/token"));
     CatalogCreateRequest req =
         new CatalogCreateRequest(
             "catalog1",
             Catalog.Type.RELATIONAL,
             "test",
             "comment",
-            ImmutableMap.of("key", "value"));
-    doNothing().when(manager).testConnection(any(), any(), any(), any(), any());
+            properties,
+            Map.of("password", SecretBindingDTO.fromSecretBinding(binding)),
+            Map.of("token", SecretReferenceDTO.fromSecretReference(reference)));
     Response resp =
         target("/metalakes/metalake1/catalogs/testConnection")
             .request(MediaType.APPLICATION_JSON_TYPE)
@@ -382,11 +390,20 @@ public class TestCatalogOperations extends BaseOperationsTest {
 
     BaseResponse testResponse = resp.readEntity(BaseResponse.class);
     Assertions.assertEquals(0, testResponse.getCode());
+    verify(manager)
+        .testConnection(
+            NameIdentifier.of("metalake1", "catalog1"),
+            Catalog.Type.RELATIONAL,
+            "test",
+            "comment",
+            properties,
+            Map.of("password", binding),
+            Map.of("token", reference));
 
     // test throw RuntimeException
     doThrow(new RuntimeException("connection failed"))
         .when(manager)
-        .testConnection(any(), any(), any(), any(), any());
+        .testConnection(any(), any(), any(), any(), any(), any(), any());
     Response resp1 =
         target("/metalakes/metalake1/catalogs/testConnection")
             .request(MediaType.APPLICATION_JSON_TYPE)
@@ -403,7 +420,9 @@ public class TestCatalogOperations extends BaseOperationsTest {
     ConnectionFailedException legacyFailure =
         new ConnectionFailedException(
             new IllegalStateException("database connection detail"), "connection failed");
-    doThrow(legacyFailure).when(manager).testConnection(any(), any(), any(), any(), any());
+    doThrow(legacyFailure)
+        .when(manager)
+        .testConnection(any(), any(), any(), any(), any(), any(), any());
     Response failedResponse =
         target("/metalakes/metalake1/catalogs/testConnection")
             .request(MediaType.APPLICATION_JSON_TYPE)

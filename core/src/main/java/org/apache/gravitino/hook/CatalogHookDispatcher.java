@@ -21,6 +21,7 @@ package org.apache.gravitino.hook;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
 import org.apache.gravitino.Entity;
@@ -192,7 +193,22 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
       String comment,
       Map<String, String> properties)
       throws Exception {
-    dispatcher.testConnection(ident, type, provider, comment, properties);
+    testConnection(ident, type, provider, comment, properties, Map.of(), Map.of());
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      @Nullable Map<String, SecretBinding> secretBindings,
+      @Nullable Map<String, SecretReference> secretReferences)
+      throws Exception {
+    dispatcher.testConnection(
+        ident, type, provider, comment, properties, secretBindings, secretReferences);
   }
 
   @Override

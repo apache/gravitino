@@ -20,6 +20,7 @@ package org.apache.gravitino.catalog;
 
 import java.util.Collections;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
 import org.apache.gravitino.CatalogProvider;
@@ -33,6 +34,7 @@ import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.secret.SecretBinding;
+import org.apache.gravitino.secret.SecretPropertyUtils;
 import org.apache.gravitino.secret.SecretReference;
 
 /**
@@ -241,6 +243,34 @@ public interface SupportsCatalogs {
       String comment,
       Map<String, String> properties)
       throws Exception;
+
+  /**
+   * Tests a proposed catalog configuration using its secrets without persisting them.
+   *
+   * @param ident the identifier of the catalog to test
+   * @param type the catalog type
+   * @param provider the catalog provider
+   * @param comment the catalog comment
+   * @param properties the catalog properties
+   * @param secretBindings proposed write-through bindings
+   * @param secretReferences external secret references
+   * @throws Exception if the connection test fails
+   */
+  default void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      @Nullable Map<String, SecretBinding> secretBindings,
+      @Nullable Map<String, SecretReference> secretReferences)
+      throws Exception {
+    if (SecretPropertyUtils.hasSecretMaps(secretBindings, secretReferences)) {
+      throw new UnsupportedOperationException(
+          "Testing a catalog connection with secrets is not supported");
+    }
+    testConnection(ident, type, provider, comment, properties);
+  }
 
   /**
    * Test the connection of an existing catalog using its stored configuration.

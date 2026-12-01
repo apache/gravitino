@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
 import org.apache.gravitino.NameIdentifier;
@@ -127,8 +128,23 @@ public class CatalogNormalizeDispatcher implements CatalogDispatcher {
       String comment,
       Map<String, String> properties)
       throws Exception {
+    testConnection(ident, type, provider, comment, properties, Map.of(), Map.of());
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      @Nullable Map<String, SecretBinding> secretBindings,
+      @Nullable Map<String, SecretReference> secretReferences)
+      throws Exception {
     NameValidationUtils.validateName("catalog", ident.name());
-    dispatcher.testConnection(ident, type, provider, comment, properties);
+    dispatcher.testConnection(
+        ident, type, provider, comment, properties, secretBindings, secretReferences);
   }
 
   @Override

@@ -45,6 +45,7 @@ import org.apache.gravitino.listener.CatalogEventDispatcher;
 import org.apache.gravitino.listener.DummyEventListener;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.info.CatalogInfo;
+import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -233,7 +234,13 @@ public class TestCatalogConnectionEvent {
     switch (mode) {
       case PRE_CREATE:
         target.testConnection(
-            IDENTIFIER, Catalog.Type.RELATIONAL, "jdbc-mysql", "comment", PROPERTIES);
+            IDENTIFIER,
+            Catalog.Type.RELATIONAL,
+            "jdbc-mysql",
+            "comment",
+            PROPERTIES,
+            Map.of("token", new SecretBinding("memory", SECRET)),
+            Map.of());
         break;
       case STORED:
         target.testConnection(IDENTIFIER);
