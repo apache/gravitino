@@ -243,8 +243,10 @@ paths:
         direct definition memberships. A draft domain with subdomains, Knowledge Base Articles
         or glossary terms returns HTTP 409 (NonEmptyDomainException, code 1005). Detach or
         delete its subdomains and remove its definition memberships before retrying.
-        Detaching a glossary term requires edit access to the term, read access to the domain,
-        and effective VIEW_DEFINITION and CREATE_DEFINITION on that domain.
+        Under immediate publication or for a draft term, clearing its governing domain takes
+        term edit access and effective CREATE_DEFINITION on General. Under an approval
+        policy, a source editor can propose clearing an approved term's domain. A steward with
+        MANAGE_DEFINITIONS on General must approve the move. The built-in General domain cannot be deleted.
         Deletion keeps the backing tag, its assignments and tagged objects.
         Returns dropped=false if the domain is absent or is a draft hidden from the caller.
         Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake.
@@ -288,7 +290,7 @@ paths:
       summary: Attach or move a domain
       operationId: setDomainParent
       description: >-
-        Attaches the child addressed by this path under a top-level parent, replacing its current parent. The backing tag and member assignments are unchanged; inherited permissions and membership roll-ups follow the new parent. The destination must be top-level, not this domain, and published if the child is published. A domain with children cannot be attached. Requires MANAGE_DOMAIN on both the domain and the new parent, inherited from their current scopes. Hidden drafts return 404; other permission failures return 403.
+        Attaches the child addressed by this path under a top-level parent, replacing its current parent. The backing tag and member assignments are unchanged; inherited permissions and membership roll-ups follow the new parent. The destination must be top-level, not this domain, and published if the child is published. The built-in General domain and domains with children must stay top-level. Requires MANAGE_DOMAIN on both the domain and the new parent, inherited from their current scopes. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:

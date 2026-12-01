@@ -43,7 +43,6 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.exceptions.ArticleRevisionConflictException;
 import org.apache.gravitino.exceptions.KnowledgeBaseArticleAlreadyExistsException;
-import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchKnowledgeBaseArticleException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
@@ -54,7 +53,6 @@ import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper
 import org.apache.gravitino.storage.relational.po.KnowledgeBaseArticlePO;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ExpectedRevision;
-import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.MissingArticleScopeException;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.NameConflictException;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ScopedArticle;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.StoredContent;
@@ -154,8 +152,9 @@ public final class ArticleManager {
             articles.createScoped(
                 ident,
                 () -> {
-                  if (authorizationEnabled) {
-                    ArticleAccess.forRequest(metalake).requireCreate();
+                  if (authorizationEnabled
+                      && (!request.objects().isEmpty() || !request.terms().isEmpty())) {
+                    domains.check(plan.get(), Set.of(), false);
                   }
                   Set<Binding> bindings = Set.of();
                   if (!request.objects().isEmpty()) {
@@ -281,9 +280,7 @@ public final class ArticleManager {
             throw new NoSuchMetalakeException(missing, "Metalake %s does not exist", metalake);
           }
           ArticleAccess access = authorizationEnabled ? ArticleAccess.forRequest(metalake) : null;
-          if (access != null && !access.canView()) {
-            return List.of();
-          }
+          if (access != null && access.lakeViewDenied()) return List.of();
           ArticleDomains domains = new ArticleDomains(metalake, authorizationEnabled);
           List<KnowledgeBaseArticleEntity> candidates =
               articles.listForPreview(namespace, domain == null ? null : domains.scope(domain));
@@ -455,7 +452,7 @@ public final class ArticleManager {
     return Result.from(
         articles.editScoped(
             ident,
-            plan == null ? null : plan.named().keySet(),
+            plan == null ? (authorizationEnabled ? Set.of() : null) : plan.named().keySet(),
             termPlan == null ? Set.of() : termPlan.targets(),
             lake -> assetPlan == null ? Set.of() : assets.lock(lake, assetPlan),
             state -> {
@@ -492,20 +489,21 @@ public final class ArticleManager {
                     missing, "Article %s does not exist", ident)));
   }
 
-  /** Detaches a member using Domain management authority, including when the Article is hidden. */
+  /** Moves a matching Article to General using the ordinary conditional edit path. */
   public void detachDomain(String metalake, String name, String domain) {
+    NameIdentifier article = ident(metalake, name);
+    ScopedArticle observed = loadStored(article, () -> articles.getForPreview(article));
+    requireEdit(metalake, observed.article());
     ArticleDomains domains = new ArticleDomains(metalake, authorizationEnabled);
-    long id = domains.manage(domain);
-    try {
-      articles.detachDomain(
-          ident(metalake, name),
-          id,
-          lake -> domains.lockManaged(lake, id, domain),
-          ArticleEdits::modifiedAudit,
-          policy);
-    } catch (MissingArticleScopeException missing) {
-      throw new NoSuchDomainException(missing, "Domain %s does not exist", domain);
-    }
+    if (!domains.matchesSource(domain, observed.article().domainIds())) return;
+    Preconditions.checkArgument(
+        observed.article().domainIds().size() == 1,
+        "Select the governing domain with updateDomains to normalize a legacy Article");
+    alterArticle(
+        metalake,
+        name,
+        Result.from(observed).revisionToken(),
+        KnowledgeBaseArticleChange.updateDomains(new String[0]));
   }
 
   /** Deletes the Article and its relations, returning false when the Article is absent. */
@@ -575,7 +573,7 @@ public final class ArticleManager {
             return project.apply(loadStored(ident, fetch));
           }
           ArticleAccess access = ArticleAccess.forRequest(NameIdentifierUtil.getMetalake(ident));
-          if (!access.canView()) {
+          if (access.lakeViewDenied()) {
             throw new NoSuchKnowledgeBaseArticleException("Article %s does not exist", ident);
           }
           T result = loadStored(ident, fetch);

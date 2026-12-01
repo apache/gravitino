@@ -94,7 +94,7 @@ class TestArticleTermBindings extends TestJDBCBackend {
                 KnowledgeBaseArticleChange.addTerms("Cost", "Missing")));
     assertEquals(created.revisionToken(), articles.loadArticle(LAKE, "guide").revisionToken());
     assertEquals("body", articles.getArticleContent(LAKE, "guide").body().content());
-    assertTrue(articles.loadArticle(LAKE, "guide").article().domains().isEmpty());
+    assertEquals(List.of("General"), articles.loadArticle(LAKE, "guide").article().domains());
     var edited =
         articles.alterArticle(
             LAKE,
@@ -252,7 +252,7 @@ class TestArticleTermBindings extends TestJDBCBackend {
         second.terms()[ArticleListFilter.DEFAULT_LIMIT - 1].name());
     assertFalse(second.termsHasMore());
     var summary = summaries.get(0);
-    assertTrue(List.of(summary.domains()).isEmpty());
+    assertEquals(List.of("General"), List.of(summary.domains()));
     assertEquals(ArticleListFilter.DEFAULT_LIMIT, summary.terms().length);
     assertTrue(summary.termsHasMore());
   }

@@ -689,3 +689,39 @@ CREATE INDEX IF NOT EXISTS idx_kba_relation_deleted ON kb_article_relation_meta 
 CREATE INDEX IF NOT EXISTS idx_owner_meta_metalake ON owner_meta (metalake_id, deleted_at);
 
 CREATE INDEX IF NOT EXISTS idx_kba_binding_scan ON kb_article_relation_meta (target_type, deleted_at, id);
+
+ALTER TABLE `domain_meta` ADD COLUMN IF NOT EXISTS `is_general` BOOLEAN NOT NULL DEFAULT FALSE;
+COMMENT ON COLUMN `domain_meta`.`is_general` IS 'whether this is the built-in General domain of the metalake';
+
+-- Existing metalakes receive the same published General domain as newly created metalakes.
+-- A pre-existing user domain named General causes a unique-key conflict, preserving its grants.
+INSERT INTO `domain_meta` (`domain_id`, `domain_name`, `metalake_id`, `domain_status`, `properties`, `audit_info`, `is_general`)
+SELECT FLOOR(RAND() * 9007199254740991), 'General', m.`metalake_id`, 'PUBLISHED', '{}', m.`audit_info`, TRUE
+FROM `metalake_meta` m
+WHERE m.`deleted_at` = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM `domain_meta` d
+      WHERE d.`metalake_id` = m.`metalake_id` AND d.`is_general` = TRUE AND d.`deleted_at` = 0
+  );
+
+INSERT INTO `domain_member_rel` (`metalake_id`, `domain_id`, `member_type`, `member_id`, `audit_info`)
+SELECT t.`metalake_id`, d.`domain_id`, 'GLOSSARY_TERM', t.`term_id`, t.`audit_info`
+FROM `glossary_term_meta` t
+JOIN `domain_meta` d ON d.`metalake_id` = t.`metalake_id` AND d.`is_general` = TRUE AND d.`deleted_at` = 0
+WHERE t.`deleted_at` = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM `domain_member_rel` r
+      WHERE r.`metalake_id` = t.`metalake_id` AND r.`member_type` = 'GLOSSARY_TERM'
+        AND r.`member_id` = t.`term_id` AND r.`deleted_at` = 0
+  );
+
+INSERT INTO `domain_member_rel` (`metalake_id`, `domain_id`, `member_type`, `member_id`, `audit_info`)
+SELECT a.`metalake_id`, d.`domain_id`, 'KNOWLEDGE_BASE_ARTICLE', a.`article_id`, a.`audit_info`
+FROM `kb_article_meta` a
+JOIN `domain_meta` d ON d.`metalake_id` = a.`metalake_id` AND d.`is_general` = TRUE AND d.`deleted_at` = 0
+WHERE a.`deleted_at` = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM `domain_member_rel` r
+      WHERE r.`metalake_id` = a.`metalake_id` AND r.`member_type` = 'KNOWLEDGE_BASE_ARTICLE'
+        AND r.`member_id` = a.`article_id` AND r.`deleted_at` = 0
+  );

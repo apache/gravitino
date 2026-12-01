@@ -105,6 +105,16 @@ public class GlossaryTermVersionBaseSQLProvider {
           """;
   }
 
+  /** Records the effective domain of a legacy candidate before retiring its open state. */
+  public String freezeLegacySnapshot() {
+    return """
+          UPDATE glossary_term_version_info
+          SET snapshot = #{snapshot}
+          WHERE term_id = #{termId}
+            AND version_id = #{versionId}
+          """;
+  }
+
   /** Records the decision without replacing the snapshot. */
   public String updateVersionLifecycle() {
     return """

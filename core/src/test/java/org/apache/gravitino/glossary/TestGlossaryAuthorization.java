@@ -362,9 +362,18 @@ class TestGlossaryAuthorization extends TestJDBCBackend {
     assertEquals(3, as("writer", () -> manager.listTerms(LAKE)).size());
     for (Privilege.Name privilege :
         List.of(Privilege.Name.CREATE_DEFINITION, Privilege.Name.MANAGE_DEFINITIONS)) {
-      Mockito.verify(observed)
-          .authorize(
-              Mockito.any(), Mockito.eq(LAKE), Mockito.any(), Mockito.eq(privilege), Mockito.any());
+      for (var scope :
+          List.of(
+              MetadataObjects.of(null, LAKE, MetadataObject.Type.METALAKE),
+              MetadataObjects.of(null, "General", MetadataObject.Type.DOMAIN))) {
+        Mockito.verify(observed)
+            .authorize(
+                Mockito.any(),
+                Mockito.eq(LAKE),
+                Mockito.eq(scope),
+                Mockito.eq(privilege),
+                Mockito.any());
+      }
     }
     Mockito.verify(observed, Mockito.times(2))
         .isGlossaryTermOwner(Mockito.any(), Mockito.eq(LAKE), Mockito.anyLong(), Mockito.any());

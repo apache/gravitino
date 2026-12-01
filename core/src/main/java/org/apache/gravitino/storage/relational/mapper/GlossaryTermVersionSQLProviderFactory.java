@@ -73,6 +73,11 @@ public class GlossaryTermVersionSQLProviderFactory {
     return getProvider().listVersionIdsByTermId();
   }
 
+  /** Delegates {@link GlossaryTermVersionBaseSQLProvider#freezeLegacySnapshot}. */
+  public static String freezeLegacySnapshot() {
+    return getProvider().freezeLegacySnapshot();
+  }
+
   /** Delegates {@link GlossaryTermVersionBaseSQLProvider#updateVersionLifecycle}. */
   public static String updateVersionLifecycle() {
     return getProvider().updateVersionLifecycle();

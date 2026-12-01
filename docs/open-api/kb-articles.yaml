@@ -118,6 +118,9 @@ paths:
       tags: [knowledge-base]
       summary: Create a Knowledge Base Article
       description: Creates the Article and its initial Domain, Term and asset relations in one transaction.
+        A single governing domain is allowed. Omitting it or supplying an empty list selects General.
+        Creation requires effective CREATE_DEFINITION at the destination. Selecting a domain other than General also
+        requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
         The server generates a name from the title if the caller omits it. New Term bindings
         require approved Terms.
       requestBody:
@@ -176,7 +179,11 @@ paths:
       tags: [knowledge-base]
       summary: Alter a Knowledge Base Article
       description: Applies all changes atomically. Supplying expectedRevision makes the edit conditional on
-        the Article identity and revision. A matching no-op preserves the revision.
+        the Article identity and revision. Changing the governing domain requires Article edit access and
+        effective CREATE_DEFINITION at the final destination. A new destination other than General also
+        requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
+        Clearing the list moves the Article to General.
+        A matching no-op preserves the revision.
       requestBody:
         required: true
         content:
@@ -328,12 +335,11 @@ paths:
       tags: [knowledge-base]
       summary: Detach an Article from one domain
       description: >-
-        Checks effective MANAGE_DOMAIN on the requested domain before looking up the Article.
-        A domain administrator can detach a hidden draft. Removing a membership advances the
-        Article revision once and preserves memberships in other domains.
+        Moves a matching Article to General. Requires Article edit access and effective
+        CREATE_DEFINITION on General. Moving the Article advances its revision once.
       responses:
         "200":
-          description: The membership was removed, or the Article or membership was already absent.
+          description: The Article moved to General or already belonged to a different domain.
           content:
             application/json:
               schema:
@@ -347,7 +353,7 @@ paths:
         "403":
           $ref: ./openapi.yaml#/components/responses/ForbiddenErrorResponse
         "404":
-          $ref: ./domains.yaml#/components/responses/MissingDomainResponse
+          $ref: "#/components/responses/NotFound"
         "406":
           $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
         "409":
@@ -461,7 +467,7 @@ components:
           allOf:
             - $ref: "#/components/schemas/ArticleStatus"
         domains:
-          $ref: "#/components/schemas/Names"
+          $ref: "#/components/schemas/GoverningDomain"
         terms:
           $ref: "#/components/schemas/Names"
         objects:
@@ -479,6 +485,11 @@ components:
         domains: [Finance]
         terms: [net-revenue]
         objects: [{type: TABLE, namespace: [iceberg, sales], name: orders}]
+    GoverningDomain:
+      type: array
+      maxItems: 1
+      items: {type: string, minLength: 1}
+      description: Supply a single governing domain or an empty array for General.
     ArticleUpdatesRequest:
       type: object
       required: [updates]
@@ -518,7 +529,7 @@ components:
           properties:
             "@type": {type: string, enum: [updateDomains]}
             newDomains:
-              $ref: "#/components/schemas/Names"
+              $ref: "#/components/schemas/GoverningDomain"
         - type: object
           required: ["@type", newStatus]
           properties:

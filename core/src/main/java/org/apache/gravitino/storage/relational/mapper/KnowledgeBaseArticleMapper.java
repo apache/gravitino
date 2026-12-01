@@ -133,7 +133,10 @@ public interface KnowledgeBaseArticleMapper {
       @Param("allDrafts") boolean allDrafts,
       @Param("ownerIds") ArticleOwnerIds ownerIds,
       @Param("pattern") @Nullable String pattern,
-      @Param("nulPatternParts") @Nullable String nulPatternParts);
+      @Param("nulPatternParts") @Nullable String nulPatternParts,
+      @Param("limit") int limit,
+      @Param("offset") int offset,
+      @Param("cursor") @Nullable KnowledgeBaseArticlePO cursor);
 
   /** Reads metadata and relations together in a caller's transaction. */
   @SelectProvider(type = KnowledgeBaseArticleLookupSQL.class, method = "joined")

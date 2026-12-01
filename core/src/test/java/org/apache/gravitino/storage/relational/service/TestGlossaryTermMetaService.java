@@ -489,20 +489,18 @@ public class TestGlossaryTermMetaService extends TestJDBCBackend {
   @TestTemplate
   public void testReadsCarryStoredDomains() throws Exception {
     setupMetalake();
-    long sales = domain("Sales");
-    service.insert(term(101, "One").build(), false);
+    domain("Sales");
+    service.insert(term(101, "One").withDomains("Sales").build(), false);
     service.insert(term(102, "Two").build(), false);
-    SessionUtils.doWithCommit(
-        GlossaryTermDomainRelMapper.class,
-        ignored -> GlossaryTermDomainService.getInstance().add(100, 101, sales));
     String[] one = {"Sales"};
     Assertions.assertArrayEquals(one, service.get(ident("One")).domains());
     Assertions.assertArrayEquals(one, service.getWithMetalakeId(ident("One")).term().domains());
-    Assertions.assertArrayEquals(new String[0], service.get(ident("Two")).domains());
+    Assertions.assertArrayEquals(
+        new String[] {Domain.GENERAL}, service.get(ident("Two")).domains());
     Map<String, String[]> listed = new HashMap<>();
     service.list(NS).forEach(t -> listed.put(t.name(), t.domains()));
     Assertions.assertArrayEquals(one, listed.get("One"));
-    Assertions.assertArrayEquals(new String[0], listed.get("Two"));
+    Assertions.assertArrayEquals(new String[] {Domain.GENERAL}, listed.get("Two"));
     Assertions.assertArrayEquals(
         one, service.listTermsByIds(NS, 100, Set.of(101L)).get(0).domains());
     Assertions.assertArrayEquals(
@@ -513,8 +511,15 @@ public class TestGlossaryTermMetaService extends TestJDBCBackend {
   @TestTemplate
   public void testSynonymsAndDomainsShareStatementSnapshot() throws Exception {
     setupMetalake();
-    service.insert(term(101, "One").withSynonyms(new String[] {"First", "Second"}).build(), false);
-    for (String name : List.of("Finance", "Retail", "Sales")) {
+    domain("Finance");
+    service.insert(
+        term(101, "One")
+            .withDomains("Finance")
+            .withSynonyms(new String[] {"First", "Second"})
+            .build(),
+        false);
+    // Recreate historical multi-domain memberships for snapshot compatibility.
+    for (String name : List.of("Retail", "Sales")) {
       long id = domain(name);
       SessionUtils.doWithCommit(
           GlossaryTermDomainRelMapper.class,
@@ -546,13 +551,10 @@ public class TestGlossaryTermMetaService extends TestJDBCBackend {
   @TestTemplate
   public void testUpdateIgnoresEntityDomains() throws Exception {
     setupMetalake();
-    long sales = domain("Sales");
+    domain("Sales");
     domain("Finance");
-    service.insert(term(101, "One").withDomains("Finance").build(), false);
-    Assertions.assertArrayEquals(new String[0], service.get(ident("One")).domains());
-    SessionUtils.doWithCommit(
-        GlossaryTermDomainRelMapper.class,
-        ignored -> GlossaryTermDomainService.getInstance().add(100, 101, sales));
+    service.insert(term(101, "One").withDomains("Sales").build(), false);
+    Assertions.assertArrayEquals(new String[] {"Sales"}, service.get(ident("One")).domains());
     service.update(
         ident("One"),
         (GlossaryTermEntity old) ->

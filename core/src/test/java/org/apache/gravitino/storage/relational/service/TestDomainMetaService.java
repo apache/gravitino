@@ -180,8 +180,10 @@ public class TestDomainMetaService extends TestJDBCBackend {
         () ->
             domainMetaService.getDomainByIdentifier(
                 NameIdentifierUtil.ofDomain(METALAKE_NAME, "missing")));
-    Assertions.assertTrue(
-        domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).isEmpty());
+    DomainEntity general = generalDomain(METALAKE_NAME);
+    Assertions.assertEquals(
+        List.of(general),
+        domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)));
 
     DomainEntity finance = newDomain(METALAKE_NAME, "Finance", "finance comment");
     DomainEntity trading = newDomain(METALAKE_NAME, "Finance_Trading", null);
@@ -202,9 +204,8 @@ public class TestDomainMetaService extends TestJDBCBackend {
 
     List<DomainEntity> domains =
         backend.list(NamespaceUtil.ofDomain(METALAKE_NAME), Entity.EntityType.DOMAIN, true);
-    Assertions.assertEquals(2, domains.size());
-    Assertions.assertTrue(domains.contains(finance));
-    Assertions.assertTrue(domains.contains(trading));
+    Assertions.assertEquals(3, domains.size());
+    Assertions.assertEquals(Set.of(general, finance, trading), Set.copyOf(domains));
 
     List<DomainEntity> batch =
         domainMetaService.batchGetDomainByIdentifier(
@@ -238,7 +239,11 @@ public class TestDomainMetaService extends TestJDBCBackend {
     Assertions.assertEquals(
         anotherFinance, domainMetaService.getDomainByIdentifier(anotherFinance.nameIdentifier()));
     Assertions.assertEquals(
-        1, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
+        Set.of(generalDomain(METALAKE_NAME), finance),
+        Set.copyOf(domainMetaService.listDomainsByNamespace(finance.namespace())));
+    Assertions.assertEquals(
+        Set.of(generalDomain(anotherMetalakeName), anotherFinance),
+        Set.copyOf(domainMetaService.listDomainsByNamespace(anotherFinance.namespace())));
   }
 
   @TestTemplate
@@ -311,17 +316,16 @@ public class TestDomainMetaService extends TestJDBCBackend {
             domainMetaService.getDomainByIdentifier(
                 NameIdentifierUtil.ofDomain(METALAKE_NAME, "Finance_Tax")));
     Assertions.assertEquals(
-        1, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
+        2, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
 
     // The ID cannot be taken over by a domain of another metalake.
     DomainEntity elsewhere =
         finance.toBuilder().withNamespace(NamespaceUtil.ofDomain(anotherMetalakeName)).build();
     Assertions.assertThrows(
         EntityAlreadyExistsException.class, () -> domainMetaService.insertDomain(elsewhere, true));
-    Assertions.assertTrue(
-        domainMetaService
-            .listDomainsByNamespace(NamespaceUtil.ofDomain(anotherMetalakeName))
-            .isEmpty());
+    Assertions.assertEquals(
+        List.of(generalDomain(anotherMetalakeName)),
+        domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(anotherMetalakeName)));
   }
 
   @TestTemplate
@@ -740,9 +744,12 @@ public class TestDomainMetaService extends TestJDBCBackend {
             .getDomainByIdentifier(financeDomain.nameIdentifier())
             .backingTag()
             .orElse(null));
-    Assertions.assertTrue(
+    Assertions.assertEquals(
+        Set.of(trading.name(), financeDomain.name()),
         domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).stream()
-            .allMatch(domain -> domain.backingTag().isPresent()));
+            .filter(domain -> domain.backingTag().isPresent())
+            .map(DomainEntity::name)
+            .collect(Collectors.toSet()));
 
     // The binding is by tag ID, so a renamed tag keeps backing the domain under its new name.
     TagMetaService.getInstance()
@@ -1014,7 +1021,7 @@ public class TestDomainMetaService extends TestJDBCBackend {
       Assertions.assertEquals(first, stored);
     }
     Assertions.assertEquals(
-        1, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
+        2, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
   }
 
   @TestTemplate
@@ -1643,6 +1650,11 @@ public class TestDomainMetaService extends TestJDBCBackend {
         domainMetaService
             .getDomainByIdentifier(NameIdentifierUtil.ofDomain(METALAKE_NAME, "Finance"))
             .backingTagId());
+  }
+
+  private static DomainEntity generalDomain(String metalake) {
+    return DomainMetaService.getInstance()
+        .getDomainByIdentifier(NameIdentifierUtil.ofDomain(metalake, Domain.GENERAL));
   }
 
   private DomainEntity newDomain(String metalake, String name, String comment) {

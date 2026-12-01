@@ -100,7 +100,7 @@ class Domain(Auditable):
 
     @abstractmethod
     def attach_to_parent(self, parent: str) -> Domain:
-        """Attach or move to a parent and return a new snapshot."""
+        """Set the parent and return a new snapshot. General stays top-level."""
         raise NotImplementedError
 
     @abstractmethod
