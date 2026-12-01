@@ -55,9 +55,10 @@ import org.apache.gravitino.tag.TagValue;
  * <p>A new domain is a draft. A sub-domain can be published only under a published parent, and a
  * domain can be unpublished only when none of its sub-domains is published.
  *
- * <p>Every new domain is backed by a tag, either a new tag without values or an existing tag with
- * an optional value allowed by the tag. A tag has either one binding without a value, or bindings
- * with values where each value backs at most one domain; a conflicting binding fails with {@link
+ * <p>Every new domain is backed by a tag, either a new tag without values or an existing tag that
+ * allows the binding value, if any. A binding without a value needs a tag that accepts an
+ * assignment without a value. A tag has either one binding without a value, or bindings with values
+ * where each value backs at most one domain; a conflicting binding fails with {@link
  * BackingTagAlreadyBoundException}.
  *
  * <p>The rules are checked against the domains as they are under the row locks of the change, so a
@@ -125,7 +126,7 @@ public interface DomainDispatcher {
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
    * @throws IllegalArgumentException If the backing tag is null, a value is given for a tag to
-   *     create, or the value is not allowed by the existing tag.
+   *     create, or the existing tag does not allow the value or, without a value, requires one.
    */
   DomainEntity createDomain(
       String metalake,
@@ -161,8 +162,8 @@ public interface DomainDispatcher {
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
    * @throws IllegalArgumentException If the parent is the sub-domain itself or a sub-domain, the
-   *     backing tag is null, a value is given for a tag to create, or the value is not allowed by
-   *     the existing tag.
+   *     backing tag is null, a value is given for a tag to create, or the existing tag does not
+   *     allow the value or, without a value, requires one.
    */
   DomainEntity createSubdomain(
       String metalake,
@@ -247,7 +248,8 @@ public interface DomainDispatcher {
    * @throws NoSuchTagException If the tag does not exist.
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
-   * @throws IllegalArgumentException If the value is not allowed by the tag.
+   * @throws IllegalArgumentException If the tag does not allow the value or, without a value,
+   *     requires one.
    */
   DomainEntity updateBackingTag(String metalake, String name, @Nullable TagValue backingTag)
       throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,

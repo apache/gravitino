@@ -64,6 +64,7 @@ import org.apache.gravitino.meta.TopicEntity;
 import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.tag.EffectiveTagResolver;
 import org.apache.gravitino.tag.EffectiveTagResolver.ResolvedTag;
+import org.apache.gravitino.tag.TagAssignment;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.slf4j.Logger;
@@ -441,16 +442,14 @@ final class DomainMembershipResolver {
         if (byValue == null) {
           continue;
         }
-        addMatch(matches, byValue.get(null), object, assignment.source());
-        assignment
-            .tag()
-            .assignment()
-            .ifPresent(
-                tag -> {
-                  for (String value : tag.values()) {
-                    addMatch(matches, byValue.get(value), object, assignment.source());
-                  }
-                });
+        // A binding without a value matches only an assignment without a value.
+        String[] values = assignmentValues(assignment.tag());
+        if (values.length == 0) {
+          addMatch(matches, byValue.get(null), object, assignment.source());
+        }
+        for (String value : values) {
+          addMatch(matches, byValue.get(value), object, assignment.source());
+        }
       }
       if (matches.keySet().stream().anyMatch(i -> selected.contains(scope.get(i).id()))) {
         members.add(new DomainMemberInfo(object, matches.values().toArray(new DomainRelation[0])));
@@ -482,20 +481,25 @@ final class DomainMembershipResolver {
       return null;
     }
 
-    // A null binding value accepts any assignment; a specified value must match exactly.
+    // A null binding value accepts only an assignment without a value; a specified value must
+    // match exactly.
     for (ResolvedTag assignment : effective) {
       TagEntity tag = assignment.tag();
+      String[] values = assignmentValues(tag);
       if (Objects.equals(domain.backingTagId(), tag.id())
           && (domain.backingTagValue() == null
-              || tag.assignment()
-                  .map(a -> Arrays.asList(a.values()).contains(domain.backingTagValue()))
-                  .orElse(false))) {
+              ? values.length == 0
+              : Arrays.asList(values).contains(domain.backingTagValue()))) {
         return assignment.source().equals(object)
             ? DomainRelation.direct()
             : DomainRelation.inherited(assignment.source());
       }
     }
     return null;
+  }
+
+  private static String[] assignmentValues(TagEntity tag) {
+    return tag.assignment().map(TagAssignment::values).orElse(new String[0]);
   }
 
   private Map<Long, List<GenericEntity>> listAssignments(

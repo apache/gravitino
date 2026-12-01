@@ -69,7 +69,7 @@ paths:
       summary: Create a domain
       operationId: createDomain
       description: >-
-        Creates a DRAFT domain, its optional parent edge and an optional new backing tag atomically. A failure leaves no new domain or tag behind. Requires MANAGE_DOMAIN on the metalake and, when specified, the parent. The backing tag must be explicit: create=true creates a new valueless tag and never adopts an existing tag; create=false binds an existing tag whatever values it allows. Bindings use tag identity, so tag rename preserves a binding while delete/recreate does not. A tag backs at most one domain. Membership depends only on the presence of the tag; any value on an assignment is ignored. A new tag additionally requires CREATE_TAG on the metalake; an existing tag requires ownership of that tag or the metalake. Hidden drafts return 404; other permission failures return 403.
+        Creates a DRAFT domain, its optional parent edge and an optional new backing tag atomically. A failure leaves no new domain or tag behind. Requires MANAGE_DOMAIN on the metalake and, when specified, the parent. The backing tag must be explicit: create=true creates a new valueless tag and never adopts an existing tag; create=false binds an existing tag that accepts an assignment without a value; a tag with an allowed-values list returns 400. Bindings use tag identity, so tag rename preserves a binding while delete/recreate does not. A tag backs at most one domain. An object is a member only through an assignment of the tag without a value; an assignment with a value does not count. A new tag additionally requires CREATE_TAG on the metalake; an existing tag requires ownership of that tag or the metalake. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:
@@ -369,7 +369,7 @@ paths:
       summary: Set or remove the backing tag
       operationId: setDomainBackingTag
       description: >-
-        Binds an existing tag by name, whatever values it allows, or removes the binding when backingTag is null. A tag backs at most one domain. Members are not migrated; previous tag assignments remain unchanged. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Binding a tag additionally requires ownership of that tag or the metalake; removing a binding needs no tag privilege. Hidden drafts return 404; other permission failures return 403.
+        Binds an existing tag by name, or removes the binding when backingTag is null. The tag must accept an assignment without a value; a tag with an allowed-values list returns 400. A tag backs at most one domain. Members are not migrated; previous tag assignments remain unchanged. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Binding a tag additionally requires ownership of that tag or the metalake; removing a binding needs no tag privilege. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:
@@ -734,7 +734,7 @@ components:
           properties:
             name:
               type: string
-              description: The name of the backing tag. Objects that carry the tag are members whatever values the assignment has.
+              description: The name of the backing tag. Objects that carry the tag without a value are members.
         audit:
           $ref: "./openapi.yaml#/components/schemas/Audit"
         relations:
@@ -839,7 +839,7 @@ components:
         create:
           type: boolean
           default: false
-          description: True creates a new valueless tag. False binds an existing tag, whatever values it allows.
+          description: True creates a new valueless tag. False binds an existing tag that accepts an assignment without a value.
 
     DomainName:
       type: string

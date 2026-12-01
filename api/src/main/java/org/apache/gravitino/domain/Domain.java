@@ -34,9 +34,9 @@ import org.apache.gravitino.exceptions.TagAlreadyExistsException;
  * A domain groups metadata objects from any catalog under a business name, such as "Finance". A
  * leaf metadata object, of a type in {@link DomainMember#SUPPORTED_TYPES}, is a member of a domain
  * when it carries the domain's backing tag, directly or inherited from its catalog or schema. The
- * default member listing includes catalogs and schemas that directly carry a backing tag.
- * Membership depends only on the presence of the backing tag: a value on an assignment of the tag
- * is ignored.
+ * default member listing includes catalogs and schemas that directly carry a backing tag. Only an
+ * assignment of the backing tag without a value makes an object a member; an assignment with a
+ * value does not.
  *
  * <p>Names have 1 to 64 ASCII letters, digits, underscores or hyphens and may not start with a
  * hyphen. The names {@code *} and {@code system} (in any letter case) are reserved.
@@ -109,9 +109,9 @@ public interface Domain extends Auditable {
   Optional<String> parent();
 
   /**
-   * Returns the name of the backing tag of the domain. The metadata objects that carry this tag,
-   * with or without values, are the members of the domain; any value on an assignment of the tag is
-   * ignored. A tag backs at most one domain.
+   * Returns the name of the backing tag of the domain. The metadata objects that carry this tag
+   * without a value are the members of the domain; an assignment with a value does not make an
+   * object a member. A tag backs at most one domain.
    *
    * <p>The domain refers to the tag itself, not to its name: a renamed tag keeps backing the
    * domain, and a new tag with the name of a deleted one does not.
@@ -199,7 +199,8 @@ public interface Domain extends Auditable {
    * @throws BackingTagAlreadyBoundException If the tag already backs another domain.
    * @throws ForbiddenException If a tag is set and the caller owns neither the tag nor the
    *     metalake. Removing the backing tag needs no privilege on the tag.
-   * @throws IllegalArgumentException If the tag name is blank.
+   * @throws IllegalArgumentException If the tag name is blank, or the tag has an allowed-values
+   *     list.
    */
   Domain updateBackingTag(@Nullable String backingTag)
       throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,
@@ -210,7 +211,8 @@ public interface Domain extends Auditable {
    *
    * <p>The backing tag is always given explicitly. With {@code createBackingTag} set, a new tag
    * without values is created with the given name and owned by the caller; otherwise the given
-   * existing tag is bound, whatever values it allows. An existing tag is never adopted implicitly.
+   * existing tag is bound, which must accept an assignment without a value: a tag with an
+   * allowed-values list cannot back a domain. An existing tag is never adopted implicitly.
    *
    * <p>The sub-domain, a new backing tag and the link to this domain are created together: if the
    * creation fails, none of them is created, and an existing tag to bind is left unchanged.
@@ -229,8 +231,9 @@ public interface Domain extends Auditable {
    * @throws BackingTagAlreadyBoundException If the existing tag already backs another domain.
    * @throws ForbiddenException If the caller does not own the existing backing tag or the metalake,
    *     or may not create tags.
-   * @throws IllegalArgumentException If the backing tag is null or blank, this domain is itself a
-   *     sub-domain, or the sub-domain cannot be created under this domain.
+   * @throws IllegalArgumentException If the backing tag is null or blank, the existing backing tag
+   *     has an allowed-values list, this domain is itself a sub-domain, or the sub-domain cannot be
+   *     created under this domain.
    */
   Domain createSubdomain(
       String name,

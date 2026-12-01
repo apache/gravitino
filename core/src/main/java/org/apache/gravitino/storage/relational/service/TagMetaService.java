@@ -25,6 +25,7 @@ import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATI
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Strings;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Table;
@@ -314,15 +315,16 @@ public class TagMetaService {
                   mapper.listDomainAssignments(
                       metalake, selected.keySet(), types, selectedAssignments.keySet()));
       // Compare with the caller's stable binding and enforce case-sensitive value matching
-      // independently of the database collation.
+      // independently of the database collation. A binding without a value matches only
+      // assignments without a value, which are stored as an empty value.
       List<DomainAssignmentPO> matching =
           rows.stream()
               .filter(
                   row -> {
                     DomainEntity domain = selected.get(row.getDomainId());
                     return Objects.equals(domain.backingTagId(), row.getTagId())
-                        && (domain.backingTagValue() == null
-                            || domain.backingTagValue().equals(row.getTagValue()));
+                        && Strings.nullToEmpty(domain.backingTagValue())
+                            .equals(Strings.nullToEmpty(row.getTagValue()));
                   })
               .collect(Collectors.toList());
       Table<String, Long, GenericEntity> objects = knownObjects;
