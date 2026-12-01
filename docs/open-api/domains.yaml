@@ -238,13 +238,15 @@ paths:
       summary: Delete a domain
       operationId: deleteDomain
       description: >-
-        Deletes only the domain and its parent edge. Only a draft domain can be deleted: deleting a
-        published domain fails with HTTP 400 and IllegalArgumentException; unpublish it first. The
-        backing tag, its assignments and member metadata objects remain unchanged; member objects
-        do not prevent deletion. Deletion does not cascade to subdomains: a draft domain with
-        subdomains fails with HTTP 409, NonEmptyDomainException and error code 1005. The status is checked
-        before the subdomains, so a published domain with subdomains fails with HTTP 400. Returns dropped=false if the domain is absent
-        or is a draft hidden from the caller; a hidden draft is not deleted.
+        Only a draft domain can be deleted. Deleting a published domain returns HTTP 400
+        (IllegalArgumentException). The server checks the status before the subdomains and
+        direct definition memberships. A draft domain with subdomains, Knowledge Base Articles
+        or glossary terms returns HTTP 409 (NonEmptyDomainException, code 1005). Detach or
+        delete its subdomains and remove its definition memberships before retrying.
+        Detaching a glossary term requires edit access to the term, read access to the domain,
+        and effective VIEW_DEFINITION and CREATE_DEFINITION on that domain.
+        Deletion keeps the backing tag, its assignments and tagged objects.
+        Returns dropped=false if the domain is absent or is a draft hidden from the caller.
         Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake.
         Other permission failures return 403.
       responses:
@@ -269,7 +271,7 @@ paths:
               schema:
                 $ref: "./openapi.yaml#/components/schemas/ErrorModel"
         "409":
-          description: The metalake is disabled, the domain is a draft with subdomains, or the deletion conflicts with a concurrent update.
+          description: The metalake is disabled, the domain is a draft with subdomains or definition members, or the deletion conflicts with a concurrent update.
           content:
             application/json:
               schema:
@@ -457,6 +459,61 @@ paths:
         "5XX":
           $ref: "#/components/responses/ServerErrorResponse"
 
+  /metalakes/{metalake}/domains/{domain}/definition-members:
+    parameters:
+      - $ref: "./openapi.yaml#/components/parameters/metalake"
+      - $ref: "#/components/parameters/domain"
+    get:
+      tags: [domain]
+      summary: List definitions directly assigned to a domain
+      operationId: listDomainDefinitionMembers
+      description: >-
+        Requires effective MANAGE_DOMAIN on the requested domain. Lists the current names and types
+        of directly assigned live Glossary Terms and Knowledge Base Articles, including drafts hidden
+        from the caller. Reading a definition's content requires the usual Term or Article permissions.
+        Entries are ordered by member type and stable member ID before pagination.
+      parameters:
+        - in: query
+          name: limit
+          description: Maximum number of members to return.
+          schema: {type: integer, format: int32, minimum: 1, maximum: 1000, default: 20}
+        - in: query
+          name: offset
+          description: Number of direct live members to skip.
+          schema: {type: integer, format: int32, minimum: 0, default: 0}
+      responses:
+        "200":
+          description: A page of direct definition members. An additional live member sets hasMore to true.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, members, hasMore]
+                properties:
+                  code: {type: integer, enum: [0]}
+                  members:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [type, name]
+                      properties:
+                        type: {type: string, enum: [GLOSSARY_TERM, KNOWLEDGE_BASE_ARTICLE]}
+                        name: {type: string}
+                  hasMore: {type: boolean}
+        "400":
+          $ref: "#/components/responses/BadRequestResponse"
+        "403":
+          $ref: "./openapi.yaml#/components/responses/ForbiddenErrorResponse"
+        "404":
+          $ref: "#/components/responses/MissingDomainResponse"
+        "406":
+          $ref: "./openapi.yaml#/components/responses/NotAcceptableErrorResponse"
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUseResponse"
+        "5XX":
+          $ref: "#/components/responses/ServerErrorResponse"
+
   /metalakes/{metalake}/domains/{domain}/objects:
     parameters:
       - $ref: "./openapi.yaml#/components/parameters/metalake"
@@ -603,6 +660,18 @@ paths:
 
 components:
   responses:
+    MissingDomainResponse:
+      description: The metalake or domain does not exist, or the requested domain is a hidden draft.
+      content:
+        application/json:
+          schema:
+            $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+    MetalakeNotInUseResponse:
+      description: The metalake is disabled.
+      content:
+        application/json:
+          schema:
+            $ref: "./openapi.yaml#/components/schemas/ErrorModel"
     UnsupportedMediaTypeResponse:
       description: The request Content-Type is not supported by this operation.
       content:

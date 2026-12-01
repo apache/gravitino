@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS table_column_version_info (
     UNIQUE (table_id, table_version, column_id, deleted_at)
 );
 CREATE INDEX IF NOT EXISTS table_column_version_info_idx_mid ON table_column_version_info (metalake_id);
+CREATE INDEX IF NOT EXISTS idx_column_id_live_version ON table_column_version_info (column_id, table_id, table_version) WHERE deleted_at = 0;
 CREATE INDEX IF NOT EXISTS table_column_version_info_idx_cid ON table_column_version_info (catalog_id);
 CREATE INDEX IF NOT EXISTS table_column_version_info_idx_sid ON table_column_version_info (schema_id);
 COMMENT ON TABLE table_column_version_info IS 'table column version information';
@@ -578,6 +579,7 @@ CREATE TABLE IF NOT EXISTS owner_meta (
 
 CREATE INDEX IF NOT EXISTS owner_meta_idx_owner_id ON owner_meta (owner_id);
 CREATE INDEX IF NOT EXISTS owner_meta_idx_metadata_object_id ON owner_meta (metadata_object_id);
+CREATE INDEX IF NOT EXISTS idx_owner_meta_metalake ON owner_meta (metalake_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_user_meta_name_del_upd
     ON user_meta (metalake_id, user_name, deleted_at, updated_at);
 CREATE INDEX IF NOT EXISTS idx_owner_meta_del_upd_obj
@@ -1599,3 +1601,214 @@ COMMENT ON COLUMN ontology_mapping_version_info.definition IS 'normalized Ontolo
 COMMENT ON COLUMN ontology_mapping_version_info.properties IS 'properties snapshot (JSON)';
 COMMENT ON COLUMN ontology_mapping_version_info.audit_info IS 'version audit info';
 COMMENT ON COLUMN ontology_mapping_version_info.deleted_at IS 'version deleted at';
+
+CREATE TABLE IF NOT EXISTS glossary_term_version_head (
+    term_id BIGINT PRIMARY KEY,
+    metalake_id BIGINT NOT NULL,
+    last_version BIGINT NOT NULL,
+    published_version BIGINT,
+    candidate_version BIGINT,
+    reserved_name VARCHAR(384) COLLATE "C",
+    CONSTRAINT uk_glossary_candidate_name UNIQUE (metalake_id, reserved_name)
+);
+COMMENT ON TABLE glossary_term_version_head IS 'Publication pointers and pending name reservation for one glossary term';
+COMMENT ON COLUMN glossary_term_version_head.term_id IS 'Stable term ID shared by all versions, including candidates created before first publication';
+COMMENT ON COLUMN glossary_term_version_head.metalake_id IS 'Metalake that owns the term and scopes its reserved name';
+COMMENT ON COLUMN glossary_term_version_head.last_version IS 'Highest business version allocated for this term, including superseded and rejected versions';
+COMMENT ON COLUMN glossary_term_version_head.published_version IS 'Version currently served to readers, NULL until the first publication';
+COMMENT ON COLUMN glossary_term_version_head.candidate_version IS 'Current draft or submitted version, NULL when the term has no pending changes';
+COMMENT ON COLUMN glossary_term_version_head.reserved_name IS 'Normalized term name held by an unpublished candidate, released on publication or rejection';
+
+CREATE TABLE IF NOT EXISTS glossary_term_version_info (
+    term_id BIGINT NOT NULL,
+    version_id BIGINT NOT NULL,
+    base_revision BIGINT NOT NULL,
+    lifecycle VARCHAR(16) NOT NULL,
+    snapshot TEXT NOT NULL,
+    PRIMARY KEY (term_id, version_id)
+);
+COMMENT ON TABLE glossary_term_version_info IS 'Historical glossary term snapshots and their publication outcomes';
+COMMENT ON COLUMN glossary_term_version_info.term_id IS 'Stable term ID to which this snapshot belongs';
+COMMENT ON COLUMN glossary_term_version_info.version_id IS 'Business version number within the term, used to address this exact snapshot';
+COMMENT ON COLUMN glossary_term_version_info.base_revision IS 'Concurrency revision of the live definition when this snapshot was taken, zero for an unpublished creation';
+COMMENT ON COLUMN glossary_term_version_info.lifecycle IS 'Publication state of this version: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED';
+COMMENT ON COLUMN glossary_term_version_info.snapshot IS 'JSON containing the definition, audit fields, synonyms, domain membership and term relationships at capture time';
+
+CREATE TABLE IF NOT EXISTS glossary_term_meta (
+    term_id BIGINT NOT NULL PRIMARY KEY,
+    metalake_id BIGINT NOT NULL,
+    name VARCHAR(128) COLLATE "C" NOT NULL,
+    name_key VARCHAR(384) COLLATE "C" NOT NULL,
+    definition TEXT,
+    status VARCHAR(16) NOT NULL,
+    links TEXT NOT NULL,
+    source_ref VARCHAR(128) COLLATE "C",
+    properties TEXT NOT NULL,
+    audit_info TEXT NOT NULL,
+    current_version BIGINT NOT NULL DEFAULT 1,
+    deleted_at BIGINT NOT NULL DEFAULT 0
+);
+-- Only live rows reserve names and source references. Deletion times remain available for GC.
+CREATE UNIQUE INDEX IF NOT EXISTS uk_glossary_name ON glossary_term_meta (metalake_id, name_key) WHERE deleted_at = 0;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_glossary_source ON glossary_term_meta (metalake_id, source_ref) WHERE deleted_at = 0;
+
+CREATE TABLE IF NOT EXISTS glossary_term_synonym (
+    term_id BIGINT NOT NULL,
+    metalake_id BIGINT NOT NULL,
+    synonym VARCHAR(128) COLLATE "C" NOT NULL,
+    synonym_key VARCHAR(384) COLLATE "C" NOT NULL,
+    deleted_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (term_id, synonym_key, deleted_at)
+);
+CREATE INDEX IF NOT EXISTS idx_glossary_synonym ON glossary_term_synonym (metalake_id, synonym_key, deleted_at);
+
+COMMENT ON TABLE glossary_term_meta IS 'glossary term definitions';
+COMMENT ON COLUMN glossary_term_meta.term_id IS 'globally unique glossary term id';
+COMMENT ON COLUMN glossary_term_meta.metalake_id IS 'owning metalake id';
+COMMENT ON COLUMN glossary_term_meta.name IS 'glossary term display name, preserving case and internal whitespace';
+COMMENT ON COLUMN glossary_term_meta.name_key IS 'lookup and uniqueness key: trimmed, whitespace-collapsed and lowercased name, e.g. " Active   Customer " -> "active customer"';
+COMMENT ON COLUMN glossary_term_meta.definition IS 'optional glossary term definition';
+COMMENT ON COLUMN glossary_term_meta.status IS 'glossary term status: DRAFT, APPROVED or DEPRECATED';
+COMMENT ON COLUMN glossary_term_meta.links IS 'documentation links as a JSON array of label and URL pairs';
+COMMENT ON COLUMN glossary_term_meta.source_ref IS 'optional external source identifier, e.g. "crm:123", case and trailing spaces are significant';
+COMMENT ON COLUMN glossary_term_meta.properties IS 'glossary term properties as a JSON object';
+COMMENT ON COLUMN glossary_term_meta.audit_info IS 'glossary term audit info as a JSON object';
+COMMENT ON COLUMN glossary_term_meta.current_version IS 'glossary term revision, starting at 1 and incremented on update or overwrite';
+COMMENT ON COLUMN glossary_term_meta.deleted_at IS 'soft deletion time in epoch milliseconds, 0 means live';
+
+COMMENT ON TABLE glossary_term_synonym IS 'glossary term synonyms, different terms may share the same synonym';
+COMMENT ON COLUMN glossary_term_synonym.term_id IS 'globally unique glossary term id';
+COMMENT ON COLUMN glossary_term_synonym.metalake_id IS 'owning metalake id';
+COMMENT ON COLUMN glossary_term_synonym.synonym IS 'glossary term synonym display name';
+COMMENT ON COLUMN glossary_term_synonym.synonym_key IS 'synonym lookup key: trimmed, whitespace-collapsed and lowercased synonym, e.g. " ACTIVE   USER " -> "active user"';
+COMMENT ON COLUMN glossary_term_synonym.deleted_at IS 'soft deletion time in epoch milliseconds, 0 means live';
+
+CREATE TABLE IF NOT EXISTS glossary_term_rel (
+    metalake_id BIGINT NOT NULL,
+    from_term_id BIGINT NOT NULL,
+    to_term_id BIGINT NOT NULL,
+    rel_type VARCHAR(16) NOT NULL,
+    deleted_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (from_term_id, to_term_id, rel_type, deleted_at)
+);
+CREATE INDEX IF NOT EXISTS idx_glossary_rel_to ON glossary_term_rel (to_term_id, rel_type, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_glossary_rel_metalake ON glossary_term_rel (metalake_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_glossary_rel_deleted ON glossary_term_rel (deleted_at, from_term_id, to_term_id, rel_type);
+COMMENT ON TABLE glossary_term_rel IS 'glossary directed broader and canonical related edges';
+COMMENT ON COLUMN glossary_term_rel.metalake_id IS 'owning metalake id';
+COMMENT ON COLUMN glossary_term_rel.from_term_id IS 'child id for BROADER, smaller endpoint id for RELATED';
+COMMENT ON COLUMN glossary_term_rel.to_term_id IS 'parent id for BROADER, larger endpoint id for RELATED';
+COMMENT ON COLUMN glossary_term_rel.rel_type IS 'BROADER or RELATED, e.g. A BROADER B means A is a kind of B';
+COMMENT ON COLUMN glossary_term_rel.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
+
+CREATE TABLE IF NOT EXISTS glossary_hierarchy_lock (
+    metalake_id BIGINT NOT NULL PRIMARY KEY
+);
+COMMENT ON TABLE glossary_hierarchy_lock IS 'serializes glossary hierarchy and name checks within a metalake';
+COMMENT ON COLUMN glossary_hierarchy_lock.metalake_id IS 'owning metalake id, one database mutex row per metalake';
+
+CREATE TABLE IF NOT EXISTS domain_member_rel (
+    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    metalake_id BIGINT NOT NULL,
+    domain_id BIGINT NOT NULL,
+    member_type VARCHAR(64) NOT NULL,
+    member_id BIGINT NOT NULL,
+    current_version INT NOT NULL DEFAULT 1,
+    last_version INT NOT NULL DEFAULT 1,
+    audit_info TEXT NOT NULL,
+    deleted_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_domain_member ON domain_member_rel (member_type, member_id, domain_id, deleted_at);
+COMMENT ON TABLE domain_member_rel IS 'Explicit Domain memberships';
+COMMENT ON COLUMN domain_member_rel.id IS 'Membership row ID';
+COMMENT ON COLUMN domain_member_rel.metalake_id IS 'Owning metalake ID';
+COMMENT ON COLUMN domain_member_rel.domain_id IS 'Domain ID';
+COMMENT ON COLUMN domain_member_rel.member_type IS 'GLOSSARY_TERM or KNOWLEDGE_BASE_ARTICLE';
+COMMENT ON COLUMN domain_member_rel.member_id IS 'Stable member ID';
+COMMENT ON COLUMN domain_member_rel.current_version IS 'Current membership row version, initialized to 1 on each attachment';
+COMMENT ON COLUMN domain_member_rel.last_version IS 'Last membership row version, initialized to 1 on each attachment';
+COMMENT ON COLUMN domain_member_rel.audit_info IS 'Audit information';
+COMMENT ON COLUMN domain_member_rel.deleted_at IS 'Soft deletion time in milliseconds, zero for live rows';
+CREATE INDEX IF NOT EXISTS idx_domain_members ON domain_member_rel (domain_id, deleted_at, member_type, member_id);
+CREATE INDEX IF NOT EXISTS idx_domain_member_metalake ON domain_member_rel (metalake_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_domain_member_deleted ON domain_member_rel (deleted_at, id);
+
+CREATE TABLE IF NOT EXISTS glossary_term_binding (
+    metalake_id BIGINT NOT NULL,
+    term_id BIGINT NOT NULL,
+    target_type VARCHAR(64) NOT NULL,
+    target_id BIGINT NOT NULL,
+    deleted_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (term_id, target_type, target_id, deleted_at)
+);
+CREATE INDEX IF NOT EXISTS idx_glossary_binding_target ON glossary_term_binding (target_type, target_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_glossary_binding_metalake ON glossary_term_binding (metalake_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_glossary_binding_deleted ON glossary_term_binding (deleted_at, term_id, target_type, target_id);
+COMMENT ON TABLE glossary_term_binding IS 'glossary term bindings to metadata objects and semantic-model metrics';
+COMMENT ON COLUMN glossary_term_binding.metalake_id IS 'owning metalake id';
+COMMENT ON COLUMN glossary_term_binding.term_id IS 'bound glossary term id';
+COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, or METRIC)';
+COMMENT ON COLUMN glossary_term_binding.target_id IS 'stable id of the bound metadata object, table column, or semantic-model metric';
+COMMENT ON COLUMN glossary_term_binding.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
+
+CREATE TABLE IF NOT EXISTS kb_article_meta (
+    article_id BIGINT PRIMARY KEY,
+    metalake_id BIGINT NOT NULL,
+    article_name VARCHAR(128) NOT NULL,
+    title VARCHAR(512) NOT NULL,
+    body_format VARCHAR(32) NOT NULL,
+    body_content TEXT NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    article_comment VARCHAR(256),
+    synonyms TEXT NOT NULL,
+    source_reference VARCHAR(1024),
+    properties TEXT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
+    audit_info TEXT NOT NULL,
+    deleted_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_kba_name ON kb_article_meta (metalake_id, article_name) WHERE deleted_at = 0;
+CREATE INDEX IF NOT EXISTS idx_kba_deleted ON kb_article_meta (deleted_at, article_id);
+COMMENT ON TABLE kb_article_meta IS 'Current Knowledge Base Article';
+COMMENT ON COLUMN kb_article_meta.article_id IS 'Stable Article ID';
+COMMENT ON COLUMN kb_article_meta.metalake_id IS 'Owning metalake ID';
+COMMENT ON COLUMN kb_article_meta.article_name IS 'Immutable NFC Article name';
+COMMENT ON COLUMN kb_article_meta.title IS 'Display title';
+COMMENT ON COLUMN kb_article_meta.body_format IS 'MARKDOWN or HTML';
+COMMENT ON COLUMN kb_article_meta.body_content IS 'Current body';
+COMMENT ON COLUMN kb_article_meta.status IS 'Article status';
+COMMENT ON COLUMN kb_article_meta.article_comment IS 'Optional short comment';
+COMMENT ON COLUMN kb_article_meta.synonyms IS 'JSON list of synonyms';
+COMMENT ON COLUMN kb_article_meta.source_reference IS 'Optional source reference';
+COMMENT ON COLUMN kb_article_meta.properties IS 'JSON properties';
+COMMENT ON COLUMN kb_article_meta.revision IS 'Current editing revision';
+COMMENT ON COLUMN kb_article_meta.audit_info IS 'Audit information';
+COMMENT ON COLUMN kb_article_meta.deleted_at IS 'Soft deletion time in milliseconds, zero for live rows';
+
+CREATE TABLE IF NOT EXISTS kb_article_relation_meta (
+    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    metalake_id BIGINT NOT NULL,
+    article_id BIGINT NOT NULL,
+    target_type VARCHAR(64) NOT NULL,
+    target_id BIGINT NOT NULL,
+    current_version INT NOT NULL DEFAULT 1,
+    last_version INT NOT NULL DEFAULT 1,
+    audit_info TEXT NOT NULL,
+    deleted_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_kba_binding ON kb_article_relation_meta (article_id, target_id, target_type) WHERE deleted_at = 0;
+COMMENT ON TABLE kb_article_relation_meta IS 'Current Article bindings';
+COMMENT ON COLUMN kb_article_relation_meta.id IS 'Binding row ID';
+COMMENT ON COLUMN kb_article_relation_meta.metalake_id IS 'Owning metalake ID';
+COMMENT ON COLUMN kb_article_relation_meta.article_id IS 'Owning Article ID';
+COMMENT ON COLUMN kb_article_relation_meta.target_type IS 'Bound object type';
+COMMENT ON COLUMN kb_article_relation_meta.target_id IS 'Stable bound object ID';
+COMMENT ON COLUMN kb_article_relation_meta.current_version IS 'Current row version';
+COMMENT ON COLUMN kb_article_relation_meta.last_version IS 'Last row version';
+COMMENT ON COLUMN kb_article_relation_meta.audit_info IS 'Audit information';
+COMMENT ON COLUMN kb_article_relation_meta.deleted_at IS 'Soft deletion time in milliseconds, zero for live rows';
+CREATE INDEX IF NOT EXISTS idx_kba_target ON kb_article_relation_meta (target_id, target_type, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_kba_relation_metalake ON kb_article_relation_meta (metalake_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_kba_relation_deleted ON kb_article_relation_meta (deleted_at, id);
+
+CREATE INDEX IF NOT EXISTS idx_kba_binding_scan ON kb_article_relation_meta (target_type, deleted_at, id);

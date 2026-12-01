@@ -71,10 +71,11 @@ class DomainOperations(ABC):
 
     @abstractmethod
     def delete_domain(self, name: str) -> bool:
-        """Delete a draft domain, keeping tags.
+        """Delete a draft domain, preserving its backing tag and object tags.
 
-        Return False if the domain is absent or is a draft hidden from the
-        caller; a hidden draft is not deleted, so False does not mean absent.
-        Reject published domains (unpublish first) and nonempty parents.
+        Return False if the domain is missing or hidden from the caller.
+        A published domain raises IllegalArgumentException, even if it has members.
+        A draft with subdomains, glossary terms, or Knowledge Base Articles raises
+        NonEmptyDomainException.
         """
         raise NotImplementedError

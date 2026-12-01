@@ -13,8 +13,8 @@ checks every request before the operation runs and rejects it if the caller is n
 
 Two things decide the answer:
 
-- **Ownership** comes with creation. Whoever creates an object owns it, and owning it carries the
-  right to alter it, drop it, and hand it to someone else. Ownership reaches down, so owning a
+- **Ownership** comes with creation. Whoever creates an object owns it. For most object types, the owner can
+  alter, drop, or transfer it. Glossary terms have [additional privilege checks](#glossary-privileges). Ownership reaches down, so owning a
   catalog means administrative control over the schemas and tables inside it.
 - **Privileges** are named permissions, each authorizing one kind of operation: `SELECT_TABLE` reads
   a table, `CREATE_SCHEMA` creates a schema in a catalog. A privilege is never given to a person
@@ -91,9 +91,7 @@ using it with authorization. When authorization is disabled, existing source obj
 are supported by the connector can still be listed and loaded.
 ::::
 
-Access to an object is controlled by privileges, granted through roles, and by ownership. Ownership
-behaves like a privilege that arrives with the object rather than one you grant, and it carries the
-administrative rights, altering, dropping, and transferring, that no privilege name covers.
+Roles grant privileges. Ownership grants administrative rights specific to the object type.
 
 Everything sits under a metalake, but only the data objects nest below a catalog:
 
@@ -108,6 +106,7 @@ Metalake (top level)
 │       ├── Model
 │       ├── Function
 │       └── Semantic Model
+├── Glossary Term
 ├── Domain
 │   └── Subdomain
 ├── Tag
@@ -152,7 +151,8 @@ and policies together and is not blocked.
 
 Ownership can be held by a group as well as a user, in which case every member of that group holds
 it, and it can be transferred at any time. It applies to metalakes, catalogs, schemas, tables, views,
-topics, filesets, models, semantic models, functions, domains, roles, tags, policies, job templates, and jobs.
+topics, filesets, models, semantic models, functions, domains, glossary terms, roles, tags, policies,
+job templates, and jobs.
 
 ### Resolution
 
@@ -232,22 +232,22 @@ they will be removed in a future release. Use the current names in new roles.
 
 ### Governance and Administrative Privileges
 
-| Privilege               | Grantable On                                                            | What It Allows                                     |
-|-------------------------|-------------------------------------------------------------------------|----------------------------------------------------|
-| `MANAGE_USERS`          | Metalake                                                                | Add and remove users                               |
-| `MANAGE_GROUPS`         | Metalake                                                                | Add and remove groups                              |
-| `CREATE_ROLE`           | Metalake                                                                | Create roles                                       |
+| Privilege               | Grantable On                                                                            | What It Allows                                     |
+|-------------------------|-----------------------------------------------------------------------------------------|----------------------------------------------------|
+| `MANAGE_USERS`          | Metalake                                                                                | Add and remove users                               |
+| `MANAGE_GROUPS`         | Metalake                                                                                | Add and remove groups                              |
+| `CREATE_ROLE`           | Metalake                                                                                | Create roles                                       |
 | `MANAGE_GRANTS`         | Metalake, Catalog, Schema, Table, View, Topic, Fileset, Model, Function, Semantic Model | Grant and revoke privileges on any object in scope |
-| `CREATE_TAG`            | Metalake                                                                | Create tags                                        |
-| `VIEW_TAG`              | Metalake, Tag                                                           | Read tag metadata                                  |
-| `APPLY_TAG`             | Metalake, Tag                                                           | Attach tags to metadata objects                    |
-| `CREATE_POLICY`         | Metalake                                                                | Create policies                                    |
-| `VIEW_POLICY`           | Metalake, Policy                                                        | Read policy metadata                               |
-| `APPLY_POLICY`          | Metalake, Policy                                                        | Associate policies with tags                       |
-| `VIEW_SECRET_PROVIDERS` | Metalake                                                                | List configured secrets providers                  |
-| `REGISTER_JOB_TEMPLATE` | Metalake                                                                | Register job templates                             |
-| `USE_JOB_TEMPLATE`      | Metalake, JobTemplate                                                   | Run jobs from a job template                       |
-| `RUN_JOB`               | Metalake                                                                | Run jobs                                           |
+| `CREATE_TAG`            | Metalake                                                                                | Create tags                                        |
+| `VIEW_TAG`              | Metalake, Tag                                                                           | Read tag metadata                                  |
+| `APPLY_TAG`             | Metalake, Tag                                                                           | Attach tags to metadata objects                    |
+| `CREATE_POLICY`         | Metalake                                                                                | Create policies                                    |
+| `VIEW_POLICY`           | Metalake, Policy                                                                        | Read policy metadata                               |
+| `APPLY_POLICY`          | Metalake, Policy                                                                        | Associate policies with tags                       |
+| `VIEW_SECRET_PROVIDERS` | Metalake                                                                                | List configured secrets providers                  |
+| `REGISTER_JOB_TEMPLATE` | Metalake                                                                                | Register job templates                             |
+| `USE_JOB_TEMPLATE`      | Metalake, JobTemplate                                                                   | Run jobs from a job template                       |
+| `RUN_JOB`               | Metalake                                                                                | Run jobs                                           |
 
 `MANAGE_GRANTS` bound to a metalake additionally allows granting and revoking roles for users and
 groups across that metalake. Bound to anything else it covers privilege management only, on that
@@ -304,12 +304,57 @@ roles. Use `DENY_APPLY_TAG` (a `DENY` grant of `APPLY_TAG`) on the sensitive tag
 that would otherwise inherit a metalake-wide allow. Applying a tag still requires the usual
 object access and tag ownership or `APPLY_TAG`; it does not additionally require `MANAGE_GRANTS`.
 
+### Glossary Privileges
+
+Grant glossary privileges on a metalake or on a domain. A term uses the grants on its metalake,
+every domain in its term–domain membership, and each member domain's current parent. An unassigned
+term uses only the metalake. An allow on any of these scopes grants the privilege unless another
+applicable scope denies it. Domain ownership and backing-tag membership do not grant term access.
+The metalake owner retains access to all terms. Other users receive glossary access through
+role grants. This version has no built-in PUBLIC role.
+
+- `VIEW_DEFINITION` reads approved and deprecated terms.
+- `CREATE_DEFINITION` includes view, creates terms, and edits terms owned by the caller or their group.
+- `MANAGE_DEFINITIONS` includes create and view, edits other owners' terms, reads their drafts,
+  approves or deprecates terms, and deletes terms in any status.
+
+An explicit view deny hides the term even from its owner. A create deny prevents creation but
+a manager can still edit an existing term. A manage deny leaves an owner's effective create
+privilege available. The default immediate-publication policy creates an approved term when status
+is omitted. Explicitly approving or deprecating a term requires management.
+
+Adding or removing a domain requires edit access to the existing term and effective
+`VIEW_DEFINITION` and `CREATE_DEFINITION` on each affected domain, inherited from its parent or
+metalake where applicable. Creation checks every selected domain the same way. The caller must
+also be able to see each selected domain (`USE_DOMAIN` for published domains, `MANAGE_DOMAIN`
+for drafts). A Finance author with only `USE_DOMAIN` on Sales cannot attach a term to Sales.
+Unchanged memberships, including hidden domains, are preserved on content edits.
+
+For example, grant a role access to published terms in Finance and its subdomains:
+
+```bash
+curl -X PUT -H 'Content-Type: application/json' \
+  -d '{"privileges":[{"name":"VIEW_DEFINITION","condition":"ALLOW"}]}' \
+  http://localhost:8090/api/metalakes/test/permissions/roles/reader/domain/Finance/grant
+```
+
+Domain creation, publication and changes of parent continue to require the privileges described in
+the domain authorization section. Moving a child changes the inherited grants on its terms.
+
+The current term owner or the metalake owner can transfer ownership. A term owner keeps this
+authority even if `VIEW_DEFINITION` is denied or `CREATE_DEFINITION` is revoked. After the
+transfer, the new owner's effective glossary privileges determine whether they can read or edit
+the definition.
+
+For grant and revoke examples, see [Glossary Privileges on a Metalake](../cli.md#glossary-privileges-on-a-metalake).
+
 ### Required Privileges
 
 Three rules apply throughout, so they are not repeated below:
 
-- Owning the object, or any ancestor of it, satisfies any check on it. **Owner** in the tables means
-  ownership is the only route, because no privilege grants that operation.
+- Owning the object or an ancestor satisfies the checks in the tables below. For glossary terms,
+  editing and deletion follow the [glossary privilege rules](#glossary-privileges). **Owner** in the
+  tables means that an operation requires ownership.
 - Reaching an object inside a catalog and a schema also requires `USE_CATALOG` and `USE_SCHEMA`.
 - A privilege counts whether it is held on the object itself or on any ancestor.
 
@@ -318,16 +363,16 @@ return only the entries the caller is entitled to see, which for a metalake owne
 
 #### Data Objects
 
-| Object   | Create              | Load                                    | Alter             | Drop  |
-|----------|---------------------|-----------------------------------------|-------------------|-------|
-| Catalog  | `CREATE_CATALOG`    | `USE_CATALOG`                           | Owner             | Owner |
-| Schema   | `CREATE_SCHEMA`     | `USE_SCHEMA`                            | Owner             | Owner |
-| Table    | `CREATE_TABLE`      | `SELECT_TABLE` or `MODIFY_TABLE`        | `MODIFY_TABLE`    | Owner |
-| View     | `CREATE_VIEW`       | `SELECT_VIEW`                           | Owner             | Owner |
-| Topic    | `CREATE_TOPIC`      | `CONSUME_TOPIC` or `PRODUCE_TOPIC`      | `PRODUCE_TOPIC`   | Owner |
-| Fileset  | `CREATE_FILESET`    | `READ_FILESET` or `WRITE_FILESET`       | `WRITE_FILESET`   | Owner |
-| Model    | `REGISTER_MODEL`    | `USE_MODEL`                             | Owner             | Owner |
-| Function | `REGISTER_FUNCTION` | `EXECUTE_FUNCTION` or `MODIFY_FUNCTION` | `MODIFY_FUNCTION` | Owner |
+| Object         | Create                  | Load                                            | Alter                   | Drop  |
+|----------------|-------------------------|-------------------------------------------------|-------------------------|-------|
+| Catalog        | `CREATE_CATALOG`        | `USE_CATALOG`                                   | Owner                   | Owner |
+| Schema         | `CREATE_SCHEMA`         | `USE_SCHEMA`                                    | Owner                   | Owner |
+| Table          | `CREATE_TABLE`          | `SELECT_TABLE` or `MODIFY_TABLE`                | `MODIFY_TABLE`          | Owner |
+| View           | `CREATE_VIEW`           | `SELECT_VIEW`                                   | Owner                   | Owner |
+| Topic          | `CREATE_TOPIC`          | `CONSUME_TOPIC` or `PRODUCE_TOPIC`              | `PRODUCE_TOPIC`         | Owner |
+| Fileset        | `CREATE_FILESET`        | `READ_FILESET` or `WRITE_FILESET`               | `WRITE_FILESET`         | Owner |
+| Model          | `REGISTER_MODEL`        | `USE_MODEL`                                     | Owner                   | Owner |
+| Function       | `REGISTER_FUNCTION`     | `EXECUTE_FUNCTION` or `MODIFY_FUNCTION`         | `MODIFY_FUNCTION`       | Owner |
 | Semantic Model | `CREATE_SEMANTIC_MODEL` | `USE_SEMANTIC_MODEL` or `MODIFY_SEMANTIC_MODEL` | `MODIFY_SEMANTIC_MODEL` | Owner |
 
 Testing a catalog connection follows the catalog row. Testing a catalog before it is created takes
@@ -627,7 +672,8 @@ decisions need no backend read. When privileges or ownership change through the 
 server handling the change invalidates the affected entries immediately. Other nodes in a multi-node
 deployment pick the change up on their next poll, so a revocation can take up to
 `jcasbin.changePollIntervalSecs` to take effect across the cluster. Lower the interval if that window
-is unacceptable for your environment.
+is unacceptable for your environment. The default authorizer reads glossary term ownership from the
+metadata store by term ID, so a request started after an ownership transfer sees the new owner on any node.
 
 ### Authentication
 
@@ -911,10 +957,10 @@ client.setOwner(schema, "analyst", Owner.Type.USER);
 
 Domains have two privileges, bindable to a metalake or a domain:
 
-| Privilege | Operations |
-| --- | --- |
-| `USE_DOMAIN` | Read published domains, list their visible subdomains and accessible members, and discover them from accessible leaf metadata. |
-| `MANAGE_DOMAIN` | Create, alter, delete, publish/unpublish, change parent and change backing tag; also use domains and see drafts. |
+| Privilege       | Operations                                                                                                                     |
+|-----------------|--------------------------------------------------------------------------------------------------------------------------------|
+| `USE_DOMAIN`    | Read published domains, list their visible subdomains and accessible members, and discover them from accessible leaf metadata. |
+| `MANAGE_DOMAIN` | Create, alter, delete, publish/unpublish, change parent and change backing tag; also use domains and see drafts.               |
 
 A top-level domain is created with `MANAGE_DOMAIN` on the metalake. Creating a subdomain requires
 management on both the metalake and parent. Attaching/moving requires management on the child

@@ -4,6 +4,215 @@ date: 2023-11-28
 license: "This software is licensed under the Apache License version 2."
 ---
 
+## Business glossary
+
+A glossary term gives a business concept a definition within one metalake. For example, **Order
+amount** can mean the value of an order before discounts, expressed in the order currency. A field
+can implement that definition, and a metric can use it. Readers can follow those bindings in either
+direction. For explanations of Gravitino and infrastructure acronyms, see the [terminology entries](#api).
+
+### Create and publish a term
+
+The examples use Python with `httpx` to call the REST API under the default immediate-publication
+policy. Set `GRAVITINO_URI` to the server address, `METALAKE` to an existing test metalake, and
+`GRAVITINO_USER` to its owner for this simple-auth example. Use a metalake where the example term
+names are available. The walkthrough uses a published `Retail` subdomain of `Sales`, table column
+`dw.s.orders.amount`, and metric `volume` in semantic model `dw.s.metrics`. Substitute your own
+domain and objects when running it. See [managing domains](./manage-domains-in-gravitino.md).
+
+```pycon
+>>> import os
+>>> from urllib.parse import quote
+>>> import httpx
+>>> server = os.environ["GRAVITINO_URI"].rstrip("/")
+>>> lake = quote(os.environ["METALAKE"], safe="")
+>>> api = f"{server}/api/metalakes/{lake}"
+>>> auth = (os.environ["GRAVITINO_USER"], "dummy")
+>>> def request(method, path, **kwargs):
+...     response = httpx.request(method, f"{api}/{path}", auth=auth, **kwargs)
+...     return response.raise_for_status().json()
+```
+
+Create a broader term, then save a draft with a definition, synonym, and domain. A term can have
+several broader terms. The server derives the inverse `narrower` relation. Use `related` for a
+symmetric association between terms outside the same ancestor chain. The server rejects cycles
+and hierarchy paths longer than 20 links. A hierarchy read follows only visible terms that match
+the requested status. A hidden or filtered term stops traversal along that path.
+
+```pycon
+>>> parent = request("POST", "terms", json={"name": "Sales measure"})["term"]
+>>> draft = request("POST", "terms", json={
+...     "name": "Order amount",
+...     "definition": "Value of an order before discounts, in the order currency.",
+...     "status": "DRAFT",
+...     "synonyms": ["order value"],
+...     "broader": [parent["name"]],
+...     "domains": ["Retail"],
+... })["term"]
+>>> draft["name"], draft["status"], draft["domains"]
+('Order amount', 'DRAFT', ['Retail'])
+```
+
+Names are unique in the metalake after trimming, collapsing whitespace and ignoring case. A name
+cannot also be a synonym. Several terms can share a synonym, so a lookup can return multiple
+definitions. A term can also carry links, string properties, and an optional unique `sourceRef` for
+its identity in an external system.
+
+Create and edit responses include `term.publication`. Its `versionId` identifies the returned
+business version, and `publishedVersionId` and `candidateVersionId` identify the current published
+and pending versions. Under an approval policy, a saved draft has state `DRAFT` and a submitted
+candidate has state `SUBMITTED`. Both have term status `DRAFT`. Clients that only read the legacy
+fields can fetch the term after writing to see the published definition, if one exists.
+Use `revisionToken` for conditional edits. While a rename awaits approval, edit a published
+term by its live name. For a term awaiting first publication, use its current candidate name.
+
+With the default policy, omitting `status` creates an `APPROVED` term immediately. Use `DRAFT`
+while writing and `DEPRECATED` to keep a retired definition available to human readers. Glossary
+MCP tools expose only readable `APPROVED` terms. To publish this draft, send its last
+`revisionToken` with the edit. If the term has changed, the server returns HTTP 409. Reload it,
+compare the changes, and apply the edit to the new revision if it still makes sense.
+
+```pycon
+>>> path = "terms/" + quote(draft["name"], safe="")
+>>> approved = request("PUT", path, json={
+...     "expectedRevision": draft["revisionToken"],
+...     "updates": [{"@type": "setStatus", "status": "APPROVED"}],
+... })["term"]
+>>> approved["name"], approved["status"]
+('Order amount', 'APPROVED')
+>>> ancestors = request("GET", path + "/hierarchy", params={"direction": "BROADER"})
+>>> [t["name"] for t in ancestors["terms"]]
+['Sales measure']
+```
+
+Here the old draft token is already stale. The rejected edit leaves the published definition intact.
+
+```pycon
+>>> try:
+...     request("PUT", path, json={
+...         "expectedRevision": draft["revisionToken"],
+...         "updates": [{"@type": "updateDefinition", "newDefinition": "Includes discounts."}],
+...     })
+... except httpx.HTTPStatusError as error:
+...     print(error.response.status_code, error.response.json()["type"])
+409 TermVersionConflictException
+>>> request("GET", path)["term"]["definition"]
+'Value of an order before discounts, in the order currency.'
+```
+
+### Bind the definition to data
+
+A column that stores the order amount **implements** the term. A metric that aggregates that
+amount **uses** it. Attach the term from each target. Send `termsToRemove` on the same endpoint to
+unbind it. A request containing both additions and removals takes effect atomically.
+
+```pycon
+>>> column = "objects/column/dw.s.orders.amount/terms"
+>>> metric = "objects/semantic_model/dw.s.metrics/metrics/volume/terms"
+>>> binding = {"termsToAdd": [approved["name"]]}
+>>> _ = request("POST", column, json=binding)
+>>> _ = request("POST", metric, json=binding)
+>>> filters = {"kind": "USED_BY", "types": "SEMANTIC_MODEL"}
+>>> bindings = request("GET", path + "/objects", params=filters)
+>>> [(b["object"]["fullName"], b["metric"]) for b in bindings["bindings"]]
+[('dw.s.metrics', 'volume')]
+```
+
+`IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table columns, filesets, topics and
+models. Bind a view at the view level. For `USED_BY`, address the metric through its semantic
+model and use `SEMANTIC_MODEL` as the type filter. A binding grants no access to its target.
+
+### Find a term or start from an object
+
+Use `match` for an exact name or synonym, or `nameContains` to browse by a literal name fragment.
+The `Sales` filter includes its visible subdomains, so it finds the term in `Retail`. The detailed
+response identifies which input matched and how.
+
+```pycon
+>>> matches = request("GET", "terms", params={
+...     "details": "true", "match": "order value", "domain": "Sales",
+...     "status": "APPROVED", "bindings": "true",
+... })["terms"]
+>>> [(t["name"], t["matchedBy"][0]["field"], t["bindingsTruncated"]) for t in matches]
+[('Order amount', 'SYNONYM', False)]
+```
+
+To go the other way, start at a table and request `children=true` to include its columns.
+Check the top-level `terms` for direct bindings and each child's `terms` for bindings on that
+column. The same option on a semantic model includes its metrics.
+
+```pycon
+>>> reverse = request("GET", "objects/table/dw.s.orders/terms", params={
+...     "children": "true", "status": "APPROVED",
+... })
+>>> [c["name"] for c in reverse["children"]
+...  if "Order amount" in [t["name"] for t in c["terms"]]]
+['amount']
+```
+
+The `bindings=true` option above previews up to 20 visible bindings per matching term. When
+`bindingsTruncated` is true, fetch `GET /terms/{term}/objects` for that term.
+The endpoint returns all visible matches in one response and accepts `kind` and `types` filters.
+A broad lookup can return HTTP 400 with `LookupTooBroadException`. Omit the binding preview,
+then fetch bindings for the term you select. Narrow the lookup if it still exceeds the limit.
+Agents can use `resolve_business_term` for exact matching and `list_metadata_by_term` for the
+full binding list. See the [MCP glossary tools](./gravitino-mcp-server.md#business-glossary-read-only)
+and the [Glossary REST specification](./open-api/terms.yaml).
+
+### Access and ownership
+
+With authorization enabled, grant definition privileges on the metalake or on a domain. A term
+inherits grants from each member domain and its current parent. An explicit deny on any of these
+scopes or on the metalake overrides an allow for that privilege. The metalake owner can access all terms.
+
+`VIEW_DEFINITION` reads approved and deprecated terms. `CREATE_DEFINITION` includes view, permits
+creation, and lets owners edit their own terms and read their drafts. Members of an owning group
+qualify. `MANAGE_DEFINITIONS` includes create and view, permits editing other owners' terms, and is
+required to delete a visible term. Under immediate publication, explicitly approving or deprecating
+a term also requires management access. With the default policy, omitting the status on creation
+publishes an approved term and makes the registered creator its owner.
+See [glossary privileges](./security/access-control.md#glossary-privileges).
+
+When creating a term with member domains, or adding or removing a membership, the caller needs
+read access and effective `VIEW_DEFINITION` and `CREATE_DEFINITION` on each affected domain.
+Changing an existing term also requires edit access to the term. A term can belong to several
+domains or none. A domain’s backing tag classifies data objects separately. Responses include
+only the domains the caller can read. Published domains require `USE_DOMAIN` and draft domains
+require `MANAGE_DOMAIN`, subject to ownership.
+
+For bindings, a caller who can
+edit the term can associate it with a readable target. A caller with administrative authority on
+the target can associate a readable approved term. For a column, the target check applies to its
+table, and for a metric it applies to its semantic model. An empty binding list means the caller
+has no visible matches.
+
+### What happens when bound metadata changes?
+
+Bindings follow registered identities. Renaming an object preserves its bindings when its identity
+is preserved. Removing a column or metric retires its bindings. Renaming a metric gives it a new
+identity, so bind the new metric explicitly. For an external table, a concurrent load during a
+column rename can also retire the original column identity. Verify the renamed column's bindings
+before relying on them.
+
+External DDL can finish before Gravitino updates its local metadata. After a partial failure, inspect
+the external object, reload it in Gravitino, then check bindings from the term and the target.
+Reloading an existing table can reconcile removed columns. A dropped table cannot be reloaded to
+perform that reconciliation. An external system can also reuse a name without supplying a stable
+identity. Verify the current identities on both sides before retrying DDL or reattaching terms.
+
+### Remove the example terms
+
+To retire a term while retaining its definition and bindings, change its status to `DEPRECATED`.
+To clean up this walkthrough, delete the two terms you created. Deleting a term removes its
+memberships, relationships and bindings.
+
+```pycon
+>>> request("DELETE", path)["dropped"]
+True
+>>> request("DELETE", "terms/" + quote(parent["name"], safe=""))["dropped"]
+True
+```
+
 ## API
 
 - Application Programming Interface, defining the methods and protocols for interacting with a server.

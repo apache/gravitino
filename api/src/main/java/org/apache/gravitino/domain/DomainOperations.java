@@ -125,7 +125,8 @@ public interface DomainOperations {
    * @return True if the domain is deleted, false if it does not exist or is a draft hidden from the
    *     caller. A hidden draft is not deleted, so false does not mean the domain is absent.
    * @throws IllegalArgumentException If the domain is published.
-   * @throws NonEmptyDomainException If the domain is a draft with sub-domains.
+   * @throws NonEmptyDomainException If the draft has sub-domains, glossary terms or Knowledge Base
+   *     Articles.
    */
   boolean deleteDomain(String name) throws IllegalArgumentException, NonEmptyDomainException;
 }

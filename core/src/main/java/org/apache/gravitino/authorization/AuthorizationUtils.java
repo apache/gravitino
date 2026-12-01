@@ -105,6 +105,8 @@ public class AuthorizationUtils {
           MetadataObject.Type.TAG,
           MetadataObject.Type.DOMAIN,
           MetadataObject.Type.ONTOLOGY,
+          MetadataObject.Type.GLOSSARY_TERM,
+          MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
           MetadataObject.Type.POLICY,
           MetadataObject.Type.VIEW,
           // Semantic models live only in Gravitino, underlying connectors know nothing about
@@ -145,7 +147,10 @@ public class AuthorizationUtils {
           Privilege.Name.USE_DOMAIN,
           Privilege.Name.CREATE_ONTOLOGY,
           Privilege.Name.USE_ONTOLOGY,
-          Privilege.Name.MODIFY_ONTOLOGY);
+          Privilege.Name.MODIFY_ONTOLOGY,
+          Privilege.Name.VIEW_DEFINITION,
+          Privilege.Name.CREATE_DEFINITION,
+          Privilege.Name.MANAGE_DEFINITIONS);
 
   private AuthorizationUtils() {}
 

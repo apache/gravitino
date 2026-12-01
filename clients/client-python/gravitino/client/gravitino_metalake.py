@@ -523,6 +523,59 @@ class GravitinoMetalake(
             )
         else:
             response = self.rest_client.post(url, error_handler=CATALOG_ERROR_HANDLER)
+        self._check_test_connection_response(response)
+
+    def test_connection_before_create(
+        self,
+        name: str,
+        catalog_type: Catalog.Type,
+        provider: str,
+        comment: str,
+        properties: Dict[str, str],
+        secret_bindings: Mapping[str, SecretBinding] = _EMPTY_SECRET_BINDINGS,
+        secret_references: Mapping[str, SecretReference] = _EMPTY_SECRET_REFERENCES,
+    ) -> None:
+        """Test whether a catalog can be created with the given parameters, without creating it.
+
+        Secrets are resolved the same way as in `create_catalog`. The plaintext of
+        `secret_bindings` is used only for this test and is never persisted.
+
+        Args:
+            name: The name of the catalog to be tested.
+            catalog_type: The type of the catalog.
+            provider: The provider of the catalog.
+            comment: The comment of the catalog.
+            properties: The properties of the catalog.
+            secret_bindings: Optional property key → binding (provider + plaintext).
+            secret_references: Optional property key → locator attributes.
+
+        Raises:
+            ConnectionFailedException: If the catalog cannot reach its external system.
+            UnsupportedOperationException: If the catalog does not define a connection probe.
+            IllegalArgumentException: If the server rejects the parameters.
+            ValueError: If local validation rejects the request before any HTTP call, for
+                example when the catalog name is empty.
+        """
+        catalog_create_request = CatalogCreateRequest(
+            name=name,
+            catalog_type=catalog_type,
+            provider=provider,
+            comment=comment,
+            properties=properties,
+            secret_bindings=secret_bindings,
+            secret_references=secret_references,
+        )
+        catalog_create_request.validate()
+
+        url = f"api/metalakes/{encode_string(self.name())}/catalogs/testConnection"
+        response = self.rest_client.post(
+            url, json=catalog_create_request, error_handler=CATALOG_ERROR_HANDLER
+        )
+        self._check_test_connection_response(response)
+
+    @staticmethod
+    def _check_test_connection_response(response) -> None:
+        """Raise the matching exception when a test connection response reports a failure."""
         base_response = BaseResponse.from_json(response.body, infer_missing=True)
         base_response.validate()
         if base_response.code() == 0:
@@ -843,11 +896,12 @@ class GravitinoMetalake(
         return GenericDomain(self.name(), result.domain(), self.rest_client)
 
     def delete_domain(self, name: str) -> bool:
-        """Delete a draft domain, preserving tags.
+        """Delete a draft domain, preserving its backing tag and object tags.
 
-        Published domains (unpublish first) and parents with children are rejected.
-        Returns False if the domain is absent or is a draft hidden from the caller;
-        a hidden draft is not deleted, so False does not mean absent.
+        Return False if the domain is missing or hidden from the caller.
+        A published domain raises IllegalArgumentException, even if it has members.
+        A draft with subdomains, glossary terms, or Knowledge Base Articles raises
+        NonEmptyDomainException.
         """
         response = self.rest_client.delete(
             domain_path(self.name(), name),
@@ -1430,7 +1484,9 @@ class GravitinoMetalake(
             Optional[Owner]: The owner of the metadata object, or None if no owner is set.
 
         Raises:
-            NoSuchMetadataObjectException: If the metadata object does not exist.
+            ForbiddenException: If the caller cannot view the owner. The default
+                authorizer also returns this error for a missing glossary term.
+            NoSuchMetadataObjectException: If the server reports the metadata object as missing.
             NotFoundException: If a related resource is not found.
             MetalakeNotInUseException: If the metalake is not in use.
         """
@@ -1454,6 +1510,7 @@ class GravitinoMetalake(
             owner_type: The type of the owner (USER or GROUP).
 
         Raises:
+            ForbiddenException: If the caller lacks permission to transfer ownership.
             NoSuchMetadataObjectException: If the metadata object does not exist.
             NotFoundException: If a related resource is not found.
             MetalakeNotInUseException: If the metalake is not in use.

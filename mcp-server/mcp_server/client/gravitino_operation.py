@@ -20,7 +20,9 @@ from abc import ABC, abstractmethod
 from mcp_server.client.catalog_operation import CatalogOperation
 from mcp_server.client.domain_operation import DomainOperation
 from mcp_server.client.fileset_operation import FilesetOperation
+from mcp_server.client.glossary_operation import GlossaryOperation
 from mcp_server.client.job_operation import JobOperation
+from mcp_server.client.kb_article_operation import KBArticleOperation
 from mcp_server.client.metalake_operation import MetalakeOperation
 from mcp_server.client.model_operation import ModelOperation
 from mcp_server.client.ontology_operation import OntologyOperation
@@ -182,3 +184,11 @@ class GravitinoOperation(ABC):
     def as_domain_operation(self) -> DomainOperation:
         """Access the read-only domain operation interface."""
         pass
+
+    @abstractmethod
+    def as_glossary_operation(self) -> GlossaryOperation:
+        """Access the read-only glossary operation interface."""
+
+    @abstractmethod
+    def as_kb_article_operation(self) -> KBArticleOperation:
+        """Access the read-only Knowledge Base Article operations."""

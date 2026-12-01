@@ -24,8 +24,10 @@ import java.util.List;
 import org.apache.gravitino.storage.relational.mapper.CatalogMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.FilesetMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.FunctionMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.GroupMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.JobMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SchemaMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelMetaMapper;
@@ -228,24 +230,26 @@ public class OwnerMetaBaseSQLProvider {
 
   public String softDeleteOwnerRelByMetalakeId(@Param("metalakeId") Long metalakeId) {
     String now = currentTimestampMillisExpression();
+    // MySQL needs this index to avoid locking owners in other metalakes. H2 ignores the comment.
     return "UPDATE "
         + OWNER_TABLE_NAME
-        + " SET deleted_at = "
+        + " /*! FORCE INDEX (idx_owner_meta_metalake) */ SET deleted_at = "
         + now
         + ", updated_at = "
         + now
         + " WHERE metalake_id = #{metalakeId} AND deleted_at = 0";
   }
 
-  public String softDeleteOwnerRelByCatalogId(@Param("catalogId") Long catalogId) {
+  public String softDeleteOwnerRelByCatalogId(
+      @Param("metalakeId") Long metalakeId, @Param("catalogId") Long catalogId) {
     String now = currentTimestampMillisExpression();
     return "UPDATE "
         + OWNER_TABLE_NAME
-        + " ot SET ot.deleted_at = "
+        + " ot /*! FORCE INDEX (idx_owner_meta_metalake) */ SET ot.deleted_at = "
         + now
         + ", ot.updated_at = "
         + now
-        + " WHERE ot.deleted_at = 0 AND EXISTS ("
+        + " WHERE ot.metalake_id = #{metalakeId} AND ot.deleted_at = 0 AND EXISTS ("
         + " SELECT ct.catalog_id FROM "
         + CatalogMetaMapper.TABLE_NAME
         + " ct WHERE ct.catalog_id = #{catalogId} AND"
@@ -329,16 +333,17 @@ public class OwnerMetaBaseSQLProvider {
         + " WHERE job_template_id = #{jobTemplateId})";
   }
 
-  public String softDeleteOwnerRelBySchemaIds(@Param("schemaIds") List<Long> schemaIds) {
+  public String softDeleteOwnerRelBySchemaIds(
+      @Param("metalakeId") Long metalakeId, @Param("schemaIds") List<Long> schemaIds) {
     String now = currentTimestampMillisExpression();
     return "<script>"
         + "UPDATE "
         + OWNER_TABLE_NAME
-        + " ot SET ot.deleted_at = "
+        + " ot /*! FORCE INDEX (idx_owner_meta_metalake) */ SET ot.deleted_at = "
         + now
         + ", ot.updated_at = "
         + now
-        + " WHERE ot.deleted_at = 0 AND EXISTS ("
+        + " WHERE ot.metalake_id = #{metalakeId} AND ot.deleted_at = 0 AND EXISTS ("
         + " SELECT st.schema_id FROM "
         + SchemaMetaMapper.TABLE_NAME
         + " st WHERE st.schema_id IN "
@@ -445,6 +450,21 @@ public class OwnerMetaBaseSQLProvider {
         + " AND metadata_object_type = #{metadataObjectType}"
         + " AND deleted_at = 0"
         + " ORDER BY updated_at DESC, id DESC LIMIT 1";
+  }
+
+  /** Resolves the live term and its owner in the same statement, including after name reuse. */
+  public String selectGlossaryTermOwner(
+      @Param("metalake") String metalake, @Param("key") String key) {
+    return "SELECT o.owner_id AS ownerId, o.owner_type AS ownerType FROM "
+        + MetalakeMetaMapper.TABLE_NAME
+        + " m JOIN "
+        + GlossaryTermMetaMapper.TABLE_NAME
+        + " t ON t.metalake_id = m.metalake_id AND t.deleted_at = 0 JOIN "
+        + OWNER_TABLE_NAME
+        + " o ON o.metadata_object_id = t.term_id AND o.metalake_id = m.metalake_id"
+        + " WHERE m.metalake_name = #{metalake} AND m.deleted_at = 0 AND t.name_key = #{key}"
+        + " AND o.metadata_object_type = 'GLOSSARY_TERM' AND o.deleted_at = 0"
+        + " ORDER BY o.updated_at DESC, o.id DESC LIMIT 1";
   }
 
   public String selectChangedOwners(

@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS `table_column_version_info` (
     `audit_info` MEDIUMTEXT NOT NULL COMMENT 'column audit info',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_tid_ver_cid_del` (`table_id`, `table_version`, `column_id`, `deleted_at`),
+    KEY `idx_column_id_live_version` (`column_id`, `deleted_at`, `table_id`, `table_version`),
     KEY `table_column_version_info_idx_mid` (`metalake_id`),
     KEY `table_column_version_info_idx_cid` (`catalog_id`),
     KEY `table_column_version_info_idx_sid` (`schema_id`)
@@ -336,6 +337,7 @@ CREATE TABLE IF NOT EXISTS `owner_meta` (
     UNIQUE KEY `uk_ow_me_del` (`owner_id`, `metadata_object_id`, `metadata_object_type`, `deleted_at`),
     KEY `idx_oid` (`owner_id`),
     KEY `idx_meid` (`metadata_object_id`),
+    KEY `idx_owner_meta_metalake` (`metalake_id`, `deleted_at`),
     KEY `idx_owner_meta_del_upd_obj` (`deleted_at`, `updated_at`, `metadata_object_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'owner relation';
 
@@ -925,3 +927,135 @@ CREATE TABLE IF NOT EXISTS `ontology_mapping_version_info` (
     KEY `idx_onmvi_sid` (`schema_id`, `deleted_at`),
     KEY `idx_onmvi_deleted` (`deleted_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'ontology mapping versions';
+
+CREATE TABLE IF NOT EXISTS glossary_term_version_head (
+    term_id BIGINT PRIMARY KEY COMMENT 'Stable term ID shared by all versions, including candidates created before first publication',
+    metalake_id BIGINT NOT NULL COMMENT 'Metalake that owns the term and scopes its reserved name',
+    last_version BIGINT NOT NULL COMMENT 'Highest business version allocated for this term, including superseded and rejected versions',
+    published_version BIGINT COMMENT 'Version currently served to readers, NULL until the first publication',
+    candidate_version BIGINT COMMENT 'Current draft or submitted version, NULL when the term has no pending changes',
+    reserved_name VARCHAR(384) COLLATE utf8mb4_bin COMMENT 'Normalized term name held by an unpublished candidate, released on publication or rejection',
+    CONSTRAINT uk_glossary_candidate_name UNIQUE (metalake_id, reserved_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Publication pointers and pending name reservation for one glossary term';
+
+CREATE TABLE IF NOT EXISTS glossary_term_version_info (
+    term_id BIGINT NOT NULL COMMENT 'Stable term ID to which this snapshot belongs',
+    version_id BIGINT NOT NULL COMMENT 'Business version number within the term, used to address this exact snapshot',
+    base_revision BIGINT NOT NULL COMMENT 'Concurrency revision of the live definition when this snapshot was taken, zero for an unpublished creation',
+    lifecycle VARCHAR(16) NOT NULL COMMENT 'Publication state of this version: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED',
+    snapshot LONGTEXT NOT NULL COMMENT 'JSON containing the definition, audit fields, synonyms, domain membership and term relationships at capture time',
+    PRIMARY KEY (term_id, version_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Historical glossary term snapshots and their publication outcomes';
+
+CREATE TABLE IF NOT EXISTS glossary_term_meta (
+    term_id BIGINT NOT NULL PRIMARY KEY COMMENT 'globally unique glossary term id',
+    metalake_id BIGINT NOT NULL COMMENT 'owning metalake id',
+    name VARCHAR(128) COLLATE utf8mb4_bin NOT NULL COMMENT 'glossary term display name, preserving case and internal whitespace',
+    name_key VARCHAR(384) COLLATE utf8mb4_bin NOT NULL COMMENT 'lookup and uniqueness key: trimmed, whitespace-collapsed and lowercased name, e.g. " Active   Customer " -> "active customer"',
+    definition MEDIUMTEXT COMMENT 'optional glossary term definition',
+    status VARCHAR(16) NOT NULL COMMENT 'glossary term status: DRAFT, APPROVED or DEPRECATED',
+    links MEDIUMTEXT NOT NULL COMMENT 'documentation links as a JSON array of label and URL pairs',
+    source_ref VARCHAR(128) COLLATE utf8mb4_bin COMMENT 'optional external source identifier, e.g. "crm:123", case and trailing spaces are significant',
+    -- MySQL 5.7 collations pad spaces. The binary key preserves exact source references.
+    source_ref_key VARBINARY(512) GENERATED ALWAYS AS (CAST(source_ref AS BINARY)) STORED COMMENT 'generated binary source reference key for exact uniqueness, e.g. "ref:A" -> 0x7265663A41 but "ref:A " -> 0x7265663A4120',
+    properties MEDIUMTEXT NOT NULL COMMENT 'glossary term properties as a JSON object',
+    audit_info MEDIUMTEXT NOT NULL COMMENT 'glossary term audit info as a JSON object',
+    current_version BIGINT NOT NULL DEFAULT 1 COMMENT 'glossary term revision, starting at 1 and incremented on update or overwrite',
+    deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'soft deletion time in epoch milliseconds, 0 means live',
+    -- NULL exempts deleted generations from uniqueness, even at the same deletion time.
+    live_row INT GENERATED ALWAYS AS (CASE WHEN deleted_at = 0 THEN 1 ELSE NULL END) STORED COMMENT 'generated live-row discriminator, only live rows reserve unique keys, e.g. deleted_at=0 -> 1 and deleted_at=1700000000000 -> NULL',
+    CONSTRAINT uk_glossary_name UNIQUE (metalake_id, name_key, live_row),
+    CONSTRAINT uk_glossary_source UNIQUE (metalake_id, source_ref_key, live_row)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'glossary term definitions';
+
+CREATE TABLE IF NOT EXISTS glossary_term_synonym (
+    term_id BIGINT NOT NULL COMMENT 'globally unique glossary term id',
+    metalake_id BIGINT NOT NULL COMMENT 'owning metalake id',
+    synonym VARCHAR(128) COLLATE utf8mb4_bin NOT NULL COMMENT 'glossary term synonym display name',
+    synonym_key VARCHAR(384) COLLATE utf8mb4_bin NOT NULL COMMENT 'synonym lookup key: trimmed, whitespace-collapsed and lowercased synonym, e.g. " ACTIVE   USER " -> "active user"',
+    deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'soft deletion time in epoch milliseconds, 0 means live',
+    PRIMARY KEY (term_id, synonym_key, deleted_at),
+    KEY idx_glossary_synonym (metalake_id, synonym_key, deleted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'glossary term synonyms, different terms may share the same synonym';
+
+CREATE TABLE IF NOT EXISTS glossary_term_rel (
+    metalake_id BIGINT NOT NULL COMMENT 'owning metalake id',
+    from_term_id BIGINT NOT NULL COMMENT 'child id for BROADER, smaller endpoint id for RELATED',
+    to_term_id BIGINT NOT NULL COMMENT 'parent id for BROADER, larger endpoint id for RELATED',
+    rel_type VARCHAR(16) NOT NULL COMMENT 'BROADER or RELATED, e.g. A BROADER B means A is a kind of B',
+    deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live',
+    PRIMARY KEY (from_term_id, to_term_id, rel_type, deleted_at),
+    KEY idx_glossary_rel_to (to_term_id, rel_type, deleted_at),
+    KEY idx_glossary_rel_metalake (metalake_id, deleted_at),
+    KEY idx_glossary_rel_deleted (deleted_at, from_term_id, to_term_id, rel_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'glossary directed broader and canonical related edges';
+
+CREATE TABLE IF NOT EXISTS glossary_hierarchy_lock (
+    metalake_id BIGINT NOT NULL PRIMARY KEY COMMENT 'owning metalake id, one database mutex row per metalake'
+) ENGINE=InnoDB COMMENT 'serializes glossary hierarchy and name checks within a metalake';
+
+CREATE TABLE IF NOT EXISTS domain_member_rel (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT 'Membership row ID',
+    metalake_id BIGINT NOT NULL COMMENT 'Owning metalake ID',
+    domain_id BIGINT NOT NULL COMMENT 'Domain ID',
+    member_type VARCHAR(64) NOT NULL COMMENT 'GLOSSARY_TERM or KNOWLEDGE_BASE_ARTICLE',
+    member_id BIGINT NOT NULL COMMENT 'Stable member ID',
+    current_version INT NOT NULL DEFAULT 1 COMMENT 'Current membership row version, initialized to 1 on each attachment',
+    last_version INT NOT NULL DEFAULT 1 COMMENT 'Last membership row version, initialized to 1 on each attachment',
+    audit_info MEDIUMTEXT NOT NULL COMMENT 'Audit information',
+    deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'Soft deletion time in milliseconds, zero for live rows',
+    CONSTRAINT uk_domain_member UNIQUE (member_type, member_id, domain_id, deleted_at),
+    INDEX idx_domain_members (domain_id, deleted_at, member_type, member_id),
+    INDEX idx_domain_member_metalake (metalake_id, deleted_at),
+    INDEX idx_domain_member_deleted (deleted_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Explicit Domain memberships';
+
+CREATE TABLE IF NOT EXISTS glossary_term_binding (
+    metalake_id BIGINT NOT NULL COMMENT 'owning metalake id',
+    term_id BIGINT NOT NULL COMMENT 'bound glossary term id',
+    target_type VARCHAR(64) NOT NULL COMMENT 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, or METRIC)',
+    target_id BIGINT NOT NULL COMMENT 'stable id of the bound metadata object, table column, or semantic-model metric',
+    deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live',
+    PRIMARY KEY (term_id, target_type, target_id, deleted_at),
+    KEY idx_glossary_binding_target (target_type, target_id, deleted_at),
+    KEY idx_glossary_binding_metalake (metalake_id, deleted_at),
+    KEY idx_glossary_binding_deleted (deleted_at, term_id, target_type, target_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'glossary term bindings to metadata objects and semantic-model metrics';
+
+CREATE TABLE IF NOT EXISTS kb_article_meta (
+    article_id BIGINT PRIMARY KEY COMMENT 'Stable Article ID',
+    metalake_id BIGINT NOT NULL COMMENT 'Owning metalake ID',
+    article_name VARCHAR(128) NOT NULL COMMENT 'Immutable NFC Article name',
+    title VARCHAR(512) NOT NULL COMMENT 'Display title',
+    body_format VARCHAR(32) NOT NULL COMMENT 'MARKDOWN or HTML',
+    body_content MEDIUMTEXT NOT NULL COMMENT 'Current body',
+    status VARCHAR(32) NOT NULL COMMENT 'Article status',
+    article_comment VARCHAR(256) COMMENT 'Optional short comment',
+    synonyms TEXT NOT NULL COMMENT 'JSON list of synonyms',
+    source_reference VARCHAR(1024) COMMENT 'Optional source reference',
+    properties MEDIUMTEXT NOT NULL COMMENT 'JSON properties',
+    revision BIGINT NOT NULL DEFAULT 1 COMMENT 'Current editing revision',
+    audit_info MEDIUMTEXT NOT NULL COMMENT 'Audit information',
+    deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'Soft deletion time in milliseconds, zero for live rows',
+    live_key INT GENERATED ALWAYS AS (CASE WHEN deleted_at = 0 THEN 1 ELSE NULL END) STORED COMMENT 'Only live rows reserve the unique key',
+    CONSTRAINT uk_kba_name UNIQUE (metalake_id, article_name, live_key),
+    INDEX idx_kba_deleted (deleted_at, article_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Current Knowledge Base Article';
+
+CREATE TABLE IF NOT EXISTS kb_article_relation_meta (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT 'Binding row ID',
+    metalake_id BIGINT NOT NULL COMMENT 'Owning metalake ID',
+    article_id BIGINT NOT NULL COMMENT 'Owning Article ID',
+    target_type VARCHAR(64) NOT NULL COMMENT 'Bound object type',
+    target_id BIGINT NOT NULL COMMENT 'Stable bound object ID',
+    current_version INT NOT NULL DEFAULT 1 COMMENT 'Current row version',
+    last_version INT NOT NULL DEFAULT 1 COMMENT 'Last row version',
+    audit_info MEDIUMTEXT NOT NULL COMMENT 'Audit information',
+    deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'Soft deletion time in milliseconds, zero for live rows',
+    live_key INT GENERATED ALWAYS AS (CASE WHEN deleted_at = 0 THEN 1 ELSE NULL END) STORED COMMENT 'Only live rows reserve the unique key',
+    CONSTRAINT uk_kba_binding UNIQUE (article_id, target_id, target_type, live_key),
+    INDEX idx_kba_target (target_id, target_type, deleted_at),
+    INDEX idx_kba_relation_metalake (metalake_id, deleted_at),
+    INDEX idx_kba_binding_scan (target_type, deleted_at, id),
+    INDEX idx_kba_relation_deleted (deleted_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Current Article bindings';

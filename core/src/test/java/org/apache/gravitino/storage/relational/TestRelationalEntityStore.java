@@ -54,21 +54,26 @@ import org.apache.gravitino.cache.NoOpsCache;
 import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
+import org.apache.gravitino.kb.ArticleBody;
+import org.apache.gravitino.kb.KnowledgeBaseArticleEntity;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.meta.EntityIdResolver;
+import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.meta.ModelEntity;
 import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.TopicEntity;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.AdditionalAnswers;
 import org.mockito.InOrder;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 public class TestRelationalEntityStore {
@@ -118,6 +123,87 @@ public class TestRelationalEntityStore {
     Mockito.verify(pending).remove(Thread.currentThread());
     Mockito.verifyNoMoreInteractions(pending);
     Assertions.assertEquals(List.of(key), writes.get(writer));
+  }
+
+  @Test
+  void testTransactionalReadsUseOnlyTheirDatabaseSession() throws Exception {
+    EntityCache cache = Mockito.mock(EntityCache.class);
+    FieldUtils.writeField(store, "cache", cache, true);
+    NameIdentifier ident = NameIdentifier.of("lake", "catalog", "schema", "table");
+    Entity.EntityType type = Entity.EntityType.TABLE;
+    TableEntity table = Mockito.mock(TableEntity.class);
+    Mockito.when(backend.get(ident, type)).thenReturn(table);
+    Mockito.when(backend.batchGet(List.of(ident), type)).thenReturn(List.of(table));
+    Mockito.when(backend.exists(ident, type)).thenReturn(true);
+    try (MockedStatic<SqlSessions> sessions = Mockito.mockStatic(SqlSessions.class)) {
+      sessions.when(SqlSessions::hasActiveSession).thenReturn(true);
+      Assertions.assertSame(table, store.get(ident, type, TableEntity.class));
+      Assertions.assertEquals(
+          List.of(table), store.batchGet(List.of(ident), type, TableEntity.class));
+      Assertions.assertTrue(store.exists(ident, type));
+
+      EntityIdResolver underlying = Mockito.mock(EntityIdResolver.class);
+      NamespacedEntityId ids = new NamespacedEntityId(42L, 1L, 2L, 3L);
+      Mockito.when(underlying.getEntityIds(ident, type)).thenReturn(ids);
+      Mockito.when(underlying.getEntityId(ident, type)).thenReturn(42L);
+      CachedEntityIdResolver idResolver = new CachedEntityIdResolver(cache, underlying);
+      Assertions.assertSame(ids, idResolver.getEntityIds(ident, type));
+      Assertions.assertEquals(42L, idResolver.getEntityId(ident, type));
+    }
+    Mockito.verifyNoInteractions(cache);
+  }
+
+  @Test
+  void testGlossaryDefinitionsBypassCache() throws Exception {
+    EntityCache cache = Mockito.mock(EntityCache.class);
+    FieldUtils.writeField(store, "cache", cache, true);
+    Entity.EntityType type = Entity.EntityType.GLOSSARY_TERM;
+    NameIdentifier ident =
+        NameIdentifier.of("lake", Entity.SYSTEM_CATALOG_RESERVED_NAME, "glossary_term", "term");
+    GlossaryTermEntity entity =
+        GlossaryTermEntity.builder()
+            .withId(1L)
+            .withName("term")
+            .withNamespace(ident.namespace())
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    Mockito.when(backend.get(ident, type)).thenReturn(entity);
+    Mockito.when(backend.exists(ident, type)).thenReturn(true);
+    Mockito.when(backend.batchGet(List.of(ident), type)).thenReturn(List.of(entity));
+    store.put(entity, false);
+    Mockito.verify(cache).invalidate(ident, type);
+    Assertions.assertSame(entity, store.get(ident, type, GlossaryTermEntity.class));
+    Assertions.assertTrue(store.exists(ident, type));
+    Assertions.assertEquals(
+        List.of(entity), store.batchGet(List.of(ident), type, GlossaryTermEntity.class));
+    Mockito.verifyNoMoreInteractions(cache);
+  }
+
+  @Test
+  void testArticleReadsBypassEntityCache() throws Exception {
+    EntityCache cache = Mockito.mock(EntityCache.class);
+    FieldUtils.writeField(store, "cache", cache, true);
+    Entity.EntityType type = Entity.EntityType.KNOWLEDGE_BASE_ARTICLE;
+    NameIdentifier ident = NameIdentifier.of("lake", "article");
+    KnowledgeBaseArticleEntity article =
+        KnowledgeBaseArticleEntity.builder()
+            .withId(1L)
+            .withNamespace(ident.namespace())
+            .withName(ident.name())
+            .withTitle("Article")
+            .withBodyUpdate(ArticleBody.of(ArticleBody.Format.MARKDOWN, "Body"))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    Mockito.when(backend.exists(ident, type)).thenReturn(true);
+    Mockito.when(backend.get(ident, type)).thenReturn(article);
+    Mockito.when(backend.batchGet(List.of(ident), type)).thenReturn(List.of(article));
+    store.put(article, false);
+    Mockito.verify(cache).invalidate(ident, type);
+    Assertions.assertTrue(store.exists(ident, type));
+    Assertions.assertSame(article, store.get(ident, type, KnowledgeBaseArticleEntity.class));
+    Assertions.assertEquals(
+        List.of(article), store.batchGet(List.of(ident), type, KnowledgeBaseArticleEntity.class));
+    Mockito.verifyNoMoreInteractions(cache);
   }
 
   @Test

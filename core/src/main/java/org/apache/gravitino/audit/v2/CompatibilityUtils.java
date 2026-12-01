@@ -42,6 +42,9 @@ public class CompatibilityUtils {
           .put(OperationType.DETACH_DOMAIN, Operation.DETACH_DOMAIN)
           .put(OperationType.LIST_SUBDOMAINS, Operation.LIST_SUBDOMAINS)
           .put(OperationType.LIST_SUBDOMAINS_INFO, Operation.LIST_SUBDOMAINS_INFO)
+          .put(
+              OperationType.LIST_DOMAIN_DEFINITION_MEMBERS,
+              Operation.LIST_DOMAIN_DEFINITION_MEMBERS)
           .put(OperationType.LIST_DOMAIN_MEMBERS, Operation.LIST_DOMAIN_MEMBERS)
           .put(
               OperationType.LIST_DOMAINS_FOR_METADATA_OBJECT,
