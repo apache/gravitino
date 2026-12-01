@@ -283,10 +283,11 @@ draft = domain.unpublish()
 
 ### Delete a Domain
 
-Under immediate publication or for a draft term, clearing its governing domain requires term edit
-access and effective `CREATE_DEFINITION` on the metalake. Under an approval policy, a source
-editor can propose clearing an approved term's domain. A steward with `MANAGE_DEFINITIONS` on
-the metalake must approve the proposal before the membership is removed.
+Every metalake has a built-in `General` domain. It is created published and cannot be renamed
+or deleted. Removing a term or KB Article from its governing domain moves it to `General`.
+An immediate move requires edit access to the definition and effective `CREATE_DEFINITION`
+on `General`. For an approved term under a review policy, a source editor can propose the move
+and a steward with effective `MANAGE_DEFINITIONS` on `General` decides it.
 
 Unpublish the domain before deleting it. Deleting a published domain returns HTTP 400, even when
 it has children or definition members. Before deleting the draft, detach or delete its subdomains

@@ -42,6 +42,7 @@ import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
@@ -121,8 +122,16 @@ public final class GlossaryTermMetaService {
               requireUpdated(mapper.update(row, old.getCurrentVersion()), entity.nameIdentifier());
               mapper.clearSynonyms(row.getTermId());
             } else {
+              String[] names = entity.domains();
+              Preconditions.checkArgument(
+                  names.length <= 1, "A term can have only one governing domain");
+              String name = names.length == 0 ? Domain.GENERAL : names[0];
+              var memberships = GlossaryTermDomainService.getInstance();
+              var domains =
+                  memberships.lockDomains(metalakeId, Set.of(), Set.of(name), ignored -> {});
               row.setCurrentVersion(1L);
               mapper.insert(row);
+              memberships.add(metalakeId, entity.id(), domains.keySet().iterator().next());
             }
             writeSynonyms(mapper, row, entity.synonyms());
             return null;

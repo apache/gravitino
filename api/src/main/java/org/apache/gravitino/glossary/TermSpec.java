@@ -114,7 +114,7 @@ public final class TermSpec {
   /**
    * Returns the governing domain selected for this term.
    *
-   * @return The governing domain name, or an empty array for the metalake.
+   * @return The governing domain name, or an empty array for General.
    */
   public String[] domains() {
     return domains.clone();
@@ -269,7 +269,7 @@ public final class TermSpec {
     }
 
     /**
-     * Sets the optional governing domain. Supply an empty array for a metalake-governed term.
+     * Sets the optional governing domain. Supply an empty array to select General.
      *
      * @param domains Zero or one domain name.
      * @return This builder.

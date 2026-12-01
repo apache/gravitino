@@ -173,20 +173,24 @@ a term also requires management access. With the default policy, omitting the st
 publishes an approved term and makes the registered creator its owner.
 See [glossary privileges](./security/access-control.md#glossary-privileges).
 
-A term has at most one governing domain. On creation, an empty `domains` array selects the metalake.
+Each term and Knowledge Base Article belongs to one governing domain. Creating a metalake also
+creates its published `General` domain. Omitting the domain or sending an empty `domains` array
+assigns the definition to `General`.
 Reads only return domains visible to the caller.
 Selecting a domain uses the same visibility rules as Domain REST (`USE_DOMAIN` for a published
 domain or `MANAGE_DOMAIN` for a draft). Create a term with effective `CREATE_DEFINITION` at
 its destination. To move an existing term,
 send `removeDomain` and `addDomain` together in one update. For an immediate move or a draft
 move the editor needs effective `CREATE_DEFINITION` at the destination. To clear the domain,
-send only `removeDomain`; the destination is the metalake. Under an approval policy the editor
+send only `removeDomain` to move the term to `General`. Under an approval policy the editor
 can propose moving an approved term, and a steward with effective `MANAGE_DEFINITIONS` at the
 destination approves or rejects the proposal. Its published domain applies until approval.
 
-When upgrading from a multi-domain version, choose the governing domain for each existing
-multi-domain term and remove the other memberships together. Existing reads retain the stored
-memberships and their deny rules until that change. Binding a term to another domain's assets
+Before upgrading a development database, rename any user-created domain called `General` so its
+grants stay with the original domain. Choose one governing domain for each term or article
+that has several and remove the other memberships. The 1.3.0-to-2.0.0 upgrade creates a
+`General` domain in each existing metalake and assigns definitions without a membership to it. Until a legacy definition has one governing domain, reads retain its stored
+memberships and their deny rules. Binding a term to another domain's assets
 does not change its governing domain or grant privileges on the term.
 
 For bindings, a caller who can

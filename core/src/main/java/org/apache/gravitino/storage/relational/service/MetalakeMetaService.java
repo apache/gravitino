@@ -24,16 +24,20 @@ import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATI
 import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.meta.BaseMetalake;
+import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.metrics.Monitored;
+import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.mapper.CatalogMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.DomainRelMapper;
@@ -73,12 +77,14 @@ import org.apache.gravitino.storage.relational.mapper.UserRoleRelMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewVersionInfoMapper;
 import org.apache.gravitino.storage.relational.po.CatalogPO;
+import org.apache.gravitino.storage.relational.po.DomainPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.SchemaPO;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
+import org.apache.gravitino.utils.NamespaceUtil;
 
 /**
  * The service class for metalake metadata. It provides the basic database operations for metalake.
@@ -161,6 +167,30 @@ public class MetalakeMetaService {
             } else {
               mapper.insertMetalakeMeta(po);
             }
+            long lakeId =
+                overwrite
+                    ? mapper.selectMetalakeIdMetaByName(baseMetalake.name())
+                    : baseMetalake.id();
+            SessionUtils.doWithoutCommit(
+                DomainMetaMapper.class,
+                domains -> {
+                  if (!overwrite
+                      || domains.selectDomainMetaByMetalakeIdAndName(lakeId, Domain.GENERAL)
+                          == null) {
+                    DomainEntity general =
+                        DomainEntity.builder()
+                            .withId(RandomIdGenerator.INSTANCE.nextId())
+                            .withName(Domain.GENERAL)
+                            .withNamespace(NamespaceUtil.ofDomain(baseMetalake.name()))
+                            .withProperties(Map.of())
+                            .withStatus(Domain.Status.PUBLISHED)
+                            .withAuditInfo(baseMetalake.auditInfo())
+                            .build();
+                    domains.insertDomainMeta(DomainPO.initializeDomainPO(general, lakeId));
+                    Preconditions.checkState(
+                        domains.markGeneral(general.id()) == 1, "Failed to provision General");
+                  }
+                });
           });
     } catch (RuntimeException re) {
       ExceptionUtils.checkSQLException(

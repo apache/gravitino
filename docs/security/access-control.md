@@ -304,8 +304,8 @@ object access and tag ownership or `APPLY_TAG`; it does not additionally require
 ### Glossary Privileges
 
 Grant glossary privileges on a metalake or on a domain. A term uses the grants on its metalake,
-its governing domain, and that domain's current parent. An unassigned
-term uses only the metalake. An allow on any of these scopes grants the privilege unless another
+its governing domain, and that domain's current parent. Terms and Knowledge Base Articles
+created without a domain selection belong to the built-in `General` domain. An allow on any of these scopes grants the privilege unless another
 applicable scope denies it. Domain ownership and backing-tag membership do not grant term access.
 The metalake owner retains access to all terms. Other users receive glossary access through
 role grants. This version has no built-in PUBLIC role.
@@ -321,8 +321,8 @@ privilege available. The default immediate-publication policy creates an approve
 is omitted. Explicitly approving or deprecating a term requires management.
 
 Changing a term's governing domain requires edit access to the existing term. Immediate changes
-and draft moves require effective `CREATE_DEFINITION` at the final destination, including the
-metalake when clearing the domain. A proposal to move an approved term requires a reviewer with
+and draft moves require effective `CREATE_DEFINITION` at the final destination, including
+`General` when removing the current domain. A proposal to move an approved term requires a reviewer with
 effective `MANAGE_DEFINITIONS` at that destination. Source permissions govern the published term
 until approval. A caller selecting a domain must also be able to see it. A content edit preserves
 membership. See [Glossary](../glossary.md#access-and-ownership) for the upgrade procedure.

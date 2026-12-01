@@ -100,7 +100,7 @@ public class TestKnowledgeBaseArticleMetaService extends TestJDBCBackend {
     String name = "𠀀".repeat(127) + "é";
     String body = "数据".repeat(180000);
     KnowledgeBaseArticleEntity entity =
-        article(31, name).toBuilder()
+        inGeneral(article(31, name)).toBuilder()
             .withTitle("𠀀".repeat(512))
             .withComment("𠀀".repeat(256))
             .withSourceReference("𠀀".repeat(1024))
@@ -163,9 +163,21 @@ public class TestKnowledgeBaseArticleMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testStorageDefaultsToGeneralAndRejectsMultipleDomains() throws IOException {
+    long lake = createAndInsertMakeLake("lake").id();
+    var article = article(31, "guide");
+    STORE.insert(article, false);
+    long general = GlossaryTermDomainService.getInstance().findDomain(lake, "General").domainId();
+    assertEquals(Set.of(general), STORE.get(article.nameIdentifier()).domainIds());
+    var invalid = article.toBuilder().withDomainIds(Set.of(general, 22L)).build();
+    assertThrows(IllegalArgumentException.class, () -> STORE.insert(invalid, true));
+    assertEquals(Set.of(general), STORE.get(article.nameIdentifier()).domainIds());
+  }
+
+  @TestTemplate
   void testNullCharacterMetadataRejectedOnInsertAndUpdate() throws IOException {
     createAndInsertMakeLake("lake");
-    var original = article(31, "guide");
+    var original = inGeneral(article(31, "guide"));
     var fresh = article(32, "other");
     STORE.insert(original, false);
     String invalid = "a\0b";
@@ -368,7 +380,7 @@ public class TestKnowledgeBaseArticleMetaService extends TestJDBCBackend {
   @TestTemplate
   void testEffectiveChangesAndRecreation() throws IOException {
     long lake = createAndInsertMakeLake("lake").id();
-    KnowledgeBaseArticleEntity initial = article(11, "article");
+    KnowledgeBaseArticleEntity initial = inGeneral(article(11, "article"));
     NameIdentifier ident = initial.nameIdentifier();
     STORE.insert(initial, false);
     ExpectedRevision token = new ExpectedRevision(lake, 11, 1);
@@ -676,7 +688,7 @@ public class TestKnowledgeBaseArticleMetaService extends TestJDBCBackend {
   @TestTemplate
   void testExtensionRollback() throws IOException {
     createAndInsertMakeLake("lake");
-    KnowledgeBaseArticleEntity entity = article(11, "article");
+    KnowledgeBaseArticleEntity entity = inGeneral(article(11, "article"));
     NameIdentifier ident = entity.nameIdentifier();
     assertThrows(
         IllegalStateException.class,
@@ -925,8 +937,8 @@ public class TestKnowledgeBaseArticleMetaService extends TestJDBCBackend {
   @TestTemplate
   void testBatchLookupAcrossParameterLimit() throws IOException {
     createAndInsertMakeLake("lake");
-    var first = article(31, "café");
-    var last = article(32, "last");
+    var first = inGeneral(article(31, "café"));
+    var last = inGeneral(article(32, "last"));
     STORE.insert(first, false);
     STORE.insert(last, false);
     List<NameIdentifier> names = new ArrayList<>();
@@ -1010,6 +1022,7 @@ public class TestKnowledgeBaseArticleMetaService extends TestJDBCBackend {
     var article = article(71, "guide");
     var ident = article.nameIdentifier();
     STORE.insert(article, false);
+    long general = STORE.get(ident).domainIds().iterator().next();
     long missingDomain = 72;
     SessionUtils.doWithCommit(
         DomainMemberMapper.class,
@@ -1027,7 +1040,7 @@ public class TestKnowledgeBaseArticleMetaService extends TestJDBCBackend {
     assertTrue(failure.getMessage().contains("Domain " + missingDomain));
     var surviving = STORE.get(ident);
     assertEquals(article.id(), surviving.id());
-    assertEquals(Set.of(missingDomain), surviving.domainIds());
+    assertEquals(Set.of(general, missingDomain), surviving.domainIds());
   }
 
   @TestTemplate
@@ -1424,6 +1437,12 @@ public class TestKnowledgeBaseArticleMetaService extends TestJDBCBackend {
     assertEquals(original.title(), restored.title());
     assertEquals(original.bindings(), restored.bindings());
     assertEquals(initialContent, STORE.getContent(ident));
+  }
+
+  private static KnowledgeBaseArticleEntity inGeneral(KnowledgeBaseArticleEntity article) {
+    long lake = MetalakeMetaService.getInstance().getMetalakeIdByName("lake");
+    long general = GlossaryTermDomainService.getInstance().findDomain(lake, "General").domainId();
+    return article.toBuilder().withDomainIds(Set.of(general)).build();
   }
 
   private static KnowledgeBaseArticleEntity article(long id, String name) {

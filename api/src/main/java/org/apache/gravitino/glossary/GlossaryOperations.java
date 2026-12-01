@@ -94,10 +94,10 @@ public interface GlossaryOperations {
    * <p>The caller needs effective {@code VIEW_DEFINITION}, effective {@code CREATE_DEFINITION}, and
    * read access to the optional governing domain ({@code USE_DOMAIN} for published domains, {@code
    * MANAGE_DOMAIN} for drafts) and referenced broader or related term. The governing domain
-   * requires effective {@code CREATE_DEFINITION}. An unassigned term requires it on the metalake.
-   * Explicitly setting {@code APPROVED} or {@code DEPRECATED} requires effective {@code
-   * MANAGE_DEFINITIONS} under immediate publication. Returned domains and relations follow the same
-   * visibility rules as reads.
+   * requires effective {@code CREATE_DEFINITION}. Omitting the domain selects General. Explicitly
+   * setting {@code APPROVED} or {@code DEPRECATED} requires effective {@code MANAGE_DEFINITIONS}
+   * under immediate publication. Returned domains and relations follow the same visibility rules as
+   * reads.
    *
    * @param spec The content of the term.
    * @return The published term or candidate with its actual publication outcome.

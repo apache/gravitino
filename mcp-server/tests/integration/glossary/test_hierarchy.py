@@ -150,7 +150,7 @@ def test_cleanup_multi_parent_domain_and_reverse_bindings(lake):
     reverse = lake.call("GET", "objects/" + target + "/terms", node=1)["names"]
     assert n not in reverse and child in reverse
     lake.create(n)
-    assert lake.term(n, node=1)["domains"] == []
+    assert lake.term(n, node=1)["domains"] == ["General"]
     assert (
         lake.call("GET", "terms/" + segment(n) + "/objects", node=1)["bindings"]
         == []

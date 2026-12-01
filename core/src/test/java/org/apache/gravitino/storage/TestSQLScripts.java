@@ -142,6 +142,42 @@ public class TestSQLScripts extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testGeneralBackfillPreservesExistingMembershipsOnRetry() throws Exception {
+    Path scripts = upgradeScriptDirectory();
+    String suffix = "-" + backendType.toLowerCase(Locale.ROOT) + ".sql";
+    File upgrade = scripts.resolve("upgrade-1.3.0-to-2.0.0" + suffix).toFile();
+    dropAllTables();
+    executeScript(scripts.resolve("schema-2.0.0" + suffix).toFile());
+    executeStatements(
+        List.of(
+            "ALTER TABLE domain_meta DROP COLUMN is_general",
+            "INSERT INTO metalake_meta (metalake_id,metalake_name,audit_info,schema_version) VALUES (17,'lake','{}','{}')",
+            "INSERT INTO domain_meta (domain_id,domain_name,metalake_id,domain_status,properties,audit_info) VALUES (20,'Sales',17,'PUBLISHED','{}','{}')",
+            "INSERT INTO glossary_term_meta (term_id,metalake_id,name,name_key,status,links,properties,audit_info) VALUES (1,17,'Shared','shared','APPROVED','[]','{}','{}'), (2,17,'Revenue','revenue','APPROVED','[]','{}','{}')",
+            "INSERT INTO kb_article_meta (article_id,metalake_id,article_name,title,body_format,body_content,status,synonyms,properties,audit_info) VALUES (1,17,'guide','Guide','MARKDOWN','Body','DRAFT','[]','{}','{}')",
+            "INSERT INTO domain_member_rel (metalake_id,domain_id,member_id,member_type,audit_info) VALUES (17,20,2,'GLOSSARY_TERM','{}')"),
+        "seed definitions from before General existed");
+    executeScript(upgrade);
+    executeScript(upgrade);
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
+        Statement query = session.getConnection().createStatement();
+        ResultSet rows =
+            query.executeQuery(
+                "SELECT d.domain_name,r.member_type,r.member_id FROM domain_member_rel r JOIN domain_meta d ON d.domain_id = r.domain_id WHERE r.deleted_at = 0 ORDER BY r.member_type,r.member_id")) {
+      List<String> memberships = new ArrayList<>();
+      while (rows.next())
+        memberships.add(rows.getString(1) + "/" + rows.getString(2) + "/" + rows.getLong(3));
+      Assertions.assertEquals(
+          List.of(
+              "General/GLOSSARY_TERM/1",
+              "Sales/GLOSSARY_TERM/2",
+              "General/KNOWLEDGE_BASE_ARTICLE/1"),
+          memberships);
+    }
+  }
+
+  @TestTemplate
   void testReimportedIdentifiersWithFreshAndUpgradedSchemas() throws SQLException, IOException {
     Path scripts = upgradeScriptDirectory();
     String suffix = "-" + backendType.toLowerCase(Locale.ROOT) + ".sql";

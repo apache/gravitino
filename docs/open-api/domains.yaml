@@ -244,9 +244,9 @@ paths:
         or glossary terms returns HTTP 409 (NonEmptyDomainException, code 1005). Detach or
         delete its subdomains and remove its definition memberships before retrying.
         Under immediate publication or for a draft term, clearing its governing domain takes
-        term edit access and effective CREATE_DEFINITION on the metalake. Under an approval
+        term edit access and effective CREATE_DEFINITION on General. Under an approval
         policy, a source editor can propose clearing an approved term's domain. A steward with
-        MANAGE_DEFINITIONS on the metalake must approve the proposal to remove the membership.
+        MANAGE_DEFINITIONS on General must approve the move. The built-in General domain cannot be deleted.
         Deletion keeps the backing tag, its assignments and tagged objects.
         Returns dropped=false if the domain is absent or is a draft hidden from the caller.
         Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake.

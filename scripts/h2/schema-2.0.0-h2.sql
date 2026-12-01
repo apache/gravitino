@@ -824,6 +824,7 @@ CREATE INDEX IF NOT EXISTS `idx_smsr_source` ON `semantic_model_source_rel` (`me
 CREATE INDEX IF NOT EXISTS `idx_smsr_deleted_at` ON `semantic_model_source_rel` (`deleted_at`);
 
 CREATE TABLE IF NOT EXISTS `domain_meta` (
+    is_general BOOLEAN NOT NULL DEFAULT FALSE,
     `domain_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'domain id',
     `domain_name` VARCHAR(128) NOT NULL COMMENT 'domain name',
     `metalake_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'metalake id',

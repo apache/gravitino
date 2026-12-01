@@ -909,6 +909,7 @@ WHERE r.deleted_at = 0 AND EXISTS (
 );
 
 CREATE TABLE IF NOT EXISTS `domain_meta` (
+    is_general BOOLEAN NOT NULL DEFAULT FALSE,
     `domain_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'domain id',
     `domain_name` VARCHAR(128) NOT NULL COMMENT 'domain name',
     `metalake_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'metalake id',
@@ -1250,3 +1251,32 @@ SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.statistics
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'domain_meta' AND column_name = 'is_general'),
+    'SELECT 1', 'ALTER TABLE domain_meta ADD COLUMN is_general BOOLEAN NOT NULL DEFAULT FALSE');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- Existing metalakes receive the same published General domain as newly created metalakes.
+-- A pre-existing user domain named General causes a unique-key conflict, preserving its grants.
+INSERT INTO domain_meta (domain_id, domain_name, metalake_id, domain_status, properties, audit_info, is_general)
+SELECT FLOOR(RAND() * 9007199254740991), 'General', m.metalake_id, 'PUBLISHED', '{}', m.audit_info, TRUE
+FROM metalake_meta m
+WHERE m.deleted_at = 0 AND NOT EXISTS (SELECT 1 FROM domain_meta d
+    WHERE d.metalake_id = m.metalake_id AND d.is_general = TRUE AND d.deleted_at = 0);
+
+INSERT INTO domain_member_rel (metalake_id, domain_id, member_type, member_id, audit_info)
+SELECT a.metalake_id, d.domain_id, 'GLOSSARY_TERM', a.term_id, a.audit_info
+FROM glossary_term_meta a JOIN domain_meta d ON d.metalake_id = a.metalake_id
+WHERE a.deleted_at = 0 AND d.is_general = TRUE AND d.deleted_at = 0
+  AND NOT EXISTS (SELECT 1 FROM domain_member_rel r WHERE r.metalake_id = a.metalake_id
+    AND r.member_type = 'GLOSSARY_TERM' AND r.member_id = a.term_id AND r.deleted_at = 0);
+
+INSERT INTO domain_member_rel (metalake_id, domain_id, member_type, member_id, audit_info)
+SELECT a.metalake_id, d.domain_id, 'KNOWLEDGE_BASE_ARTICLE', a.article_id, a.audit_info
+FROM kb_article_meta a JOIN domain_meta d ON d.metalake_id = a.metalake_id
+WHERE a.deleted_at = 0 AND d.is_general = TRUE AND d.deleted_at = 0
+  AND NOT EXISTS (SELECT 1 FROM domain_member_rel r WHERE r.metalake_id = a.metalake_id
+    AND r.member_type = 'KNOWLEDGE_BASE_ARTICLE' AND r.member_id = a.article_id AND r.deleted_at = 0);
