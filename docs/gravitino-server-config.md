@@ -488,7 +488,9 @@ Gravitino masks credential-like property keys on list/get responses and can reco
 inline values via `getSecrets`. By default, a key matches when its name contains `secret`,
 `password`, `token`, `credential`, `access`, or `account` (case-insensitive).
 
-`gravitino.secret.sensitiveKeyKeywords` **replaces** that default list. Use it to drop a default
+`gravitino.secret.sensitiveKeyKeywords` **replaces** that default list. It does not store
+values in the secret manager. Provider registration, bindings, references, and the secrets API
+are in [Secret Manager](security/secret-manager.md). Use it to drop a default
 keyword that masks unrelated properties (for example omit `access` and `account`), to add a typo
 or extra word (for example `passwrod` or `private`), or set it to empty to disable name-based
 matching. The value is a comma-separated list. Each entry is a case-insensitive literal substring
@@ -961,6 +963,8 @@ in `conf/gravitino-env.sh`.
   into the underlying systems through Apache Ranger or a native permission model
 - [Credential Vending](security/credential-vending.md), for issuing temporary storage credentials to
   engines instead of distributing long-lived keys
+- [Secret Manager](security/secret-manager.md), for storing connection secrets as URNs and reading
+  them back through `getSecrets`
 - [HTTPS](security/how-to-use-https.md), for the `gravitino.server.webserver.*` key store, trust
   store, and client certificate properties
 - [CORS](security/how-to-use-cors.md), for letting browser clients served from another origin call
