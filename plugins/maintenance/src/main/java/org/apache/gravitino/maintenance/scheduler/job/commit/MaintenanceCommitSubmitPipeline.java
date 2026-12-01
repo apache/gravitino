@@ -38,11 +38,15 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Commit-pool control-plane submit (§5.2.3): consume schedule-time {@link MaintenanceJobSpec} →
- * abort if any step still occupies the soft slot → soft-slot claim for every chain policy → {@link
- * MaintenanceJobManager#submitAndBind} for one chained Spark job.
+ * abort if any step still occupies the soft slot or is inside {@code minIntervalMs} → soft-slot
+ * claim for every chain policy → {@link MaintenanceJobManager#submitAndBind} for one chained Spark
+ * job.
  *
- * <p>Chain collection, cooldown filtering, auth consistency, and task_data assembly happen at
- * schedule (see {@link CommitJobPlanner}). The caller always deletes the one-shot {@code
+ * <p>Chain collection, the first cooldown filter, auth consistency, and task_data assembly happen
+ * at schedule (see {@link CommitJobPlanner}). Submit rechecks cooldown with the schedule-time
+ * {@link Task#getMinIntervalMs()} against a fresh {@code lastFinishedAt}: a maintenance rewrite can
+ * insert this row while the action is still in flight, before {@code lastFinishedAt} exists, and
+ * the row is only picked after that finish. The caller always deletes the one-shot {@code
  * commit-job} row after this method returns.
  */
 public final class MaintenanceCommitSubmitPipeline {
@@ -56,7 +60,7 @@ public final class MaintenanceCommitSubmitPipeline {
   private final long claimTimeoutMs;
 
   /**
-   * @param actionManager occupancy checks
+   * @param actionManager occupancy and cooldown checks
    * @param actionMetaService soft-slot claim
    * @param jobManager runJob + bind (and orphan cancel)
    * @param jobConfBuilder resolves schedule-time conf-key refs before submit
@@ -106,11 +110,27 @@ public final class MaintenanceCommitSubmitPipeline {
       return;
     }
 
-    // Design §5.2.3: any remaining type still occupied → delete commit-job and stop.
+    // Commit tasks must carry schedule-time minIntervalMs; cron leaves it null on purpose.
+    if (spec.getTasks().stream().anyMatch(task -> task.getMinIntervalMs() == null)) {
+      LOG.warn(
+          "Skipping commit-job submit for table {}: missing schedule-time minIntervalMs", tableId);
+      return;
+    }
+
+    // Design §5.2.3: any remaining type still occupied or inside minIntervalMs → stop.
+    // Cooldown uses the schedule-time interval baked into the task; lastFinishedAt is fresh.
     for (Task task : spec.getTasks()) {
       if (actionManager.isOccupied(tableId, task.getPolicyId())) {
         LOG.info(
             "Skipping commit-job submit for table {} (type {} policy {} still occupied)",
+            tableId,
+            task.getPolicyType(),
+            task.getPolicyId());
+        return;
+      }
+      if (actionManager.isCoolingDown(tableId, task.getPolicyId(), task.getMinIntervalMs())) {
+        LOG.info(
+            "Skipping commit-job submit for table {} (type {} policy {} within minIntervalMs)",
             tableId,
             task.getPolicyType(),
             task.getPolicyId());

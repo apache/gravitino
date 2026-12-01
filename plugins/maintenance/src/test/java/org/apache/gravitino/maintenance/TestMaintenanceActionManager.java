@@ -59,8 +59,7 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
 
     actions.bindJobId(claim, 7001L);
     Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
-    Assertions.assertFalse(
-        actionManager.canStart(table.id(), policyId, 3_600_000L, System.currentTimeMillis()));
+    Assertions.assertFalse(actionManager.canStart(table.id(), policyId, 3_600_000L));
 
     long finishedAt = System.currentTimeMillis();
     actions.markFinished(claim.actionId(), finishedAt);
@@ -88,13 +87,11 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
             .orElseThrow();
     long jobId = 8001L;
     actions.bindJobId(claim, jobId);
-    long finishedAt = 1_700_000_000_000L;
+    long finishedAt = System.currentTimeMillis() - 1_000L;
     actions.markFinished(claim.actionId(), finishedAt);
 
-    Assertions.assertTrue(
-        actionManager.isCoolingDown(table.id(), policyId, 60_000L, finishedAt + 1_000L));
-    Assertions.assertFalse(
-        actionManager.isCoolingDown(table.id(), policyId, 60_000L, finishedAt + 120_000L));
+    Assertions.assertTrue(actionManager.isCoolingDown(table.id(), policyId, 60_000L));
+    Assertions.assertFalse(actionManager.isCoolingDown(table.id(), policyId, 500L));
   }
 
   @TestTemplate

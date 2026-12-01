@@ -104,27 +104,24 @@ public final class MaintenanceActionManager {
    * @param tableId table entity id
    * @param policyId policy entity id
    * @param minIntervalMs resolved minimum interval
-   * @param nowMs current epoch millis used only for cooldown (not unbound TTL)
    * @return true when the last known finish is still inside the cooldown window
    */
-  public boolean isCoolingDown(long tableId, long policyId, long minIntervalMs, long nowMs) {
+  public boolean isCoolingDown(long tableId, long policyId, long minIntervalMs) {
     if (minIntervalMs <= 0) {
       return false;
     }
     Long lastFinished = lastFinishedAt(tableId, policyId);
-    return lastFinished != null && nowMs - lastFinished < minIntervalMs;
+    return lastFinished != null && System.currentTimeMillis() - lastFinished < minIntervalMs;
   }
 
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
    * @param minIntervalMs resolved minimum interval
-   * @param nowMs current epoch millis used only for cooldown (not unbound TTL)
    * @return true when the soft slot is free and the cooldown has elapsed
    */
-  public boolean canStart(long tableId, long policyId, long minIntervalMs, long nowMs) {
-    return !isOccupied(tableId, policyId)
-        && !isCoolingDown(tableId, policyId, minIntervalMs, nowMs);
+  public boolean canStart(long tableId, long policyId, long minIntervalMs) {
+    return !isOccupied(tableId, policyId) && !isCoolingDown(tableId, policyId, minIntervalMs);
   }
 
   @Nullable
