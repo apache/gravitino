@@ -41,7 +41,9 @@ class TestMetadataObjects(unittest.TestCase):
             MetadataObjects.of("article", article_type, "parent")
         with self.assertRaises(IllegalArgumentException):
             MetadataObjects.parse("parent.article", article_type)
-        with self.assertRaises(IllegalArgumentException):
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "governing domain or the metalake"
+        ):
             SecurableObjects.parse("article", article_type, [])
 
     def test_dotted_glossary_term_is_one_name(self):

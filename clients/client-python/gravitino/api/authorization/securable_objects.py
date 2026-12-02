@@ -132,7 +132,7 @@ class SecurableObjects:
         ) -> None:
             Precondition.check_argument(
                 type_ != MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
-                "Article privileges must be granted on the metalake",
+                "Grant Article privileges on the governing domain or the metalake",
             )
             super().__init__(name, type_, parent)
             self._privileges = list(set(privileges))

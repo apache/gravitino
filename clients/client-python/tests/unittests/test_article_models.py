@@ -70,7 +70,7 @@ class TestArticleModels(unittest.TestCase):
                 "name": "Café",
                 "body": {"format": "MARKDOWN", "content": "# 📚"},
                 "domains": ["Finance", "Sales"],
-                "synonyms": ["aliases", "facts"],
+                "synonyms": [" aliases ", "ALIASES", "facts"],
                 "sourceReference": "guide",
                 "terms": ["B", "A"],
                 "objects": [self.obj_json, self.second_json],
@@ -109,7 +109,7 @@ class TestArticleModels(unittest.TestCase):
             ),
             (
                 Change.update_synonyms([" S ", "s"]),
-                {"@type": "updateSynonyms", "newSynonyms": ["S"]},
+                {"@type": "updateSynonyms", "newSynonyms": [" S ", "s"]},
             ),
             (
                 Change.update_source_reference(None),
@@ -138,6 +138,17 @@ class TestArticleModels(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertEqual(change.to_dict(), expected)
 
+    def test_synonyms_are_sent_unchanged_for_server_deduplication(self):
+        # Python and JDK 17 use different case mappings for these Vithkuqi letters.
+        synonyms = ["\U00010570", "\U00010597"] + [" Alias ", "alias"] * 10
+        self.assertEqual(
+            ArticleCreate("Guide", self.body, synonyms=synonyms).to_dict()["synonyms"],
+            synonyms,
+        )
+        self.assertEqual(
+            Change.update_synonyms(synonyms).to_dict()["newSynonyms"], synonyms
+        )
+
     def test_text_boundaries(self):
         astral_letter = "\U00010400"
         create = ArticleCreate(
@@ -149,12 +160,6 @@ class TestArticleModels(unittest.TestCase):
             source_reference="📝" * 1024,
         )
         self.assertEqual(len(create.title), 512)
-        self.assertEqual(
-            Change.update_synonyms(
-                ["i", "İ", "ı", "Σ", "ς", "Straße", "STRASSE"]
-            ).to_dict()["newSynonyms"],
-            ["i", "Σ", "Straße", "STRASSE"],
-        )
         for fields in (
             {"title": astral_letter * 513},
             {"name": astral_letter * 129},
@@ -162,7 +167,6 @@ class TestArticleModels(unittest.TestCase):
             {"name": "article/1"},
             {"comment": "📝" * 257},
             {"synonyms": ["📝" * 129]},
-            {"synonyms": [str(i) for i in range(21)]},
             {"source_reference": "📝" * 1025},
             {"title": "title\0"},
             {"comment": "\0"},

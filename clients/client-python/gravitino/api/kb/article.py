@@ -95,25 +95,13 @@ def _names(values: Sequence[str], field_name: str) -> tuple[str, ...]:
 
 
 def _synonyms(values: Sequence[str]) -> tuple[str, ...]:
-    unique = {}
-    for value in _names(values, "Synonyms"):
-        trimmed = value.strip(_TRIM_CHARS)
+    synonyms = _names(values, "Synonyms")
+    for value in synonyms:
         Precondition.check_argument(
-            len(trimmed) <= 128, "Synonym exceeds 128 characters"
+            len(value.strip(_TRIM_CHARS)) <= 128, "Synonym exceeds 128 characters"
         )
-        unique.setdefault(_case_insensitive_key(trimmed), trimmed)
-        Precondition.check_argument(len(unique) <= 20, "Too many synonyms")
-    return tuple(unique.values())
-
-
-def _case_insensitive_key(value: str) -> str:
-    # Java compares one code point at a time, so ß stays distinct from ss.
-    folded = []
-    for char in value:
-        upper = char.upper()
-        single = upper if len(upper) == 1 else char
-        folded.append(single.lower()[0])
-    return "".join(folded)
+    # The server enforces the count after deduplicating with the JDK's case rules.
+    return synonyms
 
 
 class ArticleStatus(Enum):
