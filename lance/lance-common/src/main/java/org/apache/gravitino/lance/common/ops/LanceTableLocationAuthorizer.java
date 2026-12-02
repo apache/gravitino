@@ -1,0 +1,44 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+package org.apache.gravitino.lance.common.ops;
+
+import org.apache.gravitino.Catalog;
+import org.apache.gravitino.Schema;
+import org.apache.gravitino.exceptions.ForbiddenException;
+
+/**
+ * Authorizes caller-provided table locations before Lance table creation, declaration, or
+ * registration; {@link #NOOP} keeps authorization-disabled operations unchanged.
+ */
+public interface LanceTableLocationAuthorizer {
+
+  /** An authorizer that allows every table location unchanged. */
+  LanceTableLocationAuthorizer NOOP = (catalog, schema, tableLocation) -> {};
+
+  /**
+   * Authorizes a caller-provided table location under the given catalog and schema.
+   *
+   * @param catalog the target catalog.
+   * @param schema the target schema.
+   * @param tableLocation the caller-provided table location.
+   * @throws ForbiddenException if the caller is not authorized to use {@code tableLocation}.
+   */
+  void authorizeTableLocation(Catalog catalog, Schema schema, String tableLocation)
+      throws ForbiddenException;
+}
