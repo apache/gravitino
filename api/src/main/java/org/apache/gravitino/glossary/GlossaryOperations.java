@@ -287,4 +287,32 @@ public interface GlossaryOperations {
     }
     throw new UnsupportedOperationException("Definition-only term lookup is not supported.");
   }
+
+  /**
+   * Lists up to {@code limit} visible business version IDs in descending order. Use the current
+   * term name, or its reserved candidate name before first publication. Pass null for the first
+   * page and the last returned ID as the exclusive cursor for the next page.
+   *
+   * @param name the current term name
+   * @param beforeVersionId an optional positive exclusive upper bound
+   * @param limit the page size, from 1 to 100
+   * @return the visible version IDs
+   * @throws NoSuchTermException if the term is missing or hidden
+   */
+  default long[] listTermVersions(String name, @Nullable Long beforeVersionId, int limit) {
+    throw new UnsupportedOperationException("Listing term versions is not supported");
+  }
+
+  /**
+   * Reads an exact business version, including its publication state and visible saved definition.
+   * Owner, bindings and derived narrower terms are outside the version snapshot.
+   *
+   * @param name the current term name, including the reserved name before first publication
+   * @param versionId the positive business version ID
+   * @return the visible snapshot
+   * @throws NoSuchTermException if the term or version is missing or hidden
+   */
+  default GlossaryTerm getTermVersion(String name, long versionId) {
+    throw new UnsupportedOperationException("Reading term versions is not supported");
+  }
 }

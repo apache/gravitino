@@ -244,6 +244,97 @@ paths:
           $ref: "#/components/responses/Conflict"
         5XX:
           $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
+  "/metalakes/{metalake}/terms/{term}/versions":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - name: term
+        in: path
+        required: true
+        description: Term name. Encode a slash in the name as %2F.
+        schema:
+          type: string
+    get:
+      operationId: listTermVersions
+      tags: [glossary]
+      summary: List visible glossary term versions
+      description: Returns business version IDs newest first. Address a published term by its current name
+        and an unpublished create by its reserved name. Private versions are filtered before pagination.
+        Use the last returned ID as beforeVersionId for the next page. An empty page ends the list.
+      parameters:
+        - in: query
+          name: beforeVersionId
+          description: Exclusive upper bound. Omit for the first page.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - in: query
+          name: limit
+          description: Maximum number of visible IDs to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 100
+      responses:
+        "200":
+          description: Successful glossary operation.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/TermVersionListResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
+        5XX:
+          $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
+  "/metalakes/{metalake}/terms/{term}/versions/{version}":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - name: term
+        in: path
+        required: true
+        description: Term name. Encode a slash in the name as %2F.
+        schema:
+          type: string
+      - name: version
+        in: path
+        required: true
+        description: Positive business version ID returned by listTermVersions.
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+    get:
+      operationId: getTermVersion
+      tags: [glossary]
+      summary: Read a glossary term version
+      description: Returns the saved definition and publication state. Hidden or missing versions return 404.
+        Saved domain and relationship names follow the current access rules for their stable identities.
+        For older versions without saved relation names, surviving endpoints supply their current names.
+        Ownership, derived narrower terms and bindings are outside the snapshot.
+      responses:
+        "200":
+          description: Successful glossary operation.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/TermResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
+        5XX:
+          $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
   "/metalakes/{metalake}/terms/{term}/hierarchy":
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/metalake
@@ -820,7 +911,7 @@ components:
             conditional edits.
     TermPublication:
       type: object
-      description: Publication outcome of a write. Pending versions have legacy term status DRAFT.
+      description: Publication metadata of a write or historical read. Pending versions have legacy term status DRAFT.
       required: [termId, versionId, state, publishedVersionId, candidateVersionId]
       properties:
         termId:
@@ -831,7 +922,7 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: Business version returned by this write.
+          description: Business version of the returned snapshot.
         state:
           type: string
           enum: [PUBLISHED, DRAFT, SUBMITTED, REJECTED, SUPERSEDED]
@@ -868,6 +959,20 @@ components:
             - 0
         term:
           $ref: "#/components/schemas/Term"
+    TermVersionListResponse:
+      type: object
+      required: [code, versions]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        versions:
+          type: array
+          maxItems: 100
+          items:
+            type: integer
+            format: int64
+            minimum: 1
     TermListResponse:
       type: object
       required:

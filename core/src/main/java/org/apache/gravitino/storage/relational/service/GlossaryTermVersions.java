@@ -20,6 +20,7 @@
 package org.apache.gravitino.storage.relational.service;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.HashMap;
@@ -67,19 +68,17 @@ public final class GlossaryTermVersions {
     /**
      * Keeps the submitted identities and display names so later edits can remove retired targets.
      */
-    public Snapshot withCandidateReferences(
-        GlossaryTermEntity term,
-        Map<Long, String> previousNames,
-        Set<Long> originalRelated,
-        @Nullable Long creatorId) {
+    public Snapshot withReferenceNames(
+        Map<Long, String> previousNames, Set<Long> originalRelated, @Nullable Long creatorId) {
       Set<Long> ids = new HashSet<>(broader);
       ids.addAll(related);
       Map<Long, String> names = new HashMap<>(previousNames);
       names.keySet().retainAll(ids);
-      for (GlossaryTermEntity endpoint :
-          GlossaryTermMetaService.getInstance()
-              .listTermsByIds(term.namespace(), definition.getMetalakeId(), ids)) {
-        names.put(endpoint.id(), endpoint.name());
+      for (List<Long> batch : Lists.partition(List.copyOf(ids), 500)) {
+        SessionUtils.getWithoutCommit(
+                GlossaryTermMetaMapper.class,
+                mapper -> mapper.listLookupEndpoints(definition.getMetalakeId(), batch))
+            .forEach(row -> names.put(row.getTermId(), row.getName()));
       }
       for (Set<Long> members : List.of(broader, related)) {
         Set<String> distinctNames = new HashSet<>();
@@ -242,7 +241,12 @@ public final class GlossaryTermVersions {
           row.setLifecycle(state.name());
           row.setBaseRevision(baseRevision);
           try {
-            row.setSnapshot(JsonUtils.anyFieldMapper().writeValueAsString(snapshot));
+            Snapshot saved =
+                state == State.PUBLISHED
+                    ? snapshot.withReferenceNames(
+                        snapshot.referenceNames(), snapshot.baseRelated(), snapshot.creatorUserId())
+                    : snapshot;
+            row.setSnapshot(JsonUtils.anyFieldMapper().writeValueAsString(saved));
           } catch (IOException e) {
             throw new UncheckedIOException(e);
           }

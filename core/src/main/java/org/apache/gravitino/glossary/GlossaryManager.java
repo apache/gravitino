@@ -43,6 +43,7 @@ import java.util.UUID;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongUnaryOperator;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
@@ -421,8 +422,7 @@ public final class GlossaryManager {
                           : null;
                   if (authorizationEnabled)
                     lockCandidateCreator(lake, created.auditInfo().creator(), creatorId);
-                  snapshot =
-                      snapshot.withCandidateReferences(created, Map.of(), Set.of(), creatorId);
+                  snapshot = snapshot.withReferenceNames(Map.of(), Set.of(), creatorId);
                 }
                 TermPublication result =
                     GlossaryTermVersions.recordTermVersion(
@@ -1203,13 +1203,25 @@ public final class GlossaryManager {
    */
   public List<Long> listTermVersions(
       String metalake, long termId, @Nullable Long beforeVersionId, int limit) {
+    return listTermVersions(metalake, lake -> termId, beforeVersionId, limit);
+  }
+
+  /** Lists visible history by current live name or the reserved name of an unpublished create. */
+  public List<Long> listTermVersions(
+      String metalake, String name, @Nullable Long beforeVersionId, int limit) {
+    return listTermVersions(metalake, historyIdentity(metalake, name), beforeVersionId, limit);
+  }
+
+  private List<Long> listTermVersions(
+      String metalake, LongUnaryOperator resolveId, @Nullable Long beforeVersionId, int limit) {
     Preconditions.checkArgument(limit > 0, "limit must be positive");
     Preconditions.checkArgument(
         beforeVersionId == null || beforeVersionId > 0, "beforeVersionId must be positive");
     return readHistory(
         metalake,
-        termId,
+        resolveId,
         (mapper, head) -> {
+          long termId = head.getTermId();
           long upper =
               beforeVersionId == null
                   ? head.getLastVersion()
@@ -1241,18 +1253,11 @@ public final class GlossaryManager {
    * are omitted.
    */
   public TermVersion getTermVersion(String metalake, long termId, long versionId) {
-    return readHistory(
+    return readTermVersion(
         metalake,
-        termId,
-        (mapper, head) -> {
-          Version row = mapper.getVersionByTermIdAndVersionId(termId, versionId);
-          if (row == null) throw new NoSuchTermException("Glossary version does not exist");
-          Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
-          GlossaryTermEntity term = snapshot.term(NamespaceUtil.ofGlossaryTerm(metalake));
-          GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
-          TermPublication publication =
-              readablePublication(head, row, access, snapshot, term, null);
-          if (publication == null) throw new NoSuchTermException("Glossary version does not exist");
+        ignored -> termId,
+        versionId,
+        (snapshot, term, access, publication) -> {
           GlossaryTermEntity result =
               versionView(snapshot, term, access, publication, term.version());
           if (!authorizationEnabled && readable == ALL_TERMS) {
@@ -1276,7 +1281,7 @@ public final class GlossaryManager {
     Namespace namespace = NamespaceUtil.ofGlossaryTerm(metalake);
     return withLockedHistory(
         namespace,
-        termId,
+        ignored -> termId,
         true,
         (mapper, head) -> {
           if (!Objects.equals(head.getCandidateVersion(), draftVersionId))
@@ -1534,8 +1539,8 @@ public final class GlossaryManager {
       restoreDraftDefinitionStatus(next, live);
     }
     next =
-        next.withCandidateReferences(
-            edited, previous.referenceNames(), previous.baseRelated(), previous.creatorUserId());
+        next.withReferenceNames(
+            previous.referenceNames(), previous.baseRelated(), previous.creatorUserId());
     next.definition().setCurrentVersion(Math.incrementExact(row.getBaseRevision()));
     GlossaryTermEntity proposed = next.term(ident.namespace());
     requireVisibleWrite(ident, proposed, head, state, live != null);
@@ -1745,8 +1750,7 @@ public final class GlossaryManager {
     Snapshot snapshot =
         state == State.PUBLISHED
             ? frozen
-            : frozen.withCandidateReferences(
-                after, Map.of(), edges.listRelated(lake, after.id()), null);
+            : frozen.withReferenceNames(Map.of(), edges.listRelated(lake, after.id()), null);
     if (state == State.PUBLISHED)
       handler.handle(
           before,
@@ -1765,7 +1769,7 @@ public final class GlossaryManager {
     return visibleDomains(TermEdits.toPublicationView(proposed, after.domains(), result), access);
   }
 
-  private GlossaryTermEntity versionView(
+  GlossaryTermEntity versionView(
       Snapshot snapshot,
       GlossaryTermEntity term,
       GlossaryAccess access,
@@ -1831,33 +1835,86 @@ public final class GlossaryManager {
     return Set.copyOf(result);
   }
 
+  @FunctionalInterface
+  interface VersionProjection<T> {
+    T project(
+        Snapshot saved,
+        GlossaryTermEntity term,
+        GlossaryAccess access,
+        TermPublication publication);
+  }
+
+  <T> T readTermVersion(
+      String metalake, String name, long versionId, VersionProjection<T> projection) {
+    return readTermVersion(metalake, historyIdentity(metalake, name), versionId, projection);
+  }
+
+  boolean unrestrictedHistory() {
+    return !authorizationEnabled && !hasTermVisibilityFilter();
+  }
+
+  private <T> T readTermVersion(
+      String metalake,
+      LongUnaryOperator resolveId,
+      long versionId,
+      VersionProjection<T> projection) {
+    Preconditions.checkArgument(versionId > 0, "version must be positive");
+    return readHistory(
+        metalake,
+        resolveId,
+        (mapper, head) -> {
+          Version row = mapper.getVersionByTermIdAndVersionId(head.getTermId(), versionId);
+          if (row == null) throw new NoSuchTermException("Glossary version does not exist");
+          Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
+          GlossaryTermEntity term = snapshot.term(NamespaceUtil.ofGlossaryTerm(metalake));
+          GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
+          TermPublication publication =
+              readablePublication(head, row, access, snapshot, term, null);
+          if (publication == null) throw new NoSuchTermException("Glossary version does not exist");
+          return projection.project(snapshot, term, access, publication);
+        });
+  }
+
+  private LongUnaryOperator historyIdentity(String metalake, String name) {
+    NameIdentifier ident = NameIdentifierUtil.ofGlossaryTerm(metalake, name);
+    return lake -> {
+      try {
+        return terms.getIds(ident).entityId();
+      } catch (NoSuchEntityException missing) {
+        Long id =
+            withVersionMapper(m -> m.findTermIdByReservedName(lake, GlossaryTermNames.key(name)));
+        if (id == null) throw missingRelationRoot(ident);
+        return id;
+      }
+    };
+  }
+
   private <T> T readHistory(
-      String metalake, long id, BiFunction<GlossaryTermVersionMapper, Head, T> read) {
+      String metalake,
+      LongUnaryOperator resolveId,
+      BiFunction<GlossaryTermVersionMapper, Head, T> read) {
     Namespace ns = NamespaceUtil.ofGlossaryTerm(metalake);
     T result =
         SqlSessions.readSnapshot(
             () -> {
-              long lake;
-              try {
-                lake = MetalakeMetaService.getInstance().getMetalakeIdByName(metalake);
-              } catch (NoSuchEntityException missing) {
-                throw new NoSuchMetalakeException(missing, "Metalake %s does not exist", metalake);
-              }
+              long lake = resolveMetalakeId(metalake);
+              long id = resolveId.applyAsLong(lake);
               return withVersionMapper(
                   mapper -> readScopedVersion(metalake, lake, id, mapper, read, false, false));
             });
     // Only a legacy live term without pointers needs a write transaction for its baseline.
-    return result != null ? result : withLockedHistory(ns, id, false, read);
+    return result != null ? result : withLockedHistory(ns, resolveId, false, read);
   }
 
   private <T> T withLockedHistory(
       Namespace ns,
-      long id,
+      LongUnaryOperator resolveId,
       boolean requireEditor,
       BiFunction<GlossaryTermVersionMapper, Head, T> read) {
     return terms.withHierarchyLock(
         ns,
         lake -> {
+          long id = resolveId.applyAsLong(lake);
           Set<Long> locks =
               terms.listTermsByIds(ns, lake, Set.of(id)).isEmpty() ? Set.of() : Set.of(id);
           return edges.withHierarchyLock(

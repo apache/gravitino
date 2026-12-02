@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.glossary;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -766,6 +767,51 @@ class TestGlossaryManager extends TestJDBCBackend {
         gated
             .listRelations(LAKE, "child", GlossaryManager.Direction.BROADER, false, null)
             .isEmpty());
+  }
+
+  @TestTemplate
+  void testNamedVersionSnapshotsAndIdentityReuse() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    manager.createTerm(LAKE, TermSpec.builder("Parent").build());
+    manager.createTerm(LAKE, TermSpec.builder("Child").withBroader("Parent").build());
+    manager.alterTerm(LAKE, "Parent", TermChange.rename("Renamed parent"));
+    manager.alterTerm(LAKE, "Child", TermChange.rename("Renamed child"));
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    TermDTO old = views.getTermVersion(LAKE, "RENAMED CHILD", 1);
+    Assertions.assertEquals("Child", old.getName());
+    Assertions.assertArrayEquals(new String[] {"Parent"}, old.getBroader());
+    Assertions.assertArrayEquals(
+        new long[] {2, 1}, views.listTermVersions(LAKE, "Renamed child", null, 100));
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> views.getTermVersion(LAKE, "Child", 1));
+    manager.createTerm(LAKE, TermSpec.builder("Child").build());
+    Assertions.assertArrayEquals(new long[] {1}, views.listTermVersions(LAKE, "Child", null, 100));
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> views.getTermVersion(LAKE, "Child", 2));
+  }
+
+  @TestTemplate
+  void testHistoryWithoutSavedEndpointNames() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    manager.createTerm(LAKE, TermSpec.builder("Parent").build());
+    GlossaryTermEntity child =
+        manager.createTerm(LAKE, TermSpec.builder("Child").withBroader("Parent").build());
+    GlossaryTermVersionMapper.Version row =
+        SessionUtils.getWithoutCommit(
+            GlossaryTermVersionMapper.class, m -> m.getVersionByTermIdAndVersionId(child.id(), 1));
+    ObjectNode legacy = (ObjectNode) JsonUtils.anyFieldMapper().readTree(row.getSnapshot());
+    legacy.remove("referenceNames");
+    SessionUtils.doWithCommit(
+        GlossaryTermVersionMapper.class,
+        m -> m.freezeLegacySnapshot(child.id(), 1L, legacy.toString()));
+    manager.alterTerm(LAKE, "Parent", TermChange.rename("Current parent"));
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    TermDTO snapshot = views.getTermVersion(LAKE, "Child", 1);
+    Assertions.assertArrayEquals(new String[] {"Current parent"}, snapshot.getBroader());
+    manager.dropTerm(LAKE, "Current parent");
+    manager.createTerm(LAKE, TermSpec.builder("Parent").build());
+    Assertions.assertArrayEquals(
+        new String[0], views.getTermVersion(LAKE, "Child", 1).getBroader());
   }
 
   @TestTemplate

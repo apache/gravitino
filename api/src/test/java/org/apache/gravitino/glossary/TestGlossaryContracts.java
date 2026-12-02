@@ -55,6 +55,16 @@ public class TestGlossaryContracts {
   }
 
   @Test
+  void testUnsupportedVersionHistory() {
+    LegacyOperations operations = new LegacyOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> operations.listTermVersions("Customer", null, 1));
+    Assertions.assertThrows(
+        UnsupportedOperationException.class, () -> operations.getTermVersion("Customer", 1));
+  }
+
+  @Test
   void testBindingLookupDefaultsPreserveExistingRequest() {
     LegacyOperations operations = new LegacyOperations();
     String[] words = {"active user"};

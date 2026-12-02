@@ -85,6 +85,18 @@ compare the changes, and apply the edit to the new revision if it still makes se
 ['Sales measure']
 ```
 
+To read the term as it was first saved, list its business versions by its current name and
+fetch the version you need. The list is newest first. Pass the last returned ID as
+`beforeVersionId` to continue. Both requests apply the caller's current permissions.
+
+```pycon
+>>> page = request("GET", path + "/versions", params={"limit": 2})
+>>> page["versions"]
+[2, 1]
+>>> request("GET", path + "/versions/1")["term"]["status"]
+'DRAFT'
+```
+
 Here the old draft token is already stale. The rejected edit leaves the published definition intact.
 
 ```pycon

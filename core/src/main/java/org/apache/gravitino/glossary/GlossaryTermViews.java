@@ -250,6 +250,35 @@ public final class GlossaryTermViews {
         });
   }
 
+  /**
+   * Lists the visible business version IDs, newest first and strictly below the optional cursor.
+   */
+  public long[] listTermVersions(
+      String metalake, String name, @Nullable Long beforeVersionId, int limit) {
+    Preconditions.checkArgument(limit >= 1 && limit <= 100, "limit must be between 1 and 100");
+    return manager.listTermVersions(metalake, name, beforeVersionId, limit).stream()
+        .mapToLong(Long::longValue)
+        .toArray();
+  }
+
+  /**
+   * Projects the exact version without mixing in live owner, bindings or incoming hierarchy edges.
+   */
+  public TermDTO getTermVersion(String metalake, String name, long versionId) {
+    return manager.readTermVersion(
+        metalake,
+        name,
+        versionId,
+        (snapshot, term, access, publication) ->
+            projectVersion(
+                snapshot,
+                manager.versionView(snapshot, term, access, publication, term.version()),
+                access,
+                Set.of(),
+                null,
+                manager.unrestrictedHistory()));
+  }
+
   /** Drops the term if it is visible and the caller may delete it. */
   public boolean dropTerm(String metalake, String name) {
     return manager.dropTerm(metalake, name);
@@ -331,18 +360,33 @@ public final class GlossaryTermViews {
                         term.id(), term.publication().versionId())));
     // Incoming BROADER edges belong to the children and are independent of this version.
     Set<Long> children = GlossaryTermRelService.getInstance().listNarrower(lake, term.id());
+    OwnerDTO owner = owners(metalake, Map.of(term.id(), term.nameIdentifier())).get(term.name());
+    return projectVersion(
+        snapshot, term, manager.accessForMetalake(metalake), children, owner, false);
+  }
+
+  private TermDTO projectVersion(
+      GlossaryTermVersions.Snapshot snapshot,
+      GlossaryTermEntity term,
+      GlossaryAccess access,
+      Set<Long> children,
+      @Nullable OwnerDTO owner,
+      boolean includeRetired) {
     Set<Long> endpoints = new HashSet<>(children);
     endpoints.addAll(snapshot.broader());
     endpoints.addAll(snapshot.related());
     Map<Long, String> visible = new HashMap<>();
+    if (includeRetired) {
+      visible.putAll(snapshot.referenceNames());
+      endpoints.removeAll(visible.keySet());
+    }
     if (!endpoints.isEmpty()) {
       addVisibleEndpointNames(
-          term, lake, endpoints, manager.accessForMetalake(metalake), null, visible);
+          term, snapshot.definition().getMetalakeId(), endpoints, access, null, visible);
     }
     String[] narrower = visibleRelationNames(children, visible);
     // Only currently visible identities may contribute their saved display name.
     snapshot.referenceNames().forEach(visible::replace);
-    OwnerDTO owner = owners(metalake, Map.of(term.id(), term.nameIdentifier())).get(term.name());
     return toDTO(
         term,
         visibleRelationNames(snapshot.broader(), visible),

@@ -84,6 +84,12 @@ paths:
   /metalakes/{metalake}/objects/semantic_model/{fullName}/metrics/{metric}/terms:
     $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1objects~1semantic_model~1%7BfullName%7D~1metrics~1%7Bmetric%7D~1terms"
 
+  /metalakes/{metalake}/terms/{term}/versions:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1versions"
+
+  /metalakes/{metalake}/terms/{term}/versions/{version}:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1versions~1%7Bversion%7D"
+
   /metalakes/{metalake}/terms/{term}/hierarchy:
     $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1hierarchy"
 

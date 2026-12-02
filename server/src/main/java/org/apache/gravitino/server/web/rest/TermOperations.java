@@ -54,6 +54,7 @@ import org.apache.gravitino.dto.responses.TermBindingListResponse;
 import org.apache.gravitino.dto.responses.TermListResponse;
 import org.apache.gravitino.dto.responses.TermResponse;
 import org.apache.gravitino.dto.responses.TermTreeResponse;
+import org.apache.gravitino.dto.responses.TermVersionListResponse;
 import org.apache.gravitino.exceptions.AlreadyExistsException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.LookupTooBroadException;
@@ -168,6 +169,52 @@ public class TermOperations {
         term,
         () ->
             Response.ok(new TermResponse(views.getTerm(metalake, term, parseStatus(status))))
+                .build());
+  }
+
+  /** Lists a page of visible business version IDs, newest first. */
+  @GET
+  @Path("{term}/versions")
+  @Timed(name = "list-term-versions." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-term-versions", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listTermVersions(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("term") String term,
+      @QueryParam("beforeVersionId") @Nullable String before,
+      @QueryParam("limit") @DefaultValue("100") String limit) {
+    return execute(
+        OperationType.LIST,
+        metalake,
+        term,
+        () -> {
+          int size = Integer.parseInt(limit);
+          Preconditions.checkArgument(size >= 1 && size <= 100, "limit must be between 1 and 100");
+          Long cursor = before == null ? null : positiveVersion(before);
+          return Response.ok(
+                  new TermVersionListResponse(views.listTermVersions(metalake, term, cursor, size)))
+              .build();
+        });
+  }
+
+  /** Returns the exact visible snapshot of the requested business version. */
+  @GET
+  @Path("{term}/versions/{version}")
+  @Timed(name = "get-term-version." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "get-term-version", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response getTermVersion(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("term") String term,
+      @PathParam("version") String version) {
+    return execute(
+        OperationType.GET,
+        metalake,
+        term,
+        () ->
+            Response.ok(
+                    new TermResponse(
+                        views.getTermVersion(metalake, term, positiveVersion(version))))
                 .build());
   }
 
@@ -487,6 +534,12 @@ public class TermOperations {
   @Nullable
   static GlossaryTerm.Status parseStatus(@Nullable String status) {
     return status == null ? null : GlossaryTerm.Status.fromString(status);
+  }
+
+  private static long positiveVersion(String value) {
+    long version = Long.parseLong(value);
+    Preconditions.checkArgument(version > 0, "version must be positive");
+    return version;
   }
 
   private static GlossaryManager.Direction parseDirection(@Nullable String direction) {

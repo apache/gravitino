@@ -1812,6 +1812,44 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testNamedHistoryVisibility() throws Exception {
+    GlossaryManager gated = approvalManager();
+    GlossaryTermViews history = new GlossaryTermViews(gated);
+    GlossaryTermEntity draft =
+        as(
+            "writer",
+            () ->
+                gated.createTerm(
+                    LAKE,
+                    TermSpec.builder("Private").withStatus(GlossaryTerm.Status.DRAFT).build()));
+    assertEquals(
+        draft.id().longValue(),
+        as("writer", () -> history.getTermVersion(LAKE, "Private", 1))
+            .getPublication()
+            .getTermId());
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("viewer", () -> history.listTermVersions(LAKE, "Private", null, 1)));
+    create("Published");
+    as(
+        "lakeOwner",
+        () -> gated.alterTerm(LAKE, "Published", TermChange.updateDefinition("proposal")));
+    assertArrayEquals(
+        new long[] {1}, as("viewer", () -> history.listTermVersions(LAKE, "Published", null, 1)));
+    assertArrayEquals(
+        new long[] {2}, as("admin", () -> history.listTermVersions(LAKE, "Published", null, 1)));
+    assertArrayEquals(
+        new long[] {1}, as("admin", () -> history.listTermVersions(LAKE, "Published", 2L, 1)));
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("viewer", () -> history.getTermVersion(LAKE, "Published", 2)));
+    assertNull(
+        as("viewer", () -> history.getTermVersion(LAKE, "Published", 1))
+            .getPublication()
+            .getCandidateVersionId());
+  }
+
+  @TestTemplate
   void testViewerCannotSubmitPrivateDraftOrDistinguishVersionNumbers() throws Exception {
     GlossaryTermEntity live = create("published");
     GlossaryManager gated = new GlossaryManager(ids::incrementAndGet, true, lake -> true);
