@@ -165,7 +165,9 @@ TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 busine
 - **Directional relations (#15264)**: `CONTAINS` points from a whole to a part. Each term can
   contain several parts and belong to several wholes, in any live status. `REPLACED_BY` points
   from a deprecated term to one approved successor at assignment time. Several deprecated terms
-  can share a successor. A successor may later be deprecated and designate its own successor.
+  can share a successor. Later status changes preserve the existing link in both directions,
+  including when the predecessor is reapproved. A successor can therefore be deprecated and
+  designate its own successor while remaining reachable from its predecessor.
   Each type rejects self-links and cycles within its own graph. Both are direct links independent
   of the broader hierarchy. Only `RELATED` canonicalizes the endpoint order.
 - **Identity and visibility**: both endpoints must belong to the same metalake. Forward and

@@ -156,7 +156,7 @@ public interface GlossaryTerm extends Auditable {
   String[] related();
 
   /**
-   * Returns the visible outgoing whole-to-part names captured by a history snapshot.
+   * Returns the names of visible parts whose identities were captured in this version.
    *
    * @return contained term names, or an empty array for projections without containment data
    */
@@ -165,7 +165,7 @@ public interface GlossaryTerm extends Auditable {
   }
 
   /**
-   * Returns the visible successor captured by a history snapshot.
+   * Returns the name of the visible successor whose identity was captured in this version.
    *
    * @return the designated replacement, or empty for projections without replacement data
    */

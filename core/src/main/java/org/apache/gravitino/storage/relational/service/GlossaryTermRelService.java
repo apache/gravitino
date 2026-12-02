@@ -67,7 +67,10 @@ public final class GlossaryTermRelService {
     RELATED,
     /** A directed whole-to-part edge. */
     CONTAINS,
-    /** A directed edge from a deprecated term to its designated successor. */
+    /**
+     * A directed replacement link. At assignment the predecessor must be deprecated and the
+     * successor approved. Later status changes preserve the link.
+     */
     REPLACED_BY
   }
 
@@ -133,8 +136,9 @@ public final class GlossaryTermRelService {
   }
 
   /**
-   * Adds an edge if absent, verifying both live endpoints in this metalake. Graph semantic checks
-   * and revision changes are the caller's responsibility under withHierarchyLock.
+   * Adds an edge if absent, verifying both live endpoints in this metalake. The store checks
+   * containment and replacement cycles, and the cardinality and statuses of a new replacement. The
+   * caller validates the broader hierarchy and records revisions under withHierarchyLock.
    */
   public boolean add(long metalakeId, long fromId, long toId, RelationType type) {
     checkEdge(fromId, toId, type);
