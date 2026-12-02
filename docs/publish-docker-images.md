@@ -20,6 +20,8 @@ Use GitHub actions to publish Docker images to the Docker Hub repository.
 3. Select the branch you want to build
    + Selecting the main branch results in publishing the Docker image with the specified tag and the latest tag.
    + Selecting another branch, results are publishing the Docker image with the specified tag.
+   + To build a release tag, keep the workflow on `main` and enter the tag (for example `v1.2.0-rc5`) in
+     `Git tag or branch to build`. The workflow from `main` then builds the code at that tag.
 4. Choose the image you want to build
    + `apache/gravitino-ci:hive`.
    + `apache/gravitino-ci:trino`.

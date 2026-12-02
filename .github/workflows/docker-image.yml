@@ -29,6 +29,11 @@ on:
         required: false
         default: 'apache'
         type: string
+      source_ref:
+        description: 'Git tag or branch to build (default is the branch the workflow runs from)'
+        required: false
+        default: ''
+        type: string
       version:
         description: 'Docker version to apply to this image'
         required: true
@@ -121,6 +126,8 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_ref }}
 
       - uses: actions/setup-java@v4
         with:
