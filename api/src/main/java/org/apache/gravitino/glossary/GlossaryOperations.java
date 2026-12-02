@@ -289,30 +289,30 @@ public interface GlossaryOperations {
   }
 
   /**
-   * Lists up to {@code limit} visible business version IDs in descending order. Use the current
+   * Lists up to {@code limit} visible business revision IDs in descending order. Use the current
    * term name, or its reserved candidate name before first publication. Pass null for the first
    * page and the last returned ID as the exclusive cursor for the next page.
    *
    * @param name the current term name
-   * @param beforeVersionId an optional positive exclusive upper bound
+   * @param beforeRevisionId an optional positive exclusive upper bound
    * @param limit the page size, from 1 to 100
-   * @return the visible version IDs
+   * @return the visible revision IDs
    * @throws NoSuchTermException if the term is missing or hidden
    */
-  default long[] listTermVersions(String name, @Nullable Long beforeVersionId, int limit) {
-    throw new UnsupportedOperationException("Listing term versions is not supported");
+  default long[] listTermRevisions(String name, @Nullable Long beforeRevisionId, int limit) {
+    throw new UnsupportedOperationException("Listing term revisions is not supported");
   }
 
   /**
-   * Reads an exact business version, including its publication state and visible saved definition.
-   * Owner, bindings and derived narrower terms are outside the version snapshot.
+   * Reads an exact business revision, including its publication state and visible saved definition.
+   * Owner, bindings and derived narrower terms are outside the revision snapshot.
    *
    * @param name the current term name, including the reserved name before first publication
-   * @param versionId the positive business version ID
+   * @param revisionId the positive business revision ID
    * @return the visible snapshot
-   * @throws NoSuchTermException if the term or version is missing or hidden
+   * @throws NoSuchTermException if the term or revision is missing or hidden
    */
-  default GlossaryTerm getTermVersion(String name, long versionId) {
-    throw new UnsupportedOperationException("Reading term versions is not supported");
+  default GlossaryTerm getTermRevision(String name, long revisionId) {
+    throw new UnsupportedOperationException("Reading term revisions is not supported");
   }
 }

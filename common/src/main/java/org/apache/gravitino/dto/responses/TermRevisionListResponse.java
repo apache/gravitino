@@ -21,30 +21,30 @@ package org.apache.gravitino.dto.responses;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
 
-/** A page of visible business version IDs in descending order. */
-public class TermVersionListResponse extends BaseResponse {
-  @JsonProperty("versions")
-  private final long[] versions;
+/** A page of visible business revision IDs in descending order. */
+public class TermRevisionListResponse extends BaseResponse {
+  @JsonProperty("revisions")
+  private final long[] revisions;
 
   /** Creates a response for deserialization. */
-  public TermVersionListResponse() {
-    versions = null;
+  public TermRevisionListResponse() {
+    revisions = null;
   }
 
-  /** Creates a page from the caller-visible version IDs. */
-  public TermVersionListResponse(long[] versions) {
+  /** Creates a page from the caller-visible revision IDs. */
+  public TermRevisionListResponse(long[] revisions) {
     super(0);
-    this.versions = versions.clone();
+    this.revisions = revisions.clone();
   }
 
-  /** Returns a copy of the version IDs. */
-  public long[] getVersions() {
-    return versions == null ? null : versions.clone();
+  /** Returns a copy of the revision IDs. */
+  public long[] getRevisions() {
+    return revisions == null ? null : revisions.clone();
   }
 
   @Override
   public void validate() {
     super.validate();
-    Preconditions.checkArgument(versions != null, "versions must not be null");
+    Preconditions.checkArgument(revisions != null, "revisions must not be null");
   }
 }

@@ -53,8 +53,8 @@ import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.TermBindingListResponse;
 import org.apache.gravitino.dto.responses.TermListResponse;
 import org.apache.gravitino.dto.responses.TermResponse;
+import org.apache.gravitino.dto.responses.TermRevisionListResponse;
 import org.apache.gravitino.dto.responses.TermTreeResponse;
-import org.apache.gravitino.dto.responses.TermVersionListResponse;
 import org.apache.gravitino.exceptions.AlreadyExistsException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.LookupTooBroadException;
@@ -173,16 +173,16 @@ public class TermOperations {
                 .build());
   }
 
-  /** Lists a page of visible business version IDs, newest first. */
+  /** Lists a page of visible business revision IDs, newest first. */
   @GET
-  @Path("{term}/versions")
-  @Timed(name = "list-term-versions." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
-  @ResponseMetered(name = "list-term-versions", absolute = true)
+  @Path("{term}/revisions")
+  @Timed(name = "list-term-revisions." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-term-revisions", absolute = true)
   @AuthorizationExpression(expression = "")
-  public Response listTermVersions(
+  public Response listTermRevisions(
       @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
       @PathParam("term") String term,
-      @QueryParam("beforeVersionId") @Nullable String before,
+      @QueryParam("beforeRevisionId") @Nullable String before,
       @QueryParam("limit") @DefaultValue("100") String limit) {
     return readHistory(
         OperationType.LIST,
@@ -191,23 +191,24 @@ public class TermOperations {
         () -> {
           int size = Integer.parseInt(limit);
           Preconditions.checkArgument(size >= 1 && size <= 100, "limit must be between 1 and 100");
-          Long cursor = before == null ? null : positiveVersion(before);
+          Long cursor = before == null ? null : positiveRevision(before);
           return Response.ok(
-                  new TermVersionListResponse(views.listTermVersions(metalake, term, cursor, size)))
+                  new TermRevisionListResponse(
+                      views.listTermRevisions(metalake, term, cursor, size)))
               .build();
         });
   }
 
-  /** Returns the exact visible snapshot of the requested business version. */
+  /** Returns the exact visible snapshot of the requested business revision. */
   @GET
-  @Path("{term}/versions/{version}")
-  @Timed(name = "get-term-version." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
-  @ResponseMetered(name = "get-term-version", absolute = true)
+  @Path("{term}/revisions/{revision}")
+  @Timed(name = "get-term-revision." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "get-term-revision", absolute = true)
   @AuthorizationExpression(expression = "")
-  public Response getTermVersion(
+  public Response getTermRevision(
       @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
       @PathParam("term") String term,
-      @PathParam("version") String version) {
+      @PathParam("revision") String revision) {
     return readHistory(
         OperationType.GET,
         metalake,
@@ -215,7 +216,7 @@ public class TermOperations {
         () ->
             Response.ok(
                     new TermResponse(
-                        views.getTermVersion(metalake, term, positiveVersion(version))))
+                        views.getTermRevision(metalake, term, positiveRevision(revision))))
                 .build());
   }
 
@@ -537,7 +538,7 @@ public class TermOperations {
     return status == null ? null : GlossaryTerm.Status.fromString(status);
   }
 
-  private static long positiveVersion(String value) {
+  private static long positiveRevision(String value) {
     long version = Long.parseLong(value);
     Preconditions.checkArgument(version > 0, "version must be positive");
     return version;

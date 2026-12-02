@@ -39,16 +39,16 @@ import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.meta.GlossaryTermNames;
 import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
-import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper;
-import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper.Head;
-import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper.Version;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper.Head;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper.Revision;
 import org.apache.gravitino.storage.relational.po.DomainPO;
 import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 
 /** Operations on immutable business versions within the glossary manager's term transaction. */
-public final class GlossaryTermVersions {
-  private GlossaryTermVersions() {}
+public final class GlossaryTermRevisions {
+  private GlossaryTermRevisions() {}
 
   /** Definition, audit, direct broader/related edges and domain membership at write time. */
   public record Snapshot(
@@ -153,11 +153,11 @@ public final class GlossaryTermVersions {
    * Returns the version head of a locked live term, recording its pre-change definition as the
    * first published version when it predates version history. Bindings are outside the snapshot.
    */
-  public static Head loadOrCreateVersionHead(long lake, long termId) {
+  public static Head loadOrCreateRevisionHead(long lake, long termId) {
     return SessionUtils.getWithoutCommit(
-        GlossaryTermVersionMapper.class,
+        GlossaryTermRevisionMapper.class,
         versions -> {
-          Head head = versions.getVersionHeadByMetalakeAndTermId(lake, termId);
+          Head head = versions.getRevisionHeadByMetalakeAndTermId(lake, termId);
           if (head != null) {
             return head;
           }
@@ -174,26 +174,26 @@ public final class GlossaryTermVersions {
                         relations.listBroader(lake, termId),
                         relations.listRelated(lake, termId));
                   });
-          recordTermVersion(
+          recordTermRevision(
               lake, baseline, baseline.definition().getCurrentVersion(), State.PUBLISHED, null);
-          return versions.getVersionHeadByMetalakeAndTermId(lake, termId);
+          return versions.getRevisionHeadByMetalakeAndTermId(lake, termId);
         });
   }
 
   /** Decodes the exact version previously recorded. */
-  public static Snapshot decodeSnapshot(Version version) {
-    return decodeSnapshot(version, null);
+  public static Snapshot decodeSnapshot(Revision revision) {
+    return decodeSnapshot(revision, null);
   }
 
   /** Freezes an open legacy candidate's default domain before its lifecycle changes. */
   public static Snapshot decodeSnapshot(
-      Version version, @Nullable GlossaryTermVersionMapper lockedMapper) {
+      Revision revision, @Nullable GlossaryTermRevisionMapper lockedMapper) {
     try {
       Snapshot snapshot =
-          JsonUtils.anyFieldMapper().readValue(version.getSnapshot(), Snapshot.class);
+          JsonUtils.anyFieldMapper().readValue(revision.getSnapshot(), Snapshot.class);
       if (!snapshot.domains().isEmpty()
-          || !(State.DRAFT.name().equals(version.getLifecycle())
-              || State.SUBMITTED.name().equals(version.getLifecycle()))) return snapshot;
+          || !(State.DRAFT.name().equals(revision.getLifecycle())
+              || State.SUBMITTED.name().equals(revision.getLifecycle()))) return snapshot;
       // An open proposal written before General existed used an empty set as its destination.
       DomainPO general =
           GlossaryTermDomainService.getInstance()
@@ -213,7 +213,7 @@ public final class GlossaryTermVersions {
       if (lockedMapper != null) {
         lockedMapper.freezeLegacySnapshot(
             snapshot.definition().getTermId(),
-            version.getVersionId(),
+            revision.getRevisionId(),
             JsonUtils.anyFieldMapper().writeValueAsString(normalized));
       }
       return normalized;
@@ -223,28 +223,33 @@ public final class GlossaryTermVersions {
   }
 
   /** Appends a new snapshot, superseding any outstanding candidate. Caller holds the term lock. */
-  public static TermPublication recordTermVersion(
-      long lake, Snapshot snapshot, long baseRevision, State state, @Nullable String reservation) {
+  public static TermPublication recordTermRevision(
+      long lake,
+      Snapshot snapshot,
+      long baseMetaVersion,
+      State state,
+      @Nullable String reservation) {
     return SessionUtils.getWithoutCommit(
-        GlossaryTermVersionMapper.class,
+        GlossaryTermRevisionMapper.class,
         mapper -> {
           long id = snapshot.definition().getTermId();
-          Head head = mapper.getVersionHeadByMetalakeAndTermId(lake, id);
+          Head head = mapper.getRevisionHeadByMetalakeAndTermId(lake, id);
           if (head == null) {
-            mapper.insertVersionHead(lake, id, reservation);
-            head = mapper.getVersionHeadByMetalakeAndTermId(lake, id);
+            mapper.insertRevisionHead(lake, id, reservation);
+            head = mapper.getRevisionHeadByMetalakeAndTermId(lake, id);
           }
-          if (head.getCandidateVersion() != null) {
+          if (head.getCandidateRevision() != null) {
             decodeSnapshot(
-                mapper.getVersionByTermIdAndVersionId(id, head.getCandidateVersion()), mapper);
-            mapper.updateVersionLifecycle(id, head.getCandidateVersion(), State.SUPERSEDED.name());
+                mapper.getRevisionByTermIdAndRevisionId(id, head.getCandidateRevision()), mapper);
+            mapper.updateRevisionLifecycle(
+                id, head.getCandidateRevision(), State.SUPERSEDED.name());
           }
           TermPublication result = nextPublication(id, head, state, false);
-          long next = result.versionId();
-          Version row = new Version();
-          row.setVersionId(next);
+          long next = result.revisionId();
+          Revision row = new Revision();
+          row.setRevisionId(next);
           row.setLifecycle(state.name());
-          row.setBaseRevision(baseRevision);
+          row.setBaseMetaVersion(baseMetaVersion);
           try {
             Snapshot saved =
                 state == State.PUBLISHED
@@ -255,12 +260,12 @@ public final class GlossaryTermVersions {
           } catch (IOException e) {
             throw new UncheckedIOException(e);
           }
-          mapper.insertTermVersion(id, row);
-          head.setLastVersion(next);
-          head.setPublishedVersion(result.publishedVersionId());
-          head.setCandidateVersion(result.candidateVersionId());
+          mapper.insertTermRevision(id, row);
+          head.setLastRevision(next);
+          head.setPublishedRevision(result.publishedRevisionId());
+          head.setCandidateRevision(result.candidateRevisionId());
           head.setReservedName(state == State.PUBLISHED ? null : reservation);
-          mapper.updateVersionHead(head);
+          mapper.updateRevisionHead(head);
           return result;
         });
   }
@@ -274,8 +279,8 @@ public final class GlossaryTermVersions {
     long last = existingLiveTerm ? 1L : 0L;
     Long published = existingLiveTerm ? 1L : null;
     if (head != null) {
-      last = head.getLastVersion();
-      published = head.getPublishedVersion();
+      last = head.getLastRevision();
+      published = head.getPublishedRevision();
     }
     long next = Math.incrementExact(last);
     return state == State.PUBLISHED
@@ -284,13 +289,13 @@ public final class GlossaryTermVersions {
   }
 
   /** Identifies the requested snapshot independently of the current pointers. */
-  public static TermPublication toPublicationResult(Head head, Version row) {
+  public static TermPublication toPublicationResult(Head head, Revision row) {
     return new TermPublication(
         head.getTermId(),
-        row.getVersionId(),
+        row.getRevisionId(),
         State.valueOf(row.getLifecycle()),
-        head.getPublishedVersion(),
-        head.getCandidateVersion());
+        head.getPublishedRevision(),
+        head.getCandidateRevision());
   }
 
   private static List<DomainPO> loadDomainsById(Set<Long> ids) {

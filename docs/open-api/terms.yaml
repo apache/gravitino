@@ -181,7 +181,7 @@ paths:
         - glossary
       summary: Alter a glossary term
       description: Applies all edits in order in one transaction. A matching no-op
-        preserves the revision. The response identifies the exact returned business version.
+        preserves the revision. The response identifies the exact returned business revision.
         To continue a pending rename, address a published term by its live name and a term
         awaiting first publication by its current candidate name.
         A stale expectedRevision returns 409. Clearing a
@@ -254,15 +254,15 @@ paths:
         schema:
           type: string
     get:
-      operationId: listTermVersions
+      operationId: listTermRevisions
       tags: [glossary]
       summary: List visible glossary term versions
-      description: Returns business version IDs newest first. Address a published term by its current name
+      description: Returns business revision IDs newest first. Address a published term by its current name
         and an unpublished create by its reserved name. Private versions are filtered before pagination.
-        Use the last returned ID as beforeVersionId for the next page. An empty page ends the list.
+        Use the last returned ID as beforeRevisionId for the next page. An empty page ends the list.
       parameters:
         - in: query
-          name: beforeVersionId
+          name: beforeRevisionId
           description: Exclusive upper bound. Omit for the first page.
           schema:
             type: integer
@@ -282,7 +282,7 @@ paths:
           content:
             application/vnd.gravitino.v1+json:
               schema:
-                $ref: "#/components/schemas/TermVersionListResponse"
+                $ref: "#/components/schemas/TermRevisionListResponse"
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -302,16 +302,16 @@ paths:
         description: Term name. Encode a slash in the name as %2F.
         schema:
           type: string
-      - name: version
+      - name: revision
         in: path
         required: true
-        description: Positive business version ID returned by listTermVersions.
+        description: Positive business revision ID returned by listTermRevisions.
         schema:
           type: integer
           format: int64
           minimum: 1
     get:
-      operationId: getTermVersion
+      operationId: getTermRevision
       tags: [glossary]
       summary: Read a glossary term version
       description: Returns the saved definition and publication state. Hidden or missing versions return 404.
@@ -912,13 +912,13 @@ components:
     TermPublication:
       type: object
       description: Publication metadata of a write or historical read. Pending versions have legacy term status DRAFT.
-      required: [termId, versionId, state, publishedVersionId, candidateVersionId]
+      required: [termId, revisionId, state, publishedRevisionId, candidateRevisionId]
       properties:
         termId:
           type: string
           pattern: '^[0-9]+$'
           description: Stable term identity encoded as a decimal string to preserve 64-bit precision.
-        versionId:
+        revisionId:
           type: integer
           format: int64
           minimum: 1
@@ -926,12 +926,12 @@ components:
         state:
           type: string
           enum: [PUBLISHED, DRAFT, SUBMITTED, REJECTED, SUPERSEDED]
-        publishedVersionId:
+        publishedRevisionId:
           type: integer
           format: int64
           nullable: true
           description: Current published version, or null before first publication.
-        candidateVersionId:
+        candidateRevisionId:
           type: integer
           format: int64
           nullable: true
@@ -963,14 +963,14 @@ components:
             - 0
         term:
           $ref: "#/components/schemas/Term"
-    TermVersionListResponse:
+    TermRevisionListResponse:
       type: object
       required: [code, versions]
       properties:
         code:
           type: integer
           enum: [0]
-        versions:
+        revisions:
           type: array
           maxItems: 100
           items:

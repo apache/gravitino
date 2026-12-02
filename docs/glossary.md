@@ -58,8 +58,8 @@ cannot also be a synonym. Several terms can share a synonym, so a lookup can ret
 definitions. A term can also carry links, string properties, and an optional unique `sourceRef` for
 its identity in an external system.
 
-Create and edit responses include `term.publication`. Its `versionId` identifies the returned
-business version, and `publishedVersionId` and `candidateVersionId` identify the current published
+Create and edit responses include `term.publication`. Its `revisionId` identifies the returned
+business version, and `publishedRevisionId` and `candidateRevisionId` identify the current published
 and pending versions. Under an approval policy, a saved draft has state `DRAFT` and a submitted
 candidate has state `SUBMITTED`. Both have term status `DRAFT`. Clients that only read the legacy
 fields can fetch the term after writing to see the published definition, if one exists.
@@ -87,7 +87,7 @@ compare the changes, and apply the edit to the new revision if it still makes se
 
 To read the term as it was first saved, list its business versions by its current name and
 fetch the version you need. The list is newest first. Pass the last returned ID as
-`beforeVersionId` to continue. Both requests apply the caller's current permissions.
+`beforeRevisionId` to continue. Both requests apply the caller's current permissions.
 
 A version shows the relationship names saved with it. With authorization or a term visibility
 filter enabled, only endpoints that still exist and are visible to the caller appear. Reusing a
