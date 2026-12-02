@@ -327,10 +327,13 @@ class TestGlossaryRelations extends TestJDBCBackend {
               GlossaryTermEntity before,
               GlossaryTermEntity after,
               GlossaryTermEntity removed,
-              RelationType type,
+              Set<RelationType> types,
               Runnable persist) {
             persist.run();
-            losses.add(after.name() + "/" + removed.name() + "/" + type + "/" + after.version());
+            types.forEach(
+                type ->
+                    losses.add(
+                        after.name() + "/" + removed.name() + "/" + type + "/" + after.version()));
             if (losses.size() == 2) throw new IllegalStateException("abort cleanup");
           }
         };

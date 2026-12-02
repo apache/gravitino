@@ -983,7 +983,7 @@ CREATE TABLE IF NOT EXISTS glossary_term_rel (
     metalake_id BIGINT NOT NULL COMMENT 'owning metalake id',
     from_term_id BIGINT NOT NULL COMMENT 'child id for BROADER, smaller endpoint id for RELATED',
     to_term_id BIGINT NOT NULL COMMENT 'parent id for BROADER, larger endpoint id for RELATED',
-    rel_type VARCHAR(16) NOT NULL COMMENT 'BROADER or RELATED, e.g. A BROADER B means A is a kind of B',
+    rel_type VARCHAR(16) NOT NULL COMMENT 'BROADER, RELATED, CONTAINS or REPLACED_BY (only RELATED is symmetric)',
     deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live',
     PRIMARY KEY (from_term_id, to_term_id, rel_type, deleted_at),
     KEY idx_glossary_rel_to (to_term_id, rel_type, deleted_at),

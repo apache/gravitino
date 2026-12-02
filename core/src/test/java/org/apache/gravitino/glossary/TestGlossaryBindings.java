@@ -120,6 +120,8 @@ import org.apache.gravitino.storage.relational.service.GlossaryTermBindingServic
 import org.apache.gravitino.storage.relational.service.GlossaryTermBindingService.LostBinding;
 import org.apache.gravitino.storage.relational.service.GlossaryTermBindingService.TargetType;
 import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
+import org.apache.gravitino.storage.relational.service.GlossaryTermRelService;
+import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
 import org.apache.gravitino.storage.relational.service.MetadataObjectService;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
@@ -985,6 +987,28 @@ class TestGlossaryBindings extends TestJDBCBackend {
             () ->
                 manager.associateMetricTerms(
                     LAKE, renamedSmObj, "net_revenue", new String[] {"Revenue"}, null)));
+  }
+
+  @TestTemplate
+  void testReplacementKeepsAssetAndMetricBindingsOnPredecessor() throws Exception {
+    GlossaryManager glossary = new GlossaryManager(ids::incrementAndGet, false);
+    GlossaryTermEntity old = glossary.createTerm(LAKE, TermSpec.builder("Old term").build());
+    GlossaryTermEntity successor = glossary.createTerm(LAKE, TermSpec.builder("Successor").build());
+    MetadataObject table = MetadataObjects.of(List.of(CAT, SCH, TBL), MetadataObject.Type.TABLE);
+    MetadataObject model =
+        MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL);
+    String[] names = {old.name()};
+    glossary.associateTerms(LAKE, table, names, null);
+    glossary.associateMetricTerms(LAKE, model, "net_revenue", names, null);
+    glossary.alterTerm(LAKE, old.name(), TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    GlossaryTermRelService.getInstance()
+        .add(
+            GlossaryManager.resolveMetalakeId(LAKE),
+            old.id(),
+            successor.id(),
+            RelationType.REPLACED_BY);
+    assertEquals(2, glossary.listTermBindings(LAKE, old.name(), null, null, null).size());
+    assertTrue(glossary.listTermBindings(LAKE, successor.name(), null, null, null).isEmpty());
   }
 
   /**
