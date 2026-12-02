@@ -18,12 +18,17 @@
  */
 package org.apache.gravitino.bundles;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
@@ -31,7 +36,12 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Checks that the GCS connector, the Google API and auth clients and the Gravitino GCS classes in
@@ -76,7 +86,53 @@ class TestGcpBundleConnectorLinkage {
     assertTrue(missing.isEmpty(), "Missing relocated or unrelocated Jackson classes: " + missing);
   }
 
-  /** Returns the classes in the constant pool of a class file, as internal names. */
+  // An object type in a field, parameter or return type descriptor or in a generic signature, for
+  // example Lcom/example/Type; or Lcom/example/Type<. Not preceded by a name character, so a plain
+  // internal name that contains an L is not matched.
+  private static final Pattern DESCRIPTOR_TYPE =
+      Pattern.compile("(?<![A-Za-z0-9_$/])L([A-Za-z0-9_$/]+)[;<]");
+
+  /**
+   * A class that refers to an unrelocated Jackson class only in the return type of a method, so the
+   * type is in a descriptor and not in a class entry of the constant pool.
+   */
+  @Test
+  void testTypesInDescriptorsAreFound(@TempDir Path dir) throws Exception {
+    Path sources = dir.resolve("src");
+    Files.createDirectories(sources.resolve("com/fasterxml/jackson/core"));
+    Files.write(
+        sources.resolve("com/fasterxml/jackson/core/Stub.java"),
+        "package com.fasterxml.jackson.core; public class Stub {}"
+            .getBytes(StandardCharsets.UTF_8));
+    Files.write(
+        sources.resolve("Fixture.java"),
+        ("public class Fixture {" + " com.fasterxml.jackson.core.Stub create() { return null; } }")
+            .getBytes(StandardCharsets.UTF_8));
+    JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+    assertNotNull(compiler, "The tests need a JDK");
+    Path classes = Files.createDirectories(dir.resolve("classes"));
+    assertEquals(
+        0,
+        compiler.run(
+            null,
+            null,
+            null,
+            "-d",
+            classes.toString(),
+            sources.resolve("Fixture.java").toString(),
+            sources.resolve("com/fasterxml/jackson/core/Stub.java").toString()));
+
+    try (InputStream in = Files.newInputStream(classes.resolve("Fixture.class"))) {
+      assertTrue(
+          referencedClasses(in).contains("com/fasterxml/jackson/core/Stub"),
+          "A type that is only in a method descriptor was not found");
+    }
+  }
+
+  /**
+   * Returns the classes that a class file refers to, as internal names: the class entries of the
+   * constant pool and the object types in all descriptors and signatures.
+   */
   private static Set<String> referencedClasses(InputStream classFile) throws IOException {
     DataInputStream in = new DataInputStream(classFile);
     in.readInt(); // magic
@@ -124,6 +180,14 @@ class TestGcpBundleConnectorLinkage {
       }
     }
     Set<String> classes = new TreeSet<>();
+    for (String value : utf8) {
+      if (value != null) {
+        Matcher matcher = DESCRIPTOR_TYPE.matcher(value);
+        while (matcher.find()) {
+          classes.add(matcher.group(1));
+        }
+      }
+    }
     for (int index : classNames) {
       if (index != 0) {
         // Array classes are written as descriptors, for example [Lorg/example/Type;.
