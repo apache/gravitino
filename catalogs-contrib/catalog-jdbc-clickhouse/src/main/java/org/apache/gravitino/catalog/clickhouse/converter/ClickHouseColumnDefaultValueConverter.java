@@ -29,6 +29,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.regex.Pattern;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.catalog.clickhouse.ClickHouseExpressionUtils;
 import org.apache.gravitino.catalog.clickhouse.operations.ClickHouseClusterUtils;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
@@ -137,9 +138,12 @@ public class ClickHouseColumnDefaultValueConverter extends JdbcColumnDefaultValu
   @Override
   public Expression toGravitino(
       JdbcTypeConverter.JdbcTypeBean type,
-      String columnDefaultValue,
+      String rawDefaultValue,
       boolean isExpression,
       boolean nullable) {
+    // Since 25.x ClickHouse reports DEFAULT (rand()) as "(rand())", keeping the parentheses that
+    // toClickHouse() writes. Tuples such as (1, 2) keep theirs.
+    String columnDefaultValue = ClickHouseExpressionUtils.stripRedundantParentheses(rawDefaultValue);
     if (columnDefaultValue == null || columnDefaultValue.isEmpty()) {
       return nullable ? Literals.NULL : DEFAULT_VALUE_NOT_SET;
     }

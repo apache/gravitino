@@ -487,6 +487,29 @@ public class TestClickHouseTableOperationsUnit {
   }
 
   @Test
+  void testGetIndexesStripsParenthesesFromSingleColumnPrimaryKey() throws Exception {
+    // ClickHouse 25.x+ reports PRIMARY KEY (`id`) as "(id)" in system.tables.primary_key.
+    ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
+    ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
+    Mockito.when(primaryKeyResultSet.next()).thenReturn(true, false);
+    Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY");
+    Mockito.when(primaryKeyResultSet.getString("COLUMN_NAME")).thenReturn("(`id`)");
+    Mockito.when(primaryKeyResultSet.getInt("KEY_SEQ")).thenReturn(1);
+    Mockito.when(secondaryIndexResultSet.next()).thenReturn(false);
+
+    List<Index> indexes =
+        newOps()
+            .callGetIndexes(
+                mockGetIndexesConnection(primaryKeyResultSet, secondaryIndexResultSet),
+                "db",
+                "tbl");
+
+    Assertions.assertEquals(1, indexes.size());
+    Assertions.assertEquals(Index.IndexType.PRIMARY_KEY, indexes.get(0).type());
+    Assertions.assertArrayEquals(new String[][] {{"id"}}, indexes.get(0).fieldNames());
+  }
+
+  @Test
   void testGetIndexesAggregatesCompositePrimaryKeyInSequenceOrder() throws Exception {
     ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
     ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);

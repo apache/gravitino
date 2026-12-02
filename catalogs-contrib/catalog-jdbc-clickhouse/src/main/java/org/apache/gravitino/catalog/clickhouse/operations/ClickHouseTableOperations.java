@@ -92,6 +92,7 @@ import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.ClusterConstants;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.DistributedTableConstants;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.TableConstants;
+import org.apache.gravitino.catalog.clickhouse.ClickHouseExpressionUtils;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata.ENGINE;
 import org.apache.gravitino.catalog.clickhouse.converter.ClickHouseColumnDefaultValueConverter;
@@ -319,7 +320,11 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
         // ClickHouse exposes one primary-key expression without a constraint name; the query
         // synthesizes PRIMARY to match Gravitino's default primary-key name.
         String indexName = resultSet.getString("PK_NAME");
-        String columnName = resultSet.getString("COLUMN_NAME");
+        // Since 25.x ClickHouse reports PRIMARY KEY (`id`) as "(id)", keeping the parentheses.
+        String columnName =
+            ClickHouseTableSqlUtils.normalizeIdentifier(
+                ClickHouseExpressionUtils.stripEnclosingParentheses(
+                    resultSet.getString("COLUMN_NAME")));
         int keySequence = resultSet.getInt("KEY_SEQ");
         Preconditions.checkArgument(
             !resultSet.wasNull() && keySequence > 0,
@@ -1895,15 +1900,14 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
     if (StringUtils.isBlank(orderClause)) {
       return SortOrders.NONE;
     }
-    String trimmed = orderClause.trim();
-    if (trimmed.startsWith("(") && trimmed.endsWith(")")) {
-      trimmed = trimmed.substring(1, trimmed.length() - 1);
-    }
+    // Only remove parentheses that enclose the whole key: "(a) + (b)" must stay intact.
+    String trimmed = ClickHouseExpressionUtils.stripEnclosingParentheses(orderClause);
 
     List<String> expressions = splitExpressions(trimmed);
     List<SortOrder> sortOrders = new ArrayList<>();
     for (String expression : expressions) {
-      Expression sortExpr = toSortExpression(expression);
+      Expression sortExpr =
+          toSortExpression(ClickHouseExpressionUtils.stripEnclosingParentheses(expression));
       sortOrders.add(SortOrders.of(sortExpr, SortDirection.ASCENDING));
     }
     return sortOrders.toArray(new SortOrder[0]);

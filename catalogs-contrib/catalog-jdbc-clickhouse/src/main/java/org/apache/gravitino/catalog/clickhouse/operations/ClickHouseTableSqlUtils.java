@@ -41,6 +41,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.catalog.clickhouse.ClickHouseExpressionUtils;
 import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
@@ -454,10 +455,9 @@ final class ClickHouseTableSqlUtils {
       return new String[0][];
     }
 
-    String[] parts = normalized.split(",");
     List<String[]> fields = new ArrayList<>();
-    for (String part : parts) {
-      String col = normalizeIdentifier(part);
+    for (String part : ClickHouseExpressionUtils.splitTopLevel(normalized)) {
+      String col = normalizeIdentifier(ClickHouseExpressionUtils.stripEnclosingParentheses(part));
       Preconditions.checkArgument(
           isSimpleIdentifier(col), "Unsupported index expression: " + expression);
       fields.add(new String[] {col});
@@ -467,7 +467,8 @@ final class ClickHouseTableSqlUtils {
   }
 
   static String normalizeIndexExpression(String expression) {
-    String current = expression.trim();
+    // Since 25.x ClickHouse reports INDEX idx (`a`) as "(a)", keeping the parentheses.
+    String current = ClickHouseExpressionUtils.stripEnclosingParentheses(expression);
 
     if (StringUtils.startsWithIgnoreCase(current, "tuple(") && StringUtils.endsWith(current, ")")) {
       current = current.substring("tuple(".length(), current.length() - 1).trim();
@@ -682,10 +683,8 @@ final class ClickHouseTableSqlUtils {
         && StringUtils.endsWith(trimmedKey, ")")) {
       return trimmedKey.substring("tuple(".length(), trimmedKey.length() - 1).trim();
     }
-    if (StringUtils.startsWith(trimmedKey, "(") && StringUtils.endsWith(trimmedKey, ")")) {
-      return trimmedKey.substring(1, trimmedKey.length() - 1).trim();
-    }
-    return trimmedKey;
+    // Only remove parentheses that enclose the whole key: "(a) + (b)" must stay intact.
+    return ClickHouseExpressionUtils.stripEnclosingParentheses(trimmedKey);
   }
 
   private static String quoteIdentifier(String identifier) {
