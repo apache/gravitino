@@ -207,6 +207,35 @@ public class TestSemanticModelNormalizeDispatcher {
   }
 
   @Test
+  public void testMoveNormalizesTargetSchemaAndCollapsesCurrentSchema() {
+    SemanticModel model = mock(SemanticModel.class);
+    SemanticModelChange normalizedMove = SemanticModelChange.rename("RevenueModel", "CURATED");
+    when(delegate.alterSemanticModel(
+            NORMALIZED_IDENT, null, SemanticModelSourceUpdate.preserve(), normalizedMove))
+        .thenReturn(model);
+
+    assertEquals(
+        model,
+        dispatcher.alterSemanticModel(
+            INPUT_IDENT,
+            SemanticModelSourceUpdate.preserve(),
+            SemanticModelChange.rename("RevenueModel", "Curated")));
+    verify(delegate)
+        .alterSemanticModel(
+            NORMALIZED_IDENT, null, SemanticModelSourceUpdate.preserve(), normalizedMove);
+
+    // A target that normalizes to the current schema is a plain rename.
+    SemanticModelChange plainRename = SemanticModelChange.rename("RevenueModel");
+    dispatcher.alterSemanticModel(
+        INPUT_IDENT,
+        SemanticModelSourceUpdate.preserve(),
+        SemanticModelChange.rename("RevenueModel", "mixedschema"));
+    verify(delegate)
+        .alterSemanticModel(
+            NORMALIZED_IDENT, null, SemanticModelSourceUpdate.preserve(), plainRename);
+  }
+
+  @Test
   public void testOssieImportNormalizesAndForwardsNativeValues() {
     SemanticModel model = mock(SemanticModel.class);
     Map<String, String> properties = Map.of(PROPERTY_OSSIE_VERSION, DEFAULT_VERSION);
