@@ -4045,6 +4045,19 @@ public class CatalogClickHouseIT extends BaseIT {
     String tableName = GravitinoITUtils.genRandomName("ch_text_idx_");
     NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);
 
+    // ClickHouse 25.10 renamed the text-index tokenizers: 'default' became 'splitByNonAlpha' and
+    // 'ngram' with ngram_size became ngrams(size). Each version accepts only its own names.
+    String[] version = clickhouseService.executeQueryForResult("SELECT version()").split("\\.");
+    int majorVersion = Integer.parseInt(version[0]);
+    int minorVersion = Integer.parseInt(version[1]);
+    boolean renamedTokenizers = majorVersion > 25 || (majorVersion == 25 && minorVersion >= 10);
+    String tokensType =
+        renamedTokenizers ? "text(tokenizer = 'splitByNonAlpha')" : "text(tokenizer = 'default')";
+    String ngramsType =
+        renamedTokenizers
+            ? "text(tokenizer = ngrams(3))"
+            : "text(tokenizer = 'ngram', ngram_size = 3)";
+
     // ClickHouse 24.8 requires the experimental text-index setting for this table creation.
     clickhouseService.executeQuery(
         String.format(
@@ -4052,11 +4065,11 @@ public class CatalogClickHouseIT extends BaseIT {
                 + "  `id` UInt64,\n"
                 + "  `token_text` String,\n"
                 + "  `ngram_text` String,\n"
-                + "  INDEX `idx_tokens` `token_text` TYPE text(tokenizer = 'default') GRANULARITY 1,\n"
-                + "  INDEX `idx_ngrams` `ngram_text` TYPE text(tokenizer = 'ngram', ngram_size = 3) GRANULARITY 1\n"
+                + "  INDEX `idx_tokens` `token_text` TYPE %s GRANULARITY 1,\n"
+                + "  INDEX `idx_ngrams` `ngram_text` TYPE %s GRANULARITY 1\n"
                 + ") ENGINE = MergeTree ORDER BY `id` COMMENT 'text index IT' "
                 + "SETTINGS allow_experimental_full_text_index = 1",
-            schemaName, tableName));
+            schemaName, tableName, tokensType, ngramsType));
 
     Table loaded = catalog.asTableCatalog().loadTable(tableIdentifier);
     Index loadedTokens =
