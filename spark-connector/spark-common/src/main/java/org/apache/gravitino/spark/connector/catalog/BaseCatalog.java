@@ -488,7 +488,7 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
       return gravitinoCatalog()
           .asViewCatalog()
           .viewExists(NameIdentifier.of(getDatabase(ident), ident.name()));
-    } catch (UnsupportedOperationException e) {
+    } catch (UnsupportedOperationException | NoSuchSchemaException e) {
       return false;
     } catch (ForbiddenException e) {
       // Same rationale as the table check above: lacking LOAD_VIEW privilege is treated as
@@ -637,7 +637,7 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
           String.format("%s.%s.%s", catalogName, getDatabase(ident), ident.name()),
           Sets.newHashSet(Privilege.Name.SELECT_VIEW),
           e);
-    } catch (NoSuchViewException | UnsupportedOperationException e) {
+    } catch (NoSuchViewException | NoSuchSchemaException | UnsupportedOperationException e) {
       throw new NoSuchTableException(ident);
     }
     // Call sparkCatalog.loadTable directly to surface NoSuchTableException as checked,
