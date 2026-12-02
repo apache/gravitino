@@ -89,6 +89,12 @@ To read the term as it was first saved, list its business versions by its curren
 fetch the version you need. The list is newest first. Pass the last returned ID as
 `beforeVersionId` to continue. Both requests apply the caller's current permissions.
 
+A version shows the relationship names saved with it. With authorization or a term visibility
+filter enabled, only endpoints that still exist and are visible to the caller appear. Reusing a
+deleted endpoint's name does not restore that link. With authorization disabled and no visibility
+filter, saved names remain visible after deletion. Older versions that lack saved names show the
+current name of a surviving endpoint and omit deleted endpoints.
+
 ```pycon
 >>> page = request("GET", path + "/versions", params={"limit": 2})
 >>> page["versions"]

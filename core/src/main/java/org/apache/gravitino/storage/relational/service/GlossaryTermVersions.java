@@ -65,9 +65,7 @@ public final class GlossaryTermVersions {
       referenceNames = referenceNames == null ? Map.of() : Map.copyOf(referenceNames);
     }
 
-    /**
-     * Keeps the submitted identities and display names so later edits can remove retired targets.
-     */
+    /** Captures current endpoint names and retains previously saved names for retired endpoints. */
     public Snapshot withReferenceNames(
         Map<Long, String> previousNames, Set<Long> originalRelated, @Nullable Long creatorId) {
       Set<Long> ids = new HashSet<>(broader);
@@ -79,16 +77,6 @@ public final class GlossaryTermVersions {
                 GlossaryTermMetaMapper.class,
                 mapper -> mapper.listLookupEndpoints(definition.getMetalakeId(), batch))
             .forEach(row -> names.put(row.getTermId(), row.getName()));
-      }
-      for (Set<Long> members : List.of(broader, related)) {
-        Set<String> distinctNames = new HashSet<>();
-        for (long id : members) {
-          String name = names.get(id);
-          if (name != null && !distinctNames.add(GlossaryTermNames.key(name))) {
-            throw new IllegalArgumentException(
-                "Remove the retired relationship before adding its same-name replacement");
-          }
-        }
       }
       return new Snapshot(
           definition, synonyms, domains, broader, related, originalRelated, names, creatorId);
@@ -117,6 +105,23 @@ public final class GlossaryTermVersions {
     public GlossaryTermEntity term(Namespace ns) {
       return GlossaryTermMetaService.getInstance()
           .fromPO(definition, synonyms, List.copyOf(domains.values()), ns);
+    }
+
+    /** Saves candidate reference names and rejects ambiguous targets before an edit is recorded. */
+    public Snapshot withCandidateReferenceNames(
+        Map<Long, String> previousNames, Set<Long> originalRelated, @Nullable Long creatorId) {
+      Snapshot snapshot = withReferenceNames(previousNames, originalRelated, creatorId);
+      for (Set<Long> members : List.of(broader, related)) {
+        Set<String> distinctNames = new HashSet<>();
+        for (long id : members) {
+          String name = snapshot.referenceNames().get(id);
+          if (name != null && !distinctNames.add(GlossaryTermNames.key(name))) {
+            throw new IllegalArgumentException(
+                "Remove the retired relationship before adding its same-name replacement");
+          }
+        }
+      }
+      return snapshot;
     }
   }
 

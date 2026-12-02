@@ -422,7 +422,7 @@ public final class GlossaryManager {
                           : null;
                   if (authorizationEnabled)
                     lockCandidateCreator(lake, created.auditInfo().creator(), creatorId);
-                  snapshot = snapshot.withReferenceNames(Map.of(), Set.of(), creatorId);
+                  snapshot = snapshot.withCandidateReferenceNames(Map.of(), Set.of(), creatorId);
                 }
                 TermPublication result =
                     GlossaryTermVersions.recordTermVersion(
@@ -1539,7 +1539,7 @@ public final class GlossaryManager {
       restoreDraftDefinitionStatus(next, live);
     }
     next =
-        next.withReferenceNames(
+        next.withCandidateReferenceNames(
             previous.referenceNames(), previous.baseRelated(), previous.creatorUserId());
     next.definition().setCurrentVersion(Math.incrementExact(row.getBaseRevision()));
     GlossaryTermEntity proposed = next.term(ident.namespace());
@@ -1750,7 +1750,8 @@ public final class GlossaryManager {
     Snapshot snapshot =
         state == State.PUBLISHED
             ? frozen
-            : frozen.withReferenceNames(Map.of(), edges.listRelated(lake, after.id()), null);
+            : frozen.withCandidateReferenceNames(
+                Map.of(), edges.listRelated(lake, after.id()), null);
     if (state == State.PUBLISHED)
       handler.handle(
           before,

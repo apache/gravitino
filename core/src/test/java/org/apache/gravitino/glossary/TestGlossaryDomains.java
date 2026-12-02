@@ -1850,6 +1850,33 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testHistoryVisibilityOfRetiredEndpointWithSavedName() throws Exception {
+    create("Parent");
+    as(
+        "lakeOwner",
+        () -> manager.createTerm(LAKE, TermSpec.builder("Child").withBroader("Parent").build()));
+    GlossaryTermViews authorized = new GlossaryTermViews(manager);
+    GlossaryManager unrestricted = new GlossaryManager(ids::incrementAndGet, false);
+    GlossaryTermViews history = new GlossaryTermViews(unrestricted);
+    GlossaryTermViews filtered = new GlossaryTermViews(unrestricted.withTermVisibility(t -> true));
+    as("lakeOwner", () -> manager.alterTerm(LAKE, "Parent", TermChange.rename("Renamed")));
+    assertArrayEquals(
+        new String[] {"Parent"},
+        as("viewer", () -> authorized.getTermVersion(LAKE, "Child", 1)).getBroader());
+    assertArrayEquals(
+        new String[] {"Parent"}, filtered.getTermVersion(LAKE, "Child", 1).getBroader());
+
+    assertTrue(as("lakeOwner", () -> manager.dropTerm(LAKE, "Renamed")));
+    create("Parent");
+    assertArrayEquals(
+        new String[] {"Parent"}, history.getTermVersion(LAKE, "Child", 1).getBroader());
+    assertArrayEquals(
+        new String[0],
+        as("viewer", () -> authorized.getTermVersion(LAKE, "Child", 1)).getBroader());
+    assertArrayEquals(new String[0], filtered.getTermVersion(LAKE, "Child", 1).getBroader());
+  }
+
+  @TestTemplate
   void testViewerCannotSubmitPrivateDraftOrDistinguishVersionNumbers() throws Exception {
     GlossaryTermEntity live = create("published");
     GlossaryManager gated = new GlossaryManager(ids::incrementAndGet, true, lake -> true);

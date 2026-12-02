@@ -733,6 +733,11 @@ class TestGlossaryManager extends TestJDBCBackend {
     manager.createTerm(LAKE, TermSpec.builder("parent").build());
     Assertions.assertThrows(
         NoSuchTermException.class, () -> gated.publishCandidate(LAKE, child.id(), 1));
+    TermDTO submitted = new GlossaryTermViews(gated).getTermVersion(LAKE, "child", 1);
+    Assertions.assertArrayEquals(new String[] {"parent"}, submitted.getBroader());
+    Assertions.assertEquals(TermPublication.State.SUBMITTED, submitted.getPublication().getState());
+    Assertions.assertNull(submitted.getPublication().getPublishedVersionId());
+    Assertions.assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "child"));
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () ->
