@@ -1,20 +1,20 @@
 /*
- *  Licensed to the Apache Software Foundation (ASF) under one
- *  or more contributor license agreements.  See the NOTICE file
- *  distributed with this work for additional information
- *  regarding copyright ownership.  The ASF licenses this file
- *  to you under the Apache License, Version 2.0 (the
- *  "License"); you may not use this file except in compliance
- *  with the License.  You may obtain a copy of the License at
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
  *
- *      http://www.apache.org/licenses/LICENSE-2.0
+ *  http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing,
- *  software distributed under the License is distributed on an
- *  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- *  KIND, either express or implied.  See the License for the
- *  specific language governing permissions and limitations
- *  under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 package org.apache.gravitino.bundles;
 
@@ -31,12 +31,34 @@ import java.util.jar.JarFile;
 import org.junit.jupiter.api.Test;
 
 /**
- * Checks the libraries that hadoop-client-runtime shades into the gcp bundle. Hadoop 3.3 shaded
- * Avro 1.7.7 and protobuf 3.7.1, Hadoop 3.4.3 ships Avro 1.11.4 and protobuf 3.25.
+ * Checks the versions of the libraries in the gcp bundle: the Jackson that the Google API client
+ * uses, and the libraries that hadoop-client-runtime shades.
  */
 class TestGcpBundleShadedLibraries {
 
   private static final File BUNDLE = new File(System.getProperty("shadowJarPath"));
+
+  @Test
+  void testJacksonCoreIsNotOutdated() throws Exception {
+    // The relocated jackson-core, which the Google API client uses instead of the 2.9.2 release
+    // that gcs-connector brings in, has no pom.properties: its bundled license directory names
+    // the release that is packaged.
+    List<String> versions = new ArrayList<>();
+    String prefix = "META-INF/licenses/com.fasterxml.jackson.core/jackson-core/";
+    try (JarFile jar = new JarFile(BUNDLE)) {
+      for (JarEntry entry : (Iterable<JarEntry>) jar.stream()::iterator) {
+        String name = entry.getName();
+        if (name.startsWith(prefix)) {
+          versions.add(name.substring(prefix.length(), name.indexOf('/', prefix.length())));
+          break;
+        }
+      }
+    }
+    assertFalse(versions.isEmpty(), "No bundled jackson-core license directory");
+    for (String version : versions) {
+      assertTrue(compare(version, "2.18.11") >= 0, "Outdated jackson-core " + version);
+    }
+  }
 
   @Test
   void testAvroIsNotOutdated() throws Exception {
