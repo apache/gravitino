@@ -19,7 +19,8 @@
 
 # Build and publish Gravitino Docker images via GitHub Actions
 #
-# Usage: ./publish-docker.sh <tag|branch> --docker-version <version> [--trino-version <version>] [--dry-run]
+# Usage: ./publish-docker.sh <tag|branch> --docker-version <version> [--trino-version <version>]
+#                            [--workflow-ref <branch>] [--dry-run]
 #
 # Arguments:
 #   <tag>                     A Git tag, typically a release candidate (e.g., v1.2.0-rc5).
@@ -31,6 +32,9 @@
 #   --trino-version <ver>     Trino version used for the playground image (e.g., 478).
 #                             Defaults to 478. The playground image tag will be:
 #                             trino-<ver>-gravitino-<docker-version>
+#   --workflow-ref <branch>   Branch whose docker-image.yml runs the build (default: main).
+#                             The workflow then checks out <tag|branch> to build the images, so
+#                             tags cut before a workflow change can still be published.
 #   --dry-run                 Print the workflow commands that would be triggered without
 #                             actually running them. Useful for previewing before publishing.
 #
@@ -39,10 +43,10 @@
 #   ./publish-docker.sh v1.2.0-rc5 --docker-version 1.2.0-rc5 --trino-version 478
 #
 # Environment variables required (set in env file or shell profile):
-#   DOCKER_USERNAME       - Docker Hub username
-#   PUBLISH_DOCKER_TOKEN  - Workflow authorization token (compared against secrets.PUBLISH_DOCKER_TOKEN
-#                           in the workflow to authorize the dispatch; not used for Docker Hub login)
 #   GH_TOKEN              - GitHub personal access token with repo and workflow scopes
+#
+# The workflow signs in to Docker Hub with the DOCKERHUB_USER/DOCKERHUB_TOKEN
+# secrets provided by ASF Infra, so no Docker credentials are needed here.
 #
 # This script triggers the docker-image.yml workflow for the following images:
 #   - apache/gravitino:<docker-version>
@@ -69,6 +73,7 @@ DRY_RUN=false
 INPUT_TAG=""
 DOCKER_VERSION=""
 TRINO_VER="478"
+WORKFLOW_REF="main"
 STATE_KEY="docker"
 
 while [[ $# -gt 0 ]]; do
@@ -101,20 +106,28 @@ while [[ $# -gt 0 ]]; do
       TRINO_VER="$2"
       shift 2
       ;;
+    --workflow-ref)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        echo "ERROR: --workflow-ref requires a non-empty value." >&2
+        exit 1
+      fi
+      WORKFLOW_REF="$2"
+      shift 2
+      ;;
     -h|--help)
       cat << 'EOF'
-Usage: publish-docker.sh <tag|branch> --docker-version <version> [--trino-version <version>] [--dry-run]
+Usage: publish-docker.sh <tag|branch> --docker-version <version> [--trino-version <version>]
+                         [--workflow-ref <branch>] [--dry-run]
 
 Arguments:
-  <tag|branch>              Git tag (e.g., v1.2.0-rc5) or branch (e.g., main) to use as
-                            workflow source (--ref). Must exist on the remote apache/gravitino repository.
+  <tag|branch>              Git tag (e.g., v1.2.0-rc5) or branch (e.g., main) to build the images
+                            from. Must exist on the remote apache/gravitino repository.
   --docker-version <ver>    Docker image version tag to publish (e.g., 1.2.0-rc5). Required.
   --trino-version <ver>     Trino version for the playground image (default: 478).
+  --workflow-ref <branch>   Branch whose docker-image.yml runs the build (default: main).
   --dry-run                 Preview mode, print commands without triggering workflows.
 
 Environment variables:
-  DOCKER_USERNAME        Docker Hub username (required for actual run)
-  PUBLISH_DOCKER_TOKEN   Workflow authorization token (required for actual run)
   GH_TOKEN               GitHub token with repo/workflow permissions
 
 Examples:
@@ -146,13 +159,13 @@ done
 # Check required arguments
 if [[ -z "$INPUT_TAG" ]]; then
   echo "ERROR: Missing tag/branch argument"
-  echo "Usage: $0 <tag|branch> --docker-version <version> [--trino-version <version>] [--dry-run]"
+  echo "Usage: $0 <tag|branch> --docker-version <version> [--trino-version <version>] [--workflow-ref <branch>] [--dry-run]"
   exit 1
 fi
 
 if [[ -z "$DOCKER_VERSION" ]]; then
   echo "ERROR: Missing --docker-version argument"
-  echo "Usage: $0 <tag|branch> --docker-version <version> [--trino-version <version>] [--dry-run]"
+  echo "Usage: $0 <tag|branch> --docker-version <version> [--trino-version <version>] [--workflow-ref <branch>] [--dry-run]"
   exit 1
 fi
 
@@ -163,6 +176,11 @@ if ! git ls-remote --exit-code https://github.com/apache/gravitino.git "$INPUT_T
 fi
 
 echo "Verified: $INPUT_TAG exists"
+
+if ! git ls-remote --exit-code --heads https://github.com/apache/gravitino.git "$WORKFLOW_REF" > /dev/null 2>&1; then
+  echo "ERROR: Workflow branch '$WORKFLOW_REF' does not exist on remote 'apache/gravitino'"
+  exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Stage state tracking: reuse the same .release-state/{TAG}/ convention as
@@ -191,6 +209,7 @@ else
   echo "=== Building Gravitino Docker Images ==="
 fi
 echo "Input: ${INPUT_TAG}"
+echo "Workflow Ref: ${WORKFLOW_REF}"
 echo "Docker Version: ${DOCKER_VERSION}"
 echo "Trino Version: ${TRINO_VERSION}"
 
@@ -200,18 +219,6 @@ if [[ "$DRY_RUN" == "false" ]]; then
     echo "Either export GH_TOKEN or run: gh auth login"
     exit 1
   fi
-  if [[ -z "$DOCKER_USERNAME" ]]; then
-    echo "ERROR: DOCKER_USERNAME environment variable not set"
-    exit 1
-  fi
-  if [[ -z "$PUBLISH_DOCKER_TOKEN" ]]; then
-    echo "ERROR: PUBLISH_DOCKER_TOKEN environment variable not set"
-    exit 1
-  fi
-  # NOTE: PUBLISH_DOCKER_TOKEN is passed as a plaintext workflow input (-f token=...).
-  # GitHub Actions workflow_dispatch string inputs are not masked in the UI or API,
-  # so this value may be visible to anyone with read access to the repository.
-  echo "Username: ${DOCKER_USERNAME}"
 fi
 echo ""
 
@@ -228,31 +235,29 @@ echo "=== Triggering Workflows ==="
 # Build main images
 for img in "${images[@]}"; do
   if [[ "$DRY_RUN" == "true" ]]; then
-    echo "gh workflow run docker-image.yml -R apache/gravitino --ref ${INPUT_TAG} -f image=${img} -f version=${DOCKER_VERSION}"
+    echo "gh workflow run docker-image.yml -R apache/gravitino --ref ${WORKFLOW_REF} -f source_ref=${INPUT_TAG} -f image=${img} -f version=${DOCKER_VERSION}"
   else
     echo ">>> Triggering ${img}:${DOCKER_VERSION}"
     gh workflow run docker-image.yml -R apache/gravitino \
-      --ref "${INPUT_TAG}" \
+      --ref "${WORKFLOW_REF}" \
+      -f source_ref="${INPUT_TAG}" \
       -f image="${img}" \
       -f docker_repo_name=apache \
-      -f version="${DOCKER_VERSION}" \
-      -f username="${DOCKER_USERNAME}" \
-      -f token="${PUBLISH_DOCKER_TOKEN}"
+      -f version="${DOCKER_VERSION}"
   fi
 done
 
 # Build Trino playground
 if [[ "$DRY_RUN" == "true" ]]; then
-  echo "gh workflow run docker-image.yml -R apache/gravitino --ref ${INPUT_TAG} -f image=gravitino-playground:trino -f version=${TRINO_VERSION}"
+  echo "gh workflow run docker-image.yml -R apache/gravitino --ref ${WORKFLOW_REF} -f source_ref=${INPUT_TAG} -f image=gravitino-playground:trino -f version=${TRINO_VERSION}"
 else
   echo ">>> Triggering gravitino-playground:${TRINO_VERSION}"
   gh workflow run docker-image.yml -R apache/gravitino \
-    --ref "${INPUT_TAG}" \
+    --ref "${WORKFLOW_REF}" \
+    -f source_ref="${INPUT_TAG}" \
     -f image="gravitino-playground:trino" \
     -f docker_repo_name=apache \
-    -f version="${TRINO_VERSION}" \
-    -f username="${DOCKER_USERNAME}" \
-    -f token="${PUBLISH_DOCKER_TOKEN}"
+    -f version="${TRINO_VERSION}"
 fi
 
 echo ""
