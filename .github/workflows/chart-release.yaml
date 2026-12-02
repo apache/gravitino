@@ -7,6 +7,11 @@ on:
         description: 'Chart version to publish (e.g., 1.3.0)'
         required: true
         type: string
+      source_ref:
+        description: 'Git tag or branch to build (default is the branch the workflow runs from)'
+        required: false
+        default: ''
+        type: string
       docker_repo_name:
         description: 'Docker repository name (default is apache)'
         required: false
@@ -26,6 +31,8 @@ jobs:
       DOCKER_REPO: registry-1.docker.io/${{ github.event.inputs.docker_repo_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_ref }}
 
       - name: Set up Helm
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
