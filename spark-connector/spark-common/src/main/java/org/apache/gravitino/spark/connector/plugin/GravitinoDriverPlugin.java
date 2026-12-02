@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
@@ -56,6 +57,7 @@ import org.apache.gravitino.spark.connector.GravitinoSparkConfig;
 import org.apache.gravitino.spark.connector.catalog.GravitinoCatalogManager;
 import org.apache.gravitino.spark.connector.catalog.SparkCatalogKind;
 import org.apache.gravitino.spark.connector.iceberg.extensions.GravitinoIcebergSparkSessionExtensions;
+import org.apache.gravitino.spark.connector.plugin.restcatalog.lance.LanceRESTCatalogProvider;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.spark.SparkConf;
 import org.apache.spark.SparkContext;
@@ -116,6 +118,7 @@ public class GravitinoDriverPlugin implements DriverPlugin {
   @Override
   public Map<String, String> init(SparkContext sc, PluginContext pluginContext) {
     SparkConf conf = sc.conf();
+    configureExplicitLanceAuthentication(conf, sc::sparkUser);
     boolean failFast = conf.getBoolean(GravitinoSparkConfig.GRAVITINO_FAIL_FAST, false);
     try {
       initializeCatalogManager(sc, conf);
@@ -140,6 +143,41 @@ public class GravitinoDriverPlugin implements DriverPlugin {
     catalogManager = null;
     if (manager != null) {
       manager.close();
+    }
+  }
+
+  @VisibleForTesting
+  static void configureExplicitLanceAuthentication(SparkConf conf, Supplier<String> sparkUser) {
+    String authType =
+        conf.get(GravitinoSparkConfig.GRAVITINO_AUTH_TYPE, AuthProperties.SIMPLE_AUTH_TYPE);
+    if (!AuthProperties.isSimple(authType)) {
+      return;
+    }
+    String prefix = "spark.sql.catalog.";
+    String suffix = ".gravitino.lance.useSparkUser";
+    for (Tuple2<String, String> entry : conf.getAllWithPrefix(prefix)) {
+      String key = entry._1();
+      if (!key.endsWith(suffix) || !conf.getBoolean(prefix + key, false)) {
+        continue;
+      }
+      String catalogKey = prefix + key.substring(0, key.length() - suffix.length());
+      if (!"org.lance.spark.LanceNamespaceSparkCatalog".equals(conf.get(catalogKey, ""))
+          || !"rest".equals(conf.get(catalogKey + ".impl", ""))) {
+        continue;
+      }
+      Map<String, String> options = new HashMap<>();
+      for (Tuple2<String, String> option : conf.getAllWithPrefix(catalogKey + ".")) {
+        options.put(option._1(), option._2());
+      }
+      LanceRESTCatalogProvider provider = new LanceRESTCatalogProvider();
+      provider.normalizeCatalogProperties(options);
+      provider.applyCatalogDefaults(options, authType, sparkUser.get());
+      for (Tuple2<String, String> option : conf.getAllWithPrefix(catalogKey + ".")) {
+        if (StringUtils.startsWithIgnoreCase(option._1(), "headers.")) {
+          conf.remove(catalogKey + "." + option._1());
+        }
+      }
+      options.forEach((name, value) -> conf.set(catalogKey + "." + name, value));
     }
   }
 

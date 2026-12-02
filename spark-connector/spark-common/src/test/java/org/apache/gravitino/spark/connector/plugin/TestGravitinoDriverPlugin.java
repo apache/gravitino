@@ -265,6 +265,35 @@ public class TestGravitinoDriverPlugin {
   }
 
   @Test
+  void testExplicitLanceAuthentication() {
+    String key = "spark.sql.catalog.lance";
+    SparkConf conf =
+        new SparkConf(false)
+            .set(key, "org.lance.spark.LanceNamespaceSparkCatalog")
+            .set(key + ".impl", "rest")
+            .set(key + ".uri", "http://127.0.0.1:1/lance");
+    String header = key + ".headers.Authorization";
+
+    GravitinoDriverPlugin.configureExplicitLanceAuthentication(conf, () -> "alice");
+    assertFalse(conf.contains(header));
+
+    conf.set(key + ".gravitino.lance.useSparkUser", "true");
+    conf.set(GravitinoSparkConfig.GRAVITINO_AUTH_TYPE, "kerberos");
+    GravitinoDriverPlugin.configureExplicitLanceAuthentication(conf, () -> "alice");
+    assertFalse(conf.contains(header));
+
+    conf.remove(GravitinoSparkConfig.GRAVITINO_AUTH_TYPE);
+    GravitinoDriverPlugin.configureExplicitLanceAuthentication(conf, () -> "alice");
+    assertEquals("Basic YWxpY2U6dW51c2Vk", conf.get(header));
+
+    conf.remove(header);
+    conf.set(key + ".headers.authorization", "Bearer explicit");
+    GravitinoDriverPlugin.configureExplicitLanceAuthentication(conf, () -> "alice");
+    assertEquals("Bearer explicit", conf.get(header));
+    assertFalse(conf.contains(key + ".headers.authorization"));
+  }
+
+  @Test
   void testInvalidFailFastSettingIsRejected() {
     SparkConf sparkConf = connectionConf("http://localhost:8090", "test");
     sparkConf.set(GravitinoSparkConfig.GRAVITINO_FAIL_FAST, "invalid");
