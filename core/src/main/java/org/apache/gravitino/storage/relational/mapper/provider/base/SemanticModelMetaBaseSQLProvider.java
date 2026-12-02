@@ -184,6 +184,7 @@ public class SemanticModelMetaBaseSQLProvider {
             : ", active_version = #{newSemanticModelMeta.activeVersion}")
         + " WHERE semantic_model_id = #{oldSemanticModelMeta.semanticModelId}"
         + " AND semantic_model_name = #{oldSemanticModelMeta.semanticModelName}"
+        + " AND schema_id = #{oldSemanticModelMeta.schemaId}"
         + " AND current_version = #{oldSemanticModelMeta.currentVersion}"
         + " AND deleted_at = 0"
         + " AND NOT EXISTS (SELECT 1 FROM "
@@ -193,12 +194,17 @@ public class SemanticModelMetaBaseSQLProvider {
         + " AND smvi.deleted_at = 0)";
   }
 
-  /** Returns SQL for soft-deleting a Semantic Model identity guarded by the observed name. */
+  /**
+   * Returns SQL for soft-deleting a Semantic Model identity guarded by the observed name and
+   * schema.
+   */
   public String softDeleteSemanticModelMetasBySemanticModelId(
       @Param("semanticModelId") Long semanticModelId,
-      @Param("semanticModelName") String semanticModelName) {
+      @Param("semanticModelName") String semanticModelName,
+      @Param("schemaId") Long schemaId) {
     return softDeleteBy(
-        "semantic_model_id = #{semanticModelId} AND semantic_model_name = #{semanticModelName}");
+        "semantic_model_id = #{semanticModelId} AND semantic_model_name = #{semanticModelName}"
+            + " AND schema_id = #{schemaId}");
   }
 
   /** Returns SQL for soft-deleting Semantic Model identities by metalake ID. */

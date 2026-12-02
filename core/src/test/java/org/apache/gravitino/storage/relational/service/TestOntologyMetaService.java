@@ -348,6 +348,62 @@ public class TestOntologyMetaService extends TestJDBCBackend {
     assertTrue(STORE.dropOntology(METALAKE, ONTOLOGY, (mapping, published) -> true));
   }
 
+  /** Verifies that moving a model to another schema carries its mappings with it. */
+  @TestTemplate
+  public void testModelMoveCarriesMappings() throws IOException {
+    createOntology();
+    createMapping();
+    String target = "curated";
+    createAndInsertSchema(METALAKE, CATALOG, target);
+    NameIdentifier moved = NameIdentifier.of(METALAKE, CATALOG, target, MODEL.name());
+
+    SemanticModelMetaService.getInstance()
+        .updateSemanticModel(
+            MODEL,
+            null,
+            true,
+            current -> {
+              SemanticModelEntity model = (SemanticModelEntity) current;
+              return SemanticModelEntity.builder()
+                  .withId(model.id())
+                  .withName(model.name())
+                  .withNamespace(moved.namespace())
+                  .withComment(model.comment())
+                  .withDefinition(model.definition())
+                  .withProperties(model.properties())
+                  .withAuditInfo(model.auditInfo())
+                  .withRevision(
+                      model.revision(), model.status(), model.publishedBy(), model.publishedAt())
+                  .build();
+            });
+
+    NameIdentifier movedMapping =
+        NameIdentifier.of(METALAKE, CATALOG, target, MODEL.name(), MAPPING);
+    assertEquals(
+        List.of(movedMapping),
+        STORE.listOntologyMappings(METALAKE, ONTOLOGY, (ignoredMapping, published) -> true));
+    assertEquals(
+        MAPPING_DEFINITION, STORE.loadMapping(moved, MAPPING, ignored -> true).definition());
+
+    // Cascading the old schema leaves the moved mapping in place.
+    assertTrue(
+        SchemaMetaService.getInstance()
+            .deleteSchema(NameIdentifier.of(METALAKE, CATALOG, SCHEMA), true));
+    assertEquals(
+        List.of(movedMapping),
+        STORE.listOntologyMappings(METALAKE, ONTOLOGY, (ignoredMapping, published) -> true));
+    assertEquals(
+        MAPPING_DEFINITION, STORE.loadMapping(moved, MAPPING, ignored -> true).definition());
+
+    assertTrue(
+        SchemaMetaService.getInstance()
+            .deleteSchema(NameIdentifier.of(METALAKE, CATALOG, target), true));
+    assertTrue(
+        STORE
+            .listOntologyMappings(METALAKE, ONTOLOGY, (ignoredMapping, published) -> true)
+            .isEmpty());
+  }
+
   /** Checks the catalog and metalake cascade paths. */
   @TestTemplate
   public void testCatalogAndMetalakeCascades() {
