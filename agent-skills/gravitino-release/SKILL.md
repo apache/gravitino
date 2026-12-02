@@ -237,8 +237,6 @@ Check each required environment variable before running any stage. If unset, ask
 | `GPG_PASSPHRASE` | package, publish, finalize | GPG key passphrase |
 | `PYPI_API_TOKEN` | tag, package, finalize | PyPI API token (starts with `pypi-`) |
 | `GH_TOKEN` | docker, docker-final | GitHub token with `repo`+`workflow` scope |
-| `DOCKER_USERNAME` | docker, docker-final | Docker Hub username |
-| `PUBLISH_DOCKER_TOKEN` | docker, docker-final | Workflow authorization token (matched against repo secret) |
 
 Collect only what is needed for the stage(s) about to run. This applies equally in mock mode — all credentials are validated by the mock scripts exactly as in the real scripts.
 
@@ -434,7 +432,7 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
   --trino-version "${TRINO_VERSION:-478}"
 ```
 
-**Required env vars:** `GH_TOKEN` (or active `gh auth login`), `DOCKER_USERNAME`, `PUBLISH_DOCKER_TOKEN`
+**Required env vars:** `GH_TOKEN` (or active `gh auth login`)
 
 **What it does:** Triggers GitHub Actions `docker-image.yml` workflow for each image:
 - `apache/gravitino:{VERSION}-rc{RC}`
@@ -508,7 +506,7 @@ RELEASE_STATE_DIR="$RELEASE_SCRIPTS_DIR/.release-state/$RELEASE_TAG" \
   --state-key "docker-final"
 ```
 
-**Required env vars:** `GH_TOKEN` (or active `gh auth login`), `DOCKER_USERNAME`, `PUBLISH_DOCKER_TOKEN`
+**Required env vars:** `GH_TOKEN` (or active `gh auth login`)
 
 **Optional env vars:** `TRINO_VERSION` — Trino version for the playground image (default: `478`). Ask the user before running if they want a different version.
 
@@ -606,7 +604,7 @@ When a script fails:
 | `twine upload` 403 | Expired `PYPI_API_TOKEN` | Regenerate token on pypi.org |
 | Nexus upload 401 | Wrong ASF credentials | Re-export `ASF_USERNAME` / `ASF_PASSWORD` |
 | Tag not found after creation | GitHub sync lag | Wait ~1 minute, check github.com manually |
-| `docker.done` not written | Bad `GH_TOKEN` or `PUBLISH_DOCKER_TOKEN` | Check `gh auth status` and token scopes |
+| `docker.done` not written | Bad `GH_TOKEN` | Check `gh auth status` and token scopes |
 
 ---
 
@@ -616,7 +614,7 @@ To test the skill without any real build, publish, or git operations, use the mo
 
 The mock scripts:
 - Accept **identical flags and env vars** as the real scripts
-- **Validate all credentials** exactly as the real scripts do — `ASF_PASSWORD`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN`, `GH_TOKEN`, `DOCKER_USERNAME`, and `PUBLISH_DOCKER_TOKEN` are all required and checked
+- **Validate all credentials** exactly as the real scripts do — `ASF_PASSWORD`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN`, and `GH_TOKEN` are all required and checked
 - Use the real `release-util.sh` for state management — guard checks and `.done` files behave exactly as in production
 - Print what each stage *would* do instead of executing it
 - Support `MOCK_FAIL_STAGE=<stage>` to simulate a failure at any stage and test error handling
