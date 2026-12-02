@@ -984,7 +984,7 @@ public class GravitinoEnv {
     this.glossaryManager =
         new GlossaryManager(idGenerator, config.get(Configs.ENABLE_AUTHORIZATION));
     this.articleManager =
-        new ArticleManager(
+        ArticleManager.withEventBus(
             idGenerator,
             config.get(Configs.KB_ARTICLE_MAX_BODY_BYTES),
             config.get(Configs.ENABLE_AUTHORIZATION),

@@ -62,7 +62,7 @@ class TestArticleOperationEvents extends TestJDBCBackend {
   private final List<BaseEvent> events = new ArrayList<>();
   private final EventBus eventBus = new EventBus(List.of(new RecordingListener()));
   private final ArticleManager articles =
-      new ArticleManager(ids::incrementAndGet, 1024, false, eventBus);
+      ArticleManager.withEventBus(ids::incrementAndGet, 1024, false, eventBus);
 
   @BeforeEach
   void clearEvents() {
@@ -199,7 +199,23 @@ class TestArticleOperationEvents extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void rollsBackWithoutPublishingWriteSuccess() throws IOException {
+  void reportsMissingNameAgainstTheMetalake() {
+    var failure = assertThrows(NullPointerException.class, () -> articles.loadArticle(LAKE, null));
+    assertEvents(OperationType.LOAD_ARTICLE, OperationStatus.UNPROCESSED, OperationStatus.FAILURE);
+    assertEquals(NameIdentifier.of(LAKE), events.get(0).identifier());
+    assertEquals(NameIdentifier.of(LAKE), events.get(1).identifier());
+    assertSame(failure, ((ArticleFailureEvent) events.get(1)).exception());
+  }
+
+  @TestTemplate
+  void retainsTheNullPolicyConstructor() {
+    assertThrows(
+        NullPointerException.class,
+        () -> new ArticleManager(ids::incrementAndGet, 1024, false, null));
+  }
+
+  @TestTemplate
+  void reportsFailureWhenTheOwnerRollsBack() throws IOException {
     createAndInsertMakeLake(LAKE);
     SqlSessions.getSqlSession();
     try {
@@ -209,11 +225,53 @@ class TestArticleOperationEvents extends TestJDBCBackend {
     } finally {
       SqlSessions.rollbackAndCloseSqlSession();
     }
-    assertEvents(OperationType.CREATE_ARTICLE, OperationStatus.UNPROCESSED);
+    assertEvents(
+        OperationType.CREATE_ARTICLE, OperationStatus.UNPROCESSED, OperationStatus.FAILURE);
+    assertEquals(NameIdentifier.of(LAKE, GUIDE), events.get(1).identifier());
     events.clear();
     assertThrows(
         NoSuchKnowledgeBaseArticleException.class, () -> articles.loadArticle(LAKE, GUIDE));
     assertEvents(OperationType.LOAD_ARTICLE, OperationStatus.UNPROCESSED, OperationStatus.FAILURE);
+  }
+
+  @TestTemplate
+  void reportsSavepointRollbackAndOuterCommitSeparately() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    var work = ArticleCreate.builder().withTitle("Guide").withBody(BODY);
+    SqlSessions.getSqlSession();
+    try {
+      articles.createArticle(LAKE, work.withName(GUIDE).build());
+      var failure = new IllegalStateException("Discard the second Article");
+      assertSame(
+          failure,
+          assertThrows(
+              IllegalStateException.class,
+              () ->
+                  SqlSessions.withSavepoint(
+                      () -> {
+                        articles.createArticle(LAKE, work.withName("discarded").build());
+                        throw failure;
+                      })));
+      assertEvents(
+          OperationType.CREATE_ARTICLE,
+          OperationStatus.UNPROCESSED,
+          OperationStatus.UNPROCESSED,
+          OperationStatus.FAILURE);
+      assertEquals(NameIdentifier.of(LAKE, "discarded"), events.get(2).identifier());
+      SqlSessions.commitAndCloseSqlSession();
+    } finally {
+      SqlSessions.rollbackAndCloseSqlSession();
+    }
+    assertEvents(
+        OperationType.CREATE_ARTICLE,
+        OperationStatus.UNPROCESSED,
+        OperationStatus.UNPROCESSED,
+        OperationStatus.FAILURE,
+        OperationStatus.SUCCESS);
+    assertEquals(NameIdentifier.of(LAKE, GUIDE), events.get(3).identifier());
+    assertEquals(GUIDE, articles.loadArticle(LAKE, GUIDE).article().name());
+    assertThrows(
+        NoSuchKnowledgeBaseArticleException.class, () -> articles.loadArticle(LAKE, "discarded"));
   }
 
   private void assertEvents(OperationType operation, OperationStatus... statuses) {

@@ -103,13 +103,15 @@ public final class ArticleManager {
    * @param maxBodyBytes the configured body size limit
    * @param authorizationEnabled whether to enforce Article authorization
    * @param eventBus the configured listener bus
+   * @return the Article manager that dispatches lifecycle events
    */
-  public ArticleManager(
+  public static ArticleManager withEventBus(
       IdGenerator ids,
       int maxBodyBytes,
       boolean authorizationEnabled,
       @Nullable EventBus eventBus) {
-    this(ids, maxBodyBytes, authorizationEnabled, (before, after) -> {}, eventBus);
+    return new ArticleManager(
+        ids, maxBodyBytes, authorizationEnabled, (before, after) -> {}, eventBus);
   }
 
   /** Creates a manager with a transactional write policy and authorization disabled. */
@@ -151,10 +153,10 @@ public final class ArticleManager {
    *     caller-owned transaction. The caller can then retry the transaction.
    */
   public Result createArticle(String metalake, ArticleCreate request) {
-    NameIdentifier requested =
-        request.name() == null ? NameIdentifier.of(metalake) : requested(metalake, request.name());
     return write(
-        OperationType.CREATE_ARTICLE, requested, hook -> createArticle(metalake, request, hook));
+        OperationType.CREATE_ARTICLE,
+        requested(metalake, request.name()),
+        hook -> createArticle(metalake, request, hook));
   }
 
   private Result createArticle(String metalake, ArticleCreate request, TransactionHook hook) {
@@ -679,7 +681,7 @@ public final class ArticleManager {
           ArticleMutationEvent event = hook.event;
           if (event != null && SqlSessions.hasActiveSession()) {
             // Nested writes belong to their caller's transaction, which can still roll back.
-            SqlSessions.afterCommit(() -> events.success(event));
+            SqlSessions.afterCompletion(committed -> events.complete(event, committed));
             return null;
           }
           return event;
@@ -795,11 +797,11 @@ public final class ArticleManager {
     return NameIdentifier.of(metalake, KnowledgeBaseArticle.normalizeName(name));
   }
 
-  private static NameIdentifier requested(String metalake, String name) {
+  private static NameIdentifier requested(String metalake, @Nullable String name) {
     // A listener can observe failed validation of an addressable name.
-    return NameIdentifier.of(
-        metalake,
-        Normalizer.normalize(Preconditions.checkNotNull(name, "name"), Normalizer.Form.NFC));
+    return name == null
+        ? NameIdentifier.of(metalake)
+        : NameIdentifier.of(metalake, Normalizer.normalize(name, Normalizer.Form.NFC));
   }
 
   private String nextAvailableName(String metalake, String title, long start) {

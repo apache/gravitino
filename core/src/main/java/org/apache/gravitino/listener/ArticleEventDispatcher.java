@@ -72,7 +72,7 @@ public final class ArticleEventDispatcher {
       T result = action.get();
       ArticleEvent event = successFactory.apply(user, result);
       if (event != null) {
-        success(event);
+        eventBus.dispatchEvent(event);
       }
       return result;
     } catch (RuntimeException failure) {
@@ -82,13 +82,22 @@ public final class ArticleEventDispatcher {
   }
 
   /**
-   * Publishes a completed operation, including a write committed by an enclosing transaction.
+   * Publishes the final outcome of a write performed in an enclosing transaction.
    *
-   * @param event the completed operation
+   * @param event the mutation captured during the write
+   * @param committed whether the mutation was committed
    */
-  public void success(ArticleEvent event) {
+  public void complete(ArticleEvent event, boolean committed) {
     if (eventBus != null) {
-      eventBus.dispatchEvent(event);
+      eventBus.dispatchEvent(
+          committed
+              ? event
+              : new ArticleFailureEvent(
+                  event.user(),
+                  event.identifier(),
+                  event.operationType(),
+                  new IllegalStateException(
+                      "The enclosing transaction did not commit the Article write")));
     }
   }
 }
