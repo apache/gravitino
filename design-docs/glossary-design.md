@@ -568,9 +568,10 @@ pending-content rules are specified separately below.
   an authorized MANAGE reviewer. Being a former owner or the submitter does not independently
   grant continued read access. Proposal status is separate from the
   live term's status. Rejection leaves the approved version unchanged; approval replaces it.
-- Dropping a term soft-deletes its synonyms, relations, domain links and bindings in the same
+- Dropping a live term soft-deletes its synonyms, relations, domain links and bindings in the same
   transaction. Collection also removes the deleted term’s version rows. Until then, each
-  effective edit retains a full snapshot, including under immediate publication. A rejected
+  effective edit retains a full snapshot, including under immediate publication. Dropping an
+  unpublished create removes its version rows and name reservation in the same transaction. A rejected
   term that was never published has no live row for collection. Its history and version head
   remain until metalake deletion. `MetalakeMetaService#deleteMetalake` removes the metalake’s
   glossary version rows and soft-deletes its definitions and relationships alongside tag cleanup.
@@ -656,9 +657,10 @@ and rejection. MANAGE does not become an approval-only privilege.
   mean all terms in the caller's effective authorized scope. A domain grant does not confer
   metalake-wide rights; S2.3 defines domain inheritance and deny handling. Glossary MANAGE still
   grants neither access to bound assets nor permission to administer role grants.
-- **No workflow bypass**: ordinary edits, binding changes and requested deletion follow the
-  Step 2 review workflow, even when submitted by MANAGE. Required cleanup after endpoint deletion
-  remains the exception described in Cleanup revisions. Ownership, domain ownership and metalake
+- **No workflow bypass**: ordinary edits and binding changes follow the Step 2 review workflow,
+  even when submitted by MANAGE. Deleting a live approved term requires reviewed deprecation
+  first. A manager can then delete it directly, and can also delete a draft directly. Required
+  cleanup after endpoint deletion follows the rules in Cleanup revisions. Ownership, domain ownership and metalake
   ownership do not waive the workflow or the no-self-approval rule.
 - **No self-approval**: the approval endpoint checks effective MANAGE for the proposal's scope
   and rejects approval by the authenticated principal that submitted it. Owner/group membership
@@ -1980,7 +1982,7 @@ are not issue numbers, and no follow-up issues have been created by this documen
 - [ ] **S2.1. Review and no self-approval**: proposed-change storage, the review handler for
       `TermChangeHandler`, explicit submit/approve/reject APIs, scoped MANAGE reviewer
       authorization and rejection of self-approval, including content, status, relations,
-      membership, both binding paths and requested deletion. Ordinary MANAGE writes cannot
+      membership, both binding paths and deprecation before deleting an approved term. Ordinary MANAGE writes cannot
       bypass review; its own submissions need another authorized MANAGE reviewer.
 - [ ] **S2.2. Version comparisons**: expose diffs between Step 1 snapshots.
 - [ ] **S2.3. Domain grants**: grants on domains, inherited by subdomains, with deny handling

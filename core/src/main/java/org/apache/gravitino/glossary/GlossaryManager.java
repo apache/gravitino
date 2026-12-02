@@ -1399,8 +1399,8 @@ public final class GlossaryManager {
           Version row = mapper.getVersionByTermIdAndVersionId(id, head.getCandidateVersion());
           Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
           GlossaryTermEntity term = snapshot.term(ident.namespace());
-          lockAuthorityDomains(lake, id, snapshot, accessForMetalake(metalake));
           GlossaryAccess access = accessForMetalake(metalake);
+          lockAuthorityDomains(lake, id, snapshot, access);
           TermPublication publication =
               readablePublication(head, row, access, snapshot, term, null);
           if (publication == null) return false;
