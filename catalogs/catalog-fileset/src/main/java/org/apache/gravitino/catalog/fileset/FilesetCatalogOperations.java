@@ -56,6 +56,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -63,6 +64,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -192,12 +194,16 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   // before it logs in. The keys may hold resolved secrets, so expired ones are removed on a
   // schedule rather than at the next lookup.
   @VisibleForTesting
-  final Cache<Map<String, String>, Map<String, String>> hdfsLoginSettingsCache =
+  final Cache<Map<String, String>, HdfsLogin> hdfsLoginSettingsCache =
       Caffeine.newBuilder()
           .maximumSize(1000)
           .expireAfterAccess(1, TimeUnit.HOURS)
           .scheduler(Scheduler.systemScheduler())
           .build();
+
+  // Orders the resolutions of login settings by when they finished reading the config.resources
+  // files.
+  private final AtomicLong loginSettingsReads = new AtomicLong();
 
   @VisibleForTesting
   final ThreadPoolExecutor fileSystemExecutor =
@@ -305,16 +311,19 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   }
 
   /**
-   * The login settings of a configuration, and the Hadoop configuration they were resolved from,
-   * which a file system logs in with; null for settings found in the cache.
+   * The login settings of a configuration, the Hadoop configuration they were resolved from, which
+   * a file system logs in with, null for settings found in the cache, and the order in which their
+   * resolution finished reading the config.resources files.
    */
   static class HdfsLogin {
     @Nullable final Configuration configuration;
     final Map<String, String> settings;
+    final long readOrder;
 
-    HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings) {
+    HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings, long readOrder) {
       this.configuration = configuration;
       this.settings = settings;
+      this.readOrder = readOrder;
     }
   }
 
@@ -1108,10 +1117,10 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     }
 
     if (!fileSystemExecutor.isShutdown()) {
-      fileSystemExecutor.shutdownNow();
+      cancel(fileSystemExecutor.shutdownNow());
     }
     if (!loginSettingsExecutor.isShutdown()) {
-      loginSettingsExecutor.shutdownNow();
+      cancel(loginSettingsExecutor.shutdownNow());
     }
     // The keys hold merged configurations, which may carry resolved secrets. Cleared after the pool
     // is shut down: hdfsLoginSettings removes what it puts once it sees the pool shut down.
@@ -1568,7 +1577,10 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     if (fs == null) {
       // The config.resources files no longer resolve to these settings. Newer settings that
       // another lookup cached meanwhile are kept.
-      hdfsLoginSettingsCache.asMap().remove(conf, login.settings);
+      Map<String, String> stale = login.settings;
+      hdfsLoginSettingsCache
+          .asMap()
+          .computeIfPresent(conf, (k, cached) -> cached.settings.equals(stale) ? null : cached);
       login = hdfsLoginSettings(path, conf);
       fs =
           cachedFileSystem(
@@ -1617,9 +1629,9 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   private HdfsLogin hdfsLoginSettings(Path path, Map<String, String> conf) {
     // A hit uses the caller's map as it is. A miss resolves a copy, which it keeps as the cache
     // key.
-    Map<String, String> cached = hdfsLoginSettingsCache.getIfPresent(conf);
+    HdfsLogin cached = hdfsLoginSettingsCache.getIfPresent(conf);
     if (cached != null) {
-      return new HdfsLogin(null, cached);
+      return cached;
     }
     Map<String, String> keptConf = Collections.unmodifiableMap(new HashMap<>(conf));
     int timeoutSeconds = connectionTimeoutSeconds(conf);
@@ -1629,9 +1641,12 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           executeFileSystemTask(
               loginSettingsExecutor, () -> resolveHdfsLogin(keptConf), timeoutSeconds);
     } catch (RejectedExecutionException e) {
-      // The pool is full, or the catalog is closed.
       throw new GravitinoRuntimeException(
-          e, "Failed to start resolving the login settings for path: %s", path);
+          e,
+          loginSettingsExecutor.isShutdown()
+              ? "Failed to resolve the login settings for path: %s, the fileset catalog is closed"
+              : "Failed to start resolving the login settings for path: %s, the queue is full",
+          path);
     } catch (TimeoutException e) {
       LOG.warn(
           "Timeout when resolving the login settings for path: {} within {} seconds",
@@ -1653,12 +1668,16 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       throw new GravitinoRuntimeException(
           e.getCause(), "Failed to resolve the login settings for path: %s", path);
     }
-    // May replace newer settings that another lookup put. A later lookup that takes these from the
-    // cache and creates a file system fails the check and resolves again. One whose file system is
-    // cached keeps using it.
-    hdfsLoginSettingsCache.put(keptConf, login.settings);
+    // Settings that a lookup which read the files later has cached stay: these may have been read
+    // before the files changed.
+    hdfsLoginSettingsCache
+        .asMap()
+        .merge(
+            keptConf,
+            new HdfsLogin(null, login.settings, login.readOrder),
+            (current, resolved) -> current.readOrder > resolved.readOrder ? current : resolved);
     if (loginSettingsExecutor.isShutdown()) {
-      // close() may have cleared the cache before the put.
+      // close() may have cleared the cache before this lookup cached its settings.
       hdfsLoginSettingsCache.invalidate(keptConf);
     }
     return login;
@@ -1670,12 +1689,14 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   @VisibleForTesting
   HdfsLogin resolveHdfsLogin(Map<String, String> conf) {
     Configuration hadoopConf = HDFSFileSystemProxy.hadoopConfiguration(conf);
+    // Taken once the files are read: building the configuration reads them.
+    long readOrder = loginSettingsReads.incrementAndGet();
     Map<String, String> settings =
         new HashMap<>(HDFSFileSystemProxy.loginSettings(conf, hadoopConf));
     // Other settings in these files, such as HA name services, may decide which cluster is reached.
     // The same settings given as properties are not in the key, as before.
     settings.put(CONFIG_RESOURCES, conf.getOrDefault(CONFIG_RESOURCES, ""));
-    return new HdfsLogin(hadoopConf, Collections.unmodifiableMap(settings));
+    return new HdfsLogin(hadoopConf, Collections.unmodifiableMap(settings), readOrder);
   }
 
   private String buildGVFSFilePath(
@@ -1786,8 +1807,11 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       throw ExceptionMessages.wrap("Interrupted when getting FileSystem for path: " + path, e);
     }
     if (e instanceof RejectedExecutionException) {
-      // The pool is full, or the catalog is closed.
-      return new IOException("Failed to start creating FileSystem for path: " + path, e);
+      return new IOException(
+          fileSystemExecutor.isShutdown()
+              ? "Failed to get FileSystem for path: " + path + ", the fileset catalog is closed"
+              : "Failed to start creating FileSystem for path: " + path + ", the queue is full",
+          e);
     }
     Throwable cause = e.getCause();
     if (cause instanceof IOException) {
@@ -1802,6 +1826,15 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
             .catalogPropertiesMetadata()
             .getOrDefault(
                 conf, FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
+  }
+
+  // The lookups waiting for queued tasks fail now, rather than when they time out.
+  private static void cancel(List<Runnable> queued) {
+    for (Runnable task : queued) {
+      if (task instanceof Future) {
+        ((Future<?>) task).cancel(false);
+      }
+    }
   }
 
   @Nullable
@@ -1820,6 +1853,9 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       // A task that has not started leaves the queue, so that it takes no place of another one.
       executor.remove((Runnable) future);
       throw e;
+    } catch (CancellationException e) {
+      // close() dropped the task before it started.
+      throw new RejectedExecutionException("The fileset catalog is closed", e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw e;
@@ -2051,6 +2087,10 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       }
       if (current instanceof TimeoutException || message.contains("timed out")) {
         return "timeout";
+      }
+      // A queued probe that close() cancelled.
+      if (message.contains("the fileset catalog is closed")) {
+        return "catalog closed";
       }
       if (simpleName.contains("accessdenied")
           || simpleName.contains("forbidden")

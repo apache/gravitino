@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog.hadoop.fs;
 
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_AUTHENTICATION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -190,6 +191,17 @@ public class TestHDFSFileSystemProxy {
           settings.get(Constants.HADOOP_KRB5_CONF),
           loginConf.getValue().get(krb5ConfKey.getValue()));
     }
+  }
+
+  @Test
+  public void testLoginSettingsTellAnEmptyKrb5ConfFromAnUnsetOne() {
+    Configuration unset = HDFSFileSystemProxy.hadoopConfiguration(KERBEROS_CONFIG);
+    Configuration empty = HDFSFileSystemProxy.hadoopConfiguration(KERBEROS_CONFIG);
+    // The login sets the JVM's krb5.conf to an empty value, and leaves it alone when unset.
+    empty.set(Constants.HADOOP_KRB5_CONF, "");
+    assertNotEquals(
+        HDFSFileSystemProxy.loginSettings(KERBEROS_CONFIG, unset),
+        HDFSFileSystemProxy.loginSettings(KERBEROS_CONFIG, empty));
   }
 
   @Test

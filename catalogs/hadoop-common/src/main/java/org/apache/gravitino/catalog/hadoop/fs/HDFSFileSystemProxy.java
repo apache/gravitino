@@ -179,7 +179,10 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
       Map<String, String> config, Configuration configuration) {
     AuthenticationConfig authenticationConfig = new AuthenticationConfig(config, configuration);
     Map<String, String> settings = new HashMap<>();
-    settings.put(AuthenticationConfig.AUTH_TYPE_KEY, authenticationConfig.getAuthType());
+    // The login compares the type ignoring case.
+    settings.put(
+        AuthenticationConfig.AUTH_TYPE_KEY,
+        authenticationConfig.getAuthType().toLowerCase(Locale.ROOT));
     settings.put(
         AuthenticationConfig.IMPERSONATION_ENABLE_KEY,
         String.valueOf(authenticationConfig.isImpersonationEnabled()));
@@ -191,8 +194,12 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
       settings.put(
           KerberosConfig.KEY_TAB_URI_KEY,
           kerberosConfig.getRawString(KerberosConfig.KEY_TAB_URI_KEY));
-      // The login applies it to the whole JVM; a changed one takes effect with a new login.
-      settings.put(Constants.HADOOP_KRB5_CONF, configuration.get(Constants.HADOOP_KRB5_CONF, ""));
+      // The login applies it to the whole JVM; a changed one takes effect with a new login. An
+      // empty value is applied too, unlike an unset one.
+      String krb5Conf = configuration.get(Constants.HADOOP_KRB5_CONF);
+      if (krb5Conf != null) {
+        settings.put(Constants.HADOOP_KRB5_CONF, krb5Conf);
+      }
     }
     return Collections.unmodifiableMap(settings);
   }
