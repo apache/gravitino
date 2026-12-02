@@ -164,10 +164,11 @@ TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 busine
   transaction. Manager reads must filter each frontier before expanding it.
 - **Directional relations (#15264)**: `CONTAINS` points from a whole to a part. Each term can
   contain several parts and belong to several wholes, in any live status. `REPLACED_BY` points
-  from a deprecated term to one approved successor at assignment time. Several deprecated terms
-  can share a successor. Later status changes preserve the existing link in both directions,
-  including when the predecessor is reapproved. A successor can therefore be deprecated and
-  designate its own successor while remaining reachable from its predecessor.
+  from a deprecated term to one approved successor at assignment time. Assignment uses the
+  published definition of each endpoint. A proposed status change takes effect on approval.
+  Several deprecated terms can share a successor. Later status changes preserve the link in both
+  directions, including when the predecessor is reapproved. A successor can therefore be
+  deprecated and designate its own successor while remaining reachable from its predecessor.
   Each type rejects self-links and cycles within its own graph. Both are direct links independent
   of the broader hierarchy. Only `RELATED` canonicalizes the endpoint order.
 - **Identity and visibility**: both endpoints must belong to the same metalake. Forward and
@@ -180,7 +181,9 @@ TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 busine
   endpoint names; inverse links are derived from live rows. The relation store and manager
   support typed reads in both directions. Extensions that edit these edges must check edit access,
   lock the source and endpoints under the hierarchy mutex, and advance the source revision and
-  business version in the same transaction. Public relationship editing is deferred.
+  business version in the same transaction. Public mutation and traversal APIs for these two
+  relation types are deferred. The REST hierarchy endpoint traverses only broader and narrower
+  terms.
 - **Relation cleanup**: term deletion retires touching edges under the hierarchy mutex, and metalake
   deletion retires its edges and removes its mutex row under the exclusive parent fence. Relation
   deletion timestamps advance beyond retained timestamps in that metalake, avoiding primary-key

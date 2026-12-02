@@ -450,6 +450,40 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testReplacementAssignmentUsesPublishedStatuses() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryTermEntity predecessor =
+        manager.createTerm(LAKE, TermSpec.builder("Predecessor").build());
+    GlossaryTermEntity successor = manager.createTerm(LAKE, TermSpec.builder("Successor").build());
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity pendingSource =
+        gated.alterTerm(
+            LAKE, predecessor.name(), TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    GlossaryTermEntity pendingTarget =
+        gated.alterTerm(
+            LAKE, successor.name(), TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    long lake = GlossaryManager.resolveMetalakeId(LAKE);
+    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> edges.add(lake, predecessor.id(), successor.id(), RelationType.REPLACED_BY));
+    Assertions.assertNull(edges.replacement(lake, predecessor.id()));
+
+    gated.publishCandidate(LAKE, predecessor.id(), pendingSource.publication().versionId());
+    Assertions.assertTrue(
+        edges.add(lake, predecessor.id(), successor.id(), RelationType.REPLACED_BY));
+    gated.publishCandidate(LAKE, successor.id(), pendingTarget.publication().versionId());
+    Assertions.assertEquals(successor.id(), edges.replacement(lake, predecessor.id()));
+    GlossaryTermEntity other =
+        manager.createTerm(
+            LAKE, TermSpec.builder("Other").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> edges.add(lake, other.id(), successor.id(), RelationType.REPLACED_BY));
+    Assertions.assertNull(edges.replacement(lake, other.id()));
+  }
+
+  @TestTemplate
   void testReplacementChainRejectsCycle() throws IOException {
     createAndInsertMakeLake(LAKE);
     GlossaryTermEntity first =
