@@ -571,7 +571,19 @@ public class LanceTableAuthorizationIT extends BaseIT {
                           LanceConstants.LANCE_TABLE_DECLARED, "true")));
     }
 
-    // A schema owner rewriting schema.properties.location cannot widen their own boundary.
+    // Declare with leading whitespace is rejected rather than silently trimmed.
+    DeclareTableRequest whitespaceDeclare = new DeclareTableRequest();
+    whitespaceDeclare.setId(List.of(CATALOG, WRITE_SCHEMA, "whitespace_decl"));
+    whitespaceDeclare.setLocation(" " + location(WRITE_SCHEMA, "whitespace_decl"));
+    assertStatus(
+        403,
+        send(
+            PROBER,
+            "/v1/table/" + id(CATALOG, WRITE_SCHEMA, "whitespace_decl") + "/declare",
+            whitespaceDeclare));
+
+    // A schema owner rewriting schema.properties.location cannot widen their own boundary,
+    // neither with an explicit location nor by omitting the table location.
     try (GravitinoAdminClient ownerClient =
         GravitinoAdminClient.builder(serverUri).withSimpleAuth(SCHEMA_OWNER).build()) {
       Catalog catalog =
@@ -592,6 +604,19 @@ public class LanceTableAuthorizationIT extends BaseIT {
             null,
             victimTableDir.toUri().toString());
     assertStatus(403, ownerBypassResp);
+
+    String omittedTable = "owner_omitted_location";
+    HttpRequest omittedCreate =
+        request(
+                SCHEMA_OWNER,
+                "/v1/table/" + id(CATALOG, OWNED_SCHEMA, omittedTable) + "/create",
+                "")
+            .setHeader("Content-Type", "application/vnd.apache.arrow.stream")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(ArrowUtils.generateIpcStream(arrowSchema)))
+            .build();
+    assertStatus(403, httpClient.send(omittedCreate, HttpResponse.BodyHandlers.ofString()));
+    Assertions.assertFalse(Files.exists(victimSchemaDir.resolve(omittedTable)));
+    assertStatus(404, table(ADMIN, OWNED_SCHEMA, omittedTable, "describe"));
   }
 
   private HttpResponse<String> dropColumns(String user, String tableName, String column)

@@ -235,8 +235,8 @@ class TestGravitinoLanceTableOperations {
     Mockito.when(wrapper.asTableCatalog(catalog)).thenReturn(tableCatalog);
 
     LanceTableLocationAuthorizer denying =
-        (c, s, loc) -> {
-          throw new ForbiddenException("Denied location: %s", loc);
+        (c, s, tableName, loc) -> {
+          throw new ForbiddenException("Denied location for %s", tableName);
         };
     Mockito.when(wrapper.tableLocationAuthorizer()).thenReturn(denying);
 
@@ -248,6 +248,11 @@ class TestGravitinoLanceTableOperations {
         () ->
             ops.createTable(
                 "cat$mine_s$over", "create", "$", "file:///tmp/cat/victim_s/", Map.of(), null));
+
+    // createTable with omitted location still checks effective location
+    Assertions.assertThrows(
+        ForbiddenException.class,
+        () -> ops.createTable("cat$mine_s$omitted", "create", "$", null, Map.of(), null));
 
     // createTable with location passed via table properties
     Assertions.assertThrows(
@@ -281,8 +286,9 @@ class TestGravitinoLanceTableOperations {
   }
 
   @Test
-  void testTableLocationAuthorizerSkippedWhenNoCustomLocationOrNoop() {
+  void testTableLocationAuthorizerInvokedForOmittedLocationAndSkippedForNoop() {
     Catalog catalog = Mockito.mock(Catalog.class);
+    Schema schema = Mockito.mock(Schema.class);
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     Table created = Mockito.mock(Table.class);
     Mockito.when(created.properties())
@@ -293,6 +299,7 @@ class TestGravitinoLanceTableOperations {
 
     GravitinoLanceNamespaceWrapper wrapper = Mockito.mock(GravitinoLanceNamespaceWrapper.class);
     Mockito.when(wrapper.loadAndValidateLakehouseCatalog("cat")).thenReturn(catalog);
+    Mockito.when(wrapper.loadSchema(catalog, "mine_s")).thenReturn(schema);
     Mockito.when(wrapper.asTableCatalog(catalog)).thenReturn(tableCatalog);
     Mockito.when(wrapper.propsWithSecrets(catalog)).thenReturn(Map.of());
 
@@ -302,11 +309,10 @@ class TestGravitinoLanceTableOperations {
     GravitinoLanceTableOperations ops = new GravitinoLanceTableOperations(wrapper);
     ops.createTable("cat$mine_s$t1", "create", "$", null, Map.of(), null);
 
-    Mockito.verify(wrapper, Mockito.never()).loadSchema(Mockito.any(), Mockito.anyString());
-    Mockito.verify(authorizer, Mockito.never())
-        .authorizeTableLocation(Mockito.any(), Mockito.any(), Mockito.anyString());
+    Mockito.verify(authorizer).authorizeTableLocation(catalog, schema, "t1", null);
 
-    // NOOP authorizer also skips schema loading even with a custom location
+    // NOOP authorizer skips schema loading even with a custom location
+    Mockito.clearInvocations(wrapper);
     Mockito.when(wrapper.tableLocationAuthorizer()).thenReturn(LanceTableLocationAuthorizer.NOOP);
     ops.registerTable(
         "cat$mine_s$t2",

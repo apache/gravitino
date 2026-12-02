@@ -42,6 +42,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.Schema;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
@@ -49,13 +50,14 @@ import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 
 /**
- * Authorizes caller-provided table locations against the catalog-derived schema root when metadata
+ * Authorizes effective Lance table locations against the catalog-derived schema root when metadata
  * authorization is enabled.
  *
  * <p>Metalake and catalog owners may specify arbitrary external locations. Other callers (including
  * users with {@code CREATE_TABLE} or schema ownership) are restricted to locations strictly inside
  * {@code <catalog.location>/<schema>}. Because {@code schema.properties().location} is mutable by a
- * schema owner, it is intentionally not trusted as an authorization boundary.
+ * schema owner, it is intentionally not trusted as an authorization boundary, and omitted table
+ * locations are resolved to their effective path before validation.
  */
 public final class TableLocationScopeAuthorizer {
 
@@ -82,31 +84,36 @@ public final class TableLocationScopeAuthorizer {
   }
 
   /**
-   * Authorizes a caller-provided table location under the given catalog and schema.
+   * Authorizes the effective table location under the given catalog and schema.
    *
    * @param catalog the target catalog.
-   * @param schemaName the target schema name.
-   * @param tableLocation the caller-provided table location.
-   * @throws ForbiddenException if the caller is not authorized to use {@code tableLocation}.
+   * @param schema the target schema.
+   * @param tableName the target table name.
+   * @param requestedLocation the caller-provided table location, or {@code null} when omitted.
+   * @throws ForbiddenException if the caller is not authorized to use the effective location.
    */
-  public void authorize(Catalog catalog, String schemaName, String tableLocation)
+  public void authorize(
+      Catalog catalog, Schema schema, String tableName, @Nullable String requestedLocation)
       throws ForbiddenException {
     if (isCatalogOrMetalakeOwner.test(catalog.name())) {
       return;
     }
 
-    String trustedSchemaRoot = resolveTrustedSchemaRoot(catalog, schemaName);
+    String trustedSchemaRoot = resolveTrustedSchemaRoot(catalog, schema.name());
     if (trustedSchemaRoot == null) {
       throw new ForbiddenException(
-          "User '%s' is not authorized to specify a custom table location under '%s.%s' "
-              + "because catalog '%s' has no configured location",
-          PrincipalUtils.getCurrentUserName(), catalog.name(), schemaName, catalog.name());
+          "User '%s' is not authorized to create or register a table under '%s.%s' "
+              + "without a valid catalog-derived schema location",
+          PrincipalUtils.getCurrentUserName(), catalog.name(), schema.name());
     }
 
-    if (!isStrictlyWithinSchemaRoot(trustedSchemaRoot, tableLocation)) {
+    String effectiveLocation =
+        resolveEffectiveTableLocation(catalog, schema, tableName, requestedLocation);
+    if (effectiveLocation == null
+        || !isStrictlyWithinSchemaRoot(trustedSchemaRoot, effectiveLocation)) {
       throw new ForbiddenException(
-          "User '%s' is not authorized to use a custom table location outside schema '%s.%s'",
-          PrincipalUtils.getCurrentUserName(), catalog.name(), schemaName);
+          "User '%s' is not authorized to use a table location outside schema '%s.%s'",
+          PrincipalUtils.getCurrentUserName(), catalog.name(), schema.name());
     }
   }
 
@@ -128,7 +135,7 @@ public final class TableLocationScopeAuthorizer {
   static String resolveTrustedSchemaRoot(Catalog catalog, String schemaName) {
     String catalogLocation =
         catalog.properties() == null ? null : catalog.properties().get(Catalog.PROPERTY_LOCATION);
-    if (StringUtils.isBlank(catalogLocation) || StringUtils.isBlank(schemaName)) {
+    if (StringUtils.isBlank(catalogLocation) || !isSafeSinglePathSegment(schemaName)) {
       return null;
     }
     String trimmed = catalogLocation.trim();
@@ -136,22 +143,59 @@ public final class TableLocationScopeAuthorizer {
   }
 
   @VisibleForTesting
+  @Nullable
+  static String resolveEffectiveTableLocation(
+      Catalog catalog, Schema schema, String tableName, @Nullable String requestedLocation) {
+    if (StringUtils.isNotBlank(requestedLocation)) {
+      return requestedLocation;
+    }
+    if (StringUtils.isBlank(tableName)) {
+      return null;
+    }
+    String schemaLocation =
+        schema.properties() == null ? null : schema.properties().get(Schema.PROPERTY_LOCATION);
+    if (StringUtils.isNotBlank(schemaLocation)) {
+      return ensureTrailingSlash(schemaLocation) + tableName + "/";
+    }
+    String catalogLocation =
+        catalog.properties() == null ? null : catalog.properties().get(Catalog.PROPERTY_LOCATION);
+    if (StringUtils.isBlank(catalogLocation)) {
+      return null;
+    }
+    return ensureTrailingSlash(catalogLocation) + schema.name() + "/" + tableName + "/";
+  }
+
+  private static boolean isSafeSinglePathSegment(@Nullable String name) {
+    if (StringUtils.isBlank(name) || !name.equals(name.trim())) {
+      return false;
+    }
+    return !".".equals(name) && !"..".equals(name) && !name.contains("/") && !name.contains("\\");
+  }
+
+  private static String ensureTrailingSlash(String path) {
+    return path.endsWith("/") ? path : path + "/";
+  }
+
+  @VisibleForTesting
   static boolean isStrictlyWithinSchemaRoot(String schemaRoot, String requestedLocation) {
     if (StringUtils.isBlank(schemaRoot) || StringUtils.isBlank(requestedLocation)) {
       return false;
     }
+    // Reject surrounding whitespace so the validated string matches what storage uses verbatim.
+    if (!requestedLocation.equals(requestedLocation.trim())) {
+      return false;
+    }
     String trimmedRoot = schemaRoot.trim();
-    String trimmedRequested = requestedLocation.trim();
 
     boolean rootIsLocal = isLocalLocation(trimmedRoot);
-    boolean requestedIsLocal = isLocalLocation(trimmedRequested);
+    boolean requestedIsLocal = isLocalLocation(requestedLocation);
     if (rootIsLocal != requestedIsLocal) {
       return false;
     }
     if (rootIsLocal) {
-      return isStrictlyWithinLocalRoot(trimmedRoot, trimmedRequested);
+      return isStrictlyWithinLocalRoot(trimmedRoot, requestedLocation);
     }
-    return isStrictlyWithinRemoteRoot(trimmedRoot, trimmedRequested);
+    return isStrictlyWithinRemoteRoot(trimmedRoot, requestedLocation);
   }
 
   private static boolean isLocalLocation(String raw) {

@@ -39,7 +39,6 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.arrow.vector.types.pojo.Field;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Schema;
@@ -197,7 +196,8 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     // Pass creation mode as property to delegate handling to LanceTableOperations
     createTableProperties.put(LANCE_CREATION_MODE, normalizeCreateMode(mode, tableId));
 
-    authorizeCustomTableLocation(catalog, nsId.levelAtListPos(1), createTableProperties);
+    authorizeTableLocation(
+        catalog, nsId.levelAtListPos(1), nsId.levelAtListPos(2), createTableProperties);
 
     // Single call - mode is handled server-side
     Table t =
@@ -258,7 +258,8 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     // Pass creation mode as property to delegate handling to LanceTableOperations
     copiedTableProperties.put(LANCE_CREATION_MODE, normalizeRegisterMode(mode, tableId));
 
-    authorizeCustomTableLocation(catalog, nsId.levelAtListPos(1), copiedTableProperties);
+    authorizeTableLocation(
+        catalog, nsId.levelAtListPos(1), nsId.levelAtListPos(2), copiedTableProperties);
 
     // Single call - mode is handled server-side
     Table t =
@@ -272,18 +273,14 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     return response;
   }
 
-  private void authorizeCustomTableLocation(
-      Catalog catalog, String schemaName, Map<String, String> properties) {
-    String tableLocation = properties.get(LANCE_LOCATION);
-    if (StringUtils.isBlank(tableLocation)) {
-      return;
-    }
+  private void authorizeTableLocation(
+      Catalog catalog, String schemaName, String tableName, Map<String, String> properties) {
     LanceTableLocationAuthorizer authorizer = namespaceWrapper.tableLocationAuthorizer();
     if (authorizer == null || authorizer == LanceTableLocationAuthorizer.NOOP) {
       return;
     }
     Schema schema = namespaceWrapper.loadSchema(catalog, schemaName);
-    authorizer.authorizeTableLocation(catalog, schema, tableLocation);
+    authorizer.authorizeTableLocation(catalog, schema, tableName, properties.get(LANCE_LOCATION));
   }
 
   @Override
