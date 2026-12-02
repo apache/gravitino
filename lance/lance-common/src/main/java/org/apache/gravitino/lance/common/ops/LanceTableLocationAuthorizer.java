@@ -44,4 +44,17 @@ public interface LanceTableLocationAuthorizer {
   void authorizeTableLocation(
       Catalog catalog, Schema schema, String tableName, @Nullable String tableLocation)
       throws ForbiddenException;
+
+  /**
+   * Authorizes the final provisioned table location right before the catalog executes table
+   * creation.
+   *
+   * @param catalog the target catalog.
+   * @param schemaName the target schema name.
+   * @param provisionedLocation the exact location returned by the catalog's location provider.
+   * @throws ForbiddenException if the caller is not authorized to use {@code provisionedLocation}.
+   */
+  default void authorizeProvisionedLocation(
+      Catalog catalog, String schemaName, @Nullable String provisionedLocation)
+      throws ForbiddenException {}
 }

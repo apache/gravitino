@@ -288,6 +288,40 @@ class TestLanceAuthorizationTableLocationAuthorizer {
                     "s3://bucket/v1/mine_s/table1?X-Amz-Signature=TOPSECRET"));
     assertFalse(queryDenied.getMessage().contains("TOPSECRET"));
     assertFalse(queryDenied.getMessage().contains("s3://"));
+
+    // Encoded slash and encoded parent traversal in remote locations are rejected.
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            authorizer.authorizeTableLocation(
+                catalog, schema, "table1", "s3://bucket/v1/mine_s/a%2fb"));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            authorizer.authorizeTableLocation(
+                catalog, schema, "table1", "s3://bucket/v1/mine_s/%2e%2e/victim_s/t1"));
+
+    // URI delimiters (#, ?, %) in remote schema names must not widen the root to sibling schemas.
+    for (String unsafeSchema :
+        new String[] {"#foo", "?foo", "foo#bar", "foo?bar", "foo%2Fbar", "victim_s/"}) {
+      Schema badSchema = mockSchema(unsafeSchema, Collections.emptyMap());
+      assertThrows(
+          ForbiddenException.class,
+          () ->
+              authorizer.authorizeTableLocation(
+                  catalog, badSchema, "table1", "s3://bucket/v1/victim_s/table1"));
+    }
+
+    // Provisioned-location check rejects out-of-scope provider results and allows in-scope ones.
+    assertDoesNotThrow(
+        () ->
+            authorizer.authorizeProvisionedLocation(
+                catalog, "mine_s", "s3://bucket/v1/mine_s/table1/"));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            authorizer.authorizeProvisionedLocation(
+                catalog, "mine_s", "s3://bucket/v1/victim_s/table1/"));
   }
 
   private static Catalog mockCatalog(String name, Map<String, String> properties) {

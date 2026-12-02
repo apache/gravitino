@@ -55,4 +55,11 @@ public class LanceAuthorizationTableLocationAuthorizer implements LanceTableLoca
       throws ForbiddenException {
     delegate.authorize(catalog, schema, tableName, tableLocation);
   }
+
+  @Override
+  public void authorizeProvisionedLocation(
+      Catalog catalog, String schemaName, @Nullable String provisionedLocation)
+      throws ForbiddenException {
+    delegate.authorizeProvisionedLocation(catalog, schemaName, provisionedLocation);
+  }
 }

@@ -25,6 +25,7 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import java.util.Map;
+import java.util.function.Consumer;
 import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.DELETE;
@@ -46,6 +47,7 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
+import org.apache.gravitino.authorization.TableLocationAuthorizationContext;
 import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.catalog.SchemaDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
@@ -158,19 +160,33 @@ public class TableOperations {
             request.validate();
             NameIdentifier ident =
                 NameIdentifierUtil.ofTable(metalake, catalog, schema, request.getName());
-            authorizeLanceTableLocationIfNeeded(
-                metalake, catalog, schema, request.getName(), request.getProperties());
+            Consumer<String> provisionedLocationAuthorizer =
+                authorizeLanceTableLocationIfNeeded(
+                    metalake, catalog, schema, request.getName(), request.getProperties());
 
             Table table =
-                dispatcher.createTable(
-                    ident,
-                    fromDTOs(request.getColumns()),
-                    request.getComment(),
-                    request.getProperties(),
-                    fromDTOs(request.getPartitioning()),
-                    fromDTO(request.getDistribution()),
-                    fromDTOs(request.getSortOrders()),
-                    fromDTOs(request.getIndexes()));
+                provisionedLocationAuthorizer == null
+                    ? dispatcher.createTable(
+                        ident,
+                        fromDTOs(request.getColumns()),
+                        request.getComment(),
+                        request.getProperties(),
+                        fromDTOs(request.getPartitioning()),
+                        fromDTO(request.getDistribution()),
+                        fromDTOs(request.getSortOrders()),
+                        fromDTOs(request.getIndexes()))
+                    : TableLocationAuthorizationContext.runWithAuthorizer(
+                        provisionedLocationAuthorizer,
+                        () ->
+                            dispatcher.createTable(
+                                ident,
+                                fromDTOs(request.getColumns()),
+                                request.getComment(),
+                                request.getProperties(),
+                                fromDTOs(request.getPartitioning()),
+                                fromDTO(request.getDistribution()),
+                                fromDTOs(request.getSortOrders()),
+                                fromDTOs(request.getIndexes())));
             Response response = Utils.ok(new TableResponse(DTOConverters.toDTO(table)));
             LOG.info("Table created: {}.{}.{}.{}", metalake, catalog, schema, request.getName());
             return response;
@@ -181,7 +197,7 @@ public class TableOperations {
     }
   }
 
-  private static void authorizeLanceTableLocationIfNeeded(
+  private static Consumer<String> authorizeLanceTableLocationIfNeeded(
       String metalake,
       String catalogName,
       String schemaName,
@@ -189,16 +205,16 @@ public class TableOperations {
       Map<String, String> properties) {
     if (properties == null
         || !LANCE_TABLE_FORMAT.equalsIgnoreCase(properties.get(Table.PROPERTY_TABLE_FORMAT))) {
-      return;
+      return null;
     }
     GravitinoEnv env = GravitinoEnv.getInstance();
     if (env == null || env.config() == null || !env.config().get(Configs.ENABLE_AUTHORIZATION)) {
-      return;
+      return null;
     }
     CatalogDispatcher catalogDispatcher = env.internalCatalogDispatcher();
     SchemaDispatcher schemaDispatcher = env.internalSchemaDispatcher();
     if (catalogDispatcher == null || schemaDispatcher == null) {
-      return;
+      return null;
     }
     Catalog catalog =
         catalogDispatcher.loadCatalog(NameIdentifierUtil.ofCatalog(metalake, catalogName));
@@ -206,9 +222,12 @@ public class TableOperations {
       Schema schema =
           schemaDispatcher.loadSchema(
               NameIdentifierUtil.ofSchema(metalake, catalogName, schemaName));
-      new TableLocationScopeAuthorizer(metalake)
-          .authorize(catalog, schema, tableName, properties.get(Table.PROPERTY_LOCATION));
+      TableLocationScopeAuthorizer authorizer = new TableLocationScopeAuthorizer(metalake);
+      authorizer.authorize(catalog, schema, tableName, properties.get(Table.PROPERTY_LOCATION));
+      return provisionedLocation ->
+          authorizer.authorizeProvisionedLocation(catalog, schemaName, provisionedLocation);
     }
+    return null;
   }
 
   @GET

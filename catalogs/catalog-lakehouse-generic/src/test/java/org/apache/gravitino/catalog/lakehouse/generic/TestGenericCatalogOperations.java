@@ -74,7 +74,9 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.authorization.TableLocationAuthorizationContext;
 import org.apache.gravitino.catalog.lakehouse.lance.LanceTableOperations;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -90,6 +92,7 @@ import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
+import org.apache.gravitino.server.authorization.TableLocationScopeAuthorizer;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -1166,5 +1169,38 @@ public class TestGenericCatalogOperations {
     Assertions.assertEquals("managed_table", provisioned.get(0).tableIdentifier().name());
     Assertions.assertFalse(
         Boolean.parseBoolean(provisioned.get(0).tableProperties().get(Table.PROPERTY_EXTERNAL)));
+  }
+
+  @Test
+  public void testOutOfScopeProvisionedLocationIsRejectedBeforeTableCreation() {
+    NameIdentifier schemaIdent = createSchema();
+    String catalogRoot = "file:///tmp/authz_catalog_root";
+    String outOfScope = "file:///tmp/authz_catalog_root/victim_schema/escaped_table/";
+    FakeTableLocationProvider.provisionLocation(outOfScope);
+
+    Catalog catalog = Mockito.mock(Catalog.class);
+    Mockito.when(catalog.name()).thenReturn("test_catalog");
+    Mockito.when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_LOCATION, catalogRoot));
+    TableLocationScopeAuthorizer authorizer = new TableLocationScopeAuthorizer(name -> false);
+
+    Assertions.assertThrows(
+        ForbiddenException.class,
+        () ->
+            TableLocationAuthorizationContext.runWithAuthorizer(
+                provisionedLocation ->
+                    authorizer.authorizeProvisionedLocation(
+                        catalog, schemaIdent.name(), provisionedLocation),
+                () ->
+                    createTableThroughCatalog(
+                        opsWithFakeProvider, schemaIdent, "escaped_table", ImmutableMap.of())));
+
+    // The rejected provisioned location must never reach tableOps.createTable or persist metadata.
+    Assertions.assertFalse(
+        opsWithFakeProvider.tableExists(
+            NameIdentifier.of(
+                schemaIdent.namespace().level(0),
+                schemaIdent.namespace().level(1),
+                schemaIdent.name(),
+                "escaped_table")));
   }
 }

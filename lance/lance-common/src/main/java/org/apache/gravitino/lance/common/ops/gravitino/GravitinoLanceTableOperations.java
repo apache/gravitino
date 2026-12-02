@@ -36,12 +36,14 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Schema;
+import org.apache.gravitino.authorization.TableLocationAuthorizationContext;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.lance.common.ops.LanceTableLocationAuthorizer;
 import org.apache.gravitino.lance.common.ops.LanceTableOperations;
@@ -196,15 +198,20 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     // Pass creation mode as property to delegate handling to LanceTableOperations
     createTableProperties.put(LANCE_CREATION_MODE, normalizeCreateMode(mode, tableId));
 
-    authorizeTableLocation(
-        catalog, nsId.levelAtListPos(1), nsId.levelAtListPos(2), createTableProperties);
-
+    String schemaName = nsId.levelAtListPos(1);
+    String tableName = nsId.levelAtListPos(2);
+    Column[] columnArray = columns.toArray(new Column[0]);
     // Single call - mode is handled server-side
     Table t =
-        namespaceWrapper
-            .asTableCatalog(catalog)
-            .createTable(
-                tableIdentifier, columns.toArray(new Column[0]), null, createTableProperties);
+        runWithTableLocationAuthorization(
+            catalog,
+            schemaName,
+            tableName,
+            createTableProperties,
+            () ->
+                namespaceWrapper
+                    .asTableCatalog(catalog)
+                    .createTable(tableIdentifier, columnArray, null, createTableProperties));
     Map<String, String> properties = t.properties();
     Map<String, String> effectiveStorageOptions =
         LancePropertiesUtils.resolveLanceStorageOptions(
@@ -258,14 +265,19 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     // Pass creation mode as property to delegate handling to LanceTableOperations
     copiedTableProperties.put(LANCE_CREATION_MODE, normalizeRegisterMode(mode, tableId));
 
-    authorizeTableLocation(
-        catalog, nsId.levelAtListPos(1), nsId.levelAtListPos(2), copiedTableProperties);
-
+    String schemaName = nsId.levelAtListPos(1);
+    String tableName = nsId.levelAtListPos(2);
     // Single call - mode is handled server-side
     Table t =
-        namespaceWrapper
-            .asTableCatalog(catalog)
-            .createTable(tableIdentifier, new Column[] {}, null, copiedTableProperties);
+        runWithTableLocationAuthorization(
+            catalog,
+            schemaName,
+            tableName,
+            copiedTableProperties,
+            () ->
+                namespaceWrapper
+                    .asTableCatalog(catalog)
+                    .createTable(tableIdentifier, new Column[] {}, null, copiedTableProperties));
 
     RegisterTableResponse response = new RegisterTableResponse();
     response.setProperties(t.properties());
@@ -273,14 +285,22 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     return response;
   }
 
-  private void authorizeTableLocation(
-      Catalog catalog, String schemaName, String tableName, Map<String, String> properties) {
+  private Table runWithTableLocationAuthorization(
+      Catalog catalog,
+      String schemaName,
+      String tableName,
+      Map<String, String> properties,
+      Supplier<Table> createAction) {
     LanceTableLocationAuthorizer authorizer = namespaceWrapper.tableLocationAuthorizer();
     if (authorizer == null || authorizer == LanceTableLocationAuthorizer.NOOP) {
-      return;
+      return createAction.get();
     }
     Schema schema = namespaceWrapper.loadSchema(catalog, schemaName);
     authorizer.authorizeTableLocation(catalog, schema, tableName, properties.get(LANCE_LOCATION));
+    return TableLocationAuthorizationContext.runWithAuthorizer(
+        provisionedLocation ->
+            authorizer.authorizeProvisionedLocation(catalog, schemaName, provisionedLocation),
+        createAction);
   }
 
   @Override
