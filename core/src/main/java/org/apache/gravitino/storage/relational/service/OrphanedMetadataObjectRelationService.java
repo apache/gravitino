@@ -47,10 +47,15 @@ import org.apache.gravitino.storage.relational.mapper.TableMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TopicMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewMetaMapper;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Collects relation rows whose referenced metadata object is no longer live. */
 public class OrphanedMetadataObjectRelationService {
+  private static final Logger LOG =
+      LoggerFactory.getLogger(OrphanedMetadataObjectRelationService.class);
   private static final OrphanedMetadataObjectRelationService INSTANCE =
       new OrphanedMetadataObjectRelationService();
 
@@ -182,13 +187,30 @@ public class OrphanedMetadataObjectRelationService {
         retired +=
             SessionUtils.doWithCommitAndFetchResult(
                 OrphanedMetadataObjectRelationMapper.class,
-                mapper ->
-                    mapper.retireOrphanedArticleBindings(
-                        table.tableName,
-                        table.idColumn,
-                        type.name(),
-                        ids,
-                        System.currentTimeMillis()));
+                mapper -> {
+                  var locked = mapper.lockLiveArticleBindingIds(ids);
+                  if (locked.isEmpty()) {
+                    return 0;
+                  }
+                  long deletedAt = System.currentTimeMillis();
+                  int count =
+                      mapper.retireOrphanedArticleBindings(
+                          table.tableName, table.idColumn, type.name(), locked, deletedAt);
+                  if (count > 0) {
+                    var targets = mapper.listRetiredArticleTargets(locked, deletedAt);
+                    SqlSessions.afterCommit(
+                        () ->
+                            targets.forEach(
+                                target ->
+                                    LOG.info(
+                                        "Article binding cleanup actor=system metalakeId={} targetType={} targetId={} removedRows={}",
+                                        target.metalakeId(),
+                                        type,
+                                        target.targetId(),
+                                        target.removedRows())));
+                  }
+                  return count;
+                });
       }
       after = page.get(page.size() - 1).id();
     }
