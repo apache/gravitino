@@ -270,6 +270,28 @@ public abstract class BaseCatalog<T extends BaseCatalog>
   }
 
   /**
+   * Whether the configured connector can delegate a forced catalog drop to the entity store. Custom
+   * operations may own external resources and always receive their schema drop callbacks.
+   *
+   * @return true when the configured operations need only the catalog metadata cascade
+   */
+  public final boolean supportsCatalogCascade() {
+    return conf != null
+        && conf.get(CATALOG_OPERATION_IMPL) == null
+        && supportsCatalogCascadeWithDefaultOps();
+  }
+
+  /**
+   * Whether the store's catalog cascade performs all schema and descendant cleanup for this
+   * connector's built-in operations.
+   *
+   * @return true if individual schema drops can be skipped
+   */
+  protected boolean supportsCatalogCascadeWithDefaultOps() {
+    return false;
+  }
+
+  /**
    * Whether this catalog provides path-based credential contexts, which token credential providers
    * such as {@code s3-token} require to vend credentials.
    *

@@ -81,6 +81,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.SupportsCatalogCascade;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.CatalogOperations;
@@ -1466,51 +1467,11 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
                   "Catalog %s is in use, please disable it first or use force option", ident);
             }
 
-            Namespace schemaNs = Namespace.of(ident.namespace().level(0), ident.name());
-            List<SchemaEntity> schemaEntities =
-                store.list(schemaNs, SchemaEntity.class, EntityType.SCHEMA);
-            if (!force) {
-              checkCatalogSchemasBeforeDrop(ident, schemaEntities, catalogWrapper);
-            }
-
-            // Child write-through secrets: capture properties (URNs) from the entity, then
-            // deleteSecrets after a successful drop — same capture-before-delete pattern as
-            // FilesetCatalogOperations.dropSchema. Fileset secrets are cleaned inside that
-            // dropSchema path; schema secrets are cleaned here.
-            boolean managedStorage = isManagedStorageCatalog(catalogWrapper);
-            List<Map<String, String>> unmanagedSchemaSecrets =
-                managedStorage ? null : new ArrayList<>();
-            if (managedStorage) {
-              for (SchemaEntity schema : schemaEntities) {
-                Map<String, String> schemaProps = copyProperties(schema.properties());
-                try {
-                  boolean dropped =
-                      catalogWrapper.doWithSchemaOps(
-                          ops -> ops.dropSchema(schema.nameIdentifier(), true));
-                  if (dropped) {
-                    secretManager.deleteSecretsFromProperties(schemaProps);
-                  }
-                } catch (OptimisticLockException e) {
-                  // A conflict with a concurrent writer, such as a lock wait timeout.
-                  throw e;
-                } catch (Exception e) {
-                  LOG.warn("Failed to drop schema {}", schema.nameIdentifier());
-                  throw new RuntimeException("Failed to drop schema " + schema.nameIdentifier(), e);
-                }
-              }
-            } else {
-              for (SchemaEntity schema : schemaEntities) {
-                unmanagedSchemaSecrets.add(copyProperties(schema.properties()));
-              }
-            }
-
-            // Finally, delete the catalog entity as well as all its sub-entities from the store.
-            // Invalidate after store.delete() to prevent a background thread from repopulating
-            // the cache with stale data between invalidate and delete.
             Map<String, String> catalogProperties =
                 copyProperties(catalogWrapper.catalog().entity().getProperties());
-            boolean deleted = store.delete(ident, EntityType.CATALOG, true);
-            if (deleted) {
+            Optional<List<Map<String, String>>> schemaSecrets =
+                dropCatalogFromStore(ident, force, catalogWrapper);
+            if (schemaSecrets.isPresent()) {
               try {
                 catalogWrapper.doWithCatalogOps(
                     operations -> {
@@ -1522,15 +1483,12 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
               } catch (Exception e) {
                 LOG.warn("Failed to clean up resources for dropped catalog {}", ident, e);
               }
-              // Unmanaged: schemas removed only via store cascade — clean secrets captured above.
-              if (!managedStorage) {
-                for (Map<String, String> schemaProperties : unmanagedSchemaSecrets) {
-                  secretManager.deleteSecretsFromProperties(schemaProperties);
-                }
+              for (Map<String, String> properties : schemaSecrets.get()) {
+                secretManager.deleteSecretsFromProperties(properties);
               }
               secretManager.deleteSecretsFromProperties(catalogProperties);
             }
-            return deleted;
+            return schemaSecrets.isPresent();
 
           } catch (NoSuchMetalakeException | NoSuchCatalogException ignored) {
             return false;
@@ -1550,6 +1508,53 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             catalogCache.invalidate(ident);
           }
         });
+  }
+
+  private Optional<List<Map<String, String>>> dropCatalogFromStore(
+      NameIdentifier ident, boolean force, CatalogWrapper catalogWrapper) throws Exception {
+    boolean managedStorage = isManagedStorageCatalog(catalogWrapper);
+    if (force
+        && managedStorage
+        && store instanceof SupportsCatalogCascade
+        && catalogWrapper.catalog().supportsCatalogCascade()) {
+      return ((SupportsCatalogCascade) store)
+          .deleteCatalogAndGetSchemas(ident, catalogWrapper.catalog().entity().id())
+          .map(
+              schemas ->
+                  schemas.stream().map(SchemaEntity::properties).collect(Collectors.toList()));
+    }
+
+    Namespace schemaNs = Namespace.of(ident.namespace().level(0), ident.name());
+    List<SchemaEntity> schemaEntities = store.list(schemaNs, SchemaEntity.class, EntityType.SCHEMA);
+    if (!force) {
+      checkCatalogSchemasBeforeDrop(ident, schemaEntities, catalogWrapper);
+    }
+    List<Map<String, String>> schemaSecrets = new ArrayList<>();
+    if (managedStorage) {
+      for (SchemaEntity schema : schemaEntities) {
+        Map<String, String> schemaProps = copyProperties(schema.properties());
+        try {
+          boolean dropped =
+              catalogWrapper.doWithSchemaOps(ops -> ops.dropSchema(schema.nameIdentifier(), true));
+          if (dropped) {
+            secretManager.deleteSecretsFromProperties(schemaProps);
+          }
+        } catch (OptimisticLockException e) {
+          // A conflict with a concurrent writer, such as a lock wait timeout.
+          throw e;
+        } catch (Exception e) {
+          LOG.warn("Failed to drop schema {}", schema.nameIdentifier());
+          throw new RuntimeException("Failed to drop schema " + schema.nameIdentifier(), e);
+        }
+      }
+    } else {
+      for (SchemaEntity schema : schemaEntities) {
+        schemaSecrets.add(copyProperties(schema.properties()));
+      }
+    }
+    return store.delete(ident, EntityType.CATALOG, true)
+        ? Optional.of(schemaSecrets)
+        : Optional.empty();
   }
 
   private static Map<String, String> copyProperties(Map<String, String> properties) {

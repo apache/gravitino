@@ -32,6 +32,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -61,11 +62,14 @@ import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.CatalogMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.EntityChangeLogMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SchemaMetaMapper;
 import org.apache.gravitino.storage.relational.po.CatalogPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.SchemaPO;
+import org.apache.gravitino.storage.relational.po.cache.EntityChangeRecord;
+import org.apache.gravitino.storage.relational.po.cache.OperateType;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
@@ -627,6 +631,46 @@ public class TestCatalogMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testCatalogCascadeReturnsDeletedSchemasAndRejectsRecreatedCatalog() throws IOException {
+    CatalogEntity old = createAndInsertCatalog(metalakeName, "models");
+    NameIdentifier ident = old.nameIdentifier();
+    assertTrue(backend.delete(ident, Entity.EntityType.CATALOG, true));
+    CatalogEntity catalog = createAndInsertCatalog(metalakeName, "models");
+    CatalogEntity peer = createAndInsertCatalog(metalakeName, "peer");
+    SchemaEntity peerSchema = createAndInsertSchema(metalakeName, peer.name(), "schema");
+    Map<String, String> properties =
+        Map.of("token", "urn:gravitino-secret:memory:schema:123:token");
+    SchemaEntity schema =
+        SchemaEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("schema")
+            .withNamespace(Namespace.of(metalakeName, catalog.name()))
+            .withProperties(properties)
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    backend.insert(schema, false);
+    Long cursor =
+        SessionUtils.getWithoutCommit(
+            EntityChangeLogMapper.class, EntityChangeLogMapper::selectMaxChangeId);
+    assertThrows(
+        OptimisticLockException.class, () -> backend.deleteCatalogAndGetSchemas(ident, old.id()));
+    assertTrue(backend.exists(schema.nameIdentifier(), Entity.EntityType.SCHEMA));
+    List<SchemaEntity> deleted =
+        backend.deleteCatalogAndGetSchemas(ident, catalog.id()).orElseThrow();
+    assertEquals(1, deleted.size());
+    assertEquals(schema.id(), deleted.get(0).id());
+    assertEquals(properties, deleted.get(0).properties());
+    assertTrue(backend.exists(peerSchema.nameIdentifier(), Entity.EntityType.SCHEMA));
+    assertFalse(backend.deleteCatalogAndGetSchemas(ident, catalog.id()).isPresent());
+    List<EntityChangeRecord> changes =
+        SessionUtils.getWithoutCommit(
+            EntityChangeLogMapper.class, mapper -> mapper.selectEntityChanges(cursor, 10));
+    assertEquals(1, changes.size());
+    assertEquals("CATALOG", changes.get(0).getEntityType());
+    assertEquals(OperateType.DROP, changes.get(0).getOperateType());
+  }
+
+  @TestTemplate
   public void testCascadeDeleteCatalogWithMoreSchemasThanOneChunk() throws IOException {
     String catalogName = "catalog_many_schemas";
     CatalogEntity catalog = createAndInsertCatalog(metalakeName, catalogName);
@@ -664,11 +708,17 @@ public class TestCatalogMetaService extends TestJDBCBackend {
         .listSchemaPOsForCascade(catalog.id());
 
     assertThrows(
-        OptimisticLockException.class, () -> service.deleteCatalog(catalog.nameIdentifier(), true));
+        OptimisticLockException.class,
+        () -> service.deleteCatalogAndGetSchemas(catalog.nameIdentifier(), catalog.id()));
     assertTrue(backend.exists(catalog.nameIdentifier(), Entity.EntityType.CATALOG));
     assertEquals(schemaCount, countActiveSchemas(catalog.id()));
 
-    assertTrue(CatalogMetaService.getInstance().deleteCatalog(catalog.nameIdentifier(), true));
+    assertEquals(
+        schemaCount,
+        backend
+            .deleteCatalogAndGetSchemas(catalog.nameIdentifier(), catalog.id())
+            .orElseThrow()
+            .size());
     assertFalse(backend.exists(catalog.nameIdentifier(), Entity.EntityType.CATALOG));
     assertEquals(0, countActiveSchemas(catalog.id()));
   }

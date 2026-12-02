@@ -54,6 +54,7 @@ import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationQuery;
 import org.apache.gravitino.RelationUpdate;
 import org.apache.gravitino.RelationalEntity;
+import org.apache.gravitino.SupportsCatalogCascade;
 import org.apache.gravitino.SupportsDomainOperations;
 import org.apache.gravitino.SupportsOntologyIdLookup;
 import org.apache.gravitino.SupportsRelationOperations;
@@ -109,6 +110,7 @@ import org.slf4j.LoggerFactory;
  */
 public class RelationalEntityStore
     implements EntityStore,
+        SupportsCatalogCascade,
         SupportsTableIdLookup,
         SupportsOntologyIdLookup,
         SupportsRelationOperations,
@@ -597,6 +599,21 @@ public class RelationalEntityStore
       allEntities.add(entity);
     }
     return allEntities;
+  }
+
+  @Override
+  public Optional<List<SchemaEntity>> deleteCatalogAndGetSchemas(
+      NameIdentifier ident, long expectedId) throws IOException {
+    Entity.EntityType type = Entity.EntityType.CATALOG;
+    boolean deferRelease = shouldDeferCacheRelease();
+    beginOrDeferWrite(ident, type, deferRelease);
+    try {
+      return backend.deleteCatalogAndGetSchemas(ident, expectedId);
+    } catch (RuntimeException e) {
+      throw ExceptionUtils.lockWaitTimeoutAsConflict(e, type, ident);
+    } finally {
+      endOrDeferWrite(ident, type, deferRelease);
+    }
   }
 
   @Override

@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.MetadataObject;
@@ -34,7 +35,9 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.helper.CatalogIds;
 import org.apache.gravitino.storage.relational.mapper.CatalogMetaMapper;
@@ -268,13 +271,37 @@ public class CatalogMetaService {
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "deleteCatalog")
   public boolean deleteCatalog(NameIdentifier identifier, boolean cascade) {
+    deleteCatalog(identifier, cascade, null);
+    return true;
+  }
+
+  /**
+   * Cascades a catalog drop and collects the schema snapshots used by its version checks.
+   *
+   * @param identifier catalog identifier
+   * @param expectedId expected catalog ID
+   * @return deleted schema snapshots
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "deleteCatalog")
+  public List<SchemaEntity> deleteCatalogAndGetSchemas(NameIdentifier identifier, long expectedId) {
+    return deleteCatalog(identifier, true, expectedId);
+  }
+
+  private List<SchemaEntity> deleteCatalog(
+      NameIdentifier identifier, boolean cascade, @Nullable Long expectedId) {
     NameIdentifierUtil.checkCatalog(identifier);
 
     String catalogName = identifier.name();
     // Read the whole row, not just the ID, because the delete below needs the version we saw.
     CatalogPO catalogPO = getCatalogPOByName(identifier.namespace().level(0), catalogName);
     long catalogId = catalogPO.getCatalogId();
+    if (expectedId != null && expectedId != catalogId) {
+      throw new OptimisticLockException("Catalog %s was replaced before drop", identifier);
+    }
 
+    AtomicReference<List<SchemaEntity>> deletedSchemas = new AtomicReference<>(List.of());
     if (cascade) {
       AtomicReference<List<GlossaryTermBindingPO>> cascadeBindings =
           new AtomicReference<>(List.of());
@@ -292,7 +319,13 @@ public class CatalogMetaService {
                 GlossaryTermBindingService.getInstance()
                     .collectCatalogCascadeBindings(
                         catalogPO.getMetalakeId(), catalogId, "DROP_CATALOG"));
-            deleteSchemasWithVersions(identifier, catalogId);
+            List<SchemaPO> schemas = deleteSchemasWithVersions(identifier, catalogId);
+            if (expectedId != null) {
+              deletedSchemas.set(
+                  POConverters.fromSchemaPOs(
+                      schemas,
+                      NamespaceUtil.ofSchema(identifier.namespace().level(0), catalogName)));
+            }
           },
           () ->
               SessionUtils.doWithoutCommit(
@@ -434,7 +467,7 @@ public class CatalogMetaService {
                       "DROP_CATALOG"));
     }
 
-    return true;
+    return deletedSchemas.get();
   }
 
   @Monitored(
@@ -531,7 +564,8 @@ public class CatalogMetaService {
    * Soft-deletes every schema of the catalog, each one guarded by the version read here. The caller
    * must already hold the catalog row, so no schema can appear or disappear in between.
    */
-  private void deleteSchemasWithVersions(NameIdentifier catalogIdentifier, Long catalogId) {
+  private List<SchemaPO> deleteSchemasWithVersions(
+      NameIdentifier catalogIdentifier, Long catalogId) {
     List<SchemaPO> schemaPOs = listSchemaPOsForCascade(catalogId);
     OccWriteSupport.deleteChildrenWithVersions(
         catalogIdentifier,
@@ -542,6 +576,7 @@ public class CatalogMetaService {
             SessionUtils.getWithoutCommit(
                 SchemaMetaMapper.class,
                 mapper -> mapper.softDeleteSchemaMetasWithVersion(children)));
+    return schemaPOs;
   }
 
   /**
