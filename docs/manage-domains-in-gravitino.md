@@ -283,12 +283,17 @@ draft = domain.unpublish()
 
 ### Delete a Domain
 
-Only a draft domain can be deleted. Unpublish a published domain first; deleting it fails with
-HTTP 400 and `IllegalArgumentException`. Delete or detach children before deleting their parent;
-deleting a draft parent with children fails with HTTP 409 and `NonEmptyDomainException`. The status
-is checked first, so a published parent with children fails with HTTP 400. Members alone do not
-prevent deletion. The operation keeps backing tags and object assignments and returns false if
-the domain is absent.
+Every metalake has a built-in `General` domain. It is created published and cannot be renamed
+or deleted. Removing a term or KB Article from its governing domain moves it to `General`.
+An immediate move requires edit access to the definition and effective `CREATE_DEFINITION`
+on `General`. For an approved term under a review policy, a source editor can propose the move
+and a steward with effective `MANAGE_DEFINITIONS` on `General` decides it.
+
+Unpublish the domain before deleting it. Deleting a published domain returns HTTP 400, even when
+it has children or definition members. Before deleting the draft, detach or delete its subdomains
+and remove any remaining glossary term and Knowledge Base Article memberships. Deleting a draft
+returns HTTP 409 while any definition belongs to it, including drafts hidden from the domain manager.
+Tagged objects, backing tags and tag assignments survive deletion. An absent domain returns false.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -413,9 +418,10 @@ children = domain.list_subdomains_info()
 ### Attach or Move a Domain
 
 Attach Planning_US under Finance, replacing any current parent. The destination must be top-level
-and cannot be the domain itself. A domain with children cannot become a child; a published child
-requires a published destination. Tags and assignments remain intact; membership roll-ups and
-inherited permissions follow the new parent immediately. Attaching to the current parent is a no-op.
+and cannot be the domain itself. The built-in `General` domain and domains with children must
+stay top-level. A published child requires a published destination. Tags and assignments remain
+intact. Membership roll-ups and inherited permissions follow the new parent immediately. Attaching
+to the current parent is a no-op.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -481,18 +487,21 @@ detached = child.detach_from_parent()
 
 Creation always requires an explicit backing tag:
 
-| Intent | Java | Python | REST `backingTag` |
-| --- | --- | --- | --- |
-| Create a new valueless tag | `"finance", true` | `"finance", True` | `{"name":"finance","create":true}` |
-| Bind an existing tag | `"finance_data", false` | `"finance_data", False` | `{"name":"finance_data","create":false}` |
+| Intent                     | Java                    | Python                  | REST `backingTag`                        |
+| -------------------------- | ----------------------- | ----------------------- | ---------------------------------------- |
+| Create a new valueless tag | `"finance", true`       | `"finance", True`       | `{"name":"finance","create":true}`       |
+| Bind an existing tag       | `"finance_data", false` | `"finance_data", False` | `{"name":"finance_data","create":false}` |
 
 New backing tags allow no values and are owned by the creator. Creation never implicitly adopts an
-existing tag: `create=true` with an existing name conflicts. Any existing tag can be bound, whatever
-values it allows. Each domain has its own backing tag: a tag backs at most one domain, so binding a
-tag that already backs another domain conflicts, even between a parent and its child.
+existing tag: `create=true` with an existing name conflicts. An existing tag can be bound if it
+accepts an assignment without a value; binding a tag with an allowed-values list fails with
+`IllegalArgumentException` (HTTP 400). Each domain has its own backing tag: a tag backs at most one
+domain, so binding a tag that already backs another domain conflicts, even between a parent and its
+child.
 
-Membership depends only on the presence of the backing tag. An object that carries the tag, with or
-without values, matches; any value on an assignment is ignored.
+An object is a member when its nearest assignment of the backing tag has no value. An assignment
+with a value, such as `finance_data=risk`, does not make the object a member, and on a leaf it
+overrides an assignment without a value inherited from its schema or catalog.
 
 `domain.updateBackingTag("finance_data")` or Python `domain.update_backing_tag("finance_data")`
 replaces the binding with an existing tag. Pass `null` / `None` to remove it. Repeating a binding is
@@ -507,9 +516,8 @@ Domain rename, move, detach and deletion never rename or delete its backing tag.
 
 ### Create a Domain with an Existing Backing Tag
 
-Assume the tag `finance_data` already exists. Bind it explicitly with `create=false`; the tag can
-be bound whatever values it allows, and objects carrying it are members whatever values their
-assignments have. Binding requires
+Assume the tag `finance_data` already exists and has no allowed-values list. Bind it explicitly
+with `create=false`; objects carrying it without a value are members. Binding requires
 ownership of the existing tag or metalake when authorization is enabled.
 
 <Tabs groupId='language' queryString>
@@ -612,11 +620,14 @@ for creating constrained tags and assigning them to catalogs or schemas.
 
 ### Assign a Backing Tag to an Object
 
-Assign the Finance backing tag to the model using normal tag permissions. The assignment follows the
-tag's own constraint: the valueless examples below work for a tag without an allowed-values list, such
-as one created with the domain. A tag with an allowed-values list must be assigned one of its allowed
-values, for example `{"name":"finance","value":"risk"}` or `TagValue.of("finance", "risk")`. Domain
-membership uses only the presence of the tag and ignores the value. The same API works for leaf,
+Assign the Finance backing tag to the model without a value using normal tag permissions. Only an
+assignment without a value makes the model a member: an assignment with a value, for example
+`{"name":"finance","value":"risk"}` on a tag that allows values, does not. An object cannot carry the
+tag both with and without a value: if values such as `finance=risk` are assigned directly to the
+model, adding `finance` fails with HTTP 400. Remove all its directly assigned values and add the
+valueless one in the same v2 request, or remove the tag by name with the v1 API first. A value
+inherited from the schema or catalog does not block the assignment, and the model's own valueless
+assignment then takes precedence. The same API works for leaf,
 schema and catalog assignments. A tagged container and its directly tagged descendants
 appear separately. Use `expand=true` to include recorded leaves that inherit the binding.
 Tag-value requests use `application/vnd.gravitino.v2+json`; Domain endpoints use the v1 API.
@@ -653,11 +664,11 @@ model.supports_tags().assign_tags(
 
 ### Remove a Backing Tag Assignment
 
-Remove the backing tag assigned directly to the model. Removing the tag by name with the v1 tag API
-clears all its direct assignments on the object, with or without values. The v2 tag-value API removes
-only the given pair, so an object that keeps another value of the tag remains a member. An ancestor
-assignment can then become effective again, so this does not necessarily remove inherited Domain
-membership.
+Remove the backing tag assigned directly to the model. Membership comes only from the assignment
+without a value, so removing it ends the model's direct membership: remove the tag by name with the
+v1 tag API, which clears all its direct assignments on the object, or remove the valueless pair with
+the v2 tag-value API. An ancestor assignment can then become effective again, so this does not
+necessarily remove inherited Domain membership.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -1006,15 +1017,15 @@ unsafe segments before sending a request; the server enforces the full naming ru
 Backing tags, metadata object names and `nameContains` search text have separate rules.
 Encode metadata path parameters individually and supply query values with `--data-urlencode`.
 
-| HTTP status | Typical Domain behavior                                                                                                                                                                            |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 200         | Success with `code: 0`; empty queries return empty arrays; deleting an absent domain, or a draft hidden from the caller, returns `dropped: false` and deletes nothing.                             |
-| 400         | Invalid request: invalid domain names or filters, unsupported member types, illegal hierarchy/status transition, or deleting a published domain.                                                   |
-| 403         | Insufficient permission on a published domain, a required backing tag, or a reverse-lookup object.                                                                                                 |
-| 404         | Missing metalake/domain/parent/tag/object, or a draft hidden from the caller. `DELETE` on a domain returns 404 only for a missing metalake.                                                        |
-| 409         | Duplicate domain/tag name, a tag that already backs another domain, deleting a draft parent with children, disabled metalake, or an optimistic lock conflict during domain alteration or deletion. |
-| 415         | Unsupported request Content-Type; the error response uses `application/json`.                                                                                                                      |
-| 5xx         | Server failure; inspect the error response and server log.                                                                                                                                         |
+| HTTP status | Typical Domain behavior                                                                                                                                                                                           |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200         | Success with `code: 0`; empty queries return empty arrays; deleting an absent domain, or a draft hidden from the caller, returns `dropped: false` and deletes nothing.                                            |
+| 400         | Invalid request: invalid domain names or filters, unsupported member types, illegal hierarchy/status transition, or deleting a published domain.                                                                  |
+| 403         | Insufficient permission on a published domain, a required backing tag, or a reverse-lookup object.                                                                                                                |
+| 404         | Missing metalake/domain/parent/tag/object, or a draft hidden from the caller. `DELETE` on a domain returns 404 only for a missing metalake.                                                                       |
+| 409         | Duplicate domain/tag name, a tag that already backs another domain, deleting a draft with children or definition members, disabled metalake, or an optimistic lock conflict during domain alteration or deletion. |
+| 415         | Unsupported request Content-Type; the error response uses `application/json`.                                                                                                                                     |
+| 5xx         | Server failure; inspect the error response and server log.                                                                                                                                                        |
 
 Authentication failures follow the configured authenticator. The JSON error response contains the
 exception type and message; do not infer authorization from empty lists alone. Validation and

@@ -49,9 +49,7 @@ import org.apache.gravitino.lance.common.utils.ArrowUtils;
 import org.apache.gravitino.lance.common.utils.LancePropertiesUtils;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
-import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.TableChange;
-import org.apache.gravitino.utils.TableLoadScope;
 import org.lance.namespace.errors.InvalidInputException;
 import org.lance.namespace.errors.TableNotFoundException;
 import org.lance.namespace.model.AlterTableAlterColumnsRequest;
@@ -347,7 +345,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
 
     Table table;
     try {
-      table = loadAndValidateLanceTable(catalog, tableIdentifier, tableId);
+      table = loadStoredLanceTable(catalog, tableIdentifier, tableId);
     } catch (NoSuchTableException e) {
       throw new TableNotFoundException(
           "Table not found: " + tableId, CommonUtil.formatCurrentStackTrace(), tableId);
@@ -403,14 +401,11 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
   }
 
   /**
-   * Loads stored metadata. The thread scope covers auxiliary mode, where this process and the
-   * catalog share {@link TableLoadScope}. Standalone mode sends {@code metadataOnly} through {@link
-   * TableCatalog#loadStoredTable(NameIdentifier)} because the REST process cannot share that flag
-   * with the Gravitino server.
+   * Loads stored metadata without opening the underlying dataset. Auxiliary mode routes through the
+   * server dispatcher's {@code loadStoredTable}; standalone mode sends {@code metadataOnly=true}.
    */
   private Table loadStoredTable(Catalog catalog, NameIdentifier tableIdentifier) {
-    TableCatalog tableCatalog = namespaceWrapper.asTableCatalog(catalog);
-    return TableLoadScope.call(() -> tableCatalog.loadStoredTable(tableIdentifier));
+    return namespaceWrapper.asTableCatalog(catalog).loadStoredTable(tableIdentifier);
   }
 
   private Table loadAndValidateLanceTable(

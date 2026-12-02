@@ -78,6 +78,15 @@ public class TableNormalizeDispatcher implements TableDispatcher {
         resolvePhysicalTableName(normalizeCaseSensitive(ident), catalogManager));
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+    // The constraints of the name spec may be more strict than underlying catalog,
+    // and for compatibility reasons, we only apply case-sensitive capabilities here.
+    return dispatcher.loadStoredTable(
+        resolvePhysicalTableName(normalizeCaseSensitive(ident), catalogManager));
+  }
+
   @Override
   public Table createTable(
       NameIdentifier ident,

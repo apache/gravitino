@@ -81,7 +81,6 @@ import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
-import org.apache.gravitino.utils.TableLoadScope;
 
 /**
  * Relational catalog is a catalog implementation that supports relational database like metadata
@@ -96,6 +95,7 @@ class RelationalCatalog extends BaseSchemaCatalog
         SupportsSecrets {
 
   public static final String PRIVILEGES = "privileges";
+  public static final String METADATA_ONLY = "metadataOnly";
 
   private final SemanticModelCatalogOperations semanticModelOperations;
 
@@ -275,9 +275,9 @@ class RelationalCatalog extends BaseSchemaCatalog
   /**
    * Loads stored table metadata without asking the catalog to open the dataset.
    *
-   * <p>Standalone Lance REST uses this when it only needs format and ownership. The Gravitino
-   * server applies {@link TableLoadScope} for that request. A normal {@link #loadTable} still
-   * refreshes the schema and rejects an {@code hdfs} or {@code viewfs} dataset open.
+   * <p>Sends {@code metadataOnly=true} so the server dispatches the read to the catalog's stored
+   * metadata path. A normal {@link #loadTable} still refreshes the schema and rejects an {@code
+   * hdfs} or {@code viewfs} dataset open.
    *
    * @param ident the table identifier, in {@code schema.table} form
    * @return the stored table
@@ -289,7 +289,7 @@ class RelationalCatalog extends BaseSchemaCatalog
 
     Namespace fullNamespace = getEntityFullNamespace(ident.namespace());
     Map<String, String> queryParams = Maps.newHashMap();
-    queryParams.put(TableLoadScope.METADATA_ONLY_PARAM, "true");
+    queryParams.put(METADATA_ONLY, "true");
     TableResponse resp =
         restClient.get(
             formatTableRequestPath(fullNamespace) + "/" + RESTUtils.encodeString(ident.name()),
@@ -300,6 +300,21 @@ class RelationalCatalog extends BaseSchemaCatalog
     resp.validate();
 
     return RelationalTable.from(fullNamespace, resp.getTable(), restClient);
+  }
+
+  /**
+   * Checks whether a table exists by requesting stored metadata only.
+   *
+   * @param ident the table identifier, in {@code schema.table} form
+   * @return true if the table exists, false if the table or its schema does not exist
+   */
+  @Override
+  public boolean tableExists(NameIdentifier ident) {
+    try {
+      return loadStoredTable(ident) != null;
+    } catch (NoSuchTableException | NoSuchSchemaException e) {
+      return false;
+    }
   }
 
   @Override

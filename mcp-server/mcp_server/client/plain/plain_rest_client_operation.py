@@ -21,7 +21,9 @@ import httpx
 
 from mcp_server.client import (
     CatalogOperation,
+    GlossaryOperation,
     GravitinoOperation,
+    KBArticleOperation,
     MetalakeOperation,
     ModelOperation,
     PolicyOperation,
@@ -31,6 +33,7 @@ from mcp_server.client import (
 )
 from mcp_server.client.domain_operation import DomainOperation
 from mcp_server.client.job_operation import JobOperation
+from mcp_server.client.ontology_operation import OntologyOperation
 from mcp_server.client.plain.exception import GravitinoException
 from mcp_server.client.plain.plain_rest_client_catalog_operation import (
     PlainRESTClientCatalogOperation,
@@ -41,14 +44,23 @@ from mcp_server.client.plain.plain_rest_client_domain_operation import (
 from mcp_server.client.plain.plain_rest_client_fileset_operation import (
     PlainRESTClientFilesetOperation,
 )
+from mcp_server.client.plain.plain_rest_client_glossary_operation import (
+    PlainRESTClientGlossaryOperation,
+)
 from mcp_server.client.plain.plain_rest_client_job_operation import (
     PlainRESTClientJobOperation,
+)
+from mcp_server.client.plain.plain_rest_client_kb_article_operation import (
+    PlainRESTClientKBArticleOperation,
 )
 from mcp_server.client.plain.plain_rest_client_metalake_operation import (
     PlainRESTClientMetalakeOperation,
 )
 from mcp_server.client.plain.plain_rest_client_model_operation import (
     PlainRESTClientModelOperation,
+)
+from mcp_server.client.plain.plain_rest_client_ontology_operation import (
+    PlainRESTClientOntologyOperation,
 )
 from mcp_server.client.plain.plain_rest_client_partition_operation import (
     PlainRESTClientPartitionOperation,
@@ -143,6 +155,9 @@ class PlainRESTClientOperation(GravitinoOperation):
         )
         # Kept so the shared connection pool can be closed (see close()).
         self._rest_client = _rest_client
+        self._ontology_operation = PlainRESTClientOntologyOperation(
+            metalake_name, _rest_client
+        )
         self._catalog_operation = PlainRESTClientCatalogOperation(
             metalake_name, _rest_client
         )
@@ -159,6 +174,12 @@ class PlainRESTClientOperation(GravitinoOperation):
             metalake_name, _rest_client
         )
         self._domain_operation = PlainRESTClientDomainOperation(
+            metalake_name, _rest_client
+        )
+        self._glossary_operation = PlainRESTClientGlossaryOperation(
+            metalake_name, _rest_client
+        )
+        self._kb_article_operation = PlainRESTClientKBArticleOperation(
             metalake_name, _rest_client
         )
         self._tag_operation = PlainRESTClientTagOperation(
@@ -233,8 +254,17 @@ class PlainRESTClientOperation(GravitinoOperation):
     def as_view_operation(self):
         return self._view_operation
 
+    def as_ontology_operation(self) -> OntologyOperation:
+        return self._ontology_operation
+
     def as_semantic_model_operation(self) -> SemanticModelOperation:
         return self._semantic_model_operation
 
     def as_domain_operation(self) -> DomainOperation:
         return self._domain_operation
+
+    def as_glossary_operation(self) -> GlossaryOperation:
+        return self._glossary_operation
+
+    def as_kb_article_operation(self) -> KBArticleOperation:
+        return self._kb_article_operation

@@ -74,9 +74,9 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
 
     long afterMetricsId = metricsService.insertMetrics(tableId, policyId, 200L, "{\"mse\":2}");
     actionService.recordAfterMetrics(actionId, afterMetricsId);
-    actionService.markFinished(actionId, System.currentTimeMillis());
+    actionService.markFinished(actionId);
     // Idempotent finish when already closed.
-    actionService.markFinished(actionId, System.currentTimeMillis() + 1);
+    actionService.markFinished(actionId);
 
     actionService.deleteByJobId(jobId);
 
@@ -104,18 +104,18 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     actions.recordBeforeMetrics(claimA.actionId(), 11L);
     actions.recordBeforeMetrics(claimB.actionId(), 22L);
 
-    long finishedAtA = System.currentTimeMillis();
-    actions.markFinished(claimA.actionId(), finishedAtA);
-    Assertions.assertEquals(finishedAtA, actions.getByJobIdAndTableId(jobId, 101L).finishedAt());
+    actions.markFinished(claimA.actionId());
+    long finishedAtA = actions.getByJobIdAndTableId(jobId, 101L).finishedAt();
+    Assertions.assertTrue(finishedAtA > 0L);
     Assertions.assertEquals(0L, actions.getByJobIdAndTableId(jobId, 102L).finishedAt());
 
-    long finishedAtB = finishedAtA + 10;
     actions.recordAfterMetrics(claimB.actionId(), 33L);
-    actions.markFinished(claimB.actionId(), finishedAtB);
-    Assertions.assertEquals(finishedAtB, actions.getByJobIdAndTableId(jobId, 102L).finishedAt());
+    actions.markFinished(claimB.actionId());
+    Assertions.assertTrue(actions.getByJobIdAndTableId(jobId, 102L).finishedAt() > 0L);
     Assertions.assertEquals(33L, actions.getByJobIdAndTableId(jobId, 102L).afterMetricsId());
-    // Idempotent finish for already closed A.
-    actions.markFinished(claimA.actionId(), finishedAtA + 1);
+    // Idempotent finish for already closed A keeps its first finish time.
+    actions.markFinished(claimA.actionId());
+    Assertions.assertEquals(finishedAtA, actions.getByJobIdAndTableId(jobId, 101L).finishedAt());
   }
 
   @TestTemplate
@@ -185,10 +185,9 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     Assertions.assertEquals(
         22L, actions.getByJobIdAndTableIdAndPolicyId(jobId, tableId, policyB).beforeMetricsId());
 
-    long finishedAt = System.currentTimeMillis();
-    actions.markFinished(claimA.actionId(), finishedAt);
-    Assertions.assertEquals(
-        finishedAt, actions.getByJobIdAndTableIdAndPolicyId(jobId, tableId, policyA).finishedAt());
+    actions.markFinished(claimA.actionId());
+    Assertions.assertTrue(
+        actions.getByJobIdAndTableIdAndPolicyId(jobId, tableId, policyA).finishedAt() > 0L);
     Assertions.assertEquals(
         0L, actions.getByJobIdAndTableIdAndPolicyId(jobId, tableId, policyB).finishedAt());
   }
@@ -308,9 +307,8 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     Assertions.assertEquals(jobId, actions.getById(batch.get().get(0).actionId()).jobId());
     Assertions.assertEquals(jobId, actions.getById(batch.get().get(1).actionId()).jobId());
 
-    long finishedAt = System.currentTimeMillis();
-    actions.markFinished(batch.get().get(0).actionId(), finishedAt);
-    actions.markFinished(batch.get().get(1).actionId(), finishedAt + 1);
+    actions.markFinished(batch.get().get(0).actionId());
+    actions.markFinished(batch.get().get(1).actionId());
     Assertions.assertTrue(actions.getById(batch.get().get(0).actionId()).finishedAt() > 0);
     Assertions.assertTrue(actions.getById(batch.get().get(1).actionId()).finishedAt() > 0);
   }

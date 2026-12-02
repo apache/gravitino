@@ -35,6 +35,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
 import javax.servlet.http.HttpServletRequest;
@@ -71,6 +72,7 @@ import org.apache.gravitino.dto.responses.RoleResponse;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.IllegalNamespaceException;
 import org.apache.gravitino.exceptions.IllegalPrivilegeException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
@@ -160,6 +162,43 @@ public class TestRoleOperations extends BaseOperationsTest {
         });
 
     return resourceConfig;
+  }
+
+  /** Covers T6.5: grant validation rejects invalid scopes before resolving the target. */
+  @Test
+  public void testCreateRoleRejectsInvalidGlossaryScopes() throws IOException {
+    BaseMetalake metalake = mock(BaseMetalake.class);
+    PropertiesMetadata properties = mock(PropertiesMetadata.class);
+    when(properties.getOrDefault(any(), any())).thenReturn(true);
+    when(metalake.propertiesMetadata()).thenReturn(properties);
+    when(entityStore.get(any(), any(), any())).thenReturn(metalake);
+    clearInvocations(manager);
+    for (SecurableObject scope :
+        List.of(
+            SecurableObjects.ofCatalog("catalog", List.of(Privileges.ViewDefinition.allow())),
+            SecurableObjects.ofCatalog("catalog", List.of(Privileges.CreateDefinition.deny())),
+            SecurableObjects.ofCatalog("catalog", List.of(Privileges.ManageDefinitions.allow())),
+            SecurableObjects.parse(
+                "term.with.dot",
+                MetadataObject.Type.GLOSSARY_TERM,
+                List.of(Privileges.ManageGrants.allow())))) {
+      RoleCreateRequest request =
+          new RoleCreateRequest(
+              "role",
+              Collections.emptyMap(),
+              new SecurableObjectDTO[] {DTOConverters.toDTO(scope)});
+      try (Response response =
+          target("/metalakes/metalake1/roles")
+              .request(MediaType.APPLICATION_JSON_TYPE)
+              .accept("application/vnd.gravitino.v1+json")
+              .post(Entity.json(request))) {
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+        Assertions.assertEquals(
+            ErrorConstants.ILLEGAL_ARGUMENTS_CODE,
+            response.readEntity(ErrorResponse.class).getCode());
+      }
+    }
+    verify(manager, never()).createRole(any(), any(), any(), any());
   }
 
   /** Rejects initial role grants on internal tags at the REST boundary. */
@@ -631,6 +670,21 @@ public class TestRoleOperations extends BaseOperationsTest {
     ErrorResponse errorResponse = resp3.readEntity(ErrorResponse.class);
     Assertions.assertEquals(ErrorConstants.INTERNAL_ERROR_CODE, errorResponse.getCode());
     Assertions.assertEquals(RuntimeException.class.getSimpleName(), errorResponse.getType());
+
+    // A role that an access control policy names is in use.
+    doThrow(new InUseException("Role role1 is referenced by access control policies"))
+        .when(manager)
+        .deleteRole(any(), any());
+    Response resp4 =
+        target("/metalakes/metalake1/roles/role1")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .delete();
+
+    Assertions.assertEquals(Response.Status.CONFLICT.getStatusCode(), resp4.getStatus());
+    ErrorResponse inUseResponse = resp4.readEntity(ErrorResponse.class);
+    Assertions.assertEquals(ErrorConstants.IN_USE_CODE, inUseResponse.getCode());
+    Assertions.assertEquals(InUseException.class.getSimpleName(), inUseResponse.getType());
   }
 
   @Test

@@ -42,10 +42,9 @@ can search for an article, read it, and follow its bindings under their existing
    row. Edits update that current content; no historical-content copies are retained.
 3. **Bindings**: link Articles to Terms and metadata objects, and list Articles by bound
    Term or asset. A binding never grants access to data.
-4. **Domains**: organize and filter articles by zero or more Domains. Membership does not change
-   article privileges in this design.
+4. **Domains**: assign every article to one governing Domain. General is the default.
 5. **Status and privileges**: support `DRAFT`, `PUBLISHED` and `DEPRECATED`, with immediate edits
-   and definition privileges granted on the metalake. `PUBLISHED` makes content available to
+   and definition privileges granted on the governing Domain, its parent or the metalake. `PUBLISHED` makes content available to
    authorized readers and agents.
 6. **Discovery**: provide basic title, synonym and body search, with Domain, status and owner
    filters. Read-only MCP tools return readable `PUBLISHED` articles and
@@ -199,12 +198,12 @@ The Article row stores current content. Its internal `revision` is the basis of 
 Article uses the existing Owner, audit and generic relation-cleanup mechanisms with these
 capability boundaries:
 
-| Capability                  | Article behavior                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------ |
-| Owner and audit             | Supported through the existing APIs and authorization rules                          |
-| Tag and Policy associations | Not supported in this scope; Article is not added to their supported-type allowlists |
-| Definition grants           | Metalake scope only; Article scope is rejected by shared grant-object validation     |
-| Orphan cleanup              | Remove generic relations left behind after Article deletion                          |
+| Capability                  | Article behavior                                                                                |
+| --------------------------- | ----------------------------------------------------------------------------------------------- |
+| Owner and audit             | Supported through the existing APIs and authorization rules                                     |
+| Tag and Policy associations | Not supported in this scope; Article is not added to their supported-type allowlists            |
+| Definition grants           | Metalake or governing Domain scope; Article scope is rejected by shared grant-object validation |
+| Orphan cleanup              | Remove generic relations left behind after Article deletion                                     |
 
 Register `KNOWLEDGE_BASE_ARTICLE` with `OrphanedMetadataObjectRelationService`, using
 `kb_article_meta` and `article_id` to determine Article liveness. This clears residual Owner and
@@ -303,7 +302,7 @@ not retained; audit records describe operations and do not provide content resto
 
 ### Domain membership
 
-An article belongs to zero or more Domains, using `domain_member_rel` rows with
+An article belongs to one governing Domain, using `domain_member_rel` rows with
 `member_type = KNOWLEDGE_BASE_ARTICLE` and `member_id = article_id`. Terms use the same table with
 `member_type = GLOSSARY_TERM`. Article membership is current relation state and changes
 through Article operations; Term changes continue through `TermChangeHandler`. Sharing storage
@@ -318,18 +317,12 @@ move an article.
   the visible requested Domain and only its subdomains readable by the caller. Resolve that
   visible ID set before selecting Article candidates, pagination and `hasMore`; an Article
   belonging only to hidden subdomains is excluded even if the Article itself is readable.
-  Domain membership is optional at creation and may change later.
-- Creating an Article with Domains or changing membership through `updateDomains` requires the
-  usual Article create or edit authority and effective `MANAGE_DOMAIN` on every added or
-  removed Domain. Compute changes from the full stored set, so a caller cannot remove an unseen
-  membership by submitting only the filtered response. Without `expectedRevision`, concurrent
-  replacements run sequentially and the later replacement wins. Returned Domain lists apply
-  the ordinary visibility checks (`USE_DOMAIN` and draft visibility) without revealing hidden
-  names or counts.
-- A Domain administrator can explicitly detach a named Article from that Domain through the
-  detach endpoint with effective `MANAGE_DOMAIN`. The operation changes only that membership
-  and does not require Article edit permission. It advances the Article revision once and
-  records the actor on an effective change. A missing membership is a no-op.
+  Omitting a Domain at creation selects General.
+- Selecting a governing Domain requires effective `CREATE_DEFINITION` on the destination.
+  A move also requires edit authority on the current Article. An empty selection or a detach
+  moves the Article to General. Visible Domain names in responses follow Domain read permissions.
+- A matching detach advances the revision once. A hidden Article returns 404. An absent
+  membership on an editable Article and a readable Domain is a no-op.
 - `GET /domains/{domain}/definition-members` requires effective `MANAGE_DOMAIN` on the
   requested Domain. It lists live, directly assigned Article and Term members, including
   hidden drafts. Each entry contains only `type` (`KNOWLEDGE_BASE_ARTICLE` or `GLOSSARY_TERM`)
@@ -342,8 +335,7 @@ move an article.
   Once a `DRAFT` Domain passes those checks, check `domain_member_rel` for any live member type
   under the same Domain lock, using the shared Domain lookup index. A remaining membership
   returns `409 NonEmptyDomainException` without member names or counts.
-  The Domain administrator can use the member list to find and explicitly detach remaining
-  members before retrying the drop.
+  A Domain administrator can use the member list to identify definitions for their editors to move.
 - Changing or deleting a backing tag does not change Article membership.
 
 ### Bindings and target lifecycle
@@ -401,11 +393,11 @@ reads and lists without a Term or asset filter can include `DRAFT` Articles subj
 status filters. Lists filtered by Term or asset exclude drafts, and MCP only returns
 `PUBLISHED` Articles.
 
-When authorization is enabled, use the metalake privileges `VIEW_DEFINITION`,
+When authorization is enabled, use the effective definition privileges `VIEW_DEFINITION`,
 `CREATE_DEFINITION` and `MANAGE_DEFINITIONS`, abbreviated VIEW, CREATE and MANAGE in this section.
 `MANAGE_DEFINITIONS` implies CREATE, and CREATE implies VIEW. Expand those implications and
 apply explicit Deny rules to every required capability. Article operations require effective VIEW.
-The Domain definition member list and the dedicated detach endpoint are exceptions and require
+The Domain definition member list requires
 effective `MANAGE_DOMAIN` on the requested Domain. Ownership never bypasses Deny on Article
 operations.
 
@@ -414,9 +406,9 @@ operations.
 | List and load                     | VIEW; drafts also require current owner with CREATE, or MANAGE              |
 | Create                            | CREATE                                                                      |
 | Edit, set status, change bindings | Current owner with CREATE, or MANAGE                                        |
-| Change Domains in create or alter | Article create or edit authority and `MANAGE_DOMAIN` on each changed Domain |
+| Change Domains in create or alter | CREATE at the destination and edit authority on an existing Article         |
 | List Domain definition members    | `MANAGE_DOMAIN` on the requested Domain                                     |
-| Detach from one Domain            | `MANAGE_DOMAIN` on that Domain, through the detach endpoint                 |
+| Detach from one Domain            | Article edit authority and CREATE on General                                |
 | Delete in any status              | Current owner with CREATE, or MANAGE                                        |
 | Lists filtered by Term or asset   | VIEW on the Article and read access to each filter target                   |
 
@@ -427,11 +419,9 @@ privilege grants and subsequent updates across the generic authorization APIs.
 Administrators explicitly grant VIEW to reader roles on the metalake; there is no implicit
 `PUBLIC` or anonymous read grant.
 
-This release evaluates definition grants at the metalake, as in Glossary Step 1. Domain
-membership is used for classification and filtering. When Domain-scoped grants are introduced
-for Articles, use the same `*_DEFINITION` privileges, scope resolution, inheritance from
-parent Domains and Deny rules as [Glossary Step 2](glossary-design.md#step-2-tasks-not-filed-yet).
-Reevaluate access when Domain membership changes.
+Evaluate definition grants on the governing Domain, its current parent and the metalake.
+An explicit deny on an applicable scope prevails. Reevaluate source and destination
+authority when membership changes.
 
 Use the shared authorizer for Article identity, Owner and group-based checks, including its
 existing lookup caches and owner-change invalidation. Ownership changes become visible across
@@ -485,7 +475,7 @@ so unrelated writes that take the fence can still serialize within a metalake.
   the drop, or fails because the Domain was dropped. A detach that commits first can let
   the drop proceed.
 - For Article creation with Domains, `updateDomains` and the dedicated detach, recheck
-  `MANAGE_DOMAIN` in the write transaction for each affected Domain after locking it. Use each
+  source edit permission and destination CREATE in the write transaction after locking it. Use each
   Domain's current parent to evaluate inherited privileges. Apply changes only after all checks
   pass and hold the Domain locks through commit.
 - New bindings use the target's normal endpoint fence and revalidate its identity. Target removal
@@ -572,7 +562,7 @@ previews, including after an alter that changes only bindings.
 | `title`           | string                          | Yes      | Display title, which may be shared by other Articles |
 | `body`            | `{format, content}`             | Yes      | Text body; format-specific handling and byte limit   |
 | `status`          | string enum                     | No       | Defaults to `PUBLISHED`                              |
-| `domains`         | string array                    | No       | Domain names; defaults to an empty set               |
+| `domains`         | string array                    | No       | One governing Domain; defaults to General            |
 | `terms`           | string array                    | No       | Approved Term names; defaults to an empty set        |
 | `objects`         | `ArticleObjectIdentifier` array | No       | Asset identifiers; defaults to an empty set          |
 | `comment`         | string                          | No       | Short description                                    |
@@ -755,10 +745,9 @@ succeeds. Return `200` with `dropped=false` when the Article is absent, already 
 from the caller. A visible Article still requires delete permission and returns `403` if the
 caller lacks it.
 
-For the Domain definition member list and the dedicated detach endpoint, resolve the Domain and
-check `MANAGE_DOMAIN` before looking up members. Return HTTP `200` with `{"code":0}` for both a
-successful detach and an absent Article or membership. For ordinary Article operations, check
-root visibility before action permission, and permissions before content conflicts. An unsuccessful
+For the Domain definition member list, check `MANAGE_DOMAIN` before looking up members.
+Detaching requires edit access to the Article and effective CREATE on General.
+Check root visibility before action permission, and permissions before content conflicts. An unsuccessful
 mutation leaves the local Article, relations and revision unchanged.
 External DDL outcomes have the separate limits described in
 [Bindings and target lifecycle](#bindings-and-target-lifecycle).
@@ -961,8 +950,7 @@ Storage and lifecycle operations preserve the following invariants:
 4. **Follow target lifecycles**: renames preserve stable-ID bindings; reads omit retired targets
    before asynchronous cleanup. Same-name replacements do not inherit old bindings.
 5. **Manage Domains**: readers filter by visible Domains and subdomains. Renames preserve IDs.
-   A Domain administrator can list and explicitly detach members, including hidden drafts, and
-   can drop the Domain once it is a draft with no members or subdomains.
+   A Domain administrator can list members, including hidden drafts. An authorized definition editor can move them.
 6. **Ownership**: inject an initial Owner write failure with authorization enabled. Verify
    the Article and its relations roll back and creation can be retried with the same name.
    The current owner or metalake owner uses the existing Owner API to transfer ownership.
@@ -1020,17 +1008,16 @@ OpenAPI definitions and validation with `./gradlew :docs:build`.
       boundaries. Depends on: T3.
 - [ ] **T5. Add Domain integration** (`core/`). Implement typed shared membership writes, parent
       filters, current-name resolution, Domain visibility and one nonempty-drop check for all
-      live member types. Apply Domain management checks and permit explicit detach by the
-      Domain administrator. Add Article name resolution to the shared list introduced by
+      live member types. Apply definition edit and destination checks to explicit detach. Add Article name resolution to the shared list introduced by
       Glossary T7. Fence membership changes and verify cross-object lock order.
       For **T5.3**, create a Domain with no subdomains and use the Glossary API to add its sole
       Term member. Publish the Domain and verify that dropping it returns `400` with an
       instruction to unpublish. Unpublish it and verify `409 NonEmptyDomainException`. Verify
-      that the administrator can list and detach the Term, then drop the Domain.
+      that the administrator can list the Term and drop the Domain once its editor moves it.
       Test a concurrent move of a `PUBLISHED` Domain with both a dedicated detach and an alter
       combining `updateBody` and `updateDomains` to add the Domain. For each case, pause the
       write after its initial permission check. Before it takes the Domain lock, commit a move
-      that removes the caller's inherited `MANAGE_DOMAIN`. Verify that the write returns `403`
+      that removes the caller's inherited definition privilege. Verify that the write returns `403`
       and leaves the body, memberships and Article `revision` unchanged.
       Depends on: T4, Domain prerequisites.
 - [ ] **T6. Add bindings and asynchronous cleanup** (`core/`). Resolve structured asset and Term
@@ -1090,7 +1077,7 @@ OpenAPI definitions and validation with `./gradlew :docs:build`.
       Explain that the Domain definition member list exposes the type and name of hidden drafts
       to Domain administrators for cleanup. Article reads still require the usual permissions.
       Explain that metalake `VIEW_DEFINITION` gives access to all published Articles in the
-      metalake, and point to [Access control](#access-control) for the future Domain-scoped model.
+      metalake, and point to [Access control](#access-control) for Domain-scoped grants and denies.
       Show how to use `expectedRevision` on an alter and reconcile a conflict. Explain that
       replacements without a token can overwrite intervening changes and that Gravitino cannot
       recover overwritten body content.

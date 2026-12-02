@@ -425,6 +425,32 @@ class TestDomainMembershipResolver {
   }
 
   @Test
+  void testDirectListingRelationsMatchOnlyAssignmentsWithoutValue() throws Exception {
+    DomainEntity finance = domain(1, "Finance", null, 10L, null);
+    DomainEntity trading = domain(2, "Trading", "Finance", 20L, null);
+    DomainEntity risk = domain(3, "Risk", "Finance", 40L, null);
+    DomainEntity[] children = {trading, risk};
+    DomainMemberFilter filter = direct().withDomains("Trading").build();
+    candidate(20, TABLE);
+
+    // The other bindings are resolved from the direct tags; a valued assignment does not match.
+    assign(TABLE, tag(20, "trading"), tag(40, "risk", "v"));
+    DomainMember[] members = resolver.listMembers(METALAKE, finance, children, filter);
+    assertEquals(1, members.length);
+    assertArrayEquals(
+        new DomainRelation[] {DomainRelation.viaSubdomain("Trading")}, members[0].relations());
+    verify(domainOperations)
+        .listDirectTagsByObjectIds(eq(METALAKE), eq(MetadataObject.Type.TABLE), anyList());
+
+    assign(TABLE, tag(20, "trading"), tag(40, "risk"));
+    assertArrayEquals(
+        new DomainRelation[] {
+          DomainRelation.viaSubdomain("Risk"), DomainRelation.viaSubdomain("Trading")
+        },
+        resolver.listMembers(METALAKE, finance, children, filter)[0].relations());
+  }
+
+  @Test
   void testFilteredListingOnlyEnumeratesSelectedDomain() throws Exception {
     DomainEntity finance = domain(1, "Finance", null, 10L, null);
     DomainEntity trading = domain(2, "Trading", "Finance", 20L, null);
@@ -624,25 +650,31 @@ class TestDomainMembershipResolver {
     assign(TABLE, tag(10, "dept"));
     assertEquals(0, listDomains(METALAKE, TABLE, domains).length);
     assertEquals(0, resolver.listMembers(METALAKE, finance, domains, all()).length);
-    DomainEntity anyValue = domain(4, "Any", null, 10L, null);
-    assertEquals(1, listDomains(METALAKE, TABLE, new DomainEntity[] {anyValue}).length);
+    DomainEntity noValue = domain(4, "NoValue", null, 10L, null);
+    assertEquals(1, listDomains(METALAKE, TABLE, new DomainEntity[] {noValue}).length);
     assign(TABLE, tag(10, "dept", "other"));
     assertEquals(
-        1, resolver.listMembers(METALAKE, anyValue, new DomainEntity[] {anyValue}, all()).length);
+        0, resolver.listMembers(METALAKE, noValue, new DomainEntity[] {noValue}, all()).length);
+    assertEquals(0, listDomains(METALAKE, TABLE, new DomainEntity[] {noValue}).length);
   }
 
   @Test
-  void testBindingWithoutValueIgnoresAssignmentValues() {
+  void testBindingWithoutValueMatchesOnlyAssignmentsWithoutValue() {
     DomainEntity dept = domain(1, "Dept", null, 10L, null);
     DomainEntity[] domains = {dept};
     candidate(10, TABLE);
+    // An assignment with a value does not match a binding without a value.
     assign(SCHEMA, tag(10, "dept", "finance"));
+    assertEquals(0, resolver.listMembers(METALAKE, dept, domains, all()).length);
+    assertEquals(0, listDomains(METALAKE, TABLE, domains).length);
+    // An inherited assignment without a value matches.
+    assign(SCHEMA, tag(10, "dept"));
     assertEquals(1, resolver.listMembers(METALAKE, dept, domains, all()).length);
     assertEquals("Dept", listDomains(METALAKE, TABLE, domains)[0].name());
-    // A nearer assignment with another value of the same tag keeps the object a member.
+    // A nearer assignment with a value overrides it, so the object is no longer a member.
     assign(TABLE, tag(10, "dept", "hr"));
-    assertEquals(1, resolver.listMembers(METALAKE, dept, domains, all()).length);
-    assertEquals(1, listDomains(METALAKE, TABLE, domains).length);
+    assertEquals(0, resolver.listMembers(METALAKE, dept, domains, all()).length);
+    assertEquals(0, listDomains(METALAKE, TABLE, domains).length);
     assign(TABLE, tag(10, "dept"));
     assertEquals(1, resolver.listMembers(METALAKE, dept, domains, all()).length);
     assertEquals(1, listDomains(METALAKE, TABLE, domains).length);

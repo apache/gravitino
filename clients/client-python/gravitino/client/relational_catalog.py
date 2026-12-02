@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from contextlib import suppress
+import json
 from typing import Final, List, Optional, overload
 
 from gravitino.api.authorization.privileges import Privilege
@@ -56,18 +58,24 @@ from gravitino.dto.requests.view_update_request import (
     ViewUpdateRequestBase,
 )
 from gravitino.dto.requests.view_updates_request import ViewUpdatesRequest
+from gravitino.dto.responses.base_response import BaseResponse
 from gravitino.dto.responses.drop_response import DropResponse
 from gravitino.dto.responses.entity_list_response import EntityListResponse
 from gravitino.dto.responses.table_response import TableResponse
 from gravitino.dto.responses.view_response import ViewResponse
 from gravitino.dto.util.dto_converters import DTOConverters
-from gravitino.exceptions.base import IllegalArgumentException
+from gravitino.exceptions.base import (
+    IllegalArgumentException,
+    NoSuchSchemaException,
+    NoSuchTableException,
+)
 from gravitino.exceptions.handlers.table_error_handler import TABLE_ERROR_HANDLER
 from gravitino.exceptions.handlers.view_error_handler import VIEW_ERROR_HANDLER
 from gravitino.name_identifier import NameIdentifier
 from gravitino.namespace import Namespace
 from gravitino.rest.rest_utils import encode_string
 from gravitino.utils import HTTPClient
+from gravitino.utils.precondition import Precondition
 
 
 class RelationalCatalog(
@@ -85,6 +93,7 @@ class RelationalCatalog(
     """
 
     PRIVILEGES: Final[str] = "privileges"
+    METADATA_ONLY: Final[str] = "metadataOnly"
 
     def __init__(
         self,
@@ -353,6 +362,34 @@ class RelationalCatalog(
         table_resp = TableResponse.from_json(resp.body, infer_missing=True)
         table_resp.validate()
         return RelationalTable(full_namespace, table_resp.table(), self.rest_client)
+
+    def table_exists(self, identifier: NameIdentifier) -> bool:
+        """Check if a table exists by requesting stored metadata only.
+
+        Args:
+            identifier (NameIdentifier): A table identifier in "schema.table" format.
+
+        Returns:
+            bool: `True` if the table exists, `False` if the table or its schema does not exist.
+        """
+        self._check_table_name_identifier(identifier)
+        full_namespace = self._get_entity_full_namespace(identifier.namespace())
+        with suppress(NoSuchTableException, NoSuchSchemaException):
+            resp = self.rest_client.get(
+                f"{self._format_table_request_path(full_namespace)}"
+                f"/{encode_string(identifier.name())}",
+                params={RelationalCatalog.METADATA_ONLY: "true"},
+                error_handler=TABLE_ERROR_HANDLER,
+            )
+            BaseResponse.from_json(resp.body, infer_missing=True).validate()
+            payload = json.loads(resp.body)
+            table = payload.get("table") if isinstance(payload, dict) else None
+            Precondition.check_argument(
+                isinstance(table, dict) and bool(table.get("name")),
+                "table 'name' must not be null and empty",
+            )
+            return True
+        return False
 
     def drop_table(self, identifier: NameIdentifier) -> bool:
         """Drop the table with specified identifier.

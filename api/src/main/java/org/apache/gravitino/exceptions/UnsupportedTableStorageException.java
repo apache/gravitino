@@ -20,10 +20,16 @@
 package org.apache.gravitino.exceptions;
 
 /**
- * Thrown when a table row exists but the server cannot open or modify its dataset location.
+ * Thrown when the server cannot perform a dataset I/O operation for a table's storage location.
  *
- * <p>The table metadata is still present. Callers that only need to know whether the table exists
- * can treat this as existence. Callers that need the dataset must not continue.
+ * <p>For example, server-side Lance dataset creation, opening, registration validation, alteration,
+ * or deletion throws this exception when the resolved table location uses an unsupported storage
+ * scheme such as {@code hdfs} or {@code viewfs}.
+ *
+ * <p>Only when thrown by a table load after locating a stored table row does this exception imply
+ * that the table metadata exists even though the dataset cannot be opened. Creation and
+ * registration paths throw this exception before any table row is persisted, so callers must not
+ * infer table existence from this exception outside a load path.
  */
 public class UnsupportedTableStorageException extends UnsupportedOperationException {
 

@@ -33,7 +33,6 @@ import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceTableAlterH
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.TableChange;
-import org.apache.gravitino.utils.TableLoadScope;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -170,67 +169,70 @@ class TestGravitinoLanceTableOperations {
   void testDeregisterReadsStoredMetadataWithoutOpeningDataset() {
     Table table = externalLanceTable("hdfs://namenode:8020/lake/declared");
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
-    Mockito.when(tableCatalog.loadStoredTable(Mockito.any(NameIdentifier.class)))
-        .thenAnswer(
-            invocation -> {
-              Assertions.assertTrue(TableLoadScope.isActive());
-              return table;
-            });
+    Mockito.when(tableCatalog.loadStoredTable(Mockito.any(NameIdentifier.class))).thenReturn(table);
     Mockito.when(tableCatalog.dropTable(Mockito.any(NameIdentifier.class))).thenReturn(true);
 
     Assertions.assertEquals(
         "hdfs://namenode:8020/lake/declared",
         operations(tableCatalog).deregisterTable("catalog.schema.table", ".").getLocation());
 
-    Assertions.assertFalse(TableLoadScope.isActive());
+    Mockito.verify(tableCatalog).loadStoredTable(NameIdentifier.of("schema", "table"));
     Mockito.verify(tableCatalog).dropTable(NameIdentifier.of("schema", "table"));
     Mockito.verify(tableCatalog, Mockito.never()).loadTable(Mockito.any(NameIdentifier.class));
   }
 
   @Test
-  void testTableExistsReadsStoredMetadataWithoutOpeningDataset() {
+  void testDropTableReadsStoredMetadataBeforePurge() {
+    Table table = externalLanceTable("hdfs://namenode:8020/lake/declared");
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
-    Mockito.when(tableCatalog.loadStoredTable(Mockito.any(NameIdentifier.class)))
-        .thenAnswer(
-            invocation -> {
-              Assertions.assertTrue(TableLoadScope.isActive());
-              return externalLanceTable("/tmp/orders");
-            });
+    Mockito.when(tableCatalog.loadStoredTable(Mockito.any(NameIdentifier.class))).thenReturn(table);
+    Mockito.when(tableCatalog.purgeTable(Mockito.any(NameIdentifier.class))).thenReturn(true);
+
+    Assertions.assertEquals(
+        "hdfs://namenode:8020/lake/declared",
+        operations(tableCatalog).dropTable("catalog.schema.table", ".").getLocation());
+
+    Mockito.verify(tableCatalog).loadStoredTable(NameIdentifier.of("schema", "table"));
+    Mockito.verify(tableCatalog).purgeTable(NameIdentifier.of("schema", "table"));
+    Mockito.verify(tableCatalog, Mockito.never()).loadTable(Mockito.any(NameIdentifier.class));
+  }
+
+  @Test
+  void testTableExistsReadsStoredMetadataWithoutOpeningDataset() {
+    Table table = externalLanceTable("/tmp/orders");
+    TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
+    Mockito.when(tableCatalog.loadStoredTable(Mockito.any(NameIdentifier.class))).thenReturn(table);
 
     Assertions.assertTrue(operations(tableCatalog).tableExists("catalog.schema.table", "."));
-    Assertions.assertFalse(TableLoadScope.isActive());
+    Mockito.verify(tableCatalog).loadStoredTable(NameIdentifier.of("schema", "table"));
+    Mockito.verify(tableCatalog, Mockito.never()).loadTable(Mockito.any(NameIdentifier.class));
   }
 
   @Test
-  void testTableExistsClearsStoredMetadataScopeWhenMissing() {
+  void testTableExistsReturnsFalseWhenMissing() {
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     Mockito.when(tableCatalog.loadStoredTable(Mockito.any(NameIdentifier.class)))
-        .thenAnswer(
-            invocation -> {
-              Assertions.assertTrue(TableLoadScope.isActive());
-              throw new NoSuchTableException("missing");
-            });
+        .thenThrow(new NoSuchTableException("missing"));
 
     Assertions.assertFalse(operations(tableCatalog).tableExists("catalog.schema.table", "."));
-    Assertions.assertFalse(TableLoadScope.isActive());
+    Mockito.verify(tableCatalog).loadStoredTable(NameIdentifier.of("schema", "table"));
+    Mockito.verify(tableCatalog, Mockito.never()).loadTable(Mockito.any(NameIdentifier.class));
   }
 
   @Test
-  void testDescribeDoesNotUseStoredMetadataScope() {
+  void testDescribeUsesOrdinaryLoadTable() {
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     Mockito.when(tableCatalog.loadTable(Mockito.any(NameIdentifier.class)))
-        .thenAnswer(
-            invocation -> {
-              Assertions.assertFalse(TableLoadScope.isActive());
-              throw new NoSuchTableException("missing");
-            });
+        .thenThrow(new NoSuchTableException("missing"));
 
     Assertions.assertThrows(
         TableNotFoundException.class,
         () ->
             operations(tableCatalog)
                 .describeTable("catalog.schema.table", ".", Optional.empty(), false, false));
-    Assertions.assertFalse(TableLoadScope.isActive());
+    Mockito.verify(tableCatalog).loadTable(NameIdentifier.of("schema", "table"));
+    Mockito.verify(tableCatalog, Mockito.never())
+        .loadStoredTable(Mockito.any(NameIdentifier.class));
   }
 
   @Test

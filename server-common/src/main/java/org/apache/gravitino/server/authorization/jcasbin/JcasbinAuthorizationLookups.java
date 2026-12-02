@@ -18,6 +18,10 @@
  */
 package org.apache.gravitino.server.authorization.jcasbin;
 
+import com.google.common.collect.Lists;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 import org.apache.gravitino.MetadataObject;
@@ -26,11 +30,12 @@ import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.cache.GravitinoCache;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.meta.GlossaryTermNames;
 import org.apache.gravitino.server.authorization.MetadataIdConverter;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.po.auth.OwnerInfo;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
-import org.apache.gravitino.tag.TagAssignmentAuthorization;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.slf4j.Logger;
@@ -39,18 +44,20 @@ import org.slf4j.LoggerFactory;
 /**
  * Two-tier metadata-id and owner resolution for {@link JcasbinAuthorizer}.
  *
- * <p>Each lookup is deduplicated within a single request via {@link AuthorizationRequestContext},
- * falls back to a shared {@link GravitinoCache} on a request miss, and finally issues a single DB
- * query on a cache miss. A successful DB fetch populates both tiers so subsequent calls — in this
- * request and later ones — hit the cache. The two underlying caches are invalidated externally by
- * the global entity change log poller, {@link JcasbinChangeListener} (owner changes), and by the
- * {@link org.apache.gravitino.authorization.GravitinoAuthorizer#handleMetadataOwnerChange} / {@link
+ * <p>Each cached lookup is deduplicated within a single request via {@link
+ * AuthorizationRequestContext}, falls back to a shared {@link GravitinoCache} on a request miss,
+ * and finally issues a single DB query on a cache miss. A successful DB fetch populates both tiers
+ * so subsequent calls — in this request and later ones — hit the cache. The two underlying caches
+ * are invalidated externally by the global entity change log poller, {@link JcasbinChangeListener}
+ * (owner changes), and by the {@link
+ * org.apache.gravitino.authorization.GravitinoAuthorizer#handleMetadataOwnerChange} / {@link
  * org.apache.gravitino.authorization.GravitinoAuthorizer#handleEntityNameIdMappingChange} hooks
- * (local mutations).
+ * (local mutations). Glossary ownership is read directly so transfers are visible across nodes.
  */
 public class JcasbinAuthorizationLookups {
 
   private static final Logger LOG = LoggerFactory.getLogger(JcasbinAuthorizationLookups.class);
+  private static final int OWNER_BATCH_SIZE = 500;
 
   private final GravitinoCache<String, Long> metadataIdCache;
   private final GravitinoCache<Long, Optional<OwnerInfo>> ownerRelCache;
@@ -89,8 +96,8 @@ public class JcasbinAuthorizationLookups {
 
   /**
    * Two-tier owner lookup: request-level dedup first, then the shared {@code ownerRelCache}, and
-   * finally a single {@code owner_meta} query. Both positive and negative DB results populate both
-   * tiers so subsequent calls — within this request and from later requests — avoid a repeat query.
+   * finally a single {@code owner_meta} query. An active transaction uses only its request cache,
+   * so an older snapshot cannot repopulate the shared cache after another request invalidated it.
    */
   public Optional<OwnerInfo> resolveOwnerId(
       Long metadataId,
@@ -100,7 +107,23 @@ public class JcasbinAuthorizationLookups {
         metadataId,
         // Use the cache's atomic loader so concurrent misses on the same id collapse to one DB
         // query. Both present and absent results are cached so later requests skip the DB entirely.
-        id -> ownerRelCache.get(id, k -> loadOwner(k, metadataType)));
+        id ->
+            SqlSessions.hasActiveSession()
+                ? loadOwner(id, metadataType)
+                : ownerRelCache.get(id, k -> loadOwner(k, metadataType)));
+  }
+
+  /** Resolves the object being authorized against the identity observed by the operation. */
+  MetadataIdResolution resolveTargetId(
+      MetadataObject object, String metalake, AuthorizationRequestContext context) {
+    Function<MetadataObject, Optional<Long>> resolver = context.targetIdResolver(metalake);
+    if (resolver != null) {
+      return new MetadataIdResolution(resolver.apply(object), false);
+    }
+    Long observed = context.observedTargetId(metalake, object);
+    return observed == null
+        ? resolveMetadataIdResult(object, metalake, context)
+        : new MetadataIdResolution(Optional.of(observed), false);
   }
 
   // Preserve normalization failures as distinct from missing objects for DENY-policy consumers.
@@ -151,35 +174,48 @@ public class JcasbinAuthorizationLookups {
       // by throwing through the loaders and translated back to Optional.empty() here. This caches
       // only positive results, never a negative one. Load the same canonical name as the key,
       // rather than applying the request spelling again in the loader.
-      Long resolved =
-          requestContext.computeMetadataIdIfAbsent(
-              cacheKey,
-              k -> metadataIdCache.get(k, ignored -> loadMetadataId(cacheObject, metalake)));
-      if (cacheObject.type() == MetadataObject.Type.TAG) {
-        Long checked =
-            TagAssignmentAuthorization.checkedIdentity(
-                NameIdentifierUtil.ofTag(metalake, cacheObject.name()));
-        if (checked != null && !checked.equals(resolved)) {
-          // An unstable identity must deny both ALLOW and DENY lookups, so a stale DENY cannot
-          // disappear when the caller also has a broader ALLOW.
-          return new MetadataIdResolution(Optional.empty(), true);
-        }
-      }
-      if (TagAssignmentAuthorization.hasTargetType(cacheObject.type())) {
-        NameIdentifier objectIdentifier = MetadataObjectUtil.toEntityIdent(metalake, cacheObject);
-        if (TagAssignmentAuthorization.wasCheckedAbsent(objectIdentifier, cacheObject.type())) {
-          return new MetadataIdResolution(Optional.empty(), true);
-        }
-        Long checkedTarget =
-            TagAssignmentAuthorization.checkedTargetIdentity(objectIdentifier, cacheObject.type());
-        if (checkedTarget != null && !checkedTarget.equals(resolved)) {
-          return new MetadataIdResolution(Optional.empty(), true);
-        }
-      }
-      return new MetadataIdResolution(Optional.of(resolved), false);
+      return new MetadataIdResolution(
+          Optional.of(
+              requestContext.computeMetadataIdIfAbsent(
+                  cacheKey,
+                  k ->
+                      SqlSessions.hasActiveSession()
+                          ? loadMetadataId(cacheObject, metalake)
+                          : metadataIdCache.get(
+                              k, ignored -> loadMetadataId(cacheObject, metalake)))),
+          false);
     } catch (NotFoundException e) {
       return new MetadataIdResolution(Optional.empty(), false);
     }
+  }
+
+  Optional<OwnerInfo> currentGlossaryTermOwner(String metalake, String name) {
+    return Optional.ofNullable(
+        SessionUtils.getWithoutCommitFresh(
+            OwnerMetaMapper.class,
+            mapper -> mapper.selectGlossaryTermOwner(metalake, GlossaryTermNames.key(name))));
+  }
+
+  Optional<OwnerInfo> currentDefinitionOwner(long id, MetadataObject.Type type) {
+    return Optional.ofNullable(
+        SessionUtils.getWithoutCommitFresh(
+            OwnerMetaMapper.class,
+            mapper -> mapper.selectOwnerByMetadataObjectIdAndType(id, type.name())));
+  }
+
+  Map<Long, OwnerInfo> currentDefinitionOwners(List<Long> ids, MetadataObject.Type type) {
+    Map<Long, OwnerInfo> owners = new HashMap<>();
+    for (List<Long> batch : Lists.partition(ids, OWNER_BATCH_SIZE)) {
+      var assignments =
+          SessionUtils.getWithoutCommitFresh(
+              OwnerMetaMapper.class,
+              mapper -> mapper.listCurrentOwnerAssignments(batch, type.name()));
+      for (var row : assignments) {
+        owners.putIfAbsent(
+            row.getMetadataObjectId(), new OwnerInfo(row.getOwnerId(), row.getOwnerType()));
+      }
+    }
+    return owners;
   }
 
   private static Long loadMetadataId(MetadataObject metadataObject, String metalake) {

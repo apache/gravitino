@@ -72,8 +72,9 @@ public interface DomainOperations {
    *
    * <p>The backing tag is always given explicitly. With {@code createBackingTag} set, a new tag
    * without values is created with the given name and owned by the caller; otherwise the given
-   * existing tag is bound, whatever values it allows. An existing tag is never adopted implicitly.
-   * A tag backs at most one domain.
+   * existing tag is bound, which must accept an assignment without a value: a tag with an
+   * allowed-values list cannot back a domain. An existing tag is never adopted implicitly. A tag
+   * backs at most one domain.
    *
    * <p>The domain and a new backing tag are created together: if the creation fails, neither is
    * created, and an existing tag to bind is left unchanged.
@@ -91,7 +92,8 @@ public interface DomainOperations {
    * @throws BackingTagAlreadyBoundException If the existing tag already backs another domain.
    * @throws ForbiddenException If the caller does not own the existing backing tag or the metalake,
    *     or may not create tags.
-   * @throws IllegalArgumentException If the backing tag is null or blank.
+   * @throws IllegalArgumentException If the backing tag is null or blank, or the existing backing
+   *     tag has an allowed-values list.
    */
   Domain createDomain(
       String name,
@@ -124,8 +126,9 @@ public interface DomainOperations {
    * @param name The name of the domain.
    * @return True if the domain is deleted, false if it does not exist or is a draft hidden from the
    *     caller. A hidden draft is not deleted, so false does not mean the domain is absent.
-   * @throws IllegalArgumentException If the domain is published.
-   * @throws NonEmptyDomainException If the domain is a draft with sub-domains.
+   * @throws IllegalArgumentException If the domain is published or is the built-in General domain.
+   * @throws NonEmptyDomainException If the draft has sub-domains, glossary terms or Knowledge Base
+   *     Articles.
    */
   boolean deleteDomain(String name) throws IllegalArgumentException, NonEmptyDomainException;
 }

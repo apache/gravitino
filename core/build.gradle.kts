@@ -86,10 +86,12 @@ dependencies {
     exclude(group = "io.opentelemetry", module = "*")
   }
   implementation(libs.mybatis)
+  implementation(libs.owasp.html.sanitizer)
 
   annotationProcessor(libs.lombok)
 
   compileOnly(libs.lombok)
+  compileOnly(libs.postgresql.driver)
   compileOnly(libs.servlet) // fix error-prone compile error
 
   testAnnotationProcessor(libs.lombok)

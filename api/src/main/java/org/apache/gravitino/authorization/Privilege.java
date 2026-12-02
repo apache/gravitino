@@ -186,7 +186,19 @@ public interface Privilege {
     /** The privilege to manage domains, including draft domains. */
     MANAGE_DOMAIN(0L, 1L << 42),
     /** The privilege to discover published domains and browse their members. */
-    USE_DOMAIN(0L, 1L << 43);
+    USE_DOMAIN(0L, 1L << 43),
+    /** The privilege to create ontologies. */
+    CREATE_ONTOLOGY(0L, 1L << 44),
+    /** The privilege to load and export ontologies. */
+    USE_ONTOLOGY(0L, 1L << 45),
+    /** The privilege to alter ontologies. */
+    MODIFY_ONTOLOGY(0L, 1L << 46),
+    /** The privilege to read published glossary definitions. */
+    VIEW_DEFINITION(0L, 1L << 47),
+    /** The privilege to create glossary definitions and maintain owned definitions. */
+    CREATE_DEFINITION(0L, 1L << 48),
+    /** The privilege to manage all glossary definitions. */
+    MANAGE_DEFINITIONS(0L, 1L << 49);
 
     private final long highBits;
     private final long lowBits;

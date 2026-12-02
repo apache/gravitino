@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.authorization;
 
+import com.google.common.base.Preconditions;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -150,6 +151,46 @@ public class AuthorizationRequestContext {
    * caller declared none.
    */
   private volatile ActiveRoles activeRoles = currentPrincipalActiveRoles();
+
+  private final Map<String, Map<MetadataObject, Long>> observedTargetIds =
+      new ConcurrentHashMap<>();
+  @Nullable private final String resolvedMetalake;
+  @Nullable private final Function<MetadataObject, Optional<Long>> targetIdResolver;
+
+  /** Creates a context for ordinary name-based authorization. */
+  public AuthorizationRequestContext() {
+    resolvedMetalake = null;
+    targetIdResolver = null;
+  }
+
+  /** Uses the operation's observed identities when authorizing targets in this metalake. */
+  public AuthorizationRequestContext(
+      String metalake, Function<MetadataObject, Optional<Long>> targetIdResolver) {
+    this.resolvedMetalake = Preconditions.checkNotNull(metalake, "metalake");
+    this.targetIdResolver = Preconditions.checkNotNull(targetIdResolver, "targetIdResolver");
+  }
+
+  /** Returns the operation's resolver for this metalake, or null for ordinary name resolution. */
+  @Nullable
+  public Function<MetadataObject, Optional<Long>> targetIdResolver(String metalake) {
+    return metalake.equals(resolvedMetalake) ? targetIdResolver : null;
+  }
+
+  /**
+   * Records an already loaded target for subsequent ownership and privilege checks in this request.
+   */
+  public void rememberTargetId(String metalake, MetadataObject target, long id) {
+    observedTargetIds
+        .computeIfAbsent(metalake, ignored -> new ConcurrentHashMap<>())
+        .put(target, id);
+  }
+
+  /** Returns a target ID observed by the calling operation in this request, if present. */
+  @Nullable
+  public Long observedTargetId(String metalake, MetadataObject target) {
+    Map<MetadataObject, Long> targets = observedTargetIds.get(metalake);
+    return targets == null ? null : targets.get(target);
+  }
 
   private static ActiveRoles currentPrincipalActiveRoles() {
     Principal principal = PrincipalUtils.getCurrentPrincipal();

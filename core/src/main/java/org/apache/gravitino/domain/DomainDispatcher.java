@@ -55,9 +55,10 @@ import org.apache.gravitino.tag.TagValue;
  * <p>A new domain is a draft. A sub-domain can be published only under a published parent, and a
  * domain can be unpublished only when none of its sub-domains is published.
  *
- * <p>Every new domain is backed by a tag, either a new tag without values or an existing tag with
- * an optional value allowed by the tag. A tag has either one binding without a value, or bindings
- * with values where each value backs at most one domain; a conflicting binding fails with {@link
+ * <p>Every new domain is backed by a tag, either a new tag without values or an existing tag that
+ * allows the binding value, if any. A binding without a value needs a tag that accepts an
+ * assignment without a value. A tag has either one binding without a value, or bindings with values
+ * where each value backs at most one domain; a conflicting binding fails with {@link
  * BackingTagAlreadyBoundException}.
  *
  * <p>The rules are checked against the domains as they are under the row locks of the change, so a
@@ -125,7 +126,7 @@ public interface DomainDispatcher {
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
    * @throws IllegalArgumentException If the backing tag is null, a value is given for a tag to
-   *     create, or the value is not allowed by the existing tag.
+   *     create, or the existing tag does not allow the value or, without a value, requires one.
    */
   DomainEntity createDomain(
       String metalake,
@@ -161,8 +162,8 @@ public interface DomainDispatcher {
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
    * @throws IllegalArgumentException If the parent is the sub-domain itself or a sub-domain, the
-   *     backing tag is null, a value is given for a tag to create, or the value is not allowed by
-   *     the existing tag.
+   *     backing tag is null, a value is given for a tag to create, or the existing tag does not
+   *     allow the value or, without a value, requires one.
    */
   DomainEntity createSubdomain(
       String metalake,
@@ -200,7 +201,8 @@ public interface DomainDispatcher {
    * @return True if the domain is deleted, false if it does not exist.
    * @throws NoSuchMetalakeException If the metalake does not exist.
    * @throws IllegalArgumentException If the domain is published.
-   * @throws NonEmptyDomainException If the domain is a draft with sub-domains.
+   * @throws NonEmptyDomainException If the draft has sub-domains, glossary terms or Knowledge Base
+   *     Articles.
    */
   boolean deleteDomain(String metalake, String name)
       throws IllegalArgumentException, NonEmptyDomainException;
@@ -247,7 +249,8 @@ public interface DomainDispatcher {
    * @throws NoSuchTagException If the tag does not exist.
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
-   * @throws IllegalArgumentException If the value is not allowed by the tag.
+   * @throws IllegalArgumentException If the tag does not allow the value or, without a value,
+   *     requires one.
    */
   DomainEntity updateBackingTag(String metalake, String name, @Nullable TagValue backingTag)
       throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,
@@ -278,6 +281,21 @@ public interface DomainDispatcher {
    * @throws NoSuchDomainException If the domain does not exist.
    */
   DomainEntity[] listSubdomainInfos(String metalake, String name) throws NoSuchDomainException;
+
+  /**
+   * Lists live definitions assigned directly to the Domain, in stable type and ID order.
+   * Authorization against the current Domain and the member query share one read snapshot.
+   *
+   * @param metalake The metalake name.
+   * @param name The requested Domain name.
+   * @param limit The page size, from 1 to 1000.
+   * @param offset The number of direct members to skip.
+   * @param authorize The effective MANAGE_DOMAIN check on the Domain and its current parent.
+   * @return The member types and names on the requested page.
+   * @throws NoSuchDomainException If the Domain is absent or hidden.
+   */
+  DefinitionMemberPage listDefinitionMembers(
+      String metalake, String name, int limit, int offset, Consumer<DomainEntity> authorize);
 
   /**
    * Lists members in a domain's scope, with every applicable relation. Server callers apply domain

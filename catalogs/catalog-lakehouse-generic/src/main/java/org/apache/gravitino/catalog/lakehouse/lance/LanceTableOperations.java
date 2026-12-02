@@ -23,9 +23,11 @@ import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_CREAT
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_REGISTER;
 import static org.apache.gravitino.rel.Column.DEFAULT_VALUE_NOT_SET;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
+import java.io.Closeable;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -40,6 +42,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -52,6 +55,7 @@ import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.ManagedTableOperations;
+import org.apache.gravitino.catalog.lakehouse.generic.GenericCatalogPropertiesMetadata;
 import org.apache.gravitino.connector.GenericColumn;
 import org.apache.gravitino.connector.GenericTable;
 import org.apache.gravitino.connector.SupportsSchemas;
@@ -78,9 +82,9 @@ import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.utils.ExceptionMessages;
 import org.apache.gravitino.utils.PrincipalUtils;
-import org.apache.gravitino.utils.TableLoadScope;
 import org.lance.Dataset;
 import org.lance.ReadOptions;
+import org.lance.Session;
 import org.lance.WriteDatasetBuilder;
 import org.lance.WriteParams;
 import org.lance.index.DistanceType;
@@ -92,7 +96,7 @@ import org.lance.schema.ColumnAlteration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class LanceTableOperations extends ManagedTableOperations {
+public class LanceTableOperations extends ManagedTableOperations implements Closeable {
   private static final Logger LOG = LoggerFactory.getLogger(LanceTableOperations.class);
 
   /**
@@ -111,6 +115,21 @@ public class LanceTableOperations extends ManagedTableOperations {
     CREATE,
     EXIST_OK,
     OVERWRITE
+  }
+
+  /**
+   * Reports whether a Lance table removal also deleted its underlying dataset.
+   *
+   * <p>The catalog uses this outcome to avoid handing a location back to a {@code
+   * TableLocationProvider} for storage reclamation when only metadata was removed.
+   */
+  public enum RemovalOutcome {
+    /** The table did not exist. */
+    NOT_FOUND,
+    /** Only table metadata was removed; storage at the table location was not deleted. */
+    METADATA_ONLY,
+    /** Both table metadata and the underlying Lance dataset were deleted. */
+    DATA_DELETED
   }
 
   /**
@@ -154,7 +173,15 @@ public class LanceTableOperations extends ManagedTableOperations {
 
   private final IdGenerator idGenerator;
 
+  private final ReentrantReadWriteLock sessionLock = new ReentrantReadWriteLock();
+
+  private final Object sessionInitLock = new Object();
+
   private volatile Map<String, String> catalogProperties = Map.of();
+
+  private volatile Session lanceSession;
+
+  private volatile boolean isClosed = false;
 
   public LanceTableOperations(
       EntityStore store, ManagedSchemaOperations schemaOps, IdGenerator idGenerator) {
@@ -179,7 +206,8 @@ public class LanceTableOperations extends ManagedTableOperations {
   }
 
   /**
-   * Sets the catalog properties used to resolve Lance storage defaults at runtime.
+   * Sets the catalog properties used to resolve Lance storage defaults and session cache settings
+   * at runtime. Cache size properties take effect upon the initial creation of the Lance session.
    *
    * @param catalogProperties the catalog properties
    */
@@ -194,9 +222,39 @@ public class LanceTableOperations extends ManagedTableOperations {
             : Collections.unmodifiableMap(Maps.newHashMap(catalogProperties));
   }
 
+  /** Closes the Lance session cache and releases associated native memory. */
+  @Override
+  public void close() {
+    sessionLock.writeLock().lock();
+    try {
+      isClosed = true;
+      if (lanceSession != null && !lanceSession.isClosed()) {
+        try {
+          lanceSession.close();
+        } catch (Exception e) {
+          LOG.warn("Failed to close Lance session", e);
+        }
+      }
+    } finally {
+      sessionLock.writeLock().unlock();
+    }
+  }
+
   @Override
   public Table loadTable(NameIdentifier ident) throws NoSuchTableException {
     return loadTableInternal(ident, false);
+  }
+
+  /**
+   * Returns the table metadata stored in Gravitino without opening the Lance dataset.
+   *
+   * @param ident the table identifier
+   * @return the stored table metadata
+   * @throws NoSuchTableException if the table does not exist
+   */
+  @Override
+  public Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+    return super.loadTable(ident);
   }
 
   @Override
@@ -255,13 +313,13 @@ public class LanceTableOperations extends ManagedTableOperations {
       validateExistingDatasetLocation(ident, location, properties);
     }
 
-    // A new hdfs or viewfs dataset cannot be created. Reject that target before OVERWRITE purges
-    // the table that already exists, including one stored on s3 or the local filesystem.
+    // A new hdfs or viewfs dataset cannot be created, and an OVERWRITE targeting hdfs or viewfs
+    // (including a declared overwrite) must fail before looking up or purging an existing table.
     boolean declaredOnly =
         Optional.ofNullable(properties.get(LanceConstants.LANCE_TABLE_DECLARED))
             .map(Boolean::parseBoolean)
             .orElse(false);
-    if (!register && !declaredOnly) {
+    if (!register && (!declaredOnly || mode == CreationMode.OVERWRITE)) {
       rejectUnsupportedDistributedFileSystem(location);
     }
 
@@ -319,6 +377,20 @@ public class LanceTableOperations extends ManagedTableOperations {
 
   @Override
   public boolean purgeTable(NameIdentifier ident) {
+    return purgeTableWithOutcome(ident) != RemovalOutcome.NOT_FOUND;
+  }
+
+  /**
+   * Purges a Lance table and reports whether the underlying dataset was deleted.
+   *
+   * <p>A declared table on {@code hdfs} or {@code viewfs} removes only metadata and returns {@link
+   * RemovalOutcome#METADATA_ONLY} so the catalog does not hand its location back for storage
+   * reclamation.
+   *
+   * @param ident the table identifier
+   * @return the removal outcome
+   */
+  public RemovalOutcome purgeTableWithOutcome(NameIdentifier ident) {
     try {
       // Use super.loadTable to avoid triggering an unnecessary schema-refresh (which may open the
       // dataset) for a table that is about to be deleted anyway.
@@ -333,10 +405,11 @@ public class LanceTableOperations extends ManagedTableOperations {
                 + LANCE_ALLOW_EXTERNAL_TABLE_PURGE
                 + " to allow physical deletion of external data.");
       }
-      // Reject before metadata removal. A managed purge reaches dropTable, which deletes the
-      // dataset; an allowed external purge deletes the dataset after the metadata row is gone.
-      // A declared hdfs or viewfs table has no dataset to delete.
-      if (!isDeclaredDistributedLocation(table)) {
+      boolean declaredDistributed = isDeclaredDistributedLocation(table);
+      // Reject before metadata removal. A managed purge and an allowed external purge both delete
+      // the dataset after the metadata row is gone, except for a declared hdfs or viewfs table
+      // which only removes metadata.
+      if (!declaredDistributed) {
         rejectUnsupportedDistributedFileSystem(table.properties().get(Table.PROPERTY_LOCATION));
       }
 
@@ -344,23 +417,19 @@ public class LanceTableOperations extends ManagedTableOperations {
       // If the process crashes between them, the entity-store record will be gone but the
       // Lance dataset will still exist on storage (orphaned data), or vice-versa. There is
       // currently no recovery mechanism for this window.
-      boolean purged = super.purgeTable(ident);
-      // If the table is a managed table, super.purgeTable will call dropTable to remove the
-      // underlying Lance dataset, so we don't need to do anything here.
-      if (!external) {
-        return purged;
+      boolean purged = super.dropTable(ident);
+      if (!purged) {
+        return RemovalOutcome.NOT_FOUND;
+      }
+      if (declaredDistributed) {
+        return RemovalOutcome.METADATA_ONLY;
       }
 
-      // If the table metadata is purged successfully, we can delete the Lance dataset.
-      // Otherwise, we should not delete the dataset.
-      if (purged && !isDeclaredDistributedLocation(table)) {
-        dropLanceDataset(table);
-      }
-
-      return purged;
+      dropLanceDataset(table);
+      return RemovalOutcome.DATA_DELETED;
 
     } catch (NoSuchTableException e) {
-      return false;
+      return RemovalOutcome.NOT_FOUND;
     } catch (IllegalArgumentException | UnsupportedOperationException e) {
       throw e;
     } catch (OptimisticLockException e) {
@@ -374,13 +443,28 @@ public class LanceTableOperations extends ManagedTableOperations {
 
   @Override
   public boolean dropTable(NameIdentifier ident) {
+    return dropTableWithOutcome(ident) != RemovalOutcome.NOT_FOUND;
+  }
+
+  /**
+   * Drops a Lance table and reports whether the underlying dataset was deleted.
+   *
+   * <p>External tables and declared tables on {@code hdfs} or {@code viewfs} remove only metadata
+   * and return {@link RemovalOutcome#METADATA_ONLY} so the catalog does not hand their locations
+   * back for storage reclamation.
+   *
+   * @param ident the table identifier
+   * @return the removal outcome
+   */
+  public RemovalOutcome dropTableWithOutcome(NameIdentifier ident) {
     try {
       // Use super.loadTable to skip schema-refresh overhead when dropping.
       Table table = super.loadTable(ident);
       validateLanceTable(ident, table);
       boolean external = LancePropertiesUtils.isExternalTable(table.properties());
-      // A declared hdfs or viewfs table has no server-side dataset. Drop removes its metadata.
-      if (!external && !isDeclaredDistributedLocation(table)) {
+      boolean declaredDistributed = isDeclaredDistributedLocation(table);
+      // A declared hdfs or viewfs table has no server-side dataset deletion. Drop removes metadata.
+      if (!external && !declaredDistributed) {
         rejectUnsupportedDistributedFileSystem(table.properties().get(Table.PROPERTY_LOCATION));
       }
 
@@ -389,20 +473,18 @@ public class LanceTableOperations extends ManagedTableOperations {
       // Lance dataset will still exist on storage (orphaned data), or vice-versa. There is
       // currently no recovery mechanism for this window.
       boolean dropped = super.dropTable(ident);
-      if (external) {
-        return dropped;
+      if (!dropped) {
+        return RemovalOutcome.NOT_FOUND;
+      }
+      if (external || declaredDistributed) {
+        return RemovalOutcome.METADATA_ONLY;
       }
 
-      // If the table metadata is dropped successfully, and the table is not external, we can
-      // delete the Lance dataset. Otherwise, we should not delete the dataset.
-      if (dropped && !isDeclaredDistributedLocation(table)) {
-        dropLanceDataset(table);
-      }
-
-      return dropped;
+      dropLanceDataset(table);
+      return RemovalOutcome.DATA_DELETED;
 
     } catch (NoSuchTableException e) {
-      return false;
+      return RemovalOutcome.NOT_FOUND;
     } catch (IllegalArgumentException | UnsupportedTableStorageException e) {
       throw e;
     } catch (OptimisticLockException e) {
@@ -555,13 +637,6 @@ public class LanceTableOperations extends ManagedTableOperations {
 
   private Table loadTableInternal(NameIdentifier ident, boolean forAlter) {
     Table table = super.loadTable(ident);
-    // Deregister and table-exists checks only need stored format and ownership. Skip the dataset
-    // open for hdfs and viewfs. Other schemes still refresh, so an s3 or file table keeps the
-    // schema repair it had before this scope existed.
-    if (TableLoadScope.isActive()
-        && isUnsupportedDistributedFileSystem(table.properties().get(Table.PROPERTY_LOCATION))) {
-      return table;
-    }
     // Spark staged create can write the actual schema only to the Lance dataset path. Refresh
     // Gravitino metadata when the stored table is declared-only, empty, or configured to track
     // Lance dataset versions.
@@ -1060,10 +1135,52 @@ public class LanceTableOperations extends ManagedTableOperations {
     // Do not pass an explicit allocator: OpenDatasetBuilder then sets selfManagedAllocator=true
     // so Dataset.close() will release the off-heap memory. Passing new RootAllocator() sets
     // selfManagedAllocator=false and leaks the allocator on every call.
-    return Dataset.open()
-        .uri(location)
-        .readOptions(new ReadOptions.Builder().setStorageOptions(storageOptions).build())
-        .build();
+    // Hold the read lock across session lookup and Dataset.open() so close() cannot free the
+    // native session handle before Dataset.open() retains its own reference.
+    sessionLock.readLock().lock();
+    try {
+      return Dataset.open()
+          .uri(location)
+          .readOptions(
+              new ReadOptions.Builder()
+                  .setSession(getOrCreateSession())
+                  .setStorageOptions(storageOptions)
+                  .build())
+          .build();
+    } finally {
+      sessionLock.readLock().unlock();
+    }
+  }
+
+  /**
+   * Returns whether this table operations instance has been closed.
+   *
+   * @return true if closed, false otherwise
+   */
+  @VisibleForTesting
+  public boolean isClosed() {
+    return isClosed;
+  }
+
+  /**
+   * Returns the catalog-scoped Lance session, instantiating it lazily if not already present.
+   *
+   * @return the shared {@link Session} instance
+   * @throws IllegalStateException if this table operations instance has been closed
+   */
+  @VisibleForTesting
+  public Session session() {
+    sessionLock.readLock().lock();
+    try {
+      return getOrCreateSession();
+    } finally {
+      sessionLock.readLock().unlock();
+    }
+  }
+
+  @VisibleForTesting
+  Session getLanceSession() {
+    return lanceSession;
   }
 
   private IndexParams getIndexParamsByIndexType(IndexType indexType) {
@@ -1182,8 +1299,9 @@ public class LanceTableOperations extends ManagedTableOperations {
         return scheme.toLowerCase(Locale.ROOT);
       }
     } catch (URISyntaxException ignored) {
-      // A path with a space is not a legal URI, but hdfs://nn/my table is still an HDFS location.
-      String scheme = schemeBeforeSeparator(trimmed);
+      // A path with a space is not a legal URI, but hdfs://nn/my table and
+      // hdfs:/warehouse/sales reports are still HDFS locations.
+      String scheme = schemeBeforeColon(trimmed);
       if (scheme != null) {
         return scheme;
       }
@@ -1191,17 +1309,66 @@ public class LanceTableOperations extends ManagedTableOperations {
     return null;
   }
 
-  private static String schemeBeforeSeparator(String location) {
-    int separator = location.indexOf("://");
-    if (separator <= 0) {
+  private static String schemeBeforeColon(String location) {
+    int colon = location.indexOf(':');
+    if (colon <= 0) {
       return null;
     }
-    String scheme = location.substring(0, separator);
-    for (int i = 0; i < scheme.length(); i++) {
-      if (!Character.isLetter(scheme.charAt(i))) {
+    String scheme = location.substring(0, colon);
+    if (!Character.isLetter(scheme.charAt(0))) {
+      return null;
+    }
+    for (int i = 1; i < scheme.length(); i++) {
+      char c = scheme.charAt(i);
+      if (!Character.isLetterOrDigit(c) && c != '+' && c != '-' && c != '.') {
         return null;
       }
     }
     return scheme.toLowerCase(Locale.ROOT);
+  }
+
+  private Session getOrCreateSession() {
+    if (isClosed) {
+      throw new IllegalStateException("LanceTableOperations is closed");
+    }
+    if (lanceSession == null) {
+      synchronized (sessionInitLock) {
+        if (isClosed) {
+          throw new IllegalStateException("LanceTableOperations is closed");
+        }
+        if (lanceSession == null) {
+          lanceSession = createSession();
+        }
+      }
+    }
+    return lanceSession;
+  }
+
+  private Session createSession() {
+    long metadataCacheSizeBytes =
+        parseCacheSizeBytes(
+            LanceConstants.LANCE_SESSION_METADATA_CACHE_SIZE_BYTES,
+            Session.DEFAULT_METADATA_CACHE_SIZE_BYTES);
+    long indexCacheSizeBytes =
+        parseCacheSizeBytes(
+            LanceConstants.LANCE_SESSION_INDEX_CACHE_SIZE_BYTES,
+            GenericCatalogPropertiesMetadata.DEFAULT_LANCE_SESSION_INDEX_CACHE_SIZE_BYTES);
+
+    LOG.info(
+        "Initializing Lance session cache with metadataCacheSizeBytes={}, indexCacheSizeBytes={}",
+        metadataCacheSizeBytes,
+        indexCacheSizeBytes);
+    return Session.builder()
+        .metadataCacheSizeBytes(metadataCacheSizeBytes)
+        .indexCacheSizeBytes(indexCacheSizeBytes)
+        .build();
+  }
+
+  private long parseCacheSizeBytes(String propertyKey, long defaultValue) {
+    String propValue = catalogProperties.get(propertyKey);
+    if (StringUtils.isBlank(propValue)) {
+      return defaultValue;
+    }
+    return GenericCatalogPropertiesMetadata.parseNonNegativeLong(propertyKey, propValue);
   }
 }

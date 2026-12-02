@@ -66,10 +66,9 @@ public interface TableCatalog {
   /**
    * Loads stored table metadata without opening the underlying dataset.
    *
-   * <p>The default implementation delegates to {@link #loadTable(NameIdentifier)}. A client that
-   * talks to Gravitino over HTTP overrides this to request stored metadata from the server. Callers
-   * in the same process should also set {@code TableLoadScope} so a catalog that still uses {@link
-   * #loadTable(NameIdentifier)} can skip a dataset open.
+   * <p>The default implementation delegates to {@link #loadTable(NameIdentifier)}. Clients that
+   * talk to Gravitino over HTTP override this to request stored metadata from the server, and
+   * catalogs that refresh metadata from storage override this to return only the stored row.
    *
    * @param ident a table identifier
    * @return the stored table metadata

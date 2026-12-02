@@ -22,18 +22,17 @@ import static org.apache.gravitino.Entity.EntityType.TABLE;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
-import com.google.common.base.Suppliers;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.collect.Maps;
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.Supplier;
-import java.util.stream.Collectors;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.EntityStore;
@@ -79,7 +78,9 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
 
   private final ManagedSchemaOperations schemaOps;
 
-  private final Map<String, Supplier<ManagedTableOperations>> tableOpsCache;
+  private final Map<String, LakehouseTableDelegator> tableDelegators;
+
+  private final Map<String, ManagedTableOperations> tableOpsCache = new ConcurrentHashMap<>();
 
   private volatile TableLocationProvider tableLocationProvider;
 
@@ -89,6 +90,8 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
 
   private final EntityStore store;
 
+  private final IdGenerator idGenerator;
+
   public GenericCatalogOperations() {
     this(GravitinoEnv.getInstance().entityStore(), GravitinoEnv.getInstance().idGenerator());
   }
@@ -96,6 +99,7 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
   @VisibleForTesting
   GenericCatalogOperations(EntityStore store, IdGenerator idGenerator) {
     this.store = store;
+    this.idGenerator = idGenerator;
 
     this.schemaOps =
         new ManagedSchemaOperations() {
@@ -107,24 +111,14 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
 
     this.tableFormatCache = CacheBuilder.newBuilder().maximumSize(1000).build();
 
-    // Initialize all the table operations for different table formats.
-    Map<String, LakehouseTableDelegator> tableDelegators =
+    // Register all table delegators for different table formats; table operations are created
+    // lazily on first access.
+    Map<String, LakehouseTableDelegator> delegators =
         LakehouseTableDelegatorFactory.tableDelegators();
-    tableOpsCache =
-        Collections.unmodifiableMap(
-            tableDelegators.entrySet().stream()
-                .collect(
-                    Collectors.toMap(
-                        Map.Entry::getKey,
-                        // Lazy initialize the table operations when needed.
-                        e -> {
-                          LakehouseTableDelegator delegator = e.getValue();
-                          return Suppliers.memoize(
-                              () -> delegator.createTableOps(store, schemaOps, idGenerator));
-                        })));
-    if (tableOpsCache.isEmpty()) {
+    if (delegators.isEmpty()) {
       throw new IllegalArgumentException("No table delegators found, this is unexpected.");
     }
+    this.tableDelegators = Collections.unmodifiableMap(delegators);
   }
 
   @Override
@@ -157,6 +151,21 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
   @Override
   public void close() {
     tableFormatCache.cleanUp();
+    for (ManagedTableOperations ops : tableOpsCache.values()) {
+      if (ops instanceof Closeable closeable) {
+        try {
+          closeable.close();
+        } catch (Exception e) {
+          LOG.warn("Failed to close table operations: {}", ops, e);
+        }
+      }
+    }
+    tableOpsCache.clear();
+  }
+
+  @VisibleForTesting
+  Map<String, ManagedTableOperations> instantiatedTableOps() {
+    return Collections.unmodifiableMap(tableOpsCache);
   }
 
   @Override
@@ -238,20 +247,23 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
   public NameIdentifier[] listTables(Namespace namespace) throws NoSuchSchemaException {
     // We get the table operations from any cached table ops, since listing tables is not
     // format-specific.
-    ManagedTableOperations tableOps = tableOpsCache.values().iterator().next().get();
+    String defaultFormat = tableDelegators.keySet().iterator().next();
+    ManagedTableOperations tableOps = getOrCreateTableOps(defaultFormat);
     return tableOps.listTables(namespace);
   }
 
   @Override
   public Table loadTable(NameIdentifier ident) throws NoSuchTableException {
     Table loadedTable = tableOps(ident).loadTable(ident);
+    cacheTableFormat(ident, loadedTable);
+    return loadedTable;
+  }
 
-    Optional<String> tableFormat =
-        Optional.ofNullable(
-                loadedTable.properties().getOrDefault(Table.PROPERTY_TABLE_FORMAT, null))
-            .map(s -> s.toLowerCase(Locale.ROOT));
-    tableFormat.ifPresent(s -> tableFormatCache.put(ident, s));
-
+  /** {@inheritDoc} */
+  @Override
+  public Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+    Table loadedTable = tableOps(ident).loadStoredTable(ident);
+    cacheTableFormat(ident, loadedTable);
     return loadedTable;
   }
 
@@ -274,9 +286,7 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
     format = format.toLowerCase(Locale.ROOT);
 
     // Get the table operations for the specified table format.
-    Supplier<ManagedTableOperations> tableOpsSupplier = tableOpsCache.get(format);
-    Preconditions.checkArgument(tableOpsSupplier != null, "Unsupported table format: %s", format);
-    ManagedTableOperations tableOps = configureTableOps(tableOpsSupplier.get());
+    ManagedTableOperations tableOps = configureTableOps(getOrCreateTableOps(format));
 
     // The provider is consulted only once the request is known to be one this catalog can serve.
     // A provider that allocates real storage has no compensating callback, so every check that can
@@ -338,7 +348,9 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
   @Override
   public boolean tableExists(NameIdentifier ident) {
     try {
-      return TableCatalog.super.tableExists(ident);
+      return loadStoredTable(ident) != null;
+    } catch (NoSuchTableException | NoSuchSchemaException e) {
+      return false;
     } catch (UnsupportedTableStorageException e) {
       return true;
     }
@@ -416,8 +428,19 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
     // cold, which for a drop it usually is.
     ManagedTableOperations tableOps = tableOps(ident, tableProperties);
     boolean dropped;
+    boolean dataDeleted;
     try {
-      dropped = purge ? tableOps.purgeTable(ident) : tableOps.dropTable(ident);
+      if (tableOps instanceof LanceTableOperations) {
+        LanceTableOperations lanceOps = (LanceTableOperations) tableOps;
+        LanceTableOperations.RemovalOutcome outcome =
+            purge ? lanceOps.purgeTableWithOutcome(ident) : lanceOps.dropTableWithOutcome(ident);
+        dropped = outcome != LanceTableOperations.RemovalOutcome.NOT_FOUND;
+        dataDeleted = outcome == LanceTableOperations.RemovalOutcome.DATA_DELETED;
+      } else {
+        dropped = purge ? tableOps.purgeTable(ident) : tableOps.dropTable(ident);
+        boolean external = LancePropertiesUtils.isExternalTable(context.tableProperties());
+        dataDeleted = dropped && (purge || !external);
+      }
     } catch (RuntimeException e) {
       // A format that fails partway through a removal may already have deleted the metadata --
       // LanceTableOperations removes the entity first and deletes the dataset second, and wraps a
@@ -442,24 +465,11 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
       tableFormatCache.invalidate(ident);
     }
 
-    // The rule is "hand the location back once the data under it is gone", and `external` only
-    // approximates it on a drop: the table formats leave an external dataset in place there, so
-    // asking for the location back would invite the provider to delete exactly what the catalog
-    // just promised not to touch. A purge is the opposite request --
-    // LanceTableOperations#purgeTable
-    // deletes the external dataset its dropTable leaves alone -- so the location is handed back
-    // there whichever way `external` reads.
-    //
-    // The decision is made here rather than handed to the provider. By the time this runs the data
-    // is gone in all three cases that reach it, so there is nothing left for a provider to decide
-    // differently; and the case that is skipped is the one where a provider reclaiming by path
-    // would delete a user's data irrecoverably.
-    // Read the same way the table formats and the property metadata read it: a catalog that
-    // disagreed with the format about a value like `external=yes` would skip reclaiming a location
-    // the format had just deleted the data under.
-    // Use the same effective ownership as the format, including legacy Lance registrations.
-    boolean external = LancePropertiesUtils.isExternalTable(context.tableProperties());
-    if (dropped && (purge || !external)) {
+    // The rule is "hand the location back once the data under it is gone". Metadata-only removals
+    // -- dropping an external table, or removing a declared hdfs/viewfs Lance table whose dataset
+    // cannot be deleted by the server -- leave storage untouched, so asking a reclaiming provider
+    // to unprovision the location could delete data written outside the server.
+    if (dataDeleted) {
       TableLocationProvider provider = tableLocationProvider;
       try {
         provider.unprovisionTableLocation(context);
@@ -475,15 +485,23 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
       }
     } else if (dropped) {
       LOG.debug(
-          "Table {} is external and was dropped rather than purged, so its location '{}' is left "
-              + "alone rather than handed back to table location provider '{}': the data is still "
-              + "there and the catalog does not own it.",
+          "Table {} was {} without deleting underlying data, so its location '{}' is left alone "
+              + "rather than handed back to table location provider '{}'.",
           ident,
+          purge ? "purged" : "dropped",
           context.tableProperties().get(Table.PROPERTY_LOCATION),
           tableLocationProvider.name());
     }
 
     return dropped;
+  }
+
+  private void cacheTableFormat(NameIdentifier ident, Table loadedTable) {
+    Optional<String> tableFormat =
+        Optional.ofNullable(
+                loadedTable.properties().getOrDefault(Table.PROPERTY_TABLE_FORMAT, null))
+            .map(s -> s.toLowerCase(Locale.ROOT));
+    tableFormat.ifPresent(s -> tableFormatCache.put(ident, s));
   }
 
   private ManagedTableOperations tableOps(NameIdentifier tableIdent) {
@@ -501,8 +519,9 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
    */
   private ManagedTableOperations tableOps(
       NameIdentifier tableIdent, @Nullable Map<String, String> knownProperties) {
+    String tableFormat;
     try {
-      String tableFormat =
+      tableFormat =
           tableFormatCache.get(
               tableIdent,
               () -> {
@@ -516,12 +535,6 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
 
                 return format.toLowerCase(Locale.ROOT);
               });
-
-      ManagedTableOperations ops = configureTableOps(tableOpsCache.get(tableFormat).get());
-      Preconditions.checkArgument(
-          ops != null, "No table operations found for table format %s", tableFormat);
-      return ops;
-
     } catch (Exception e) {
       Throwable t = e.getCause();
 
@@ -535,6 +548,19 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
         throw ExceptionMessages.wrap("Unexpected exception when loading table " + tableIdent, t);
       }
     }
+
+    return configureTableOps(getOrCreateTableOps(tableFormat));
+  }
+
+  private ManagedTableOperations getOrCreateTableOps(String format) {
+    LakehouseTableDelegator delegator = tableDelegators.get(format);
+    Preconditions.checkArgument(delegator != null, "Unsupported table format: %s", format);
+    ManagedTableOperations ops =
+        tableOpsCache.computeIfAbsent(
+            format, k -> delegator.createTableOps(store, schemaOps, idGenerator));
+    Preconditions.checkArgument(
+        ops != null, "No table operations found for table format %s", format);
+    return ops;
   }
 
   private ManagedTableOperations configureTableOps(ManagedTableOperations ops) {

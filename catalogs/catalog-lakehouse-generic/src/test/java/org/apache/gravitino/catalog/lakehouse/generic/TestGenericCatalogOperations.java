@@ -74,10 +74,12 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.catalog.lakehouse.lance.LanceTableOperations;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
+import org.apache.gravitino.lance.common.utils.LanceConstants;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
@@ -101,6 +103,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.lance.Dataset;
+import org.lance.Session;
 import org.lance.WriteParams;
 import org.mockito.Mockito;
 
@@ -353,6 +356,62 @@ public class TestGenericCatalogOperations {
     Assertions.assertThrows(
         UnsupportedOperationException.class,
         () -> ops.testConnection(NameIdentifier.of(METALAKE_NAME, CATALOG_NAME)));
+  }
+
+  @Test
+  void testCloseCascadesToTableOperations() throws Exception {
+    GenericCatalogOperations catalogOps = new GenericCatalogOperations(store, idGenerator);
+    Assertions.assertTrue(catalogOps.instantiatedTableOps().isEmpty());
+
+    String schemaName = randomSchemaName();
+    NameIdentifier schemaIdent =
+        NameIdentifierUtil.ofSchema(METALAKE_NAME, CATALOG_NAME, schemaName);
+    StringIdentifier stringId = StringIdentifier.fromId(idGenerator.nextId());
+    Map<String, String> schemaProperties = StringIdentifier.newPropertiesWithId(stringId, null);
+    ops.createSchema(schemaIdent, "schema comment", schemaProperties);
+
+    NameIdentifier ident =
+        NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schemaName, "cascade_table");
+    Map<String, String> properties =
+        Map.of(
+            Table.PROPERTY_TABLE_FORMAT,
+            "lance",
+            Table.PROPERTY_LOCATION,
+            "/tmp/cascade_table_" + UUID.randomUUID(),
+            LanceConstants.LANCE_TABLE_VERSION,
+            "1");
+
+    TableEntity entity =
+        TableEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(ident.name())
+            .withNamespace(ident.namespace())
+            .withProperties(properties)
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .build();
+    store.put(entity, false);
+
+    try {
+      catalogOps.loadTable(ident);
+    } catch (Exception ignored) {
+      // Table doesn't exist on disk, but tableOps delegator resolution is what we test
+    }
+
+    Assertions.assertEquals(1, catalogOps.instantiatedTableOps().size());
+    LanceTableOperations lanceOps =
+        (LanceTableOperations) catalogOps.instantiatedTableOps().get("lance");
+    Assertions.assertNotNull(lanceOps);
+    Assertions.assertFalse(lanceOps.isClosed());
+
+    Session session = lanceOps.session();
+    Assertions.assertNotNull(session);
+    Assertions.assertFalse(session.isClosed());
+
+    catalogOps.close();
+    Assertions.assertTrue(lanceOps.isClosed());
+    Assertions.assertTrue(session.isClosed());
+    Assertions.assertTrue(catalogOps.instantiatedTableOps().isEmpty());
   }
 
   @Test
@@ -1069,6 +1128,91 @@ public class TestGenericCatalogOperations {
 
     Assertions.assertTrue(created.properties().get(Table.PROPERTY_LOCATION).startsWith(location));
     Assertions.assertFalse(created.properties().get(Table.PROPERTY_LOCATION).startsWith("hdfs"));
+  }
+
+  /**
+   * Dropping a declared managed hdfs Lance table removes only metadata and must not hand the
+   * location back to the table location provider for storage reclamation.
+   */
+  @Test
+  public void testDropDeclaredManagedHdfsDoesNotUnprovisionLocation() throws IOException {
+    NameIdentifier schemaIdent = createSchema();
+    String location = "hdfs://namenode:8020/lake/declared_managed";
+    NameIdentifier tableIdent =
+        NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schemaIdent.name(), "declared_managed");
+    store.put(
+        TableEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName("declared_managed")
+            .withNamespace(Namespace.of(METALAKE_NAME, CATALOG_NAME, schemaIdent.name()))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .withProperties(
+                ImmutableMap.of(
+                    Table.PROPERTY_TABLE_FORMAT,
+                    "lance",
+                    Table.PROPERTY_LOCATION,
+                    location,
+                    "lance.declared",
+                    "true"))
+            .build(),
+        false);
+    FakeTableLocationProvider.reset();
+
+    Assertions.assertTrue(opsWithFakeProvider.dropTable(tableIdent));
+    Assertions.assertTrue(FakeTableLocationProvider.unprovisioned().isEmpty());
+    Assertions.assertFalse(store.exists(tableIdent, TABLE));
+  }
+
+  /**
+   * Purging a declared external hdfs Lance table (even when external purge is enabled) removes only
+   * metadata and must not hand the location back to the table location provider for reclamation.
+   */
+  @Test
+  public void testPurgeDeclaredExternalHdfsDoesNotUnprovisionLocation() throws IOException {
+    GenericCatalogOperations externalPurgeOps = new GenericCatalogOperations(store, idGenerator);
+    externalPurgeOps.initialize(
+        ImmutableMap.of(
+            GenericCatalogPropertiesMetadata.TABLE_LOCATION_PROVIDER,
+            FakeTableLocationProvider.NAME,
+            "lance.allow-external-table-purge",
+            "true"),
+        null,
+        new GenericCatalog());
+    String schemaName = randomSchemaName();
+    NameIdentifier schemaIdent =
+        NameIdentifierUtil.ofSchema(METALAKE_NAME, CATALOG_NAME, schemaName);
+    externalPurgeOps.createSchema(
+        schemaIdent,
+        "schema comment",
+        StringIdentifier.newPropertiesWithId(StringIdentifier.fromId(idGenerator.nextId()), null));
+    String location = "hdfs://namenode:8020/lake/declared_external";
+    NameIdentifier tableIdent =
+        NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schemaName, "declared_external");
+    store.put(
+        TableEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName("declared_external")
+            .withNamespace(Namespace.of(METALAKE_NAME, CATALOG_NAME, schemaName))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .withProperties(
+                ImmutableMap.of(
+                    Table.PROPERTY_TABLE_FORMAT,
+                    "lance",
+                    Table.PROPERTY_EXTERNAL,
+                    "true",
+                    Table.PROPERTY_LOCATION,
+                    location,
+                    "lance.declared",
+                    "true"))
+            .build(),
+        false);
+    FakeTableLocationProvider.reset();
+
+    Assertions.assertTrue(externalPurgeOps.purgeTable(tableIdent));
+    Assertions.assertTrue(FakeTableLocationProvider.unprovisioned().isEmpty());
+    Assertions.assertFalse(store.exists(tableIdent, TABLE));
   }
 
   private NameIdentifier createSchema() {

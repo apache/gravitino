@@ -38,8 +38,11 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.SupportsDomainOperations.LockedDomainState;
+import org.apache.gravitino.domain.DefinitionMemberPage;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.exceptions.NonEmptyDomainException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
@@ -47,6 +50,7 @@ import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.EntityChangeLogWriter;
+import org.apache.gravitino.storage.relational.mapper.DomainMemberMapper;
 import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.DomainRelMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
@@ -55,6 +59,7 @@ import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
 import org.apache.gravitino.storage.relational.po.DomainPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.TagValue;
@@ -125,6 +130,30 @@ public class DomainMetaService {
     String metalakeName = ident.namespace().level(0);
     DomainPO domainPO = getDomainPOByMetalakeAndName(metalakeName, ident.name());
     return fromDomainPOWithParent(domainPO, ident.namespace());
+  }
+
+  /** Lists direct definitions after checking management access in the same database snapshot. */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "listDefinitionMembers")
+  public DefinitionMemberPage listDefinitionMembers(
+      NameIdentifier ident, int limit, int offset, Consumer<DomainEntity> authorize) {
+    Preconditions.checkArgument(limit >= 1 && limit <= 1000, "limit must be between 1 and 1000");
+    Preconditions.checkArgument(offset >= 0, "offset must be nonnegative");
+    return SqlSessions.readSnapshot(
+        () -> {
+          DomainPO domain = getDomainPOByMetalakeAndName(ident.namespace().level(0), ident.name());
+          authorize.accept(fromDomainPOWithParent(domain, ident.namespace()));
+          List<DomainMemberMapper.NamedMember> members =
+              SessionUtils.getWithoutCommit(
+                  DomainMemberMapper.class,
+                  mapper ->
+                      mapper.liveMembers(
+                          domain.metalakeId(), domain.domainId(), limit + 1, offset));
+          boolean hasMore = members.size() > limit;
+          return new DefinitionMemberPage(
+              List.copyOf(hasMore ? members.subList(0, limit) : members), hasMore);
+        });
   }
 
   /**
@@ -453,6 +482,10 @@ public class DomainMetaService {
                     + " updateDomainBackingTagAndGet",
                 identifier);
 
+            Preconditions.checkArgument(
+                !Domain.GENERAL.equals(oldDomainEntity.name())
+                    || Domain.GENERAL.equals(updatedDomainEntity.name()),
+                "The built-in General domain cannot be renamed");
             DomainPO newDomainPO = DomainPO.updateDomainPO(lockedDomainPO, updatedDomainEntity);
             updateDomainWithVersion(identifier, mapper, lockedDomainPO, newDomainPO);
             // Domains bypass the entity cache, but peers still cache authorization name-to-ID
@@ -477,6 +510,7 @@ public class DomainMetaService {
    * @param identifier The domain identifier.
    * @return True if the domain is deleted, false if it does not exist.
    * @throws NonEmptyEntityException If the domain has sub-domains.
+   * @throws NonEmptyDomainException If definitions still belong to the domain.
    */
   public boolean deleteDomain(NameIdentifier identifier) {
     return deleteDomain(identifier, domain -> {});
@@ -503,7 +537,7 @@ public class DomainMetaService {
   }
 
   /**
-   * Hard-deletes the domains and the parent edges soft-deleted before the given time.
+   * Hard-deletes domains, parent edges and shared memberships soft-deleted before the given time.
    *
    * @param legacyTimeline The time before which soft-deleted rows are removed.
    * @param limit The maximum number of rows to remove from each table.
@@ -515,6 +549,7 @@ public class DomainMetaService {
   public int deleteDomainMetasByLegacyTimeline(long legacyTimeline, int limit) {
     int[] domainDeletedCount = new int[] {0};
     int[] domainRelDeletedCount = new int[] {0};
+    int[] memberDeletedCount = new int[] {0};
 
     SessionUtils.doMultipleWithCommit(
         () ->
@@ -526,9 +561,13 @@ public class DomainMetaService {
             domainRelDeletedCount[0] =
                 SessionUtils.getWithoutCommit(
                     DomainRelMapper.class,
-                    mapper -> mapper.deleteDomainRelsByLegacyTimeline(legacyTimeline, limit)));
+                    mapper -> mapper.deleteDomainRelsByLegacyTimeline(legacyTimeline, limit)),
+        () ->
+            memberDeletedCount[0] =
+                SessionUtils.getWithoutCommit(
+                    DomainMemberMapper.class, mapper -> mapper.purge(legacyTimeline, limit)));
 
-    return domainDeletedCount[0] + domainRelDeletedCount[0];
+    return domainDeletedCount[0] + domainRelDeletedCount[0] + memberDeletedCount[0];
   }
 
   /**
@@ -589,7 +628,20 @@ public class DomainMetaService {
             check.accept(
                 DomainRelService.getInstance()
                     .toEntityWithParent(lockedDomainPO, identifier.namespace()));
+            Preconditions.checkArgument(
+                !Domain.GENERAL.equals(lockedDomainPO.domainName()),
+                "The built-in General domain cannot be deleted");
             DomainRelService.getInstance().checkDomainHasNoSubDomains(identifier, domainId);
+            // A plain read at read committed sees every membership committed before this
+            // exclusive lock: term writers hold a share lock on the domain row while adding.
+            if (SessionUtils.getWithoutCommit(
+                DomainMemberMapper.class, mapper -> mapper.hasMembers(domainId))) {
+              throw new NonEmptyDomainException(
+                  "Domain %s under metalake %s contains definition members. Remove their memberships first."
+                      + " For glossary terms, move the term to another governing domain or clear its domain."
+                      + " Clearing moves the term to General and requires creation authority or approval at that destination.",
+                  identifier.name(), identifier.namespace().level(0));
+            }
             deleteDomainWithVersion(identifier, lockedDomainPO);
             EntityChangeLogWriter.append(identifier, Entity.EntityType.DOMAIN, OperateType.DROP);
           },
@@ -762,6 +814,10 @@ public class DomainMetaService {
             && Objects.equals(existingDomainPO.backingTagValue(), domainEntity.backingTagValue()),
         "The backing tag of domain %s cannot be changed by replacing it",
         domainEntity.nameIdentifier());
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(existingDomainPO.domainName())
+            || Domain.GENERAL.equals(domainEntity.name()),
+        "The General domain cannot be renamed");
     DomainPO replacementDomainPO = DomainPO.updateDomainPO(existingDomainPO, domainEntity);
     NameIdentifier observedIdentifier =
         NameIdentifier.of(domainEntity.namespace(), existingDomainPO.domainName());

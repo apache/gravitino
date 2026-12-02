@@ -72,6 +72,10 @@ Gravitino MCP server supports the following tools, and you could export tool by 
 | Tool name                           | Description                                                                    | Tag              |
 |-------------------------------------|--------------------------------------------------------------------------------|------------------|
 | `list_metalakes`                    | Retrieve the metalakes the caller can access.                                  | `metalake`       |
+| `search_kb_articles`                | Browse or search published Article summaries.                                  | `kb_article`     |
+| `get_kb_article`                    | Read published Article content and visible bindings.                           | `kb_article`     |
+| `list_kb_articles_for_term`         | List published Articles directly bound to a Term.                              | `kb_article`     |
+| `list_kb_articles_for_object`       | List published Articles directly bound to an asset.                            | `kb_article`     |
 | `get_list_of_catalogs`              | Retrieve a list of all catalogs in the system.                                 | `catalog`        |
 | `create_catalog`                    | Create a new catalog.                                                          | `catalog`        |
 | `alter_catalog`                     | Alter an existing catalog.                                                     | `catalog`        |
@@ -143,6 +147,7 @@ Gravitino MCP server supports the following tools, and you could export tool by 
 | `list_metric_infos`                 | List complete visible metrics across Semantic Models in a schema.              | `semantic_model` |
 | `list_semantic_model_datasets`      | List visible datasets directly associated with a source table or view.         | `semantic_model` |
 | `load_semantic_model`               | Load a Semantic Model's metadata and definition.                               | `semantic_model` |
+| `list_semantic_model_revisions`     | List visible retained revisions newest first.                                  | `semantic_model` |
 | `create_semantic_model`             | Create a Semantic Model from a native REST definition.                         | `semantic_model` |
 | `alter_semantic_model`              | Apply Semantic Model updates atomically.                                       | `semantic_model` |
 | `drop_semantic_model`               | Drop a Semantic Model's metadata.                                              | `semantic_model` |
@@ -151,6 +156,12 @@ Gravitino MCP server supports the following tools, and you could export tool by 
 | `list_subdomains`                   | Retrieve immediate subdomains of a domain.                                     | `domain`         |
 | `list_domain_members`               | List directly tagged or expanded effective members of a domain.                | `domain`         |
 | `list_domains_for_metadata`         | List domains associated with a metadata leaf object.                           | `domain`         |
+| `resolve_business_term`             | Find approved terms by exact name or synonym for each input phrase.            | `glossary`       |
+| `get_term`                          | Read an approved term and its visible domains and relations.                   | `glossary`       |
+| `list_terms`                        | Browse approved terms by domain or name fragment.                              | `glossary`       |
+| `get_term_hierarchy`                | List the approved ancestors or descendants of a term.                          | `glossary`       |
+| `list_metadata_by_term`             | List the visible metadata and metric bindings of an approved term.             | `glossary`       |
+| `list_terms_for_metadata`           | List the approved terms for a metadata object.                                 | `glossary`       |
 
 ### Semantic Models
 
@@ -234,16 +245,90 @@ For example, call `create_semantic_model` with the following arguments after the
 non-empty `datasets` array and supports optional `relationships`, `metrics`,
 `aiContext`, and `customExtensions` fields.
 `comment` and `properties` are optional. Load, create, and alter return the model object
-with its definition, properties, and audit information.
+with its definition, properties, audit information, revision, and publication status.
+`load_semantic_model` uses the active revision by default. Pass a positive revision number or
+`"latest"` as `revision` to load a saved revision. Use `list_semantic_model_revisions` to
+read revision summaries, including publisher details for published revisions. Drafts require
+modify access.
 
 `alter_semantic_model` accepts `catalog_name`, `schema_name`, `semantic_model_name`, and
 an ordered, non-empty `updates` array. Supported `@type` values are `rename`,
 `updateComment`, `setProperty`, `removeProperty`, and `replaceDefinition`. For example,
 `[{"@type": "updateComment", "newComment": null}]` clears the comment.
-`replaceDefinition` requires the complete native definition and revalidates source access.
+Send `rename` on its own. `replaceDefinition` requires the complete native definition and
+revalidates source access. Load `"latest"`, then pass the returned revision as `expected_revision`.
+On a conflict, reload, reapply the edits, and retry.
 
 `drop_semantic_model` takes the model's catalog, schema, and name and returns a JSON boolean
 indicating whether it was dropped. It removes semantic metadata without deleting source tables or data.
+
+### Business glossary (read-only)
+
+Use `--include-tool-tags glossary` to expose the six glossary tools. Include
+`table` and `semantic_model` in the comma-separated list to follow column and
+metric bindings. Each glossary request uses the selected metalake and the
+effective Gravitino identity. Gravitino filters roots and relations to readable
+`APPROVED` terms and returns only visible domains and binding targets.
+
+For “net revenue from VIP active users last month”, call `resolve_business_term`
+with whole, singular business phrases. Supply `domain` when the question names one.
+
+```json
+{"words": ["net revenue", "VIP", "active user"], "domain": "Sales"}
+```
+
+The tool groups exact name and synonym matches by input phrase. Use the returned
+domains to disambiguate multiple matches, or ask the user. Ask what an unmatched
+phrase means. Verify terms discovered through generic metadata tools with
+`get_term` before using their definitions.
+
+For a column binding, pass its `catalog`, `schema` and `name` to
+`get_table_metadata_details` as `catalog_name`, `schema_name` and `table_name`.
+The `column` field identifies the column in that table. For a metric, use
+`load_semantic_model` with `catalog_name`, `schema_name` and `semantic_model_name`,
+then find `metric` in the model definition. Pass the same `metalake` to each
+tool. Follow-up reads enforce their own privileges.
+
+A match contains up to 20 visible bindings by default. When `bindings_truncated`
+is true, `list_metadata_by_term` returns all visible bindings for that term and
+accepts optional `kind` and `types` filters. If the lookup exceeds its work limit,
+retry with the same domain and `include_bindings=false` to get definitions,
+then request bindings for a selected term. If the definition-only lookup also
+exceeds the limit, narrow the query.
+
+Use `list_terms` to browse definitions by domain or name fragment,
+`get_term_hierarchy` to walk ancestors or descendants, and `list_terms_for_metadata`
+to look up definitions for an object. Tables include column terms and semantic
+models include metric terms.
+
+### Knowledge Base Articles (read-only)
+
+Use the `kb_article` tag to read `PUBLISHED` Articles in the selected metalake.
+When you know the Term or asset, start with `list_kb_articles_for_term` or
+`list_kb_articles_for_object`. Otherwise, choose a relevant Domain with
+`list_of_domains` and browse its summaries with `search_kb_articles`. Omit `q`
+when browsing. To narrow the results, add `q` to search titles, synonyms and
+bodies within that Domain. Keep the same scope when a page is empty.
+
+When a summary page returns `hasMore: true`, advance `offset` by the number of
+Articles returned.
+Call `get_kb_article` for a selected Article. It returns stored source text and
+its `MARKDOWN` or `HTML` format, plus visible binding previews. To continue a
+preview, advance the same paging arguments if `termsHasMore` or `objectsHasMore`
+is true.
+
+Each bound target requires its own read permission. For example, a table binding
+with `namespace=["warehouse", "sales"]` and `name="orders"` supplies the following
+arguments to `get_table_metadata_details` within the same metalake.
+
+```json
+{"catalog_name": "warehouse", "schema_name": "sales", "table_name": "orders"}
+```
+
+For a Semantic Model, pass its leaf name as `semantic_model_name` to
+`load_semantic_model` with the catalog and schema from its namespace. Preserve
+each component, including literal dots. For a bound Term, use its name with the
+Glossary tool `get_term` when available.
 
 ### Domains (read-only)
 

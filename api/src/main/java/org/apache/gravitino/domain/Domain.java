@@ -34,9 +34,9 @@ import org.apache.gravitino.exceptions.TagAlreadyExistsException;
  * A domain groups metadata objects from any catalog under a business name, such as "Finance". A
  * leaf metadata object, of a type in {@link DomainMember#SUPPORTED_TYPES}, is a member of a domain
  * when it carries the domain's backing tag, directly or inherited from its catalog or schema. The
- * default member listing includes catalogs and schemas that directly carry a backing tag.
- * Membership depends only on the presence of the backing tag: a value on an assignment of the tag
- * is ignored.
+ * default member listing includes catalogs and schemas that directly carry a backing tag. Only an
+ * assignment of the backing tag without a value makes an object a member; an assignment with a
+ * value does not.
  *
  * <p>Names have 1 to 64 ASCII letters, digits, underscores or hyphens and may not start with a
  * hyphen. The names {@code *} and {@code system} (in any letter case) are reserved.
@@ -58,6 +58,9 @@ import org.apache.gravitino.exceptions.TagAlreadyExistsException;
  */
 @Evolving
 public interface Domain extends Auditable {
+
+  /** Name of the built-in governing domain for definitions created without a domain choice. */
+  String GENERAL = "General";
 
   /** The status of a domain. */
   enum Status {
@@ -109,9 +112,9 @@ public interface Domain extends Auditable {
   Optional<String> parent();
 
   /**
-   * Returns the name of the backing tag of the domain. The metadata objects that carry this tag,
-   * with or without values, are the members of the domain; any value on an assignment of the tag is
-   * ignored. A tag backs at most one domain.
+   * Returns the name of the backing tag of the domain. The metadata objects that carry this tag
+   * without a value are the members of the domain; an assignment with a value does not make an
+   * object a member. A tag backs at most one domain.
    *
    * <p>The domain refers to the tag itself, not to its name: a renamed tag keeps backing the
    * domain, and a new tag with the name of a deleted one does not.
@@ -167,8 +170,8 @@ public interface Domain extends Auditable {
    * @throws NoSuchDomainException If this domain or the parent does not exist or is not visible to
    *     the caller.
    * @throws IllegalArgumentException If this domain cannot be attached to the parent, for example
-   *     because the parent is this domain or a sub-domain, this domain has sub-domains, or this
-   *     domain is published and the parent is not.
+   *     because this is the built-in General domain, the parent is this domain or a sub-domain,
+   *     this domain has sub-domains, or this domain is published and the parent is not.
    */
   Domain attachToParent(String parent) throws NoSuchDomainException, IllegalArgumentException;
 
@@ -199,7 +202,8 @@ public interface Domain extends Auditable {
    * @throws BackingTagAlreadyBoundException If the tag already backs another domain.
    * @throws ForbiddenException If a tag is set and the caller owns neither the tag nor the
    *     metalake. Removing the backing tag needs no privilege on the tag.
-   * @throws IllegalArgumentException If the tag name is blank.
+   * @throws IllegalArgumentException If the tag name is blank, or the binding changes to a tag with
+   *     an allowed-values list.
    */
   Domain updateBackingTag(@Nullable String backingTag)
       throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,
@@ -210,7 +214,8 @@ public interface Domain extends Auditable {
    *
    * <p>The backing tag is always given explicitly. With {@code createBackingTag} set, a new tag
    * without values is created with the given name and owned by the caller; otherwise the given
-   * existing tag is bound, whatever values it allows. An existing tag is never adopted implicitly.
+   * existing tag is bound, which must accept an assignment without a value: a tag with an
+   * allowed-values list cannot back a domain. An existing tag is never adopted implicitly.
    *
    * <p>The sub-domain, a new backing tag and the link to this domain are created together: if the
    * creation fails, none of them is created, and an existing tag to bind is left unchanged.
@@ -229,8 +234,9 @@ public interface Domain extends Auditable {
    * @throws BackingTagAlreadyBoundException If the existing tag already backs another domain.
    * @throws ForbiddenException If the caller does not own the existing backing tag or the metalake,
    *     or may not create tags.
-   * @throws IllegalArgumentException If the backing tag is null or blank, this domain is itself a
-   *     sub-domain, or the sub-domain cannot be created under this domain.
+   * @throws IllegalArgumentException If the backing tag is null or blank, the existing backing tag
+   *     has an allowed-values list, this domain is itself a sub-domain, or the sub-domain cannot be
+   *     created under this domain.
    */
   Domain createSubdomain(
       String name,
@@ -265,10 +271,13 @@ public interface Domain extends Auditable {
    * object is listed once, with all its {@link DomainMember#relations() relations} to this domain.
    *
    * <p>By default the direct members are listed: the objects that carry a backing tag in the scope
-   * themselves, which are leaf objects of the {@link DomainMember#SUPPORTED_TYPES supported types},
-   * catalogs and schemas. A directly tagged descendant is listed even when its catalog or schema
-   * also matches. Descendants that match only through inheritance require expansion. The relations
-   * are {@link DomainRelation.Type#DIRECT} for this domain's own assignments and {@link
+   * themselves without a value, which are leaf objects of the {@link DomainMember#SUPPORTED_TYPES
+   * supported types}, catalogs and schemas. An assignment of a backing tag with a value, such as
+   * {@code finance=risk}, gives the object no relation to the domain of that tag; the object can
+   * still be listed through another relation, such as a visible sub-domain's backing tag. A
+   * directly tagged descendant is listed even when its catalog or schema also matches. Descendants
+   * that match only through inheritance require expansion. The relations are {@link
+   * DomainRelation.Type#DIRECT} for this domain's own assignments and {@link
    * DomainRelation.Type#VIA_SUBDOMAIN} for those of its sub-domains.
    *
    * <p>When the filter {@link DomainMemberFilter#expand() expands} the listing, a catalog or schema
@@ -284,4 +293,28 @@ public interface Domain extends Auditable {
    * @throws NoSuchDomainException If this domain does not exist or is not visible to the caller.
    */
   DomainMember[] listMembers(DomainMemberFilter filter) throws NoSuchDomainException;
+
+  /**
+   * Lists directly assigned definitions for a caller with MANAGE_DOMAIN on this Domain. Includes
+   * the identities of hidden drafts. Content reads require separate authorization.
+   *
+   * @param limit maximum page size, from 1 through 1,000
+   * @param offset number of direct members to skip
+   * @return a page of member types and names, ordered by type and stable ID
+   * @throws NoSuchDomainException If this domain does not exist or is not visible to the caller.
+   * @throws IllegalArgumentException If the limit or offset is outside its documented range.
+   * @throws UnsupportedOperationException if the implementation does not support definition
+   *     membership
+   */
+  default DefinitionMemberPage listDefinitionMembers(int limit, int offset) {
+    throw new UnsupportedOperationException("Domain definition membership is unsupported");
+  }
+
+  /**
+   * @return the first page of up to 20 directly assigned definitions
+   * @throws NoSuchDomainException If this domain does not exist or is not visible to the caller.
+   */
+  default DefinitionMemberPage listDefinitionMembers() {
+    return listDefinitionMembers(20, 0);
+  }
 }
