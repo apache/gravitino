@@ -19,6 +19,7 @@
 package org.apache.gravitino.lance.service.authorization;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -52,23 +53,28 @@ class TestLanceAuthorizationTableLocationAuthorizer {
   }
 
   @Test
-  void testNonOwnerRejectedWhenCatalogAndSchemaHaveNoLocation() {
+  void testNonOwnerRejectedWhenCatalogHasNoLocationEvenIfSchemaSetsLocation() {
     LanceAuthorizationTableLocationAuthorizer authorizer =
         new LanceAuthorizationTableLocationAuthorizer(catalog -> false);
     Catalog catalog = mockCatalog("repro_lcat", Collections.emptyMap());
-    Schema schema = mockSchema("mine_s", Collections.emptyMap());
+    // Mutable schema.location must not allow a schema owner to grant themselves an arbitrary scope.
+    Schema schema = mockSchema("mine_s", Map.of(Schema.PROPERTY_LOCATION, "file:///tmp/victim_s"));
 
     ForbiddenException ex =
         assertThrows(
             ForbiddenException.class,
-            () -> authorizer.authorizeTableLocation(catalog, schema, "file:///tmp/any/t1"));
+            () ->
+                authorizer.authorizeTableLocation(
+                    catalog, schema, "file:///tmp/victim_s/t1?X-Amz-Signature=SECRET"));
     assertTrue(ex.getMessage().contains("repro_lcat.mine_s"));
+    assertFalse(ex.getMessage().contains("victim_s"));
+    assertFalse(ex.getMessage().contains("SECRET"));
   }
 
   @Test
   void testNonOwnerLocalLocationValidationAndSymlinkDefense(@TempDir Path tempDir)
       throws Exception {
-    Path catalogDir = Files.createDirectories(tempDir.resolve("repro_lcat"));
+    Path catalogDir = Files.createDirectories(tempDir.resolve("repro lcat"));
     Path mineSchemaDir = Files.createDirectories(catalogDir.resolve("mine_s"));
     Path victimSchemaDir = Files.createDirectories(catalogDir.resolve("victim_s"));
     Path victimTableDir = Files.createDirectories(victimSchemaDir.resolve("vt"));
@@ -84,13 +90,15 @@ class TestLanceAuthorizationTableLocationAuthorizer {
         new LanceAuthorizationTableLocationAuthorizer(catalog -> false);
     Catalog catalog =
         mockCatalog("repro_lcat", Map.of(Catalog.PROPERTY_LOCATION, catalogDir.toUri().toString()));
-    Schema mineSchema = mockSchema("mine_s", Collections.emptyMap());
+    // Even if schema owner rewrote schema.location to victim_s, catalog-derived root wins.
+    Schema mineSchema =
+        mockSchema("mine_s", Map.of(Schema.PROPERTY_LOCATION, victimSchemaDir.toUri().toString()));
 
-    // Valid locations strictly inside mine_s
+    // Valid locations strictly inside mine_s (both file: URI and bare path with spaces)
     assertDoesNotThrow(
         () ->
             authorizer.authorizeTableLocation(
-                catalog, mineSchema, mineSchemaDir.resolve("t1").toUri().toString()));
+                catalog, mineSchema, mineSchemaDir.resolve("table 1").toUri().toString()));
     assertDoesNotThrow(
         () ->
             authorizer.authorizeTableLocation(
@@ -98,14 +106,18 @@ class TestLanceAuthorizationTableLocationAuthorizer {
     assertDoesNotThrow(
         () ->
             authorizer.authorizeTableLocation(
-                catalog, mineSchema, mineSchemaDir.resolve("bare_t3").toString()));
+                catalog, mineSchema, mineSchemaDir.resolve("table 1").toString()));
 
     // Another schema's directory and another table's location (issue #13696 reproductions)
-    assertThrows(
-        ForbiddenException.class,
-        () ->
-            authorizer.authorizeTableLocation(
-                catalog, mineSchema, victimSchemaDir.toUri().toString()));
+    ForbiddenException deniedSchema =
+        assertThrows(
+            ForbiddenException.class,
+            () ->
+                authorizer.authorizeTableLocation(
+                    catalog, mineSchema, victimSchemaDir.toUri().toString()));
+    assertFalse(deniedSchema.getMessage().contains("victim_s"));
+    assertFalse(deniedSchema.getMessage().contains(catalogDir.toString()));
+
     assertThrows(
         ForbiddenException.class,
         () ->
@@ -128,11 +140,14 @@ class TestLanceAuthorizationTableLocationAuthorizer {
         () ->
             authorizer.authorizeTableLocation(
                 catalog, mineSchema, mineSchemaDir.toUri() + "../victim_s/vt"));
-    assertThrows(
-        ForbiddenException.class,
-        () ->
-            authorizer.authorizeTableLocation(
-                catalog, mineSchema, mineSchemaDir.resolve("t1").toUri() + "?foo=bar"));
+    ForbiddenException signedDenied =
+        assertThrows(
+            ForbiddenException.class,
+            () ->
+                authorizer.authorizeTableLocation(
+                    catalog, mineSchema, mineSchemaDir.resolve("t1").toUri() + "?sig=SECRET"));
+    assertFalse(signedDenied.getMessage().contains("SECRET"));
+    assertFalse(signedDenied.getMessage().contains("sig="));
     assertThrows(
         ForbiddenException.class,
         () ->
@@ -144,7 +159,7 @@ class TestLanceAuthorizationTableLocationAuthorizer {
             authorizer.authorizeTableLocation(
                 catalog, mineSchema, "file://otherhost" + mineSchemaDir.resolve("t1")));
 
-    // Symlink escaping mine_s into victim_s and dangling symlink
+    // Symlink escaping mine_s into victim_s, symlink/.. lexical trap, and dangling symlink
     assertThrows(
         ForbiddenException.class,
         () ->
@@ -157,50 +172,56 @@ class TestLanceAuthorizationTableLocationAuthorizer {
                 catalog, mineSchema, symlinkToVictim.toUri().toString()));
     assertThrows(
         ForbiddenException.class,
+        () -> authorizer.authorizeTableLocation(catalog, mineSchema, symlinkToVictim + "/../t1"));
+    assertThrows(
+        ForbiddenException.class,
         () ->
             authorizer.authorizeTableLocation(
                 catalog, mineSchema, danglingSymlink.resolve("t1").toUri().toString()));
   }
 
   @Test
-  void testNonOwnerSchemaLocationOverridesCatalogLocation() {
+  void testNonOwnerRemoteUriValidationAndRedaction() {
     LanceAuthorizationTableLocationAuthorizer authorizer =
         new LanceAuthorizationTableLocationAuthorizer(catalog -> false);
-    Catalog catalog =
-        mockCatalog("cat", Map.of(Catalog.PROPERTY_LOCATION, "s3://bucket/catalog_root"));
-    Schema schema = mockSchema("mine_s", Map.of(Schema.PROPERTY_LOCATION, "s3://bucket/v1/"));
+    Catalog catalog = mockCatalog("cat", Map.of(Catalog.PROPERTY_LOCATION, "s3://bucket/v1/"));
+    Schema schema = mockSchema("mine_s", Collections.emptyMap());
 
     assertDoesNotThrow(
-        () -> authorizer.authorizeTableLocation(catalog, schema, "s3://bucket/v1/table1"));
+        () -> authorizer.authorizeTableLocation(catalog, schema, "s3://bucket/v1/mine_s/table1"));
     assertDoesNotThrow(
-        () -> authorizer.authorizeTableLocation(catalog, schema, "S3://BUCKET/v1/sub/table1/"));
+        () ->
+            authorizer.authorizeTableLocation(
+                catalog, schema, "S3://BUCKET/v1/mine_s/sub/table1/"));
 
-    // Must not match catalog root when schema specifies its own location
+    // Segment boundary, root itself, traversal, scheme/host mismatch, signed query
+    assertThrows(
+        ForbiddenException.class,
+        () -> authorizer.authorizeTableLocation(catalog, schema, "s3://bucket/v1/mine_s2/table1"));
+    assertThrows(
+        ForbiddenException.class,
+        () -> authorizer.authorizeTableLocation(catalog, schema, "s3://bucket/v1/mine_s/"));
     assertThrows(
         ForbiddenException.class,
         () ->
             authorizer.authorizeTableLocation(
-                catalog, schema, "s3://bucket/catalog_root/mine_s/table1"));
-
-    // Segment boundary, root itself, traversal, scheme/host mismatch, query
+                catalog, schema, "s3://bucket/v1/mine_s/../victim_s/table1"));
     assertThrows(
         ForbiddenException.class,
-        () -> authorizer.authorizeTableLocation(catalog, schema, "s3://bucket/v10/table1"));
+        () -> authorizer.authorizeTableLocation(catalog, schema, "s3a://bucket/v1/mine_s/table1"));
     assertThrows(
         ForbiddenException.class,
-        () -> authorizer.authorizeTableLocation(catalog, schema, "s3://bucket/v1/"));
-    assertThrows(
-        ForbiddenException.class,
-        () -> authorizer.authorizeTableLocation(catalog, schema, "s3://bucket/v1/../v2/table1"));
-    assertThrows(
-        ForbiddenException.class,
-        () -> authorizer.authorizeTableLocation(catalog, schema, "s3a://bucket/v1/table1"));
-    assertThrows(
-        ForbiddenException.class,
-        () -> authorizer.authorizeTableLocation(catalog, schema, "s3://other-bucket/v1/table1"));
-    assertThrows(
-        ForbiddenException.class,
-        () -> authorizer.authorizeTableLocation(catalog, schema, "s3://bucket/v1/table1?x=1"));
+        () ->
+            authorizer.authorizeTableLocation(
+                catalog, schema, "s3://other-bucket/v1/mine_s/table1"));
+    ForbiddenException queryDenied =
+        assertThrows(
+            ForbiddenException.class,
+            () ->
+                authorizer.authorizeTableLocation(
+                    catalog, schema, "s3://bucket/v1/mine_s/table1?X-Amz-Signature=TOPSECRET"));
+    assertFalse(queryDenied.getMessage().contains("TOPSECRET"));
+    assertFalse(queryDenied.getMessage().contains("s3://"));
   }
 
   private static Catalog mockCatalog(String name, Map<String, String> properties) {
