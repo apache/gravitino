@@ -30,18 +30,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Checks that the GCS connector, the Google API and auth clients and the Gravitino GCS classes in
@@ -86,28 +87,53 @@ class TestGcpBundleConnectorLinkage {
     assertTrue(missing.isEmpty(), "Missing relocated or unrelocated Jackson classes: " + missing);
   }
 
-  // An object type in a field, parameter or return type descriptor or in a generic signature, for
-  // example Lcom/example/Type; or Lcom/example/Type<. Not preceded by a name character, so a plain
-  // internal name that contains an L is not matched.
-  private static final Pattern DESCRIPTOR_TYPE =
-      Pattern.compile("(?<![A-Za-z0-9_$/])L([A-Za-z0-9_$/]+)[;<]");
-
   /**
    * A class that refers to an unrelocated Jackson class only in the return type of a method, so the
    * type is in a descriptor and not in a class entry of the constant pool.
    */
   @Test
   void testTypesInDescriptorsAreFound(@TempDir Path dir) throws Exception {
+    Set<String> references =
+        compileAndReadReferencedClasses(
+            dir,
+            "public class Fixture { com.fasterxml.jackson.core.Stub create() { return null; } }");
+    assertTrue(
+        references.contains("com/fasterxml/jackson/core/Stub"),
+        "A type that is only in a method return descriptor was not found");
+  }
+
+  /**
+   * Separate fixtures whose only Jackson reference is in a method parameter descriptor (including
+   * immediately after primitives or primitive arrays), a generic parameter signature, or a field
+   * descriptor, so return-type detection cannot mask a failure.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "public class Fixture { void accept(int n, com.fasterxml.jackson.core.Stub value) {} }",
+        "public class Fixture { void accept(int[] nums, boolean flag,"
+            + " com.fasterxml.jackson.core.Stub value) {} }",
+        "public class Fixture { void accept(int n,"
+            + " java.util.List<com.fasterxml.jackson.core.Stub> values) {} }",
+        "public class Fixture { com.fasterxml.jackson.core.Stub field; }"
+      })
+  void testTypesInParameterAndFieldDescriptorsAreFound(String fixtureSource, @TempDir Path dir)
+      throws Exception {
+    Set<String> references = compileAndReadReferencedClasses(dir, fixtureSource);
+    assertTrue(
+        references.contains("com/fasterxml/jackson/core/Stub"),
+        "A type in a parameter or field descriptor was not found for: " + fixtureSource);
+  }
+
+  private static Set<String> compileAndReadReferencedClasses(Path dir, String fixtureSource)
+      throws Exception {
     Path sources = dir.resolve("src");
     Files.createDirectories(sources.resolve("com/fasterxml/jackson/core"));
     Files.write(
         sources.resolve("com/fasterxml/jackson/core/Stub.java"),
         "package com.fasterxml.jackson.core; public class Stub {}"
             .getBytes(StandardCharsets.UTF_8));
-    Files.write(
-        sources.resolve("Fixture.java"),
-        ("public class Fixture {" + " com.fasterxml.jackson.core.Stub create() { return null; } }")
-            .getBytes(StandardCharsets.UTF_8));
+    Files.write(sources.resolve("Fixture.java"), fixtureSource.getBytes(StandardCharsets.UTF_8));
     JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
     assertNotNull(compiler, "The tests need a JDK");
     Path classes = Files.createDirectories(dir.resolve("classes"));
@@ -123,9 +149,7 @@ class TestGcpBundleConnectorLinkage {
             sources.resolve("com/fasterxml/jackson/core/Stub.java").toString()));
 
     try (InputStream in = Files.newInputStream(classes.resolve("Fixture.class"))) {
-      assertTrue(
-          referencedClasses(in).contains("com/fasterxml/jackson/core/Stub"),
-          "A type that is only in a method descriptor was not found");
+      return referencedClasses(in);
     }
   }
 
@@ -182,10 +206,7 @@ class TestGcpBundleConnectorLinkage {
     Set<String> classes = new TreeSet<>();
     for (String value : utf8) {
       if (value != null) {
-        Matcher matcher = DESCRIPTOR_TYPE.matcher(value);
-        while (matcher.find()) {
-          classes.add(matcher.group(1));
-        }
+        addTypesFromDescriptorOrSignature(value, classes);
       }
     }
     for (int index : classNames) {
@@ -195,5 +216,265 @@ class TestGcpBundleConnectorLinkage {
       }
     }
     return classes;
+  }
+
+  private static void addTypesFromDescriptorOrSignature(String value, Set<String> classes) {
+    if (value.isEmpty()) {
+      return;
+    }
+    DescriptorSignatureParser parser = new DescriptorSignatureParser(value);
+    if (parser.parse()) {
+      classes.addAll(parser.classes);
+    }
+  }
+
+  /**
+   * Minimal recursive-descent parser for JVM field/method descriptors and generic signatures (JVMS
+   * §4.3, §4.7.9.1) so adjacent primitive and object descriptors such as {@code
+   * (ILcom/example/Type;)V} are parsed token by token.
+   */
+  private static final class DescriptorSignatureParser {
+    private final String input;
+    private final Set<String> classes = new LinkedHashSet<>();
+    private int pos;
+
+    private DescriptorSignatureParser(String input) {
+      this.input = input;
+    }
+
+    private boolean parse() {
+      char first = input.charAt(0);
+      if (first == '<') {
+        if (!parseTypeParameters() || pos >= input.length()) {
+          return false;
+        }
+        return input.charAt(pos) == '(' ? parseMethodSignatureTail() : parseClassSignatureTail();
+      }
+      if (first == '(') {
+        return parseMethodSignatureTail();
+      }
+      if (first == 'L') {
+        return parseClassSignatureTail();
+      }
+      if (first == 'V') {
+        pos++;
+        return pos == input.length();
+      }
+      return parseJavaTypeSignature() && pos == input.length();
+    }
+
+    private boolean parseMethodSignatureTail() {
+      if (!consume('(')) {
+        return false;
+      }
+      while (pos < input.length() && input.charAt(pos) != ')') {
+        if (!parseJavaTypeSignature()) {
+          return false;
+        }
+      }
+      if (!consume(')') || pos >= input.length()) {
+        return false;
+      }
+      if (input.charAt(pos) == 'V') {
+        pos++;
+      } else if (!parseJavaTypeSignature()) {
+        return false;
+      }
+      while (pos < input.length()) {
+        if (!consume('^') || pos >= input.length()) {
+          return false;
+        }
+        char c = input.charAt(pos);
+        if (c == 'L') {
+          if (!parseClassTypeSignature()) {
+            return false;
+          }
+        } else if (c == 'T') {
+          if (!parseTypeVariableSignature()) {
+            return false;
+          }
+        } else {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    private boolean parseClassSignatureTail() {
+      if (!parseClassTypeSignature()) {
+        return false;
+      }
+      while (pos < input.length()) {
+        if (!parseClassTypeSignature()) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    private boolean parseTypeParameters() {
+      if (!consume('<')) {
+        return false;
+      }
+      if (pos >= input.length() || input.charAt(pos) == '>') {
+        return false;
+      }
+      while (pos < input.length() && input.charAt(pos) != '>') {
+        if (!parseIdentifier() || !consume(':')) {
+          return false;
+        }
+        if (pos < input.length() && isReferenceStart(input.charAt(pos))) {
+          if (!parseReferenceTypeSignature()) {
+            return false;
+          }
+        }
+        while (pos < input.length() && input.charAt(pos) == ':') {
+          pos++;
+          if (!parseReferenceTypeSignature()) {
+            return false;
+          }
+        }
+      }
+      return consume('>');
+    }
+
+    private boolean parseJavaTypeSignature() {
+      if (pos >= input.length()) {
+        return false;
+      }
+      if (isBaseType(input.charAt(pos))) {
+        pos++;
+        return true;
+      }
+      return parseReferenceTypeSignature();
+    }
+
+    private boolean parseReferenceTypeSignature() {
+      if (pos >= input.length()) {
+        return false;
+      }
+      switch (input.charAt(pos)) {
+        case 'L':
+          return parseClassTypeSignature();
+        case 'T':
+          return parseTypeVariableSignature();
+        case '[':
+          pos++;
+          return parseJavaTypeSignature();
+        default:
+          return false;
+      }
+    }
+
+    private boolean parseClassTypeSignature() {
+      if (!consume('L')) {
+        return false;
+      }
+      String name = readInternalName();
+      if (name == null) {
+        return false;
+      }
+      classes.add(name);
+      if (pos < input.length() && input.charAt(pos) == '<' && !parseTypeArguments()) {
+        return false;
+      }
+      while (pos < input.length() && input.charAt(pos) == '.') {
+        pos++;
+        int start = pos;
+        if (!parseIdentifier()) {
+          return false;
+        }
+        name = name + '$' + input.substring(start, pos);
+        classes.add(name);
+        if (pos < input.length() && input.charAt(pos) == '<' && !parseTypeArguments()) {
+          return false;
+        }
+      }
+      return consume(';');
+    }
+
+    private boolean parseTypeArguments() {
+      if (!consume('<')) {
+        return false;
+      }
+      if (pos >= input.length() || input.charAt(pos) == '>') {
+        return false;
+      }
+      while (pos < input.length() && input.charAt(pos) != '>') {
+        char c = input.charAt(pos);
+        if (c == '*') {
+          pos++;
+        } else {
+          if (c == '+' || c == '-') {
+            pos++;
+          }
+          if (!parseReferenceTypeSignature()) {
+            return false;
+          }
+        }
+      }
+      return consume('>');
+    }
+
+    private boolean parseTypeVariableSignature() {
+      return consume('T') && parseIdentifier() && consume(';');
+    }
+
+    private boolean parseIdentifier() {
+      int start = pos;
+      while (pos < input.length() && isIdentifierChar(input.charAt(pos))) {
+        pos++;
+      }
+      return pos > start;
+    }
+
+    private String readInternalName() {
+      int start = pos;
+      boolean segmentNonEmpty = false;
+      while (pos < input.length()) {
+        char c = input.charAt(pos);
+        if (c == '/') {
+          if (!segmentNonEmpty) {
+            return null;
+          }
+          segmentNonEmpty = false;
+          pos++;
+        } else if (isIdentifierChar(c)) {
+          segmentNonEmpty = true;
+          pos++;
+        } else {
+          break;
+        }
+      }
+      return segmentNonEmpty ? input.substring(start, pos) : null;
+    }
+
+    private boolean consume(char expected) {
+      if (pos >= input.length() || input.charAt(pos) != expected) {
+        return false;
+      }
+      pos++;
+      return true;
+    }
+
+    private static boolean isBaseType(char c) {
+      return c == 'B' || c == 'C' || c == 'D' || c == 'F' || c == 'I' || c == 'J' || c == 'S'
+          || c == 'Z';
+    }
+
+    private static boolean isReferenceStart(char c) {
+      return c == 'L' || c == 'T' || c == '[';
+    }
+
+    private static boolean isIdentifierChar(char c) {
+      return !Character.isWhitespace(c)
+          && c != '.'
+          && c != ';'
+          && c != '['
+          && c != '/'
+          && c != '<'
+          && c != '>'
+          && c != ':';
+    }
   }
 }
