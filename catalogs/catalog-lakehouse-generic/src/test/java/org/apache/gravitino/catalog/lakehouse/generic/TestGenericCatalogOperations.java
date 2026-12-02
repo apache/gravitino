@@ -1202,11 +1202,25 @@ public class TestGenericCatalogOperations {
 
       if (useCurrentRoot) {
         Assertions.assertEquals(location, create.get().properties().get(Table.PROPERTY_LOCATION));
+        Assertions.assertTrue(FakeTableLocationProvider.unprovisioned().isEmpty());
       } else {
         Assertions.assertThrows(ForbiddenException.class, create::get);
         Assertions.assertFalse(
             catalogOps.tableExists(
                 NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schema.name(), tableName)));
+        Assertions.assertEquals(1, FakeTableLocationProvider.unprovisioned().size());
+        Assertions.assertEquals(
+            location,
+            FakeTableLocationProvider.unprovisioned()
+                .get(0)
+                .tableProperties()
+                .get(Table.PROPERTY_LOCATION));
+
+        // A failing unprovision callback must not mask the authorization denial.
+        FakeTableLocationProvider.failOnUnprovision(true);
+        FakeTableLocationProvider.provisionLocation(location);
+        Assertions.assertThrows(ForbiddenException.class, create::get);
+        Assertions.assertEquals(2, FakeTableLocationProvider.unprovisioned().size());
       }
     }
   }
