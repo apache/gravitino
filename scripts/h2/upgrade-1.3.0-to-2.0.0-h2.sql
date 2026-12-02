@@ -540,23 +540,23 @@ CREATE TABLE IF NOT EXISTS `ontology_mapping_version_info` (
 CREATE TABLE IF NOT EXISTS glossary_term_revision_head (
     term_id BIGINT PRIMARY KEY COMMENT 'Stable term ID shared by all revisions, including candidates created before first publication',
     metalake_id BIGINT NOT NULL COMMENT 'Metalake that owns the term and scopes its reserved name',
-    last_revision BIGINT NOT NULL COMMENT 'Highest business revision allocated for this term, including superseded and rejected revisions',
-    published_revision BIGINT COMMENT 'Revision currently served to readers, NULL until the first publication',
-    candidate_revision BIGINT COMMENT 'Current draft or submitted revision, NULL when the term has no pending changes',
+    last_revision BIGINT NOT NULL COMMENT 'Highest business revision_id allocated in glossary_term_revision_info for this term (independent of glossary_term_meta.current_version)',
+    published_revision BIGINT COMMENT 'References glossary_term_revision_info.revision_id for the live snapshot in glossary_term_meta, NULL before first publication',
+    candidate_revision BIGINT COMMENT 'References glossary_term_revision_info.revision_id for the active DRAFT or SUBMITTED snapshot, NULL when no pending change exists',
     reserved_name VARCHAR(384) COMMENT 'Normalized term name held by an unpublished candidate, released on publication or rejection',
     CONSTRAINT uk_glossary_candidate_name UNIQUE (metalake_id, reserved_name)
 );
-COMMENT ON TABLE glossary_term_revision_head IS 'Publication pointers and pending name reservation for one glossary term';
+COMMENT ON TABLE glossary_term_revision_head IS 'Business revision pointers (referencing glossary_term_revision_info.revision_id) and pending name reservation for one glossary term';
 
 CREATE TABLE IF NOT EXISTS glossary_term_revision_info (
     term_id BIGINT NOT NULL COMMENT 'Stable term ID to which this snapshot belongs',
-    revision_id BIGINT NOT NULL COMMENT 'Business revision number within the term, used to address this exact snapshot',
-    base_meta_version BIGINT NOT NULL COMMENT 'Live glossary_term_meta.current_version when this snapshot was taken, zero for an unpublished creation',
+    revision_id BIGINT NOT NULL COMMENT 'Business revision number within this term, referenced by glossary_term_revision_head.(last_revision, published_revision, candidate_revision), independent of glossary_term_meta.current_version',
+    base_meta_version BIGINT NOT NULL COMMENT 'Snapshot of glossary_term_meta.current_version when this revision was created (0 before first publication), checked on publication to prevent overwriting concurrent live updates',
     lifecycle VARCHAR(16) NOT NULL COMMENT 'Publication state of this revision: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED',
     snapshot CLOB NOT NULL COMMENT 'JSON containing the definition, audit fields, synonyms, domain membership and term relationships at capture time',
     PRIMARY KEY (term_id, revision_id)
 );
-COMMENT ON TABLE glossary_term_revision_info IS 'Historical glossary term snapshots and their publication outcomes';
+COMMENT ON TABLE glossary_term_revision_info IS 'Immutable business revision snapshots where revision_id is referenced by glossary_term_revision_head and base_meta_version tracks glossary_term_meta.current_version';
 
 CREATE TABLE IF NOT EXISTS glossary_term_meta (
     term_id BIGINT NOT NULL PRIMARY KEY COMMENT 'globally unique glossary term id',
@@ -569,14 +569,14 @@ CREATE TABLE IF NOT EXISTS glossary_term_meta (
     source_ref VARCHAR(256) COMMENT 'optional external source identifier, e.g. "crm:123", case and trailing spaces are significant',
     properties CLOB NOT NULL COMMENT 'glossary term properties as a JSON object',
     audit_info CLOB NOT NULL COMMENT 'glossary term audit info as a JSON object',
-    current_version BIGINT NOT NULL DEFAULT 1 COMMENT 'glossary term revision, starting at 1 and incremented on update or overwrite',
+    current_version BIGINT NOT NULL DEFAULT 1 COMMENT 'Live row concurrency version starting at 1 and incremented on each live update, referenced by glossary_term_revision_info.base_meta_version and independent of business revision_id',
     deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'soft deletion time in epoch milliseconds, 0 means live',
     -- NULL exempts deleted generations from uniqueness, even at the same deletion time.
     live_row INT GENERATED ALWAYS AS (CASE WHEN deleted_at = 0 THEN 1 ELSE NULL END) COMMENT 'generated live-row discriminator, only live rows reserve unique keys, e.g. deleted_at=0 -> 1 and deleted_at=1700000000000 -> NULL',
     CONSTRAINT uk_glossary_name UNIQUE (metalake_id, name_key, live_row),
     CONSTRAINT uk_glossary_source UNIQUE (metalake_id, source_ref, live_row)
 );
-COMMENT ON TABLE glossary_term_meta IS 'glossary term definitions';
+COMMENT ON TABLE glossary_term_meta IS 'Live published glossary term definitions where row concurrency is tracked by current_version (independent of glossary_term_revision_info.revision_id)';
 
 CREATE TABLE IF NOT EXISTS glossary_term_synonym (
     term_id BIGINT NOT NULL COMMENT 'globally unique glossary term id',
