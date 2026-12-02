@@ -143,7 +143,8 @@ public class ClickHouseColumnDefaultValueConverter extends JdbcColumnDefaultValu
       boolean nullable) {
     // Since 25.x ClickHouse reports DEFAULT (rand()) as "(rand())", keeping the parentheses that
     // toClickHouse() writes. Tuples such as (1, 2) keep theirs.
-    String columnDefaultValue = ClickHouseExpressionUtils.stripRedundantParentheses(rawDefaultValue);
+    String columnDefaultValue =
+        ClickHouseExpressionUtils.stripRedundantParentheses(rawDefaultValue);
     if (columnDefaultValue == null || columnDefaultValue.isEmpty()) {
       return nullable ? Literals.NULL : DEFAULT_VALUE_NOT_SET;
     }

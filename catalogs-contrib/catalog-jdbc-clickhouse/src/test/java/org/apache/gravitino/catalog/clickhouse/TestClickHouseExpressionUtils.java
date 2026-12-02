@@ -40,7 +40,8 @@ public class TestClickHouseExpressionUtils {
     // Parentheses that do not enclose the whole expression are kept.
     Assertions.assertEquals(
         "(a) + (b)", ClickHouseExpressionUtils.stripEnclosingParentheses("(a) + (b)"));
-    Assertions.assertEquals("rand()", ClickHouseExpressionUtils.stripEnclosingParentheses("rand()"));
+    Assertions.assertEquals(
+        "rand()", ClickHouseExpressionUtils.stripEnclosingParentheses("rand()"));
     // Parentheses inside quotes are not counted.
     Assertions.assertEquals(
         "concat(')', `a(`)",
@@ -56,8 +57,10 @@ public class TestClickHouseExpressionUtils {
         "rand()", ClickHouseExpressionUtils.stripRedundantParentheses("(rand())"));
     Assertions.assertEquals("-1", ClickHouseExpressionUtils.stripRedundantParentheses("(-1)"));
     Assertions.assertEquals("'x'", ClickHouseExpressionUtils.stripRedundantParentheses("('x')"));
-    Assertions.assertEquals("a + 1", ClickHouseExpressionUtils.stripRedundantParentheses("(a + 1)"));
-    Assertions.assertEquals("(1, 2)", ClickHouseExpressionUtils.stripRedundantParentheses("(1, 2)"));
+    Assertions.assertEquals(
+        "a + 1", ClickHouseExpressionUtils.stripRedundantParentheses("(a + 1)"));
+    Assertions.assertEquals(
+        "(1, 2)", ClickHouseExpressionUtils.stripRedundantParentheses("(1, 2)"));
     Assertions.assertEquals(
         "(1, 2)", ClickHouseExpressionUtils.stripRedundantParentheses("((1, 2))"));
     Assertions.assertEquals("()", ClickHouseExpressionUtils.stripRedundantParentheses("()"));

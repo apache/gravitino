@@ -4036,8 +4036,7 @@ public class CatalogClickHouseIT extends BaseIT {
         Arrays.stream(loaded.columns()).collect(Collectors.toMap(Column::name, c -> c));
     Assertions.assertEquals(Literals.stringLiteral("x"), columns.get("label").defaultValue());
     Assertions.assertEquals(Literals.integerLiteral(-1), columns.get("delta").defaultValue());
-    Assertions.assertEquals(
-        UnparsedExpression.of("rand()"), columns.get("score").defaultValue());
+    Assertions.assertEquals(UnparsedExpression.of("rand()"), columns.get("score").defaultValue());
   }
 
   @Test
