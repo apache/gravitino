@@ -78,6 +78,12 @@ public final class TableLocationScopeAuthorizer {
     this(catalogName -> evaluateCatalogOrMetalakeOwner(metalakeName, catalogName));
   }
 
+  /**
+   * Creates an authorizer with a caller-supplied ownership check for tests.
+   *
+   * @param isCatalogOrMetalakeOwner checks whether the current user owns the named catalog or its
+   *     metalake.
+   */
   @VisibleForTesting
   public TableLocationScopeAuthorizer(Predicate<String> isCatalogOrMetalakeOwner) {
     this.isCatalogOrMetalakeOwner = isCatalogOrMetalakeOwner;
