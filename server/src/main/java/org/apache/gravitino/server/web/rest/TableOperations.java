@@ -24,6 +24,7 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
+import java.util.Map;
 import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.DELETE;
@@ -37,10 +38,15 @@ import javax.ws.rs.Produces;
 import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.Response;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Catalog;
+import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.dto.requests.TableCreateRequest;
 import org.apache.gravitino.dto.requests.TableUpdateRequest;
@@ -53,6 +59,7 @@ import org.apache.gravitino.metrics.MetricNames;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
+import org.apache.gravitino.server.authorization.TableLocationScopeAuthorizer;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationRequest;
@@ -68,6 +75,8 @@ import org.slf4j.LoggerFactory;
 public class TableOperations {
 
   private static final Logger LOG = LoggerFactory.getLogger(TableOperations.class);
+  private static final String LANCE_TABLE_FORMAT = "lance";
+  private static final String LAKEHOUSE_GENERIC_PROVIDER = "lakehouse-generic";
 
   private final TableDispatcher dispatcher;
 
@@ -148,6 +157,7 @@ public class TableOperations {
             request.validate();
             NameIdentifier ident =
                 NameIdentifierUtil.ofTable(metalake, catalog, schema, request.getName());
+            authorizeLanceTableLocationIfNeeded(metalake, catalog, schema, request.getProperties());
 
             Table table =
                 dispatcher.createTable(
@@ -166,6 +176,31 @@ public class TableOperations {
 
     } catch (Exception e) {
       return ExceptionHandlers.handleTableException(OperationType.CREATE, tableName, schema, e);
+    }
+  }
+
+  private static void authorizeLanceTableLocationIfNeeded(
+      String metalake, String catalogName, String schemaName, Map<String, String> properties) {
+    if (properties == null) {
+      return;
+    }
+    String tableLocation = properties.get(Table.PROPERTY_LOCATION);
+    if (StringUtils.isBlank(tableLocation)
+        || !LANCE_TABLE_FORMAT.equalsIgnoreCase(properties.get(Table.PROPERTY_TABLE_FORMAT))) {
+      return;
+    }
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    if (env == null || env.config() == null || !env.config().get(Configs.ENABLE_AUTHORIZATION)) {
+      return;
+    }
+    CatalogDispatcher catalogDispatcher = env.internalCatalogDispatcher();
+    if (catalogDispatcher == null) {
+      return;
+    }
+    Catalog catalog =
+        catalogDispatcher.loadCatalog(NameIdentifierUtil.ofCatalog(metalake, catalogName));
+    if (LAKEHOUSE_GENERIC_PROVIDER.equals(catalog.provider())) {
+      new TableLocationScopeAuthorizer(metalake).authorize(catalog, schemaName, tableLocation);
     }
   }
 
