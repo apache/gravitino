@@ -1815,6 +1815,16 @@ class TestGlossaryDomains extends TestJDBCBackend {
   void testNamedHistoryVisibility() throws Exception {
     GlossaryManager gated = approvalManager();
     GlossaryTermViews history = new GlossaryTermViews(gated);
+    String missingListMessage =
+        assertThrows(
+                NoSuchTermException.class,
+                () -> as("viewer", () -> history.listTermVersions(LAKE, "Private", null, 1)))
+            .getMessage();
+    String missingVersionMessage =
+        assertThrows(
+                NoSuchTermException.class,
+                () -> as("viewer", () -> history.getTermVersion(LAKE, "Private", 1)))
+            .getMessage();
     GlossaryTermEntity draft =
         as(
             "writer",
@@ -1827,9 +1837,18 @@ class TestGlossaryDomains extends TestJDBCBackend {
         as("writer", () -> history.getTermVersion(LAKE, "Private", 1))
             .getPublication()
             .getTermId());
-    assertThrows(
-        NoSuchTermException.class,
-        () -> as("viewer", () -> history.listTermVersions(LAKE, "Private", null, 1)));
+    assertEquals(
+        missingListMessage,
+        assertThrows(
+                NoSuchTermException.class,
+                () -> as("viewer", () -> history.listTermVersions(LAKE, "Private", null, 1)))
+            .getMessage());
+    assertEquals(
+        missingVersionMessage,
+        assertThrows(
+                NoSuchTermException.class,
+                () -> as("viewer", () -> history.getTermVersion(LAKE, "Private", 1)))
+            .getMessage());
     create("Published");
     as(
         "lakeOwner",

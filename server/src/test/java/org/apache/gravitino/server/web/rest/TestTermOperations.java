@@ -312,6 +312,31 @@ public class TestTermOperations extends BaseOperationsTest {
     }
   }
 
+  @Test
+  void testHistoryNotFoundResponses() throws Exception {
+    String history = BASE + "/Term/versions";
+    when(dispatcher.listTermVersions("test", "Term", null, 100))
+        .thenThrow(new NoSuchTermException("Missing term"))
+        .thenThrow(new NoSuchTermException("Private term"));
+    when(dispatcher.getTermVersion("test", "Term", 1))
+        .thenThrow(new NoSuchTermException("Missing version"))
+        .thenThrow(new NoSuchTermException("Hidden version"));
+    try (Response absentTerm = target(history).request().get();
+        Response hiddenTerm = target(history).request().get();
+        Response absentVersion = target(history + "/1").request().get();
+        Response hiddenVersion = target(history + "/1").request().get()) {
+      assertEquals(404, absentTerm.getStatus());
+      JsonNode expected = JsonUtils.objectMapper().readTree(absentTerm.readEntity(String.class));
+      assertEquals("NoSuchTermException", expected.path("type").asText());
+      assertFalse(expected.hasNonNull("stack"));
+      for (Response response : List.of(hiddenTerm, absentVersion, hiddenVersion)) {
+        assertEquals(404, response.getStatus());
+        assertEquals(
+            expected, JsonUtils.objectMapper().readTree(response.readEntity(String.class)));
+      }
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"0", "-1", "bad", "9223372036854775808"})
   void testInvalidVersionIdentifiers(String invalid) {

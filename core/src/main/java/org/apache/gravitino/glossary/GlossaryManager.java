@@ -1231,11 +1231,12 @@ public final class GlossaryManager {
           List<Long> result = new ArrayList<>();
           GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
           Map<Long, Long> currentUserIds = new HashMap<>();
+          boolean hideCandidate = historyCandidateHidden(metalake, mapper, head, access);
           while (upper > 0 && result.size() < limit) {
             int batchSize = Math.min(100, Math.max(limit - result.size(), 16));
             List<Version> rows = mapper.listVersionsByTermId(termId, upper, batchSize);
             for (Version row : rows) {
-              if (canReadTermVersion(metalake, head, row, access, currentUserIds)) {
+              if (canReadTermVersion(metalake, head, row, access, currentUserIds, hideCandidate)) {
                 result.add(row.getVersionId());
                 if (result.size() == limit) break;
               }
@@ -1869,11 +1870,46 @@ public final class GlossaryManager {
           Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
           GlossaryTermEntity term = snapshot.term(NamespaceUtil.ofGlossaryTerm(metalake));
           GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
+          boolean hideCandidate =
+              !Objects.equals(versionId, head.getCandidateVersion())
+                  && historyCandidateHidden(metalake, mapper, head, access);
           TermPublication publication =
-              readablePublication(head, row, access, snapshot, term, null);
+              filterHistoryPublication(
+                  term,
+                  readablePublication(head, row, access, snapshot, term, null),
+                  hideCandidate);
           if (publication == null) throw new NoSuchTermException("Glossary version does not exist");
           return projection.project(snapshot, term, access, publication);
         });
+  }
+
+  private boolean historyCandidateHidden(
+      String metalake, GlossaryTermVersionMapper mapper, Head head, GlossaryAccess access) {
+    Long candidate = head.getCandidateVersion();
+    return hasTermVisibilityFilter()
+        && candidate != null
+        && !canReadTermVersion(
+            metalake,
+            head,
+            mapper.getVersionByTermIdAndVersionId(head.getTermId(), candidate),
+            access);
+  }
+
+  @Nullable
+  private TermPublication filterHistoryPublication(
+      GlossaryTermEntity term, @Nullable TermPublication publication, boolean hideCandidate) {
+    if (publication == null || !hideCandidate || publication.candidateVersionId() == null) {
+      return publication;
+    }
+    TermPublication visible =
+        new TermPublication(
+            publication.termId(),
+            publication.versionId(),
+            publication.state(),
+            publication.publishedVersionId(),
+            null);
+    // An extension can filter on publication pointers as well as on the term's definition.
+    return isVisibleVersion(term, visible) ? visible : null;
   }
 
   private LongUnaryOperator historyIdentity(String metalake, String name) {
@@ -1884,7 +1920,7 @@ public final class GlossaryManager {
       } catch (NoSuchEntityException missing) {
         Long id =
             withVersionMapper(m -> m.findTermIdByReservedName(lake, GlossaryTermNames.key(name)));
-        if (id == null) throw missingRelationRoot(ident);
+        if (id == null) throw new NoSuchTermException("Glossary term does not exist");
         return id;
       }
     };
@@ -1975,7 +2011,7 @@ public final class GlossaryManager {
 
   private boolean canReadTermVersion(
       String metalake, Head head, Version row, GlossaryAccess access) {
-    return canReadTermVersion(metalake, head, row, access, null);
+    return canReadTermVersion(metalake, head, row, access, null, false);
   }
 
   private boolean canReadTermVersion(
@@ -1983,20 +2019,16 @@ public final class GlossaryManager {
       Head head,
       Version row,
       GlossaryAccess access,
-      @Nullable Map<Long, Long> currentUserIds) {
+      @Nullable Map<Long, Long> currentUserIds,
+      boolean hideCandidate) {
     Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
-    return canReadTermVersion(
-        head,
-        row,
-        access,
-        snapshot,
-        snapshot.term(NamespaceUtil.ofGlossaryTerm(metalake)),
-        currentUserIds);
+    GlossaryTermEntity term = snapshot.term(NamespaceUtil.ofGlossaryTerm(metalake));
+    return canReadTermVersion(head, row, access, snapshot, term, currentUserIds, hideCandidate);
   }
 
   private boolean canReadTermVersion(
       Head head, Version row, GlossaryAccess access, Snapshot snapshot, GlossaryTermEntity term) {
-    return canReadTermVersion(head, row, access, snapshot, term, null);
+    return canReadTermVersion(head, row, access, snapshot, term, null, false);
   }
 
   private boolean canReadTermVersion(
@@ -2005,9 +2037,14 @@ public final class GlossaryManager {
       GlossaryAccess access,
       Snapshot snapshot,
       GlossaryTermEntity term,
-      @Nullable Map<Long, Long> currentUserIds) {
+      @Nullable Map<Long, Long> currentUserIds,
+      boolean hideCandidate) {
     if (hasTermVisibilityFilter()) {
-      return readablePublication(head, row, access, snapshot, term, currentUserIds) != null;
+      return filterHistoryPublication(
+              term,
+              readablePublication(head, row, access, snapshot, term, currentUserIds),
+              hideCandidate)
+          != null;
     }
     return canAccessTermVersion(head, row, access, snapshot, term, currentUserIds);
   }

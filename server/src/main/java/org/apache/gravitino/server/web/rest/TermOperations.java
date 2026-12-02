@@ -58,6 +58,7 @@ import org.apache.gravitino.dto.responses.TermVersionListResponse;
 import org.apache.gravitino.exceptions.AlreadyExistsException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.LookupTooBroadException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.glossary.GlossaryManager;
@@ -183,7 +184,7 @@ public class TermOperations {
       @PathParam("term") String term,
       @QueryParam("beforeVersionId") @Nullable String before,
       @QueryParam("limit") @DefaultValue("100") String limit) {
-    return execute(
+    return readHistory(
         OperationType.LIST,
         metalake,
         term,
@@ -207,7 +208,7 @@ public class TermOperations {
       @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
       @PathParam("term") String term,
       @PathParam("version") String version) {
-    return execute(
+    return readHistory(
         OperationType.GET,
         metalake,
         term,
@@ -552,6 +553,23 @@ public class TermOperations {
     }
     throw new IllegalArgumentException(
         String.format("Invalid hierarchy direction '%s', expected BROADER or NARROWER", direction));
+  }
+
+  private Response readHistory(
+      OperationType operation, String metalake, String term, Supplier<Response> action) {
+    return execute(
+        operation,
+        metalake,
+        term,
+        () -> {
+          try {
+            return action.get();
+          } catch (NoSuchTermException e) {
+            // A private term or version must look the same as a missing one on the wire.
+            return Utils.notFound(
+                NoSuchTermException.class.getSimpleName(), "Glossary history does not exist");
+          }
+        });
   }
 
   private Response execute(

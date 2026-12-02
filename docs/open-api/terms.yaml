@@ -324,7 +324,7 @@ paths:
           content:
             application/vnd.gravitino.v1+json:
               schema:
-                $ref: "#/components/schemas/TermResponse"
+                $ref: "#/components/schemas/TermVersionResponse"
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -935,11 +935,15 @@ components:
           type: integer
           format: int64
           nullable: true
-          description: Current candidate version, or null when there is no candidate.
+          description: Current candidate version, or null when no candidate is visible to the caller.
     TermWriteResponse:
       description: Definition, audit, domain membership and direct broader and related terms
         come from the returned version. Narrower terms are derived from visible children that
         reference this term. The revision token can be used for the next conditional edit.
+      allOf:
+        - $ref: "#/components/schemas/TermVersionResponse"
+    TermVersionResponse:
+      description: Term snapshot with its publication metadata.
       allOf:
         - $ref: "#/components/schemas/TermResponse"
         - type: object

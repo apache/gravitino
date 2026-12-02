@@ -532,11 +532,30 @@ class TestGlossaryManager extends TestJDBCBackend {
     long draftVersion = draft.publication().versionId();
     Assertions.assertEquals(
         List.of(live.publication().versionId()), approvedOnly.listTermVersions(LAKE, live.id()));
+    Assertions.assertNull(
+        new GlossaryTermViews(approvedOnly)
+            .getTermVersion(LAKE, live.name(), live.publication().versionId())
+            .getPublication()
+            .getCandidateVersionId());
     Assertions.assertThrows(
         NoSuchTermException.class,
         () -> approvedOnly.getTermVersion(LAKE, live.id(), draftVersion));
     Assertions.assertThrows(
         NoSuchTermException.class, () -> approvedOnly.submitDraft(LAKE, live.id(), draftVersion));
+    GlossaryTermViews requiresVisibleCandidate =
+        new GlossaryTermViews(
+            gated.withTermVisibility(
+                term ->
+                    term.publication() == null
+                        || (term.status() == GlossaryTerm.Status.APPROVED
+                            && term.publication().candidateVersionId() != null)));
+    Assertions.assertArrayEquals(
+        new long[0], requiresVisibleCandidate.listTermVersions(LAKE, live.name(), null, 10));
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () ->
+            requiresVisibleCandidate.getTermVersion(
+                LAKE, live.name(), live.publication().versionId()));
     TermPublication submitted = gated.submitDraft(LAKE, live.id(), draftVersion);
     Assertions.assertThrows(
         NoSuchTermException.class,
