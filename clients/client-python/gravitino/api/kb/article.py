@@ -94,6 +94,14 @@ def _names(values: Sequence[str], field_name: str) -> tuple[str, ...]:
     return tuple(values)
 
 
+def _domain_names(values: Sequence[str]) -> tuple[str, ...]:
+    domains = _names(values, "Domains")
+    Precondition.check_argument(
+        len(domains) <= 1, "An Article can have only one governing domain"
+    )
+    return domains
+
+
 def _synonyms(values: Sequence[str]) -> tuple[str, ...]:
     synonyms = _names(values, "Synonyms")
     for value in synonyms:
@@ -227,7 +235,7 @@ class ArticleCreate:  # pylint: disable=too-many-instance-attributes
         _text(self.comment, 256, "Comment")
         _text(self.source_reference, 1024, "Source reference")
         object.__setattr__(self, "synonyms", _synonyms(self.synonyms))
-        object.__setattr__(self, "domains", _names(self.domains, "Domains"))
+        object.__setattr__(self, "domains", _domain_names(self.domains))
         object.__setattr__(self, "terms", _names(self.terms, "Terms"))
         object.__setattr__(self, "objects", _objects(self.objects))
         Precondition.check_argument(

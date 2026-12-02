@@ -27,6 +27,7 @@ from gravitino.api.kb.article import (
     ArticleBody,
     ArticleObjectIdentifier,
     ArticleStatus,
+    _domain_names,
     _names,
     _objects,
     _synonyms,
@@ -65,9 +66,9 @@ class KnowledgeBaseArticleChange:
 
     @staticmethod
     def update_domains(domains: Sequence[str]) -> KnowledgeBaseArticleChange:
-        """Replace all Domain memberships."""
+        """Select the governing domain, or pass an empty sequence to move to General."""
         return KnowledgeBaseArticleChange(
-            {"@type": "updateDomains", "newDomains": list(_names(domains, "Domains"))}
+            {"@type": "updateDomains", "newDomains": list(_domain_names(domains))}
         )
 
     @staticmethod

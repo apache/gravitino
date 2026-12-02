@@ -55,7 +55,7 @@ class TestArticleModels(unittest.TestCase):
             "  Sales  ",
             self.body,
             name="Cafe\u0301",
-            domains=["Finance", "Sales"],
+            domains=["Finance"],
             synonyms=[" aliases ", "ALIASES", "facts"],
             objects=[self.obj, self.second],
             terms=["B", "A"],
@@ -69,7 +69,7 @@ class TestArticleModels(unittest.TestCase):
                 "title": "Sales",
                 "name": "Café",
                 "body": {"format": "MARKDOWN", "content": "# 📚"},
-                "domains": ["Finance", "Sales"],
+                "domains": ["Finance"],
                 "synonyms": [" aliases ", "ALIASES", "facts"],
                 "sourceReference": "guide",
                 "terms": ["B", "A"],
@@ -83,6 +83,7 @@ class TestArticleModels(unittest.TestCase):
         ).to_dict()
         self.assertNotIn("name", generated)
         self.assertNotIn("comment", generated)
+        self.assertEqual(generated["domains"], [])
         self.assertEqual(generated["status"], "PUBLISHED")
 
     def test_all_changes(self):
@@ -99,6 +100,10 @@ class TestArticleModels(unittest.TestCase):
                 },
             ),
             (Change.update_domains([]), {"@type": "updateDomains", "newDomains": []}),
+            (
+                Change.update_domains(["Finance"]),
+                {"@type": "updateDomains", "newDomains": ["Finance"]},
+            ),
             (
                 Change.update_status(ArticleStatus.DEPRECATED),
                 {"@type": "updateStatus", "newStatus": "DEPRECATED"},
@@ -137,6 +142,17 @@ class TestArticleModels(unittest.TestCase):
         for change, expected in cases:
             with self.subTest(expected=expected):
                 self.assertEqual(change.to_dict(), expected)
+
+    def test_writes_reject_multiple_governing_domains(self):
+        domains = ["Finance", "Sales"]
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "only one governing domain"
+        ):
+            ArticleCreate("Guide", self.body, domains=domains)
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "only one governing domain"
+        ):
+            Change.update_domains(domains)
 
     def test_synonyms_are_sent_unchanged_for_server_deduplication(self):
         # Python and JDK 17 use different case mappings for these Vithkuqi letters.
@@ -228,7 +244,7 @@ class TestArticleModels(unittest.TestCase):
         summary = {
             "name": "a",
             "title": "A",
-            "domains": ["d"],
+            "domains": ["Finance", "Sales"],
             "status": "PUBLISHED",
             "owner": None,
             "terms": terms,
@@ -248,6 +264,7 @@ class TestArticleModels(unittest.TestCase):
             }
         )
         self.assertEqual(detail.owner.name(), "team")
+        self.assertEqual(detail.domains, ("Finance", "Sales"))
         self.assertEqual(detail.owner.type(), Owner.Type.GROUP)
         self.assertEqual(detail.audit_info.creator(), "user")
         self.assertEqual(detail.audit_info.create_time().year, 2025)
@@ -259,6 +276,7 @@ class TestArticleModels(unittest.TestCase):
         self.assertIsNone(detail.comment)
         page = ArticlePage.from_dict({"articles": [summary], "hasMore": True})
         self.assertTrue(page.has_more)
+        self.assertEqual(page.articles[0].domains, ("Finance", "Sales"))
         self.assertIsNone(page.articles[0].owner)
         self.assertFalse(hasattr(page.articles[0], "revision_token"))
         self.assertFalse(page.articles[0].terms_has_more)
