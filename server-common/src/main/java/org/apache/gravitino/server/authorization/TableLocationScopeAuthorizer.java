@@ -117,6 +117,32 @@ public final class TableLocationScopeAuthorizer {
     }
   }
 
+  /**
+   * Authorizes the final provisioned table location right before the catalog executes table
+   * creation, closing TOCTOU races and out-of-scope custom {@code TableLocationProvider} outputs.
+   *
+   * @param catalog the target catalog.
+   * @param schemaName the target schema name.
+   * @param provisionedLocation the exact location returned by the catalog's location provider.
+   * @throws ForbiddenException if the caller is not authorized to use {@code provisionedLocation}.
+   */
+  public void authorizeProvisionedLocation(
+      Catalog catalog, String schemaName, @Nullable String provisionedLocation)
+      throws ForbiddenException {
+    if (isCatalogOrMetalakeOwner.test(catalog.name())) {
+      return;
+    }
+
+    String trustedSchemaRoot = resolveTrustedSchemaRoot(catalog, schemaName);
+    if (trustedSchemaRoot == null
+        || provisionedLocation == null
+        || !isStrictlyWithinSchemaRoot(trustedSchemaRoot, provisionedLocation)) {
+      throw new ForbiddenException(
+          "User '%s' is not authorized to use a table location outside schema '%s.%s'",
+          PrincipalUtils.getCurrentUserName(), catalog.name(), schemaName);
+    }
+  }
+
   private static boolean evaluateCatalogOrMetalakeOwner(String metalakeName, String catalogName) {
     Map<Entity.EntityType, NameIdentifier> identifiers = new HashMap<>();
     identifiers.put(Entity.EntityType.METALAKE, NameIdentifierUtil.ofMetalake(metalakeName));
@@ -169,7 +195,16 @@ public final class TableLocationScopeAuthorizer {
     if (StringUtils.isBlank(name) || !name.equals(name.trim())) {
       return false;
     }
-    return !".".equals(name) && !"..".equals(name) && !name.contains("/") && !name.contains("\\");
+    if (".".equals(name) || "..".equals(name)) {
+      return false;
+    }
+    for (int i = 0; i < name.length(); i++) {
+      char c = name.charAt(i);
+      if (c == '/' || c == '\\' || c == '?' || c == '#' || c == '%' || Character.isISOControl(c)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static String ensureTrailingSlash(String path) {
@@ -315,8 +350,18 @@ public final class TableLocationScopeAuthorizer {
     if (rootUri == null || requestedUri == null) {
       return false;
     }
-    if (requestedUri.getQuery() != null || requestedUri.getFragment() != null) {
+    if (rootUri.getQuery() != null
+        || rootUri.getFragment() != null
+        || requestedUri.getQuery() != null
+        || requestedUri.getFragment() != null) {
       return false;
+    }
+    String rawRequestedPath = requestedUri.getRawPath();
+    if (rawRequestedPath != null) {
+      String lowerRaw = rawRequestedPath.toLowerCase(Locale.ROOT);
+      if (lowerRaw.contains("%2f") || lowerRaw.contains("%5c")) {
+        return false;
+      }
     }
     if (rootUri.getScheme() == null
         || requestedUri.getScheme() == null

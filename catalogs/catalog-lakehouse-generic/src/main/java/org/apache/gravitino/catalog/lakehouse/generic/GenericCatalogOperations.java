@@ -41,6 +41,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.SchemaChange;
+import org.apache.gravitino.authorization.TableLocationAuthorizationContext;
 import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.ManagedTableOperations;
 import org.apache.gravitino.catalog.lakehouse.lance.LanceTableOperations;
@@ -298,6 +299,7 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
     // the provider's decision: honour it, rewrite it, or reject the creation.
     properties = LancePropertiesUtils.normalizeTableProperties(properties);
     String tableLocation = provisionTableLocation(ident, properties, schema);
+    TableLocationAuthorizationContext.checkProvisionedLocation(tableLocation);
 
     Map<String, String> newProperties = Maps.newHashMap(properties);
     newProperties.put(Table.PROPERTY_LOCATION, tableLocation);
