@@ -15,6 +15,10 @@ The Apache Gravitino project provides a set of Docker images to facilitate the p
 
 Use GitHub actions to publish Docker images to the Docker Hub repository.
 
+Any committer with write access to the repository can run the publish workflows, from any branch
+or tag, and they sign in to Docker Hub with the account ASF Infra provides. Official release images
+are published by the release manager as part of the release process.
+
 1. Open the [Docker publish link](https://github.com/apache/gravitino/actions/workflows/docker-image.yml)
 2. Click the `Run workflow` button.
 3. Select the branch you want to build
