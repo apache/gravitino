@@ -244,7 +244,7 @@ paths:
           $ref: "#/components/responses/Conflict"
         5XX:
           $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
-  "/metalakes/{metalake}/terms/{term}/versions":
+  "/metalakes/{metalake}/terms/{term}/revisions":
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/metalake
       - name: term
@@ -256,9 +256,9 @@ paths:
     get:
       operationId: listTermRevisions
       tags: [glossary]
-      summary: List visible glossary term versions
+      summary: List visible glossary term revisions
       description: Returns business revision IDs newest first. Address a published term by its current name
-        and an unpublished create by its reserved name. Private versions are filtered before pagination.
+        and an unpublished create by its reserved name. Private revisions are filtered before pagination.
         Use the last returned ID as beforeRevisionId for the next page. An empty page ends the list.
       parameters:
         - in: query
@@ -293,7 +293,7 @@ paths:
           $ref: "#/components/responses/MetalakeNotInUse"
         5XX:
           $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
-  "/metalakes/{metalake}/terms/{term}/versions/{version}":
+  "/metalakes/{metalake}/terms/{term}/revisions/{revision}":
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/metalake
       - name: term
@@ -313,10 +313,10 @@ paths:
     get:
       operationId: getTermRevision
       tags: [glossary]
-      summary: Read a glossary term version
-      description: Returns the saved definition and publication state. Hidden or missing versions return 404.
+      summary: Read a glossary term revision
+      description: Returns the saved definition and publication state. Hidden or missing revisions return 404.
         Saved domain and relationship names follow the current access rules for their stable identities.
-        For older versions without saved relation names, surviving endpoints supply their current names.
+        For older revisions without saved relation names, surviving endpoints supply their current names.
         Ownership, derived narrower terms and bindings are outside the snapshot.
       responses:
         "200":
@@ -324,7 +324,7 @@ paths:
           content:
             application/vnd.gravitino.v1+json:
               schema:
-                $ref: "#/components/schemas/TermVersionResponse"
+                $ref: "#/components/schemas/TermRevisionResponse"
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -911,7 +911,7 @@ components:
             conditional edits.
     TermPublication:
       type: object
-      description: Publication metadata of a write or historical read. Pending versions have legacy term status DRAFT.
+      description: Publication metadata of a write or historical read. Pending revisions have legacy term status DRAFT.
       required: [termId, revisionId, state, publishedRevisionId, candidateRevisionId]
       properties:
         termId:
@@ -922,7 +922,7 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: Business version of the returned snapshot.
+          description: Business revision of the returned snapshot.
         state:
           type: string
           enum: [PUBLISHED, DRAFT, SUBMITTED, REJECTED, SUPERSEDED]
@@ -930,19 +930,19 @@ components:
           type: integer
           format: int64
           nullable: true
-          description: Current published version, or null before first publication.
+          description: Current published revision, or null before first publication.
         candidateRevisionId:
           type: integer
           format: int64
           nullable: true
-          description: Current candidate version, or null when no candidate is visible to the caller.
+          description: Current candidate revision, or null when no candidate is visible to the caller.
     TermWriteResponse:
       description: Definition, audit, domain membership and direct broader and related terms
-        come from the returned version. Narrower terms are derived from visible children that
+        come from the returned revision. Narrower terms are derived from visible children that
         reference this term. The revision token can be used for the next conditional edit.
       allOf:
-        - $ref: "#/components/schemas/TermVersionResponse"
-    TermVersionResponse:
+        - $ref: "#/components/schemas/TermRevisionResponse"
+    TermRevisionResponse:
       description: Term snapshot with its publication metadata.
       allOf:
         - $ref: "#/components/schemas/TermResponse"
@@ -965,7 +965,7 @@ components:
           $ref: "#/components/schemas/Term"
     TermRevisionListResponse:
       type: object
-      required: [code, versions]
+      required: [code, revisions]
       properties:
         code:
           type: integer

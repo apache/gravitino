@@ -59,10 +59,10 @@ definitions. A term can also carry links, string properties, and an optional uni
 its identity in an external system.
 
 Create and edit responses include `term.publication`. Its `revisionId` identifies the returned
-business version, and `publishedRevisionId` and `candidateRevisionId` identify the current published
-and pending versions. Under an approval policy, a saved draft has state `DRAFT` and a submitted
-candidate has state `SUBMITTED`. Both have term status `DRAFT`. Clients that only read the legacy
-fields can fetch the term after writing to see the published definition, if one exists.
+business revision, and `publishedRevisionId` and `candidateRevisionId` identify the current
+published and pending revisions. Under an approval policy, a saved draft has state `DRAFT` and a
+submitted candidate has state `SUBMITTED`. Both have term status `DRAFT`. Clients that only read the
+legacy fields can fetch the term after writing to see the published definition, if one exists.
 Use `revisionToken` for conditional edits. While a rename awaits approval, edit a published
 term by its live name. For a term awaiting first publication, use its current candidate name.
 
@@ -85,21 +85,21 @@ compare the changes, and apply the edit to the new revision if it still makes se
 ['Sales measure']
 ```
 
-To read the term as it was first saved, list its business versions by its current name and
-fetch the version you need. The list is newest first. Pass the last returned ID as
+To read the term as it was first saved, list its business revisions by its current name and
+fetch the revision you need. The list is newest first. Pass the last returned ID as
 `beforeRevisionId` to continue. Both requests apply the caller's current permissions.
 
-A version shows the relationship names saved with it. With authorization or a term visibility
+A revision shows the relationship names saved with it. With authorization or a term visibility
 filter enabled, only endpoints that still exist and are visible to the caller appear. Reusing a
 deleted endpoint's name does not restore that link. With authorization disabled and no visibility
-filter, saved names remain visible after deletion. Older versions that lack saved names show the
+filter, saved names remain visible after deletion. Older revisions that lack saved names show the
 current name of a surviving endpoint and omit deleted endpoints.
 
 ```pycon
->>> page = request("GET", path + "/versions", params={"limit": 2})
->>> page["versions"]
+>>> page = request("GET", path + "/revisions", params={"limit": 2})
+>>> page["revisions"]
 [2, 1]
->>> request("GET", path + "/versions/1")["term"]["status"]
+>>> request("GET", path + "/revisions/1")["term"]["status"]
 'DRAFT'
 ```
 

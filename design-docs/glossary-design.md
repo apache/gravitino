@@ -873,11 +873,11 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
   Python clients preserve the two new typed errors; MCP reports a lookup-work failure as a tool
   error, never as `unmatched` or an empty binding list. No client automatically retries the same
   expensive or conflicting request. Core/REST/client tasks add the exception mappings and tests.
-- Version history uses `GET /terms/{term}/revisions?limit=&beforeRevisionId=` and
+- Revision history uses `GET /terms/{term}/revisions?limit=&beforeRevisionId=` and
   `GET /terms/{term}/revisions/{revision}`. A current name resolves to one stable identity, including
-  a reserved name before first publication. Pages contain up to 100 visible business version IDs
-  in descending order. Supply the last ID as the next exclusive cursor. A hidden version and a
-  missing version both return 404. Owner, bindings and incoming edges are outside the snapshot.
+  a reserved name before first publication. Pages contain up to 100 visible business revision IDs
+  in descending order. Supply the last ID as the next exclusive cursor. A hidden revision and a
+  missing revision both return 404. Owner, bindings and incoming edges are outside the snapshot.
 - Pagination for glossary lists is deferred to a shared Gravitino list API design. Inline
   binding previews in term lookup retain their separate size and work limits.
 - **Encoding**: a term name can contain `/`. In `{term}` it must be URL-encoded as `%2F`, the same
