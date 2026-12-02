@@ -122,4 +122,12 @@ public interface SemanticModelVersionInfoMapper {
       @Param("versionRetentionLine") long versionRetentionLine,
       @Param("activeVersion") int activeVersion,
       @Param("limit") int limit);
+
+  /** Moves a model's live snapshots to the schema the model was moved to. */
+  @Update(
+      "UPDATE "
+          + TABLE_NAME
+          + " SET schema_id = #{schemaId} WHERE semantic_model_id = #{modelId} AND deleted_at = 0")
+  int moveSemanticModelVersionsToSchema(
+      @Param("modelId") long modelId, @Param("schemaId") long schemaId);
 }

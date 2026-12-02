@@ -195,19 +195,25 @@ public interface SemanticModelMetaMapper {
       @Param("newSemanticModelMeta") SemanticModelPO newSemanticModelPO,
       @Param("oldSemanticModelMeta") SemanticModelPO oldSemanticModelPO);
 
-  /** Renames an identity that still has the observed name and optional expected revision. */
+  /**
+   * Renames an identity that still has the observed name and optional expected revision, moving it
+   * to another schema when {@code newSchemaId} is given.
+   */
   @Update(
       """
       <script>
       UPDATE semantic_model_meta SET semantic_model_name = #{newName}, audit_info = #{auditInfo}
+      <if test="newSchemaId != null">, schema_id = #{newSchemaId}</if>
       WHERE semantic_model_id = #{observed.semanticModelId}
-        AND semantic_model_name = #{observed.semanticModelName} AND deleted_at = 0
+        AND semantic_model_name = #{observed.semanticModelName}
+        AND schema_id = #{observed.schemaId} AND deleted_at = 0
       <if test="expectedRevision != null">AND current_version = #{expectedRevision}</if>
       </script>
       """)
   int renameSemanticModel(
       @Param("observed") SemanticModelPO observed,
       @Param("newName") String newName,
+      @Param("newSchemaId") @Nullable Long newSchemaId,
       @Param("auditInfo") String auditInfo,
       @Param("expectedRevision") @Nullable Integer expectedRevision);
 
@@ -219,13 +225,14 @@ public interface SemanticModelMetaMapper {
       """)
   int activateRevision(@Param("modelId") long modelId, @Param("revision") int revision);
 
-  /** Soft-deletes a Semantic Model identity by stable ID and observed name. */
+  /** Soft-deletes a Semantic Model identity by stable ID, observed name, and observed schema. */
   @UpdateProvider(
       type = SemanticModelMetaSQLProviderFactory.class,
       method = "softDeleteSemanticModelMetasBySemanticModelId")
   Integer softDeleteSemanticModelMetasBySemanticModelId(
       @Param("semanticModelId") Long semanticModelId,
-      @Param("semanticModelName") String semanticModelName);
+      @Param("semanticModelName") String semanticModelName,
+      @Param("schemaId") Long schemaId);
 
   /** Soft-deletes Semantic Model identities under a metalake. */
   @UpdateProvider(

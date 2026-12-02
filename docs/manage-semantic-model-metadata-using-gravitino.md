@@ -602,12 +602,26 @@ for response and error details.
 ### Alter a Semantic Model
 
 Changes apply in order to the latest saved revision. A rename must be sent on its own, updates the
-model name immediately, and creates no revision. Comment, property, and definition changes save a
-new revision.
+model name immediately, and creates no revision. A rename with `newSchemaName` also moves the model
+to another schema in the same catalog. Like any rename, the move takes effect immediately and
+creates no revision: revisions, publication state, metrics, ontology mappings, ownership, and
+directly attached tags and policies stay with the model, and the publication policy is not
+consulted. Whatever is resolved by location follows the model to its new schema, including
+inherited tags and policies and who can see draft revisions. The target schema must exist and must
+not already contain a model with the new name. In Java, use
+`SemanticModelChange.rename(newName, newSchemaName)`; in Python, use
+`SemanticModelChange.rename(new_name, new_schema_name)`. Comment, property, and
+definition changes save a new revision.
+
+:::note
+Moving a model to another schema requires a Gravitino server that supports it. Older servers ignore
+`newSchemaName` and only rename the model.
+:::
 
 | Change | REST update |
 |--------|-------------|
 | Rename within the schema | `{"@type":"rename","newName":"renamed_model"}` |
+| Move to another schema in the same catalog | `{"@type":"rename","newName":"renamed_model","newSchemaName":"curated"}` |
 | Update or clear the comment | `{"@type":"updateComment","newComment":"Reviewed sales definitions"}`; use `null` to clear it. |
 | Set a property | `{"@type":"setProperty","property":"domain","value":"finance"}` |
 | Remove a property | `{"@type":"removeProperty","property":"domain"}` |
@@ -851,6 +865,7 @@ privilege grants, access also requires `USE_CATALOG` and `USE_SCHEMA` on the par
 | Create or import | `CREATE_SEMANTIC_MODEL` on the containing schema or an ancestor. |
 | Discover, load, or export | `USE_SEMANTIC_MODEL`, `MODIFY_SEMANTIC_MODEL`, or ownership. |
 | Alter or rename | `MODIFY_SEMANTIC_MODEL` or ownership. |
+| Move to another schema | `MODIFY_SEMANTIC_MODEL` or ownership, plus `CREATE_SEMANTIC_MODEL` on the target schema or an ancestor. |
 | Drop | Ownership; `MODIFY_SEMANTIC_MODEL` alone is insufficient. |
 
 Parent owners can also operate on contained models under the

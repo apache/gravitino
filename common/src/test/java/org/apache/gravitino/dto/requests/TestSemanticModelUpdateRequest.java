@@ -27,6 +27,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Optional;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.semantic.SemanticModelChange;
 import org.junit.jupiter.api.Test;
@@ -106,6 +107,32 @@ public class TestSemanticModelUpdateRequest {
     assertEquals("sales_v2", rename.getNewName());
     assertEquals(
         JsonUtils.objectMapper().readTree(json), JsonUtils.objectMapper().valueToTree(request));
+  }
+
+  @Test
+  void testRenameWithTargetSchemaRoundTrip() throws JsonProcessingException {
+    String json =
+        "{\"updates\":[{\"@type\":\"rename\",\"newName\":\"sales_v2\","
+            + "\"newSchemaName\":\"curated\"}]}";
+    SemanticModelUpdatesRequest request =
+        JsonUtils.objectMapper().readValue(json, SemanticModelUpdatesRequest.class);
+    request.validate();
+    SemanticModelChange.RenameSemanticModel rename =
+        assertInstanceOf(
+            SemanticModelChange.RenameSemanticModel.class,
+            request.getUpdates().get(0).semanticModelChange());
+    assertEquals("sales_v2", rename.getNewName());
+    assertEquals(Optional.of("curated"), rename.getNewSchemaName());
+    assertEquals(
+        JsonUtils.objectMapper().readTree(json), JsonUtils.objectMapper().valueToTree(request));
+
+    IllegalArgumentException blankSchema =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                new SemanticModelUpdateRequest.RenameSemanticModelRequest("sales_v2", " ")
+                    .validate());
+    assertEquals("\"newSchemaName\" field cannot be empty", blankSchema.getMessage());
   }
 
   @Test

@@ -59,6 +59,7 @@ import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.semantic.SemanticModelSource;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.EntityChangeLogWriter;
+import org.apache.gravitino.storage.relational.mapper.OntologyMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelMetricMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelSourceMapper;
@@ -323,25 +324,41 @@ public class SemanticModelMetaService {
     SemanticModelEntity newEntity = (SemanticModelEntity) updater.apply((E) oldEntity);
     Preconditions.checkArgument(
         oldEntity.id().equals(newEntity.id()), "Semantic Model ID cannot change");
+    boolean moved = !oldEntity.namespace().equals(newEntity.namespace());
     Preconditions.checkArgument(
-        oldEntity.namespace().equals(newEntity.namespace()),
+        !moved || rename,
         "Semantic Model namespace cannot change from %s to %s",
         oldEntity.namespace(),
         newEntity.namespace());
+    Preconditions.checkArgument(
+        !moved || isSameCatalog(oldEntity.namespace(), newEntity.namespace()),
+        "Semantic Model cannot move from %s to %s across catalogs",
+        oldEntity.namespace(),
+        newEntity.namespace());
+    Long targetSchemaId =
+        moved
+            ? EntityIdService.getEntityId(
+                NameIdentifier.of(newEntity.namespace().levels()), Entity.EntityType.SCHEMA)
+            : observed.getSchemaId();
 
     try {
       return SessionUtils.doWithCommitAndFetchResult(
           SemanticModelMetaMapper.class,
           mapper -> {
-            lockParent(identifier, observed);
-            if (rename || !oldEntity.name().equals(newEntity.name())) {
+            if (moved) {
+              lockParentsForMove(identifier, newEntity.nameIdentifier(), observed, targetSchemaId);
+            } else {
+              lockParent(identifier, observed);
+            }
+            if (rename || moved || !oldEntity.name().equals(newEntity.name())) {
               Preconditions.checkArgument(
                   Objects.equals(oldEntity.comment(), newEntity.comment())
                       && oldEntity.properties().equals(newEntity.properties())
                       && oldEntity.definition().equals(newEntity.definition())
                       && !newEntity.sourceUpdate().replacesSources(),
                   "Rename must be the only Semantic Model change");
-              return rename(mapper, identifier, observed, newEntity, expectedRevision);
+              return rename(
+                  mapper, identifier, observed, newEntity, targetSchemaId, expectedRevision);
             }
             SemanticModelPO next = updateSemanticModelPO(observed, newEntity);
             if (mapper.updateSemanticModelMeta(next, observed) != 1) {
@@ -366,17 +383,32 @@ public class SemanticModelMetaService {
   /** Publishes the requested revision if it is still latest, returning the published snapshot. */
   public SemanticModelEntity publishRevision(
       NameIdentifier identifier, int revision, String principal) {
-    SemanticModelRevisionSelector selector = SemanticModelRevisionSelector.numbered(revision);
     Preconditions.checkArgument(
         principal != null && !principal.isBlank(), "Publisher must not be blank");
-    SemanticModelPO observed = selectModel(identifier, identityOps);
+    return publishObservedRevision(
+        identifier, selectModel(identifier, identityOps), revision, principal);
+  }
+
+  /**
+   * Publishes a revision of the observed Semantic Model.
+   *
+   * <p>Package-private access lets concurrency tests submit an observed identity through the same
+   * name and schema guard as public publication.
+   */
+  SemanticModelEntity publishObservedRevision(
+      NameIdentifier identifier, SemanticModelPO observed, int revision, String principal) {
+    SemanticModelRevisionSelector selector = SemanticModelRevisionSelector.numbered(revision);
     return SessionUtils.doWithCommitAndFetchResult(
         SemanticModelMetaMapper.class,
         mapper -> {
           lockParent(identifier, observed);
           SemanticModelPO current =
               mapper.selectSemanticModelMetaByIdForUpdate(observed.getSemanticModelId());
-          if (current == null) {
+          // The path was resolved before the row lock, so a rename or move in between leaves it
+          // stale.
+          if (current == null
+              || !Objects.equals(current.getSchemaId(), observed.getSchemaId())
+              || !Objects.equals(current.getSemanticModelName(), observed.getSemanticModelName())) {
             throw missingModel(identifier);
           }
           SemanticModelPO selected =
@@ -546,7 +578,9 @@ public class SemanticModelMetaService {
                         SemanticModelMetaMapper.class,
                         mapper ->
                             mapper.softDeleteSemanticModelMetasBySemanticModelId(
-                                semanticModelId, observedSemanticModelPO.getSemanticModelName())),
+                                semanticModelId,
+                                observedSemanticModelPO.getSemanticModelName(),
+                                observedSemanticModelPO.getSchemaId())),
                 () -> semanticModelWriteFailure(identifier, observedSemanticModelPO)),
         () ->
             SessionUtils.doWithoutCommit(
@@ -769,6 +803,7 @@ public class SemanticModelMetaService {
       NameIdentifier identifier,
       SemanticModelPO observed,
       SemanticModelEntity renamed,
+      Long targetSchemaId,
       @Nullable Integer expectedRevision) {
     String audit;
     try {
@@ -776,16 +811,46 @@ public class SemanticModelMetaService {
     } catch (JsonProcessingException e) {
       throw new IllegalStateException("Failed to serialize Semantic Model identity audit", e);
     }
-    if (mapper.renameSemanticModel(observed, renamed.name(), audit, expectedRevision) != 1) {
+    boolean moved = !observed.getSchemaId().equals(targetSchemaId);
+    if (mapper.renameSemanticModel(
+            observed, renamed.name(), moved ? targetSchemaId : null, audit, expectedRevision)
+        != 1) {
       throw semanticModelWriteFailure(identifier, observed);
     }
-    if (!observed.getSemanticModelName().equals(renamed.name())) {
+    if (moved) {
+      moveDependentsToSchema(observed.getSemanticModelId(), targetSchemaId);
+    }
+    if (moved || !observed.getSemanticModelName().equals(renamed.name())) {
       EntityChangeLogWriter.append(identifier, Entity.EntityType.SEMANTIC_MODEL, OperateType.ALTER);
     }
     SemanticModelPO latest =
         mapper.selectSemanticModelMetaById(observed.getSemanticModelId(), LATEST);
     requireSnapshot(latest, latest.getCurrentVersion(), "latest");
-    return fromSemanticModelPO(latest, identifier.namespace());
+    return fromSemanticModelPO(latest, renamed.namespace());
+  }
+
+  /**
+   * Re-parents rows that denormalize the model's schema ID, so schema cascades and schema-scoped
+   * reads follow the moved model. Retired rows keep their old schema ID; only garbage collection
+   * reads them, and it does so by deletion time.
+   */
+  private static void moveDependentsToSchema(long modelId, long targetSchemaId) {
+    SessionUtils.doWithoutCommit(
+        SemanticModelVersionInfoMapper.class,
+        versions -> versions.moveSemanticModelVersionsToSchema(modelId, targetSchemaId));
+    SessionUtils.doWithoutCommit(
+        SemanticModelMetricMapper.class,
+        metrics -> metrics.moveSemanticModelMetricsToSchema(modelId, targetSchemaId));
+    SessionUtils.doWithoutCommit(
+        OntologyMapper.class,
+        mappings -> {
+          mappings.moveMappingVersionsToSchema(modelId, targetSchemaId);
+          mappings.moveMappingsToSchema(modelId, targetSchemaId);
+        });
+  }
+
+  private static boolean isSameCatalog(Namespace source, Namespace target) {
+    return source.level(0).equals(target.level(0)) && source.level(1).equals(target.level(1));
   }
 
   private static void checkExpectedRevision(
@@ -801,6 +866,20 @@ public class SemanticModelMetaService {
     SchemaMetaService.getInstance()
         .lockSchemaForEntityWrite(
             identifier, observed.getSchemaId(), observed.getCatalogId(), observed.getMetalakeId());
+  }
+
+  /**
+   * Locks both schemas of a cross-schema move. The shared catalog lock comes first so a cascade
+   * schema delete, which locks the catalog exclusively before its schemas, cannot deadlock with the
+   * move.
+   */
+  private static void lockParentsForMove(
+      NameIdentifier source, NameIdentifier target, SemanticModelPO observed, Long targetSchemaId) {
+    SchemaMetaService schemas = SchemaMetaService.getInstance();
+    schemas.lockCatalogForEntityWrite(source, observed.getCatalogId(), observed.getMetalakeId());
+    lockParent(source, observed);
+    schemas.lockSchemaForEntityWrite(
+        target, targetSchemaId, observed.getCatalogId(), observed.getMetalakeId());
   }
 
   private static void requireSnapshot(SemanticModelPO po, int revision, String pointer) {
