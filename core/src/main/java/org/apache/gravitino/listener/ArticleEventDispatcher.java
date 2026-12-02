@@ -45,7 +45,7 @@ public final class ArticleEventDispatcher {
    * @return whether the manager should capture a change for listeners
    */
   public boolean enabled() {
-    return eventBus != null;
+    return eventBus != null && eventBus.hasListeners();
   }
 
   /**
@@ -63,7 +63,7 @@ public final class ArticleEventDispatcher {
       NameIdentifier requested,
       Supplier<T> action,
       BiFunction<String, T, ArticleEvent> successFactory) {
-    if (eventBus == null) {
+    if (!enabled()) {
       return action.get();
     }
     String user = PrincipalUtils.getCurrentUserName();

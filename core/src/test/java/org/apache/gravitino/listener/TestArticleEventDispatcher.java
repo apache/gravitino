@@ -32,6 +32,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -152,6 +153,33 @@ class TestArticleEventDispatcher {
     String json = new JsonAuditFormatter().format(event).toString();
     assertFalse(json.contains("Unpublished"));
     assertFalse(json.contains("untrusted"));
+  }
+
+  @Test
+  void skipsCaptureUntilAListenerIsRegistered() {
+    List<EventListenerPlugin> listeners = new ArrayList<>();
+    var dispatcher = new ArticleEventDispatcher(new EventBus(listeners));
+    assertFalse(dispatcher.enabled());
+    assertEquals(
+        "deleted",
+        dispatcher.execute(
+            OperationType.DROP_ARTICLE,
+            ARTICLE,
+            () -> "deleted",
+            (user, result) -> {
+              throw new AssertionError("Captured an event with no listeners");
+            }));
+
+    var listener = mock(EventListenerPlugin.class);
+    listeners.add(listener);
+    assertTrue(dispatcher.enabled());
+    dispatcher.execute(
+        OperationType.DROP_ARTICLE,
+        ARTICLE,
+        () -> "deleted",
+        (user, result) -> new ArticleEvent(user, ARTICLE, OperationType.DROP_ARTICLE));
+    verify(listener).onPreEvent(any(ArticlePreEvent.class));
+    verify(listener).onPostEvent(any(ArticleEvent.class));
   }
 
   @Test

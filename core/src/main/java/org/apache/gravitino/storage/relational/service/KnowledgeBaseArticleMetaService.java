@@ -438,7 +438,7 @@ public final class KnowledgeBaseArticleMetaService {
             KnowledgeBaseArticleEntity input = prepare.get();
             Preconditions.checkArgument(
                 ident.equals(input.nameIdentifier()), "Expected Article %s", ident);
-            KnowledgeBaseArticleEntity before = overwrite ? observe(ident) : null;
+            KnowledgeBaseArticleEntity before = overwrite ? observe(ident, true) : null;
             KnowledgeBaseArticleEntity entity = governingDomain(metalakeId, before, input);
             InsertConflict conflict = insertConflict.get();
             if (conflict != null
@@ -547,7 +547,7 @@ public final class KnowledgeBaseArticleMetaService {
           } catch (NoSuchEntityException missing) {
             throw onMissingTarget.apply(missing);
           }
-          KnowledgeBaseArticleEntity before = observe(ident);
+          KnowledgeBaseArticleEntity before = observe(ident, true);
           if (before == null) {
             throw onMissingTarget.apply(missing(ident));
           }
@@ -639,7 +639,7 @@ public final class KnowledgeBaseArticleMetaService {
             }
             before = materialize(ident.namespace(), row, mapper, domainIds(row));
           } else {
-            before = observe(ident);
+            before = observe(ident, true);
             if (before == null) {
               throw onMissingTarget.apply(missing(ident));
             }
@@ -786,16 +786,23 @@ public final class KnowledgeBaseArticleMetaService {
             }
             throw e;
           }
-          KnowledgeBaseArticleEntity old = observe(ident);
-          if (old == null) {
+          KnowledgeBaseArticleEntity observed = observe(ident, false);
+          if (observed == null) {
             return Optional.empty();
           }
-          Long firstId = targetId.compareAndExchange(null, old.id());
-          if (firstId != null && !firstId.equals(old.id())) {
+          Long firstId = targetId.compareAndExchange(null, observed.id());
+          if (firstId != null && !firstId.equals(observed.id())) {
             return Optional.empty();
           }
-          KnowledgeBaseArticlePO row = lockObservedArticle(mapper, metalakeId, old, Set.of(), null);
-          if (row == null || !canDelete.test(old)) {
+          KnowledgeBaseArticlePO row =
+              lockObservedArticle(mapper, metalakeId, observed, Set.of(), null);
+          if (row == null) {
+            return Optional.empty();
+          }
+          // Cleanup can retire bindings without changing the Article revision.
+          KnowledgeBaseArticleEntity old =
+              observed.toBuilder().withBindings(mapper.lockBindings(row.getArticleId())).build();
+          if (!canDelete.test(old)) {
             return Optional.empty();
           }
           hook.beforeChange(old, null);
@@ -1000,9 +1007,10 @@ public final class KnowledgeBaseArticleMetaService {
   }
 
   @Nullable
-  private KnowledgeBaseArticleEntity observe(NameIdentifier ident) {
+  private KnowledgeBaseArticleEntity observe(NameIdentifier ident, boolean includeBindings) {
     ScopedArticle current =
-        joinedArticle(ident.namespace(), KnowledgeBaseArticle.normalizeName(ident.name()), true);
+        joinedArticle(
+            ident.namespace(), KnowledgeBaseArticle.normalizeName(ident.name()), includeBindings);
     return current == null ? null : current.article();
   }
 
