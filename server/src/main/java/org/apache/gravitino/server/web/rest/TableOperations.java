@@ -38,7 +38,6 @@ import javax.ws.rs.Produces;
 import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.Response;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
@@ -46,7 +45,9 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.Schema;
 import org.apache.gravitino.catalog.CatalogDispatcher;
+import org.apache.gravitino.catalog.SchemaDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.dto.requests.TableCreateRequest;
 import org.apache.gravitino.dto.requests.TableUpdateRequest;
@@ -157,7 +158,8 @@ public class TableOperations {
             request.validate();
             NameIdentifier ident =
                 NameIdentifierUtil.ofTable(metalake, catalog, schema, request.getName());
-            authorizeLanceTableLocationIfNeeded(metalake, catalog, schema, request.getProperties());
+            authorizeLanceTableLocationIfNeeded(
+                metalake, catalog, schema, request.getName(), request.getProperties());
 
             Table table =
                 dispatcher.createTable(
@@ -180,12 +182,12 @@ public class TableOperations {
   }
 
   private static void authorizeLanceTableLocationIfNeeded(
-      String metalake, String catalogName, String schemaName, Map<String, String> properties) {
-    if (properties == null) {
-      return;
-    }
-    String tableLocation = properties.get(Table.PROPERTY_LOCATION);
-    if (StringUtils.isBlank(tableLocation)
+      String metalake,
+      String catalogName,
+      String schemaName,
+      String tableName,
+      Map<String, String> properties) {
+    if (properties == null
         || !LANCE_TABLE_FORMAT.equalsIgnoreCase(properties.get(Table.PROPERTY_TABLE_FORMAT))) {
       return;
     }
@@ -194,13 +196,18 @@ public class TableOperations {
       return;
     }
     CatalogDispatcher catalogDispatcher = env.internalCatalogDispatcher();
-    if (catalogDispatcher == null) {
+    SchemaDispatcher schemaDispatcher = env.internalSchemaDispatcher();
+    if (catalogDispatcher == null || schemaDispatcher == null) {
       return;
     }
     Catalog catalog =
         catalogDispatcher.loadCatalog(NameIdentifierUtil.ofCatalog(metalake, catalogName));
     if (LAKEHOUSE_GENERIC_PROVIDER.equals(catalog.provider())) {
-      new TableLocationScopeAuthorizer(metalake).authorize(catalog, schemaName, tableLocation);
+      Schema schema =
+          schemaDispatcher.loadSchema(
+              NameIdentifierUtil.ofSchema(metalake, catalogName, schemaName));
+      new TableLocationScopeAuthorizer(metalake)
+          .authorize(catalog, schema, tableName, properties.get(Table.PROPERTY_LOCATION));
     }
   }
 

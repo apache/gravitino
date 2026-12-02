@@ -18,27 +18,30 @@
  */
 package org.apache.gravitino.lance.common.ops;
 
+import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.exceptions.ForbiddenException;
 
 /**
- * Authorizes caller-provided table locations before Lance table creation, declaration, or
- * registration; {@link #NOOP} keeps authorization-disabled operations unchanged.
+ * Authorizes effective Lance table locations before table creation, declaration, or registration;
+ * {@link #NOOP} keeps authorization-disabled operations unchanged.
  */
 public interface LanceTableLocationAuthorizer {
 
   /** An authorizer that allows every table location unchanged. */
-  LanceTableLocationAuthorizer NOOP = (catalog, schema, tableLocation) -> {};
+  LanceTableLocationAuthorizer NOOP = (catalog, schema, tableName, tableLocation) -> {};
 
   /**
-   * Authorizes a caller-provided table location under the given catalog and schema.
+   * Authorizes the effective table location under the given catalog and schema.
    *
    * @param catalog the target catalog.
    * @param schema the target schema.
-   * @param tableLocation the caller-provided table location.
-   * @throws ForbiddenException if the caller is not authorized to use {@code tableLocation}.
+   * @param tableName the target table name.
+   * @param tableLocation the caller-provided table location, or {@code null} when omitted.
+   * @throws ForbiddenException if the caller is not authorized to use the effective location.
    */
-  void authorizeTableLocation(Catalog catalog, Schema schema, String tableLocation)
+  void authorizeTableLocation(
+      Catalog catalog, Schema schema, String tableName, @Nullable String tableLocation)
       throws ForbiddenException;
 }
