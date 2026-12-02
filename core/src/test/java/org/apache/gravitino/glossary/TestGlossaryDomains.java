@@ -2370,6 +2370,20 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testUnpublishedDeletionRequiresManagement() throws Exception {
+    GlossaryManager gated = approvalManager();
+    as(
+        "writer",
+        () ->
+            gated.createTerm(
+                LAKE, TermSpec.builder("Private").withStatus(GlossaryTerm.Status.DRAFT).build()));
+    assertFalse(as("viewer", () -> gated.dropTerm(LAKE, "Private")));
+    assertThrows(
+        ForbiddenException.class, () -> as("writer", () -> gated.dropTerm(LAKE, "Private")));
+    assertTrue(as("admin", () -> gated.dropTerm(LAKE, "Private")));
+  }
+
+  @TestTemplate
   void testUnpublishedDraftLocksSnapshotDomainsForSubmissionAndRejection() throws Exception {
     domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
     user("salesSteward", "salesManage");

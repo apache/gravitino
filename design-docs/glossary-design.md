@@ -124,7 +124,7 @@ CSV remains planned, with its scope tracked in S2.6.
    Then the agent loads the table or the semantic model with the existing tools. The full flow is
    in Agent integration.
 6. Later the term is replaced. The owner or the admin can set it to `DEPRECATED`, and agents stop
-   seeing it. The admin can delete it in any status; deprecation is optional before deletion.
+   seeing it. Under publish-on-save, the admin can delete the term in any status.
 
 ## Design
 
@@ -497,8 +497,9 @@ pending-content rules are specified separately below.
   reviewer in Step 1. Step 2 introduces review separately.
 - **Delete** requires `MANAGE_DEFINITIONS` in every status, including `APPROVED`. Being the owner
   with CREATE never permits deletion, even after changing a term back to `DRAFT`. Deprecation
-  before deletion is optional. MANAGE is an administration privilege in Step 1, not an approval
-  privilege.
+  before deletion is optional under publish-on-save. Under a deferred policy, a manager may delete a
+  live draft, a deprecated definition, or a private create awaiting first publication. An approved
+  live definition must be deprecated before deletion, even if it has a pending edit.
 - **Why three states**: each term is used on its own. `DRAFT` keeps a term out of approved-only
   glossary queries while it is written. Bindings and people keep using a term after it is
   replaced, so `DEPRECATED` keeps it readable, which a delete cannot do. In Step 2, `APPROVED` also records that a reviewer
@@ -557,8 +558,10 @@ pending-content rules are specified separately below.
   one transaction. Rejection keeps the previous published version. Existing definitions acquire
   a baseline snapshot on first history access or mutation. Existing audit describes creation;
   a baseline does not imply a reviewer decision. The extension supplies reviewer authorization.
-- With approval enabled, deletion through the boolean drop API is disabled until a deletion
-  proposal and its result can be represented. The OSS policy retains ordinary drop behavior.
+- The server discovers a single `TermPublicationPolicy` using `ServiceLoader`. With no provider
+  it publishes on save. Multiple providers fail startup. Approval actions are server extension points.
+- With approval enabled, an approved definition must go through deprecation before a manager
+  can drop it. The boolean drop API can delete drafts and deprecated definitions directly.
 - **Step 2 live and pending content**: an edit to an approved term creates proposed content;
   its existing approved version and bindings remain live for ordinary readers and agents until
   approval. Pending content is visible only to the current owner with effective CREATE, or to
@@ -2009,7 +2012,7 @@ are not issue numbers, and no follow-up issues have been created by this documen
   Repeat the self-approval and direct-publication rejection as the metalake owner.
 - Submit a content or binding change to an approved term. Ordinary reads and MCP continue to
   return the previous approved state, never pending content. Rejection preserves that state;
-  approval exposes the new state. A requested deletion remains pending until approval.
+  approval exposes the new state. Approval of deprecation makes the live definition eligible for deletion.
 - Enabling Step 2 preserves existing IDs/statuses and records no invented reviewer decisions;
   normal creates return SUBMITTED candidates with legacy status DRAFT, including for managers.
 - An existing client omitting status gets a successful create response with `status=DRAFT`

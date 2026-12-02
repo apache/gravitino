@@ -168,7 +168,9 @@ scopes or on the metalake overrides an allow for that privilege. The metalake ow
 `VIEW_DEFINITION` reads approved and deprecated terms. `CREATE_DEFINITION` includes view, permits
 creation, and lets owners edit their own terms and read their drafts. Members of an owning group
 qualify. `MANAGE_DEFINITIONS` includes create and view, permits editing other owners' terms, and is
-required to delete a visible term. Under immediate publication, explicitly approving or deprecating
+required to delete a visible term. Under deferred publication, a manager can delete a draft
+(including an unpublished create) or a deprecated term. Deprecate a live approved term before
+deleting it. Under immediate publication, explicitly approving or deprecating
 a term also requires management access. With the default policy, omitting the status on creation
 publishes an approved term and makes the registered creator its owner.
 See [glossary privileges](./security/access-control.md#glossary-privileges).
