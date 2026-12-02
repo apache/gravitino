@@ -25,6 +25,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
@@ -40,6 +41,10 @@ import javax.net.ssl.SSLSocket;
  */
 final class TlsConnectProxy implements AutoCloseable {
 
+  // The connector reaches the proxy by "127.0.0.1", so every listener and connection in the test
+  // uses the IPv4 loopback address, also with -Djava.net.preferIPv6Addresses=true.
+  private static final InetAddress LOOPBACK = loopback();
+
   final Set<String> hosts = ConcurrentHashMap.newKeySet();
   final Set<String> protocols = ConcurrentHashMap.newKeySet();
 
@@ -51,8 +56,16 @@ final class TlsConnectProxy implements AutoCloseable {
   TlsConnectProxy(SSLContext tls, int target) throws IOException {
     this.tls = tls;
     this.target = target;
-    server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+    server = new ServerSocket(0, 50, LOOPBACK);
     start(this::accept, "gcs-tls-proxy");
+  }
+
+  private static InetAddress loopback() {
+    try {
+      return InetAddress.getByAddress(new byte[] {127, 0, 0, 1});
+    } catch (UnknownHostException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   int port() {
@@ -98,7 +111,7 @@ final class TlsConnectProxy implements AutoCloseable {
       secure.setUseClientMode(false);
       secure.startHandshake();
       protocols.add(secure.getSession().getProtocol());
-      Socket backend = new Socket(InetAddress.getLoopbackAddress(), target);
+      Socket backend = new Socket(LOOPBACK, target);
       sockets.add(secure);
       sockets.add(backend);
       start(() -> pump(secure, backend), "gcs-tls-proxy-upstream");

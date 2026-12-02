@@ -34,7 +34,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
@@ -49,8 +48,6 @@ class TestGcpBundleSdk {
 
   private static final File BUNDLE = new File(System.getProperty("shadowJarPath"));
   private static final String SHADED = "org.apache.gravitino.gcp.shaded.";
-  private static final String JACKSON_CORE_POM =
-      "META-INF/maven/com.fasterxml.jackson.core/jackson-core/pom.properties";
 
   @Test
   void testJacksonIsRelocated() throws Exception {
@@ -73,54 +70,37 @@ class TestGcpBundleSdk {
   @Test
   void testJacksonUsedByGoogleApiClientIsNotOutdated() throws Exception {
     try (URLClassLoader loader = newLoader()) {
-      Class<?> packageVersion =
-          loader.loadClass(SHADED + "com.fasterxml.jackson.core.json.PackageVersion");
-      Object version = packageVersion.getField("VERSION").get(null);
-      Class<?> versionClass = version.getClass();
+      String version = relocatedJacksonVersion(loader);
+      String[] parts = version.split("\\.");
       int[] actual = {
-        (int) versionClass.getMethod("getMajorVersion").invoke(version),
-        (int) versionClass.getMethod("getMinorVersion").invoke(version),
-        (int) versionClass.getMethod("getPatchLevel").invoke(version)
+        Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2])
       };
       assertTrue(compare(actual, new int[] {2, 18, 11}) >= 0, "Outdated Jackson: " + version);
     }
   }
 
   /**
-   * The relocated jackson-core has no pom.properties of its own: the one in the jar comes from
-   * hadoop-client-runtime, whose shaded Jackson lives under {@code org/apache/hadoop/shaded}. The
-   * bundled license directory shows the jackson-core release that is relocated.
+   * The relocated jackson-core has no pom.properties of its own: the one in the jar belongs to the
+   * Jackson that hadoop-client-runtime shades. The bundled license directory is the only record of
+   * the packaged release, so it has to name the release of the relocated classes.
    */
   @Test
-  void testBundledJacksonCoreLicenseMatchesVersion() throws Exception {
+  void testBundledJacksonCoreLicenseMatchesRelocatedVersion() throws Exception {
+    List<String> versions = new ArrayList<>();
+    String prefix = "META-INF/licenses/com.fasterxml.jackson.core/jackson-core/";
     try (JarFile jar = new JarFile(BUNDLE)) {
-      List<String> versions = new ArrayList<>();
-      String prefix = "META-INF/licenses/com.fasterxml.jackson.core/jackson-core/";
       jar.stream()
           .map(JarEntry::getName)
           .filter(n -> n.startsWith(prefix) && n.endsWith("/META-INF/LICENSE"))
           .forEach(
               n -> versions.add(n.substring(prefix.length(), n.indexOf('/', prefix.length()))));
-      assertEquals(1, versions.size(), versions.toString());
-      String[] parts = versions.get(0).split("\\.");
-      int[] actual = {
-        Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2])
-      };
-      assertTrue(compare(actual, new int[] {2, 18, 11}) >= 0, "Outdated jackson-core " + versions);
-
-      // The only jackson-core pom.properties is the one of hadoop-client-runtime.
-      Properties properties = new Properties();
-      try (InputStream in = jar.getInputStream(jar.getEntry(JACKSON_CORE_POM))) {
-        properties.load(in);
-      }
-      assertTrue(
-          jar.stream()
-              .anyMatch(
-                  e ->
-                      e.getName()
-                          .equals(
-                              "org/apache/hadoop/shaded/com/fasterxml/jackson/core/JsonFactory.class")),
-          "The jackson-core pom.properties " + properties + " belongs to hadoop-client-runtime");
+    }
+    assertEquals(1, versions.size(), versions.toString());
+    try (URLClassLoader loader = newLoader()) {
+      assertEquals(
+          versions.get(0),
+          relocatedJacksonVersion(loader),
+          "The license directory of jackson-core does not match the relocated classes");
     }
   }
 
@@ -214,6 +194,19 @@ class TestGcpBundleSdk {
           .forEach(natives::add);
       assertTrue(natives.isEmpty(), "Unexpected native libraries: " + natives);
     }
+  }
+
+  /** Returns the version that the relocated jackson-core classes report. */
+  private static String relocatedJacksonVersion(ClassLoader loader) throws Exception {
+    Class<?> packageVersion =
+        loader.loadClass(SHADED + "com.fasterxml.jackson.core.json.PackageVersion");
+    Object version = packageVersion.getField("VERSION").get(null);
+    Class<?> versionClass = version.getClass();
+    return versionClass.getMethod("getMajorVersion").invoke(version)
+        + "."
+        + versionClass.getMethod("getMinorVersion").invoke(version)
+        + "."
+        + versionClass.getMethod("getPatchLevel").invoke(version);
   }
 
   private static Object field(Object target, String name) throws Exception {

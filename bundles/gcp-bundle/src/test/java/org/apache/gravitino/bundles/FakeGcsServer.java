@@ -29,6 +29,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -53,6 +54,10 @@ final class FakeGcsServer implements AutoCloseable {
   static final String BUCKET = "test-bucket";
   static final String TOKEN = "fake-access-token";
 
+  // The connector reaches the proxy by "127.0.0.1", so every listener and connection in the test
+  // uses the IPv4 loopback address, also with -Djava.net.preferIPv6Addresses=true.
+  private static final InetAddress LOOPBACK = loopback();
+
   final Map<String, byte[]> objects = new ConcurrentHashMap<>();
   final AtomicInteger tokenRequests = new AtomicInteger();
   final AtomicInteger batchRequests = new AtomicInteger();
@@ -67,9 +72,17 @@ final class FakeGcsServer implements AutoCloseable {
   private final AtomicInteger uploadIds = new AtomicInteger();
 
   FakeGcsServer() throws IOException {
-    server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    server = HttpServer.create(new InetSocketAddress(LOOPBACK, 0), 0);
     server.createContext("/", this::handle);
     server.start();
+  }
+
+  private static InetAddress loopback() {
+    try {
+      return InetAddress.getByAddress(new byte[] {127, 0, 0, 1});
+    } catch (UnknownHostException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   int port() {
