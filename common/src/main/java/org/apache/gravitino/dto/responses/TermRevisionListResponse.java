@@ -31,13 +31,21 @@ public class TermRevisionListResponse extends BaseResponse {
     revisions = null;
   }
 
-  /** Creates a page from the caller-visible revision IDs. */
+  /**
+   * Creates a page from the caller-visible revision IDs.
+   *
+   * @param revisions the visible revision IDs in descending order
+   */
   public TermRevisionListResponse(long[] revisions) {
     super(0);
     this.revisions = revisions.clone();
   }
 
-  /** Returns a copy of the revision IDs. */
+  /**
+   * Returns a copy of the revision IDs.
+   *
+   * @return a copy of the revision IDs, or null if the field is unset
+   */
   public long[] getRevisions() {
     return revisions == null ? null : revisions.clone();
   }
