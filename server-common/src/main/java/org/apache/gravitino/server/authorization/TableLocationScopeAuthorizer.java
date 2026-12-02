@@ -24,8 +24,10 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -39,10 +41,8 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
-import org.apache.gravitino.Schema;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
@@ -84,62 +84,35 @@ public final class TableLocationScopeAuthorizer {
   }
 
   /**
-   * Authorizes the effective table location under the given catalog and schema.
+   * Checks the schema root and, when present, the requested or provisioned table location.
    *
-   * @param catalog the target catalog.
-   * @param schema the target schema.
-   * @param tableName the target table name.
-   * @param requestedLocation the caller-provided table location, or {@code null} when omitted.
-   * @throws ForbiddenException if the caller is not authorized to use the effective location.
+   * @param catalogName the target catalog name.
+   * @param schemaName the target schema name.
+   * @param catalogLocation the catalog location from the provider context, or null if unset.
+   * @param location the requested or provisioned location. A blank request leaves allocation to the
+   *     provider, whose nonblank result is checked separately.
+   * @throws ForbiddenException if the root or location is outside the caller's scope.
    */
   public void authorize(
-      Catalog catalog, Schema schema, String tableName, @Nullable String requestedLocation)
-      throws ForbiddenException {
-    if (isCatalogOrMetalakeOwner.test(catalog.name())) {
+      String catalogName,
+      String schemaName,
+      @Nullable String catalogLocation,
+      @Nullable String location) {
+    if (isCatalogOrMetalakeOwner.test(catalogName)) {
       return;
     }
-
-    String trustedSchemaRoot = resolveTrustedSchemaRoot(catalog, schema.name());
+    String trustedSchemaRoot = resolveTrustedSchemaRoot(catalogLocation, schemaName);
     if (trustedSchemaRoot == null) {
       throw new ForbiddenException(
           "User '%s' is not authorized to create or register a table under '%s.%s' "
               + "without a valid catalog-derived schema location",
-          PrincipalUtils.getCurrentUserName(), catalog.name(), schema.name());
+          PrincipalUtils.getCurrentUserName(), catalogName, schemaName);
     }
-
-    String effectiveLocation =
-        resolveEffectiveTableLocation(catalog, schema, tableName, requestedLocation);
-    if (effectiveLocation == null
-        || !isStrictlyWithinSchemaRoot(trustedSchemaRoot, effectiveLocation)) {
+    if (StringUtils.isNotBlank(location)
+        && !isStrictlyWithinSchemaRoot(trustedSchemaRoot, location)) {
       throw new ForbiddenException(
           "User '%s' is not authorized to use a table location outside schema '%s.%s'",
-          PrincipalUtils.getCurrentUserName(), catalog.name(), schema.name());
-    }
-  }
-
-  /**
-   * Authorizes the final provisioned table location right before the catalog executes table
-   * creation, closing TOCTOU races and out-of-scope custom {@code TableLocationProvider} outputs.
-   *
-   * @param catalog the target catalog.
-   * @param schemaName the target schema name.
-   * @param provisionedLocation the exact location returned by the catalog's location provider.
-   * @throws ForbiddenException if the caller is not authorized to use {@code provisionedLocation}.
-   */
-  public void authorizeProvisionedLocation(
-      Catalog catalog, String schemaName, @Nullable String provisionedLocation)
-      throws ForbiddenException {
-    if (isCatalogOrMetalakeOwner.test(catalog.name())) {
-      return;
-    }
-
-    String trustedSchemaRoot = resolveTrustedSchemaRoot(catalog, schemaName);
-    if (trustedSchemaRoot == null
-        || provisionedLocation == null
-        || !isStrictlyWithinSchemaRoot(trustedSchemaRoot, provisionedLocation)) {
-      throw new ForbiddenException(
-          "User '%s' is not authorized to use a table location outside schema '%s.%s'",
-          PrincipalUtils.getCurrentUserName(), catalog.name(), schemaName);
+          PrincipalUtils.getCurrentUserName(), catalogName, schemaName);
     }
   }
 
@@ -156,39 +129,15 @@ public final class TableLocationScopeAuthorizer {
             Optional.of(Entity.EntityType.CATALOG.name()));
   }
 
-  @VisibleForTesting
   @Nullable
-  static String resolveTrustedSchemaRoot(Catalog catalog, String schemaName) {
-    String catalogLocation =
-        catalog.properties() == null ? null : catalog.properties().get(Catalog.PROPERTY_LOCATION);
+  private static String resolveTrustedSchemaRoot(
+      @Nullable String catalogLocation, String schemaName) {
     if (StringUtils.isBlank(catalogLocation) || !isSafeSinglePathSegment(schemaName)) {
       return null;
     }
-    String trimmed = catalogLocation.trim();
-    return trimmed.endsWith("/") ? trimmed + schemaName : trimmed + "/" + schemaName;
-  }
-
-  @VisibleForTesting
-  @Nullable
-  static String resolveEffectiveTableLocation(
-      Catalog catalog, Schema schema, String tableName, @Nullable String requestedLocation) {
-    if (StringUtils.isNotBlank(requestedLocation)) {
-      return requestedLocation;
-    }
-    if (StringUtils.isBlank(tableName)) {
-      return null;
-    }
-    String schemaLocation =
-        schema.properties() == null ? null : schema.properties().get(Schema.PROPERTY_LOCATION);
-    if (StringUtils.isNotBlank(schemaLocation)) {
-      return ensureTrailingSlash(schemaLocation) + tableName + "/";
-    }
-    String catalogLocation =
-        catalog.properties() == null ? null : catalog.properties().get(Catalog.PROPERTY_LOCATION);
-    if (StringUtils.isBlank(catalogLocation)) {
-      return null;
-    }
-    return ensureTrailingSlash(catalogLocation) + schema.name() + "/" + tableName + "/";
+    return catalogLocation.endsWith("/")
+        ? catalogLocation + schemaName
+        : catalogLocation + "/" + schemaName;
   }
 
   private static boolean isSafeSinglePathSegment(@Nullable String name) {
@@ -207,10 +156,6 @@ public final class TableLocationScopeAuthorizer {
     return true;
   }
 
-  private static String ensureTrailingSlash(String path) {
-    return path.endsWith("/") ? path : path + "/";
-  }
-
   @VisibleForTesting
   static boolean isStrictlyWithinSchemaRoot(String schemaRoot, String requestedLocation) {
     if (StringUtils.isBlank(schemaRoot) || StringUtils.isBlank(requestedLocation)) {
@@ -220,17 +165,16 @@ public final class TableLocationScopeAuthorizer {
     if (!requestedLocation.equals(requestedLocation.trim())) {
       return false;
     }
-    String trimmedRoot = schemaRoot.trim();
 
-    boolean rootIsLocal = isLocalLocation(trimmedRoot);
+    boolean rootIsLocal = isLocalLocation(schemaRoot);
     boolean requestedIsLocal = isLocalLocation(requestedLocation);
     if (rootIsLocal != requestedIsLocal) {
       return false;
     }
     if (rootIsLocal) {
-      return isStrictlyWithinLocalRoot(trimmedRoot, requestedLocation);
+      return isStrictlyWithinLocalRoot(schemaRoot, requestedLocation);
     }
-    return isStrictlyWithinRemoteRoot(trimmedRoot, requestedLocation);
+    return isStrictlyWithinRemoteRoot(schemaRoot, requestedLocation);
   }
 
   private static boolean isLocalLocation(String raw) {
@@ -322,7 +266,15 @@ public final class TableLocationScopeAuthorizer {
   private static Path resolveWithRealExistingAncestor(Path path) {
     Deque<Path> missingSegments = new ArrayDeque<>();
     Path current = path;
-    while (current != null && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+    while (current != null) {
+      try {
+        Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        break;
+      } catch (NoSuchFileException e) {
+        // Only confirmed missing segments can be appended to the real ancestor.
+      } catch (IOException e) {
+        return null;
+      }
       Path fileName = current.getFileName();
       if (fileName != null && !".".equals(fileName.toString())) {
         missingSegments.push(fileName);

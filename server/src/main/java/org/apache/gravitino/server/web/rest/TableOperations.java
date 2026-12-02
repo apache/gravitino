@@ -25,7 +25,7 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import java.util.Map;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.DELETE;
@@ -39,17 +39,13 @@ import javax.ws.rs.Produces;
 import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.Response;
-import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
-import org.apache.gravitino.Schema;
 import org.apache.gravitino.authorization.TableLocationAuthorizationContext;
-import org.apache.gravitino.catalog.CatalogDispatcher;
-import org.apache.gravitino.catalog.SchemaDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.dto.requests.TableCreateRequest;
 import org.apache.gravitino.dto.requests.TableUpdateRequest;
@@ -79,7 +75,6 @@ public class TableOperations {
 
   private static final Logger LOG = LoggerFactory.getLogger(TableOperations.class);
   private static final String LANCE_TABLE_FORMAT = "lance";
-  private static final String LAKEHOUSE_GENERIC_PROVIDER = "lakehouse-generic";
 
   private final TableDispatcher dispatcher;
 
@@ -160,33 +155,22 @@ public class TableOperations {
             request.validate();
             NameIdentifier ident =
                 NameIdentifierUtil.ofTable(metalake, catalog, schema, request.getName());
-            Consumer<String> provisionedLocationAuthorizer =
-                authorizeLanceTableLocationIfNeeded(
-                    metalake, catalog, schema, request.getName(), request.getProperties());
+            BiConsumer<String, String> locationAuthorizer =
+                lanceTableLocationAuthorizer(metalake, catalog, schema, request.getProperties());
 
             Table table =
-                provisionedLocationAuthorizer == null
-                    ? dispatcher.createTable(
-                        ident,
-                        fromDTOs(request.getColumns()),
-                        request.getComment(),
-                        request.getProperties(),
-                        fromDTOs(request.getPartitioning()),
-                        fromDTO(request.getDistribution()),
-                        fromDTOs(request.getSortOrders()),
-                        fromDTOs(request.getIndexes()))
-                    : TableLocationAuthorizationContext.runWithAuthorizer(
-                        provisionedLocationAuthorizer,
-                        () ->
-                            dispatcher.createTable(
-                                ident,
-                                fromDTOs(request.getColumns()),
-                                request.getComment(),
-                                request.getProperties(),
-                                fromDTOs(request.getPartitioning()),
-                                fromDTO(request.getDistribution()),
-                                fromDTOs(request.getSortOrders()),
-                                fromDTOs(request.getIndexes())));
+                TableLocationAuthorizationContext.runWithAuthorizer(
+                    locationAuthorizer,
+                    () ->
+                        dispatcher.createTable(
+                            ident,
+                            fromDTOs(request.getColumns()),
+                            request.getComment(),
+                            request.getProperties(),
+                            fromDTOs(request.getPartitioning()),
+                            fromDTO(request.getDistribution()),
+                            fromDTOs(request.getSortOrders()),
+                            fromDTOs(request.getIndexes())));
             Response response = Utils.ok(new TableResponse(DTOConverters.toDTO(table)));
             LOG.info("Table created: {}.{}.{}.{}", metalake, catalog, schema, request.getName());
             return response;
@@ -197,12 +181,8 @@ public class TableOperations {
     }
   }
 
-  private static Consumer<String> authorizeLanceTableLocationIfNeeded(
-      String metalake,
-      String catalogName,
-      String schemaName,
-      String tableName,
-      Map<String, String> properties) {
+  private static BiConsumer<String, String> lanceTableLocationAuthorizer(
+      String metalake, String catalogName, String schemaName, Map<String, String> properties) {
     if (properties == null
         || !LANCE_TABLE_FORMAT.equalsIgnoreCase(properties.get(Table.PROPERTY_TABLE_FORMAT))) {
       return null;
@@ -211,23 +191,10 @@ public class TableOperations {
     if (env == null || env.config() == null || !env.config().get(Configs.ENABLE_AUTHORIZATION)) {
       return null;
     }
-    CatalogDispatcher catalogDispatcher = env.internalCatalogDispatcher();
-    SchemaDispatcher schemaDispatcher = env.internalSchemaDispatcher();
-    if (catalogDispatcher == null || schemaDispatcher == null) {
-      return null;
-    }
-    Catalog catalog =
-        catalogDispatcher.loadCatalog(NameIdentifierUtil.ofCatalog(metalake, catalogName));
-    if (LAKEHOUSE_GENERIC_PROVIDER.equals(catalog.provider())) {
-      Schema schema =
-          schemaDispatcher.loadSchema(
-              NameIdentifierUtil.ofSchema(metalake, catalogName, schemaName));
-      TableLocationScopeAuthorizer authorizer = new TableLocationScopeAuthorizer(metalake);
-      authorizer.authorize(catalog, schema, tableName, properties.get(Table.PROPERTY_LOCATION));
-      return provisionedLocation ->
-          authorizer.authorizeProvisionedLocation(catalog, schemaName, provisionedLocation);
-    }
-    return null;
+    // GenericCatalogOperations invokes the callback with the configuration used for provisioning.
+    TableLocationScopeAuthorizer authorizer = new TableLocationScopeAuthorizer(metalake);
+    return (catalogLocation, tableLocation) ->
+        authorizer.authorize(catalogName, schemaName, catalogLocation, tableLocation);
   }
 
   @GET

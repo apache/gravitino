@@ -19,42 +19,32 @@
 package org.apache.gravitino.lance.common.ops;
 
 import javax.annotation.Nullable;
-import org.apache.gravitino.Catalog;
-import org.apache.gravitino.Schema;
 import org.apache.gravitino.exceptions.ForbiddenException;
 
 /**
  * Authorizes effective Lance table locations before table creation, declaration, or registration;
  * {@link #NOOP} keeps authorization-disabled operations unchanged.
  */
+@FunctionalInterface
 public interface LanceTableLocationAuthorizer {
 
   /** An authorizer that allows every table location unchanged. */
-  LanceTableLocationAuthorizer NOOP = (catalog, schema, tableName, tableLocation) -> {};
+  LanceTableLocationAuthorizer NOOP = (catalog, schema, catalogLocation, tableLocation) -> {};
 
   /**
-   * Authorizes the effective table location under the given catalog and schema.
+   * Checks a location against the catalog configuration used for provisioning. Called before
+   * provisioning with the requested location and again with the nonblank provider result.
    *
-   * @param catalog the target catalog.
-   * @param schema the target schema.
-   * @param tableName the target table name.
-   * @param tableLocation the caller-provided table location, or {@code null} when omitted.
-   * @throws ForbiddenException if the caller is not authorized to use the effective location.
+   * @param catalogName the target catalog name.
+   * @param schemaName the target schema name.
+   * @param catalogLocation the catalog location supplied to the provider, or null if unset.
+   * @param tableLocation the location to check. A blank request leaves allocation to the provider.
+   * @throws ForbiddenException if the root or location is outside the caller's scope.
    */
   void authorizeTableLocation(
-      Catalog catalog, Schema schema, String tableName, @Nullable String tableLocation)
+      String catalogName,
+      String schemaName,
+      @Nullable String catalogLocation,
+      @Nullable String tableLocation)
       throws ForbiddenException;
-
-  /**
-   * Authorizes the final provisioned table location right before the catalog executes table
-   * creation.
-   *
-   * @param catalog the target catalog.
-   * @param schemaName the target schema name.
-   * @param provisionedLocation the exact location returned by the catalog's location provider.
-   * @throws ForbiddenException if the caller is not authorized to use {@code provisionedLocation}.
-   */
-  default void authorizeProvisionedLocation(
-      Catalog catalog, String schemaName, @Nullable String provisionedLocation)
-      throws ForbiddenException {}
 }

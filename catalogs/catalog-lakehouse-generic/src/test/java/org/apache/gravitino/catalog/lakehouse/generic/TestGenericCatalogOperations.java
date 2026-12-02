@@ -58,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.arrow.vector.types.pojo.ArrowType;
@@ -104,6 +105,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.lance.Dataset;
 import org.lance.Session;
 import org.lance.WriteParams;
@@ -1171,36 +1173,86 @@ public class TestGenericCatalogOperations {
         Boolean.parseBoolean(provisioned.get(0).tableProperties().get(Table.PROPERTY_EXTERNAL)));
   }
 
-  @Test
-  public void testOutOfScopeProvisionedLocationIsRejectedBeforeTableCreation() {
-    NameIdentifier schemaIdent = createSchema();
-    String catalogRoot = "file:///tmp/authz_catalog_root";
-    String outOfScope = "file:///tmp/authz_catalog_root/victim_schema/escaped_table/";
-    FakeTableLocationProvider.provisionLocation(outOfScope);
-
-    Catalog catalog = Mockito.mock(Catalog.class);
-    Mockito.when(catalog.name()).thenReturn("test_catalog");
-    Mockito.when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_LOCATION, catalogRoot));
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testAuthorizeOmittedLocationAgainstProvisioningCatalogRoot(boolean useCurrentRoot) {
+    String oldRoot = "s3://warehouse/old";
+    String currentRoot = "s3://warehouse/current";
+    NameIdentifier schema = createSchema(oldRoot + "/legacy");
     TableLocationScopeAuthorizer authorizer = new TableLocationScopeAuthorizer(name -> false);
 
-    Assertions.assertThrows(
-        ForbiddenException.class,
-        () ->
-            TableLocationAuthorizationContext.runWithAuthorizer(
-                provisionedLocation ->
-                    authorizer.authorizeProvisionedLocation(
-                        catalog, schemaIdent.name(), provisionedLocation),
-                () ->
-                    createTableThroughCatalog(
-                        opsWithFakeProvider, schemaIdent, "escaped_table", ImmutableMap.of())));
+    try (GenericCatalogOperations catalogOps = new GenericCatalogOperations(store, idGenerator)) {
+      catalogOps.initialize(
+          Map.of(
+              GenericCatalogPropertiesMetadata.TABLE_LOCATION_PROVIDER,
+              FakeTableLocationProvider.NAME,
+              Catalog.PROPERTY_LOCATION,
+              currentRoot),
+          null,
+          new GenericCatalog());
+      String tableName = "allocated_table";
+      String location =
+          (useCurrentRoot ? currentRoot : oldRoot) + "/" + schema.name() + "/" + tableName;
+      FakeTableLocationProvider.provisionLocation(location);
+      Supplier<Table> create =
+          () ->
+              TableLocationAuthorizationContext.runWithAuthorizer(
+                  (root, result) -> authorizer.authorize(CATALOG_NAME, schema.name(), root, result),
+                  () -> createTableThroughCatalog(catalogOps, schema, tableName, Map.of()));
 
-    // The rejected provisioned location must never reach tableOps.createTable or persist metadata.
-    Assertions.assertFalse(
-        opsWithFakeProvider.tableExists(
-            NameIdentifier.of(
-                schemaIdent.namespace().level(0),
-                schemaIdent.namespace().level(1),
-                schemaIdent.name(),
-                "escaped_table")));
+      if (useCurrentRoot) {
+        Assertions.assertEquals(location, create.get().properties().get(Table.PROPERTY_LOCATION));
+      } else {
+        Assertions.assertThrows(ForbiddenException.class, create::get);
+        Assertions.assertFalse(
+            catalogOps.tableExists(
+                NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schema.name(), tableName)));
+      }
+    }
+  }
+
+  @Test
+  void testExplicitLocationCheckedBeforeProvisioning() {
+    NameIdentifier schema = createSchema();
+    String root = "s3://warehouse/current";
+    String location = root + "/" + schema.name() + "/allocated_table";
+    TableLocationScopeAuthorizer authorizer = new TableLocationScopeAuthorizer(name -> false);
+    try (GenericCatalogOperations catalogOps = new GenericCatalogOperations(store, idGenerator)) {
+      catalogOps.initialize(
+          Map.of(
+              GenericCatalogPropertiesMetadata.TABLE_LOCATION_PROVIDER,
+              FakeTableLocationProvider.NAME,
+              Catalog.PROPERTY_LOCATION,
+              root),
+          null,
+          new GenericCatalog());
+      FakeTableLocationProvider.provisionLocation(location);
+
+      Assertions.assertThrows(
+          ForbiddenException.class,
+          () ->
+              TableLocationAuthorizationContext.runWithAuthorizer(
+                  (catalogRoot, path) ->
+                      authorizer.authorize(CATALOG_NAME, schema.name(), catalogRoot, path),
+                  () ->
+                      createTableThroughCatalog(
+                          catalogOps,
+                          schema,
+                          "invalid_request",
+                          Map.of(Table.PROPERTY_LOCATION, "s3://warehouse/old/table"))));
+      Assertions.assertTrue(FakeTableLocationProvider.provisioned().isEmpty());
+
+      Table table =
+          TableLocationAuthorizationContext.runWithAuthorizer(
+              (catalogRoot, path) ->
+                  authorizer.authorize(CATALOG_NAME, schema.name(), catalogRoot, path),
+              () ->
+                  createTableThroughCatalog(
+                      catalogOps,
+                      schema,
+                      "allocated_table",
+                      Map.of(Table.PROPERTY_LOCATION, location)));
+      Assertions.assertEquals(location, table.properties().get(Table.PROPERTY_LOCATION));
+    }
   }
 }
