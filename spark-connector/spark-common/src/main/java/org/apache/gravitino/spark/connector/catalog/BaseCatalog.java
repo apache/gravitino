@@ -681,7 +681,9 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
           .loadTable(
               NameIdentifier.of(database, ident.name()),
               Sets.newHashSet(Privilege.Name.SELECT_TABLE));
-    } catch (org.apache.gravitino.exceptions.NoSuchTableException e) {
+    } catch (org.apache.gravitino.exceptions.NoSuchTableException | NoSuchSchemaException e) {
+      // The server also raises NoSuchSchemaException when the schema is absent. Report it as a
+      // missing table so that Spark's IF EXISTS handling (for example DROP TABLE IF EXISTS) works.
       throw new NoSuchTableException(ident);
     } catch (IllegalArgumentException e) {
       if (looksLikeDataSourceReference(ident)) {
@@ -700,7 +702,9 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
           .loadTable(
               NameIdentifier.of(database, ident.name()),
               Sets.newHashSet(Privilege.Name.MODIFY_TABLE));
-    } catch (org.apache.gravitino.exceptions.NoSuchTableException e) {
+    } catch (org.apache.gravitino.exceptions.NoSuchTableException | NoSuchSchemaException e) {
+      // The server also raises NoSuchSchemaException when the schema is absent. Report it as a
+      // missing table so that Spark's IF EXISTS handling (for example DROP TABLE IF EXISTS) works.
       throw new NoSuchTableException(ident);
     } catch (IllegalArgumentException e) {
       if (looksLikeDataSourceReference(ident)) {
