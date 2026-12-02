@@ -39,10 +39,10 @@
 #   ./publish-docker.sh v1.2.0-rc5 --docker-version 1.2.0-rc5 --trino-version 478
 #
 # Environment variables required (set in env file or shell profile):
-#   DOCKER_USERNAME       - Docker Hub username
-#   PUBLISH_DOCKER_TOKEN  - Workflow authorization token (compared against secrets.PUBLISH_DOCKER_TOKEN
-#                           in the workflow to authorize the dispatch; not used for Docker Hub login)
 #   GH_TOKEN              - GitHub personal access token with repo and workflow scopes
+#
+# The workflow signs in to Docker Hub with the DOCKERHUB_USER/DOCKERHUB_TOKEN
+# secrets provided by ASF Infra, so no Docker credentials are needed here.
 #
 # This script triggers the docker-image.yml workflow for the following images:
 #   - apache/gravitino:<docker-version>
@@ -113,8 +113,6 @@ Arguments:
   --dry-run                 Preview mode, print commands without triggering workflows.
 
 Environment variables:
-  DOCKER_USERNAME        Docker Hub username (required for actual run)
-  PUBLISH_DOCKER_TOKEN   Workflow authorization token (required for actual run)
   GH_TOKEN               GitHub token with repo/workflow permissions
 
 Examples:
@@ -200,18 +198,6 @@ if [[ "$DRY_RUN" == "false" ]]; then
     echo "Either export GH_TOKEN or run: gh auth login"
     exit 1
   fi
-  if [[ -z "$DOCKER_USERNAME" ]]; then
-    echo "ERROR: DOCKER_USERNAME environment variable not set"
-    exit 1
-  fi
-  if [[ -z "$PUBLISH_DOCKER_TOKEN" ]]; then
-    echo "ERROR: PUBLISH_DOCKER_TOKEN environment variable not set"
-    exit 1
-  fi
-  # NOTE: PUBLISH_DOCKER_TOKEN is passed as a plaintext workflow input (-f token=...).
-  # GitHub Actions workflow_dispatch string inputs are not masked in the UI or API,
-  # so this value may be visible to anyone with read access to the repository.
-  echo "Username: ${DOCKER_USERNAME}"
 fi
 echo ""
 
@@ -235,9 +221,7 @@ for img in "${images[@]}"; do
       --ref "${INPUT_TAG}" \
       -f image="${img}" \
       -f docker_repo_name=apache \
-      -f version="${DOCKER_VERSION}" \
-      -f username="${DOCKER_USERNAME}" \
-      -f token="${PUBLISH_DOCKER_TOKEN}"
+      -f version="${DOCKER_VERSION}"
   fi
 done
 
@@ -250,9 +234,7 @@ else
     --ref "${INPUT_TAG}" \
     -f image="gravitino-playground:trino" \
     -f docker_repo_name=apache \
-    -f version="${TRINO_VERSION}" \
-    -f username="${DOCKER_USERNAME}" \
-    -f token="${PUBLISH_DOCKER_TOKEN}"
+    -f version="${TRINO_VERSION}"
 fi
 
 echo ""

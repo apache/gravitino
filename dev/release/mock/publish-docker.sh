@@ -127,15 +127,6 @@ if [[ "$DRY_RUN" == "false" ]]; then
     echo "Either export GH_TOKEN or run: gh auth login"
     exit 1
   fi
-  if [[ -z "${DOCKER_USERNAME:-}" ]]; then
-    echo "ERROR: DOCKER_USERNAME environment variable not set"
-    exit 1
-  fi
-  if [[ -z "${PUBLISH_DOCKER_TOKEN:-}" ]]; then
-    echo "ERROR: PUBLISH_DOCKER_TOKEN environment variable not set"
-    exit 1
-  fi
-  echo "Username: ${DOCKER_USERNAME}"
 fi
 echo ""
 

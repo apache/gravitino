@@ -29,11 +29,9 @@ Use GitHub actions to publish Docker images to the Docker Hub repository.
    2. `apache/gravitino-playground:{image-type}-0.1.0` if this is a playground image, image-type is `trino`, `hive`, `ranger`.
    3. `apache/gravitino:0.1.0` if this is a gravitino server image.
    4. `apache/gravitino-iceberg-rest:0.1.0` if this is an iceberg-rest server image.
-6. You must enter the correct `docker user name`and `publish docker token` before you can execute run `Publish Docker Image` workflow.
+6. The workflow signs in to Docker Hub with the `DOCKERHUB_USER` and `DOCKERHUB_TOKEN` secrets provided by ASF Infra, so no Docker username or token is needed.
 7. If you want to update the latest tag, select the box for `Whether to update the latest tag`.
 8. Wait for the workflow to complete. A new Docker image appears in the [Apache Docker Hub](https://hub.docker.com/u/apache) repository.
-
-![Publish Docker image](assets/publish-docker-image.png)
 
 ## More Details of Docker Images
 
