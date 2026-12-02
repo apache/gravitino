@@ -39,13 +39,13 @@ To enable the Flink connector, you must download the Iceberg Flink runtime JAR a
 
 Place the Iceberg Flink runtime JAR and the Gravitino Flink connector runtime JAR in the `lib` directory of your Flink installation.
 
-Flink clients use a different Iceberg version than the Gravitino server (1.11.0). Use the table below to choose the correct JARs for your Flink version.
+Flink clients use a different Iceberg version than the Gravitino server (1.12.0). Use the table below to choose the correct JARs for your Flink version.
 
 | Flink version | Scala | Iceberg version | Iceberg client runtime artifact         | Gravitino connector runtime artifact                                   |
 |---------------|-------|-----------------|-----------------------------------------|------------------------------------------------------------------------|
 | 1.19          | 2.12  | 1.10.2          | `iceberg-flink-runtime-1.19-1.10.2.jar` | `gravitino-flink-connector-runtime-1.19_2.12-${gravitino-version}.jar` |
-| 1.20          | 2.12  | 1.11.0          | `iceberg-flink-runtime-1.20-1.11.0.jar` | `gravitino-flink-connector-runtime-1.20_2.12-${gravitino-version}.jar` |
-| 2.1           | n/a   | 1.11.0          | `iceberg-flink-runtime-2.1-1.11.0.jar`  | `gravitino-flink-connector-runtime-2.1-${gravitino-version}.jar`       |
+| 1.20          | 2.12  | 1.12.0          | `iceberg-flink-runtime-1.20-1.12.0.jar` | `gravitino-flink-connector-runtime-1.20_2.12-${gravitino-version}.jar` |
+| 2.1           | n/a   | 1.12.0          | `iceberg-flink-runtime-2.1-1.12.0.jar`  | `gravitino-flink-connector-runtime-2.1-${gravitino-version}.jar`       |
 | 2.2           | n/a   | 1.12.0          | `iceberg-flink-runtime-2.2-1.12.0.jar`  | `gravitino-flink-connector-runtime-2.2-${gravitino-version}.jar`       |
 
 Replace `${gravitino-version}` with your Gravitino release version.
@@ -134,7 +134,7 @@ For temporary credentials vended per table and refreshed automatically, use a `R
 
 Additionally, download the Aliyun OSS SDK version that matches the Iceberg runtime from the table above
 ([3.18.5](https://repo1.maven.org/maven2/com/aliyun/oss/aliyun-sdk-oss/3.18.5/aliyun-sdk-oss-3.18.5.jar)
-for Iceberg 1.11.0 and 1.12.0, [3.10.2](https://repo1.maven.org/maven2/com/aliyun/oss/aliyun-sdk-oss/3.10.2/aliyun-sdk-oss-3.10.2.jar)
+for Iceberg 1.12.0, [3.10.2](https://repo1.maven.org/maven2/com/aliyun/oss/aliyun-sdk-oss/3.10.2/aliyun-sdk-oss-3.10.2.jar)
 for Iceberg 1.10.2) together with its [jdom2](https://repo1.maven.org/maven2/org/jdom/jdom2/2.0.6.1/jdom2-2.0.6.1.jar)
 dependency, and put `aliyun-sdk-oss-<version>.jar` and `jdom2-2.0.6.1.jar` in the Flink `lib` directory.
 Iceberg 1.11.0 and later expect `OSS#deleteObject(String, String)` to return `VoidResult`, which is only
