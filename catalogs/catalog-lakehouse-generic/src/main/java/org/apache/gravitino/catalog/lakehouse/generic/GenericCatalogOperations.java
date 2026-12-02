@@ -588,7 +588,39 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
         provider.name(),
         ident);
 
-    TableLocationAuthorizationContext.checkLocation(catalogLocation, location);
+    try {
+      TableLocationAuthorizationContext.checkLocation(catalogLocation, location);
+    } catch (RuntimeException e) {
+      unprovisionRejectedLocation(provider, ident, properties, schema, location);
+      throw e;
+    }
     return location;
+  }
+
+  private void unprovisionRejectedLocation(
+      TableLocationProvider provider,
+      NameIdentifier ident,
+      Map<String, String> properties,
+      Schema schema,
+      String rejectedLocation) {
+    Map<String, String> unprovisionProperties = Maps.newHashMap(properties);
+    unprovisionProperties.put(Table.PROPERTY_LOCATION, rejectedLocation);
+    TableLocationContext unprovisionContext =
+        TableLocationContext.builder()
+            .withTableIdentifier(ident)
+            .withTableProperties(unprovisionProperties)
+            .withSchema(schema)
+            .withCatalogProperties(catalogProperties)
+            .build();
+    try {
+      provider.unprovisionTableLocation(unprovisionContext);
+    } catch (Exception unprovisionException) {
+      LOG.warn(
+          "Table location authorization rejected creation of table {}, and table location "
+              + "provider '{}' failed to unprovision the rejected location.",
+          ident,
+          provider.name(),
+          unprovisionException);
+    }
   }
 }

@@ -229,6 +229,22 @@ class TestLanceAuthorizationTableLocationAuthorizer {
   }
 
   @Test
+  void testBareLocalCatalogRootAllowsUriDelimitersInSchemaName(@TempDir Path tempDir) {
+    String root = tempDir.resolve("warehouse").toString();
+    LanceAuthorizationTableLocationAuthorizer authorizer =
+        new LanceAuthorizationTableLocationAuthorizer(catalog -> false);
+
+    assertDoesNotThrow(
+        () ->
+            authorizer.authorizeTableLocation(
+                "cat", "sales#archive", root, root + "/sales#archive/t1"));
+    assertDoesNotThrow(() -> authorizer.authorizeTableLocation("cat", "sales#archive", root, null));
+    assertThrows(
+        ForbiddenException.class,
+        () -> authorizer.authorizeTableLocation("cat", "sales#archive", root, root + "/victim/t1"));
+  }
+
+  @Test
   void testNonOwnerRemoteUriValidationAndRedaction() {
     LanceAuthorizationTableLocationAuthorizer authorizer =
         new LanceAuthorizationTableLocationAuthorizer(catalog -> false);

@@ -138,7 +138,11 @@ public final class TableLocationScopeAuthorizer {
   @Nullable
   private static String resolveTrustedSchemaRoot(
       @Nullable String catalogLocation, String schemaName) {
-    if (StringUtils.isBlank(catalogLocation) || !isSafeSinglePathSegment(schemaName)) {
+    if (StringUtils.isBlank(catalogLocation)) {
+      return null;
+    }
+    boolean uriCatalogLocation = URI_SCHEME_PATTERN.matcher(catalogLocation).matches();
+    if (!isSafeSinglePathSegment(schemaName, uriCatalogLocation)) {
       return null;
     }
     return catalogLocation.endsWith("/")
@@ -146,7 +150,8 @@ public final class TableLocationScopeAuthorizer {
         : catalogLocation + "/" + schemaName;
   }
 
-  private static boolean isSafeSinglePathSegment(@Nullable String name) {
+  private static boolean isSafeSinglePathSegment(
+      @Nullable String name, boolean rejectUriDelimiters) {
     if (StringUtils.isBlank(name) || !name.equals(name.trim())) {
       return false;
     }
@@ -155,7 +160,10 @@ public final class TableLocationScopeAuthorizer {
     }
     for (int i = 0; i < name.length(); i++) {
       char c = name.charAt(i);
-      if (c == '/' || c == '\\' || c == '?' || c == '#' || c == '%' || Character.isISOControl(c)) {
+      if (c == '/' || c == '\\' || Character.isISOControl(c)) {
+        return false;
+      }
+      if (rejectUriDelimiters && (c == '?' || c == '#' || c == '%')) {
         return false;
       }
     }
