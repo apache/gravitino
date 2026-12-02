@@ -33,6 +33,7 @@ import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.SupportsCatalogCascade;
 import org.apache.gravitino.SupportsDomainOperations;
 import org.apache.gravitino.SupportsOntologyIdLookup;
 import org.apache.gravitino.SupportsRelationOperations;
@@ -47,6 +48,7 @@ import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 /** Interface defining the operations for a Relation Backend. */
 public interface RelationalBackend
     extends Closeable,
+        SupportsCatalogCascade,
         SupportsRelationOperations,
         SupportsDomainOperations,
         SupportsTableIdLookup,

@@ -64,6 +64,7 @@ import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
+import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.EntityStoreFactory;
@@ -72,7 +73,10 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.SupportsCatalogCascade;
+import org.apache.gravitino.catalog.model.ModelCatalogImpl;
 import org.apache.gravitino.catalog.model.ModelCatalogOperations;
+import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.exceptions.ModelAlreadyExistsException;
@@ -93,6 +97,9 @@ import org.apache.gravitino.model.ModelVersion;
 import org.apache.gravitino.model.ModelVersionChange;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.RandomIdGenerator;
+import org.apache.gravitino.storage.relational.mapper.ModelVersionAliasRelMapper;
+import org.apache.gravitino.storage.relational.mapper.ModelVersionMetaMapper;
+import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.RaceTestUtils;
 import org.junit.jupiter.api.AfterAll;
@@ -202,6 +209,62 @@ public class TestModelCatalogOperations {
     ops.close();
     store.close();
     FileUtils.deleteDirectory(new File(STORE_PATH));
+  }
+
+  @Test
+  void testCatalogCascadeRemovesCachedModelAndVersionAliases() throws IOException {
+    ModelCatalogImpl connector = new ModelCatalogImpl();
+    Assertions.assertTrue(connector.withCatalogConf(Map.of()).supportsCatalogCascade());
+    Assertions.assertFalse(
+        connector
+            .withCatalogConf(
+                Map.of(BaseCatalog.CATALOG_OPERATION_IMPL, ModelCatalogOperations.class.getName()))
+            .supportsCatalogCascade());
+    CatalogEntity catalog =
+        CatalogEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName("models_to_drop")
+            .withNamespace(Namespace.of(METALAKE_NAME))
+            .withProvider("model")
+            .withType(Catalog.Type.MODEL)
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .build();
+    store.put(catalog, false);
+    NameIdentifier schema = NameIdentifierUtil.ofSchema(METALAKE_NAME, catalog.name(), "schema");
+    ops.createSchema(
+        schema,
+        "",
+        StringIdentifier.newPropertiesWithId(StringIdentifier.fromId(idGenerator.nextId()), null));
+    NameIdentifier model =
+        NameIdentifierUtil.ofModel(METALAKE_NAME, catalog.name(), schema.name(), "model");
+    long modelId = idGenerator.nextId();
+    ops.registerModel(
+        model, "", StringIdentifier.newPropertiesWithId(StringIdentifier.fromId(modelId), null));
+    ops.linkModelVersion(
+        model,
+        Map.of("primary", "s3://bucket/model"),
+        new String[] {"latest"},
+        "",
+        StringIdentifier.newPropertiesWithId(StringIdentifier.fromId(idGenerator.nextId()), null));
+    ops.getModel(model);
+    Assertions.assertEquals(0, ops.getModelVersion(model, "latest").version());
+    Assertions.assertEquals(
+        1,
+        ((SupportsCatalogCascade) store)
+            .deleteCatalogAndGetSchemas(catalog.nameIdentifier(), catalog.id())
+            .orElseThrow()
+            .size());
+    Assertions.assertFalse(store.exists(schema, EntityType.SCHEMA));
+    Assertions.assertFalse(store.exists(model, EntityType.MODEL));
+    Assertions.assertTrue(
+        SessionUtils.<ModelVersionMetaMapper, Boolean>getWithoutCommit(
+            ModelVersionMetaMapper.class,
+            mapper -> mapper.listModelVersionMetasByModelId(modelId).isEmpty()));
+    Assertions.assertTrue(
+        SessionUtils.<ModelVersionAliasRelMapper, Boolean>getWithoutCommit(
+            ModelVersionAliasRelMapper.class,
+            mapper -> mapper.selectModelVersionAliasRelsByModelId(modelId).isEmpty()));
   }
 
   @Test

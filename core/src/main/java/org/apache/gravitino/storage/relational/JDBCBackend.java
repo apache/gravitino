@@ -523,6 +523,16 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   }
 
   @Override
+  public Optional<List<SchemaEntity>> deleteCatalogAndGetSchemas(
+      NameIdentifier ident, long expectedId) {
+    return deleteWithCallback(
+        ident,
+        Entity.EntityType.CATALOG,
+        () -> CatalogMetaService.getInstance().deleteCatalogAndGetSchemas(ident, expectedId),
+        ignored -> {});
+  }
+
+  @Override
   public <E extends Entity & HasIdentifier> Optional<E> deleteAndGet(
       NameIdentifier ident,
       Entity.EntityType entityType,
@@ -1129,7 +1139,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     }
   }
 
-  private <E extends Entity & HasIdentifier> Optional<E> deleteWithCallback(
+  private <E> Optional<E> deleteWithCallback(
       NameIdentifier ident,
       Entity.EntityType entityType,
       Supplier<E> deleteAction,

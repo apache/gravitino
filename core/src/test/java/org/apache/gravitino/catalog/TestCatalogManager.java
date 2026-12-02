@@ -45,6 +45,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -72,6 +73,7 @@ import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
+import org.apache.gravitino.SupportsCatalogCascade;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.CatalogOperations;
@@ -2130,6 +2132,58 @@ public class TestCatalogManager {
     catalogManager.getCatalogCache().put(ident, catalogWrapper);
     Assertions.assertTrue(catalogManager.dropCatalog(ident, true));
     Mockito.verify(catalogWrapper, Mockito.never()).doWithSchemaOps(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testForceDropCleansSecretsFromCommittedCatalogCascade(boolean conflict) throws Exception {
+    EntityStore store =
+        Mockito.mock(
+            EntityStore.class,
+            Mockito.withSettings().extraInterfaces(SupportsCatalogCascade.class));
+    SupportsCatalogCascade cascade = (SupportsCatalogCascade) store;
+    SecretManager secrets = Mockito.mock(SecretManager.class);
+    NameIdentifier ident = NameIdentifier.of("metalake", "model_catalog");
+    Map<String, String> catalogProps =
+        Map.of("password", writeThroughUrn("catalog", 10, "password").toString());
+    Map<String, String> schemaProps =
+        Map.of("token", writeThroughUrn("schema", 11, "token").toString());
+    CatalogEntity entity = Mockito.mock(CatalogEntity.class);
+    Mockito.when(entity.id()).thenReturn(10L);
+    Mockito.when(entity.getProperties()).thenReturn(catalogProps);
+    BaseCatalog<?> catalog = Mockito.mock(BaseCatalog.class);
+    Mockito.when(catalog.entity()).thenReturn(entity);
+    CatalogManager.CatalogWrapper wrapper = Mockito.mock(CatalogManager.CatalogWrapper.class);
+    Mockito.when(wrapper.tryAcquire()).thenReturn(true);
+    Mockito.when(wrapper.catalog()).thenReturn(catalog);
+    Capability capability = Mockito.mock(Capability.class);
+    Mockito.when(wrapper.capabilities()).thenReturn(capability);
+    Mockito.when(capability.managedStorage(any())).thenReturn(CapabilityResult.SUPPORTED);
+    Mockito.when(catalog.supportsCatalogCascade()).thenReturn(true);
+    try (CatalogManager manager =
+        new CatalogManager(config, store, new RandomIdGenerator(), secrets)) {
+      manager.getCatalogCache().put(ident, wrapper);
+      if (conflict) {
+        OptimisticLockException failure = new OptimisticLockException("concurrent update");
+        Mockito.when(cascade.deleteCatalogAndGetSchemas(ident, 10L)).thenThrow(failure);
+        Assertions.assertSame(
+            failure,
+            Assertions.assertThrows(
+                OptimisticLockException.class, () -> manager.dropCatalog(ident, true)));
+        Mockito.verifyNoInteractions(secrets);
+      } else {
+        SchemaEntity removed = Mockito.mock(SchemaEntity.class);
+        Mockito.when(removed.properties()).thenReturn(schemaProps);
+        Mockito.when(cascade.deleteCatalogAndGetSchemas(ident, 10L))
+            .thenReturn(Optional.of(List.of(removed)));
+        Assertions.assertTrue(manager.dropCatalog(ident, true));
+        Mockito.verify(secrets).deleteSecretsFromProperties(schemaProps);
+        Mockito.verify(secrets).deleteSecretsFromProperties(catalogProps);
+      }
+      Mockito.verify(store, Mockito.never()).list(any(), any(), any());
+      Mockito.verify(wrapper, Mockito.never()).doWithSchemaOps(any());
+      Assertions.assertNull(manager.getCatalogCache().getIfPresent(ident));
+    }
   }
 
   @ParameterizedTest

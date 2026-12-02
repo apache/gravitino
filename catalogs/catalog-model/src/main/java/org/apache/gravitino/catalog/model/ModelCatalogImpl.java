@@ -51,6 +51,11 @@ public class ModelCatalogImpl extends BaseCatalog<ModelCatalogImpl> {
   }
 
   @Override
+  protected boolean supportsCatalogCascadeWithDefaultOps() {
+    return true;
+  }
+
+  @Override
   protected CatalogOperations newOps(Map<String, String> config) {
     EntityStore store = GravitinoEnv.getInstance().entityStore();
     return new ModelCatalogOperations(store);
