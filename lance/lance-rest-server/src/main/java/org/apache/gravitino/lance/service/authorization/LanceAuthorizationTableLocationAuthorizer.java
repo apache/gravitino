@@ -21,8 +21,6 @@ package org.apache.gravitino.lance.service.authorization;
 import com.google.common.annotations.VisibleForTesting;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
-import org.apache.gravitino.Catalog;
-import org.apache.gravitino.Schema;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.lance.common.ops.LanceTableLocationAuthorizer;
 import org.apache.gravitino.server.authorization.TableLocationScopeAuthorizer;
@@ -51,15 +49,11 @@ public class LanceAuthorizationTableLocationAuthorizer implements LanceTableLoca
 
   @Override
   public void authorizeTableLocation(
-      Catalog catalog, Schema schema, String tableName, @Nullable String tableLocation)
+      String catalogName,
+      String schemaName,
+      @Nullable String catalogLocation,
+      @Nullable String tableLocation)
       throws ForbiddenException {
-    delegate.authorize(catalog, schema, tableName, tableLocation);
-  }
-
-  @Override
-  public void authorizeProvisionedLocation(
-      Catalog catalog, String schemaName, @Nullable String provisionedLocation)
-      throws ForbiddenException {
-    delegate.authorizeProvisionedLocation(catalog, schemaName, provisionedLocation);
+    delegate.authorize(catalogName, schemaName, catalogLocation, tableLocation);
   }
 }

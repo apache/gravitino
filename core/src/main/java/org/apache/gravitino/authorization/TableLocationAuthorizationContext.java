@@ -18,30 +18,36 @@
  */
 package org.apache.gravitino.authorization;
 
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 /**
  * Thread-scoped bridge that lets REST authorization layers enforce table-location scope on the
- * final provisioned location right before a catalog writes metadata or touches storage.
+ * requested and provisioned locations around the catalog's location provider.
  */
 public final class TableLocationAuthorizationContext {
 
-  private static final ThreadLocal<Consumer<String>> AUTHORIZER = new ThreadLocal<>();
+  private static final ThreadLocal<BiConsumer<String, String>> AUTHORIZER = new ThreadLocal<>();
 
   private TableLocationAuthorizationContext() {}
 
   /**
-   * Runs {@code action} with {@code authorizer} installed for provisioned table-location checks.
+   * Runs {@code action} with {@code authorizer} installed for requested and provisioned location
+   * checks.
    *
-   * @param authorizer callback invoked with the final provisioned location before table creation.
+   * @param authorizer callback receiving the catalog root and table location, or null to run the
+   *     action directly.
    * @param action the table creation action to execute.
    * @param <T> the return type of {@code action}.
    * @return the result of {@code action}.
    */
-  public static <T> T runWithAuthorizer(Consumer<String> authorizer, Supplier<T> action) {
-    Consumer<String> previous = AUTHORIZER.get();
+  public static <T> T runWithAuthorizer(
+      @Nullable BiConsumer<String, String> authorizer, Supplier<T> action) {
+    if (authorizer == null) {
+      return action.get();
+    }
+    BiConsumer<String, String> previous = AUTHORIZER.get();
     AUTHORIZER.set(authorizer);
     try {
       return action.get();
@@ -55,14 +61,16 @@ public final class TableLocationAuthorizationContext {
   }
 
   /**
-   * Validates the final provisioned table location against any active authorizer on this thread.
+   * Checks a requested or provisioned table location with the active authorizer.
    *
-   * @param provisionedLocation the location produced by the catalog's location provider.
+   * @param catalogLocation the catalog location supplied to the provider, or null if unset.
+   * @param tableLocation the requested or provisioned location, or null when the request omits it.
    */
-  public static void checkProvisionedLocation(@Nullable String provisionedLocation) {
-    Consumer<String> authorizer = AUTHORIZER.get();
+  public static void checkLocation(
+      @Nullable String catalogLocation, @Nullable String tableLocation) {
+    BiConsumer<String, String> authorizer = AUTHORIZER.get();
     if (authorizer != null) {
-      authorizer.accept(provisionedLocation);
+      authorizer.accept(catalogLocation, tableLocation);
     }
   }
 }

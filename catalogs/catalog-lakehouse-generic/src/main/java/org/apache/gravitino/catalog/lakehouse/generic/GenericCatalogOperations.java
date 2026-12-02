@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Catalog;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
@@ -299,7 +300,6 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
     // the provider's decision: honour it, rewrite it, or reject the creation.
     properties = LancePropertiesUtils.normalizeTableProperties(properties);
     String tableLocation = provisionTableLocation(ident, properties, schema);
-    TableLocationAuthorizationContext.checkProvisionedLocation(tableLocation);
 
     Map<String, String> newProperties = Maps.newHashMap(properties);
     newProperties.put(Table.PROPERTY_LOCATION, tableLocation);
@@ -570,24 +570,25 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
   private String provisionTableLocation(
       NameIdentifier ident, Map<String, String> properties, Schema schema) {
     TableLocationProvider provider = tableLocationProvider;
-    String location =
-        provider.provisionTableLocation(
-            TableLocationContext.builder()
-                .withTableIdentifier(ident)
-                .withTableProperties(properties)
-                .withSchema(schema)
-                .withCatalogProperties(catalogProperties)
-                .build());
+    TableLocationContext context =
+        TableLocationContext.builder()
+            .withTableIdentifier(ident)
+            .withTableProperties(properties)
+            .withSchema(schema)
+            .withCatalogProperties(catalogProperties)
+            .build();
+    String catalogLocation = context.catalogProperties().get(Catalog.PROPERTY_LOCATION);
+    TableLocationAuthorizationContext.checkLocation(
+        catalogLocation, context.tableProperties().get(Table.PROPERTY_LOCATION));
+    String location = provider.provisionTableLocation(context);
 
-    // Only blankness is checked. The shape of the path belongs to the provider: nothing downstream
-    // appends to the location, and the value is stored verbatim so that a provider unprovisioning
-    // it later sees exactly the string it returned.
     Preconditions.checkArgument(
         StringUtils.isNotBlank(location),
         "Table location provider '%s' returned a null or blank location for table %s",
         provider.name(),
         ident);
 
+    TableLocationAuthorizationContext.checkLocation(catalogLocation, location);
     return location;
   }
 }
