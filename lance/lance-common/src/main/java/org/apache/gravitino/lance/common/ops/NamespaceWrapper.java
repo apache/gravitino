@@ -29,6 +29,8 @@ public abstract class NamespaceWrapper {
 
   private volatile boolean initialized = false;
   private volatile LanceMetadataFilter metadataFilter = LanceMetadataFilter.NOOP;
+  private volatile LanceTableLocationAuthorizer tableLocationAuthorizer =
+      LanceTableLocationAuthorizer.NOOP;
   private LanceNamespaceOperations namespaceOps;
   private LanceTableOperations tableOps;
 
@@ -86,6 +88,29 @@ public abstract class NamespaceWrapper {
    */
   public LanceMetadataFilter metadataFilter() {
     return metadataFilter;
+  }
+
+  /**
+   * Sets the authorizer applied to caller-provided table locations.
+   *
+   * @param tableLocationAuthorizer the authorizer to apply, {@code null} restores {@link
+   *     LanceTableLocationAuthorizer#NOOP}.
+   */
+  public void setTableLocationAuthorizer(
+      @Nullable LanceTableLocationAuthorizer tableLocationAuthorizer) {
+    this.tableLocationAuthorizer =
+        tableLocationAuthorizer == null
+            ? LanceTableLocationAuthorizer.NOOP
+            : tableLocationAuthorizer;
+  }
+
+  /**
+   * Returns the authorizer applied to caller-provided table locations.
+   *
+   * @return the configured authorizer, never {@code null}.
+   */
+  public LanceTableLocationAuthorizer tableLocationAuthorizer() {
+    return tableLocationAuthorizer;
   }
 
   /**

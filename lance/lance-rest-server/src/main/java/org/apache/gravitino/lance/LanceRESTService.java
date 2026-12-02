@@ -37,6 +37,7 @@ import org.apache.gravitino.lance.service.LanceHealthCheckPathMatcher;
 import org.apache.gravitino.lance.service.LanceRequestBodyReaderInterceptor;
 import org.apache.gravitino.lance.service.LanceServiceIdentityFilter;
 import org.apache.gravitino.lance.service.authorization.LanceAuthorizationMetadataFilter;
+import org.apache.gravitino.lance.service.authorization.LanceAuthorizationTableLocationAuthorizer;
 import org.apache.gravitino.lance.service.authorization.LanceRESTAuthInterceptionService;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.event.EventSource;
@@ -111,6 +112,8 @@ public class LanceRESTService implements GravitinoAuxiliaryService {
     }
     if (enableMetadataAuthorization) {
       lanceNamespace.setMetadataFilter(new LanceAuthorizationMetadataFilter(metalakeName));
+      lanceNamespace.setTableLocationAuthorizer(
+          new LanceAuthorizationTableLocationAuthorizer(metalakeName));
     }
 
     ResourceConfig resourceConfig = new ResourceConfig();
