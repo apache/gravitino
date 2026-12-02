@@ -266,6 +266,30 @@ public class TermDTO {
   /**
    * Creates a term projection including any directional relationships captured by a historical
    * version.
+   *
+   * @param name The term name.
+   * @param definition The optional definition.
+   * @param synonyms The term synonyms.
+   * @param status The term status.
+   * @param domains The visible domain memberships.
+   * @param broader The visible direct broader term names.
+   * @param narrower The visible direct narrower term names.
+   * @param related The visible direct related term names.
+   * @param links The documentation links.
+   * @param owner The optional owner.
+   * @param sourceRef The optional source reference.
+   * @param properties The term properties.
+   * @param version The numeric revision version.
+   * @param revisionToken The opaque identity and revision token.
+   * @param audit The audit metadata.
+   * @param matchedBy The matched words, or null outside a lookup.
+   * @param bindings The visible binding preview, or null when omitted.
+   * @param bindingsTruncated Whether the preview omits further visible bindings, or null when
+   *     omitted.
+   * @param publication The publication metadata for the returned business version, or null when
+   *     omitted.
+   * @param contains The names of visible terms contained by this term, or null when omitted.
+   * @param replacedBy The name of the visible successor, or null if none is included.
    */
   @JsonCreator
   public TermDTO(
@@ -356,7 +380,9 @@ public class TermDTO {
     return cloneArray(links);
   }
 
-  /** Returns a copy of the contained names, or null when this projection omits them. */
+  /**
+   * @return A defensive copy of the contained term names, or null when omitted.
+   */
   public @Nullable String[] getContains() {
     return cloneArray(contains);
   }
