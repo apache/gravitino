@@ -508,11 +508,56 @@ documents. Reject multi-model input rather than selecting its first model. Route
 version through a registry of known released or explicitly supported legacy shapes; a nonblank
 version alone is insufficient. Do not claim every historical document sharing a dev label is supported.
 
-Source mapping, nonportable_dialects versus historical dialects, and exact release export structure
-remain pending finalization/release reconciliation. Keep native dialects and CustomExtension APIs
+Source mapping and exact release export structure remain pending finalization/release
+reconciliation. Transitional expression input alias rules below are agreed independently, while the
+canonical modern output spelling is checked against the finalized release. Keep native dialects and CustomExtension APIs
 stable; portable renames belong in target-version adapters. Do not implement an intermediate
 pre-release mapping and call it released 0.3 support. Explicit off-version conversion tooling, if
 needed later, is a separate operation that cannot silently mutate the model or change export defaults.
+
+### Transitional input aliases for expression dialects
+
+To allow producers and Gravitino to upgrade independently, accept either portable input spelling,
+expression.dialects or expression.nonportable_dialects, during the migration period. Apply this rule
+to JSON and YAML document import/conversion at every expression-bearing location: fields and both
+metric scopes. Select the document-version adapter, detect conflicts in the raw expression, and
+normalize the accepted alias to that adapter's canonical portable spelling for schema/profile
+validation. Conversion then maps it into the existing native Expression.dialects representation.
+This is a document-adapter compatibility rule;
+it does not add a second native field or relax unknown-property rejection in native REST DTOs.
+
+If both names are present in the same expression, reject the document with the exact expression path,
+even if the two values appear equal or one is empty/null. Do not merge, pick the first, or silently
+prefer either name. Preserve existing nonempty-array, dialect-entry, duplicate-dialect, sql precedence,
+and version/content checks after normalization. Other unsupported properties and unsupported document
+versions remain errors. In particular, the alias must not allow sql/dataset metrics in a legacy-version
+model or bypass expectedRevision/client-version guards on replacement.
+
+Export uses the model's stored ossie-version and the corresponding finalized release adapter. Emit
+only that version's canonical member: dialects for the supported legacy target, nonportable_dialects
+for the new target if retained by the finalized schema. Never emit both names, copy the input alias
+back into output, or change ossie-version merely because an alias was used. The exact modern spelling
+is rechecked when pinning the release; transitional input compatibility does not require an extra
+export option or override the release stabilization gate.
+
+Accepting the legacy spelling in a modern-version document is a **Gravitino migration extension**,
+not evidence that the original document conforms to that version's Ossie Schema. Document the
+normalization explicitly: strict conformance of the original input and successful compatibility
+import are different claims. Validate canonical output and normalized input against their selected
+schema/profile; do not present normalization as unchanged-input validation. No new native model,
+database representation, or additional negotiation endpoint is required.
+
+Keep the alias available in the first supporting Gravitino release so mixed producer versions can
+migrate without a coordinated cutover. Any later removal requires a separately reviewed compatibility
+change, release notice, and supported-version evidence; do not silently remove it when flipping the
+new-model default version. Keep old stored definitions and historical export behavior unchanged.
+
+Implementation fixtures cover JSON/YAML with each spelling, canonical version-directed export,
+field/model/dataset metric locations, both-name rejection (including equal/empty/null variants),
+malformed arrays and duplicate dialects, sql coexistence/precedence, unchanged native DTO strictness,
+legacy-version content rejection, replacement guards, and storage/revision/ai_context round trips.
+Use a minimal reproducible ClickHouse example when supplied by the reporting user; do not claim a
+user-provided fixture has been received or that ClickHouse execution is covered by metadata tests.
 
 After the release is pinned, regenerate the complete member/variant inventory and JSON/YAML golden
 fixtures, validate against its schema and existing profile restrictions, and test semantic round trips.
@@ -613,6 +658,7 @@ modern intentional removal succeeds; a stale revision changes nothing; unknown m
 rejected by old nested server DTOs; legacy revisions remain readable; dataset/model same-named metrics
 are distinct; default discovery is unchanged; legacy sql projection replaces conflicting portable dialects without changing storage;
 extensions preserve exact JSON numbers; unsupported 0.3 source forms have documented diagnostics;
+the transitional expression aliases and canonical output follow section 8, with both-name rejection;
 and the two business fixtures retain all aggregation references and predicates end to end.
 Also cover missing/blank/old/current client versions, publication without replacement guards, model
 version downgrade/removal, combined version+definition updates, explicit upgrade of legacy extension
@@ -631,7 +677,7 @@ create the implementation issues/PRs or begin code implementation before design 
 | Implementation PR | Scope | Depends on | Exit condition |
 |---|---|---|---|
 | P1: native/backend compatibility | Dataset metrics and sql values/DTOs, optional-field storage readers, client-version replacement guard/read projection, lifecycle and Java/Python SDK support; no database DDL | Agreed design and its sub-issue | Old/new client matrix; three-backend history/publication; failure atomicity; modern writes still disabled |
-| P2: discovery and interchange | Existing metric-info type with nullable dataset and scope; release-pinned full-profile JSON/YAML; single extension-model conversion | P1 and its own sub-issue | Default compatibility, scoped discovery/auth, member manifest, exact-value round trips and restriction diagnostics |
+| P2: discovery and interchange | Existing metric-info type with nullable dataset and scope; release-pinned full-profile JSON/YAML with transitional input aliases and canonical output; single extension-model conversion | P1 and its own sub-issue | Default compatibility, scoped discovery/auth, member manifest, exact-value round trips and restriction diagnostics |
 | P3: UI/MCP and upgrade delivery | Existing UI flows and registered tools, existing version conventions, browser/tool tests, release/upgrade/recovery documentation and enablement checks | P1, P2 and its own sub-issue | User-facing no-loss paths verified; version combinations covered; all readers compatible before modern writes |
 
 Gravitino-side compatibility/discovery/extension/storage decisions can be reviewed while Ossie
