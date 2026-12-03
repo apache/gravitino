@@ -582,16 +582,25 @@ public class RedisEntityCache extends BaseEntityCache {
     // never requires invalidating a different key.
   }
 
-  /** {@inheritDoc} */
+  /**
+   * {@inheritDoc}
+   *
+   * <p>A stamp this thread recorded before entering the lock is dropped when the action ends, so it
+   * cannot vouch for a fill after whatever the action did. A stamp recorded by a miss inside the
+   * action is kept: the store looks up under the lock and fills under a later one, and that fill
+   * needs the stamp. The PUT script still rejects it if the key was invalidated since the miss.
+   */
   @Override
   public <E extends Exception> void withCacheLock(EntityCacheKey key, ThrowingRunnable<E> action)
       throws E {
     Preconditions.checkArgument(key != null, "Key cannot be null");
     Preconditions.checkArgument(action != null, "Action cannot be null");
+    String valueKey = keyspace.valueKey(key);
+    StampRecord before = pendingStamps.get().get(valueKey);
     try {
       segmentedLock.withLockAndThrow(key, action);
     } finally {
-      pendingStamps.get().remove(keyspace.valueKey(key));
+      dropStampUnlessRecordedInside(valueKey, before);
     }
   }
 
@@ -601,10 +610,19 @@ public class RedisEntityCache extends BaseEntityCache {
       throws E {
     Preconditions.checkArgument(key != null, "Key cannot be null");
     Preconditions.checkArgument(action != null, "Action cannot be null");
+    String valueKey = keyspace.valueKey(key);
+    StampRecord before = pendingStamps.get().get(valueKey);
     try {
       return segmentedLock.withLockAndThrow(key, action);
     } finally {
-      pendingStamps.get().remove(keyspace.valueKey(key));
+      dropStampUnlessRecordedInside(valueKey, before);
+    }
+  }
+
+  private void dropStampUnlessRecordedInside(String valueKey, StampRecord before) {
+    Map<String, StampRecord> stamps = pendingStamps.get();
+    if (stamps.get(valueKey) == before) {
+      stamps.remove(valueKey);
     }
   }
 

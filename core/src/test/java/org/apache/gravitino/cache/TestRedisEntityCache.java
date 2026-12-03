@@ -400,18 +400,35 @@ public class TestRedisEntityCache {
   }
 
   @Test
-  void testWithCacheLockDropsAnUnconsumedRecord() {
+  void testWithCacheLockKeepsARecordTakenInsideIt() {
     UnifiedJedis jedis = mock(UnifiedJedis.class);
     when(jedis.evalsha(any(byte[].class), anyList(), anyList())).thenReturn(MISS).thenReturn(1L);
     RedisEntityCache cache = new RedisEntityCache(redisConfig(), jedis);
     EntityCacheKey key = EntityCacheKey.of(CATALOG_IDENT, Entity.EntityType.CATALOG);
 
-    // The load inside the lock finds nothing in the store, so no write consumes the record, and a
-    // later write outside the lock must not reuse it.
+    // The store looks up under one lock and fills under a later one, so the miss's record must
+    // survive the first lock. The PUT script still checks it against the fences.
     cache.withCacheLock(
         key, () -> cache.getIfPresent(CATALOG_IDENT, Entity.EntityType.CATALOG).isPresent());
+    cache.withCacheLock(key, () -> cache.put(CATALOG));
+
+    // One READ and one PUT.
+    verify(jedis, times(2)).evalsha(any(byte[].class), anyList(), anyList());
+  }
+
+  @Test
+  void testWithCacheLockDropsARecordTakenBeforeIt() {
+    UnifiedJedis jedis = mock(UnifiedJedis.class);
+    when(jedis.evalsha(any(byte[].class), anyList(), anyList())).thenReturn(MISS).thenReturn(1L);
+    RedisEntityCache cache = new RedisEntityCache(redisConfig(), jedis);
+    EntityCacheKey key = EntityCacheKey.of(CATALOG_IDENT, Entity.EntityType.CATALOG);
+
+    // A record from a miss before the lock cannot vouch for a fill after whatever ran under it.
+    cache.getIfPresent(CATALOG_IDENT, Entity.EntityType.CATALOG);
+    cache.withCacheLock(key, () -> {});
     cache.put(CATALOG);
 
+    // Only the READ; the PUT is skipped for lack of a record.
     verify(jedis, times(1)).evalsha(any(byte[].class), anyList(), anyList());
   }
 

@@ -45,7 +45,6 @@ import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.utils.NamespaceUtil;
-import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -290,7 +289,7 @@ public class TestRelationalEntityStoreRedisCache extends AbstractEntityStorageTe
   }
 
   @Test
-  void testAFailedInvalidationDoesNotFailTheWriteAndIsRepairedByTheChangeLog() throws Exception {
+  void testAFailedInvalidationDoesNotFailTheWriteOrKeepTheOldValue() throws Exception {
     createHierarchy(storeA);
     TableEntity v1 = newTable("t_replay", "v1");
     storeA.put(v1, false);
@@ -299,24 +298,19 @@ public class TestRelationalEntityStoreRedisCache extends AbstractEntityStorageTe
         "v1", storeA.get(ident, Entity.EntityType.TABLE, TableEntity.class).comment());
     Assertions.assertTrue(rawClient.exists(valueKey(ident)));
 
-    // Store B commits v2, but its invalidation does not reach Redis. The committed write is still
-    // reported as a success.
+    // Store B's update invalidates before the write and again after the commit. The first one does
+    // not reach Redis; the committed write is still reported as a success.
     LatchedRedisEntityCache.failNextInvalidationOf(ident);
     Assertions.assertDoesNotThrow(
         () ->
             storeB.update(
                 ident, TableEntity.class, Entity.EntityType.TABLE, t -> withComment(t, "v2")));
-
-    // Every node replays the change log, which repeats the invalidation and repairs the copy.
-    Awaitility.await()
-        .atMost(30, TimeUnit.SECONDS)
-        .pollInterval(200, TimeUnit.MILLISECONDS)
-        .until(
-            () ->
-                "v2"
-                    .equals(
-                        storeA.get(ident, Entity.EntityType.TABLE, TableEntity.class).comment()));
     Assertions.assertTrue(LatchedRedisEntityCache.invalidationFailed());
+
+    // The post-commit invalidation removes the old value, so no node reads v1 again.
+    Assertions.assertFalse(rawClient.exists(valueKey(ident)));
+    Assertions.assertEquals(
+        "v2", storeA.get(ident, Entity.EntityType.TABLE, TableEntity.class).comment());
   }
 
   @Test
