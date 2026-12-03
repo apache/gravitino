@@ -44,6 +44,9 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
@@ -85,6 +88,92 @@ val sharedTestEnvironmentLock = gradle.sharedServices.registerIfAbsent(
   SharedTestEnvironmentLock::class
 ) {
   maxParallelUsages.set(1)
+}
+
+/** Creates a distribution archive with GNU tar, preserving relative symbolic links. */
+abstract class GnuTar : DefaultTask() {
+  companion object {
+    /** Finds GNU tar, including Homebrew's gtar on macOS. */
+    fun findGnuTar(candidates: List<String> = listOf("gtar", "tar")): String =
+      candidates.firstOrNull { executable ->
+        try {
+          val process = ProcessBuilder(executable, "--version").redirectErrorStream(true).start()
+          val version = process.inputStream.bufferedReader().use { it.readText() }
+          process.waitFor() == 0 && version.lineSequence().firstOrNull()?.contains("(GNU tar)") == true
+        } catch (_: IOException) {
+          false
+        }
+      } ?: throw GradleException(
+        "GNU tar is required to preserve distribution symbolic links. " +
+          "Install GNU tar (brew install gnu-tar on macOS) and put gtar or GNU tar on PATH."
+      )
+
+    /** Shares duplicate JARs by filename, rejecting inconsistent contents before moving files. */
+    fun shareDuplicateJars(directory: File) {
+      val root = directory.toPath().toAbsolutePath().normalize()
+      val share = root.resolve("share")
+      val jars = Files.walk(root).use { paths ->
+        paths.filter {
+          !it.startsWith(share) && it.fileName.toString().endsWith(".jar") &&
+            Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS)
+        }.sorted().iterator().asSequence().toList()
+      }
+      val duplicateJars = jars.groupBy { it.fileName.toString() }.filterValues { it.size > 1 }
+      duplicateJars.forEach { (name, duplicates) ->
+        val first = duplicates.first()
+        require(duplicates.drop(1).all { Files.mismatch(first, it) == -1L }) {
+          "Conflicting contents for JAR $name: ${duplicates.joinToString { root.relativize(it).toString() }}"
+        }
+        val sharedJar = share.resolve(name)
+        require(!Files.exists(sharedJar) || Files.mismatch(first, sharedJar) == -1L) {
+          "Conflicting shared JAR: $sharedJar and $first"
+        }
+      }
+      duplicateJars.forEach { (name, duplicates) ->
+        val sharedJar = share.resolve(name)
+        Files.createDirectories(share)
+        if (!Files.exists(sharedJar)) {
+          Files.move(duplicates.first(), sharedJar)
+        }
+        duplicates.forEach { jar ->
+          Files.deleteIfExists(jar)
+          Files.createSymbolicLink(jar, jar.parent.relativize(sharedJar))
+        }
+      }
+    }
+  }
+
+  @get:InputDirectory
+  @get:PathSensitive(PathSensitivity.RELATIVE)
+  abstract val sourceDirectory: DirectoryProperty
+
+  @get:Input
+  abstract val archiveRoot: Property<String>
+
+  @get:Input
+  abstract val tarExecutable: Property<String>
+
+  @get:OutputFile
+  abstract val archiveFile: RegularFileProperty
+
+  /** Archives the package without dereferencing links or transforming their relative targets. */
+  @TaskAction
+  fun archive() {
+    val root = archiveRoot.get()
+    require(root.matches(Regex("[A-Za-z0-9_.-]+"))) { "Invalid distribution archive root: $root" }
+    val output = archiveFile.get().asFile
+    output.parentFile.mkdirs()
+    val temporaryArchive = temporaryDir.resolve(output.name)
+    project.exec {
+      commandLine(
+        tarExecutable.get(), "--create", "--gzip", "--sort=name",
+        "--file", temporaryArchive.absolutePath,
+        "--directory", sourceDirectory.get().asFile.absolutePath,
+        "--transform=flags=r;s,^\\.,$root,", "."
+      )
+    }
+    Files.move(temporaryArchive.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING)
+  }
 }
 
 /** Packages the legal documents for one Maven artifact, retaining dependency provenance. */
@@ -1321,6 +1410,14 @@ extra["packageLibsJarNames"] =
 tasks {
   val projectDir = layout.projectDirectory
   val outputDir = projectDir.dir("distribution")
+  val gnuTarExecutable = providers.provider { GnuTar.findGnuTar() }
+  val checkGnuTar by registering {
+    group = "verification"
+    description = "Checks that GNU tar is available to preserve distribution symbolic links."
+    doLast {
+      logger.lifecycle("Using GNU tar: {}", gnuTarExecutable.get())
+    }
+  }
   val cleanDistributionPackage by registering(Delete::class) {
     group = "gravitino distribution"
     delete(distributionPackageDir, distributionPackageAllDir)
@@ -1348,7 +1445,7 @@ tasks {
       dependencies.add(":web:web:build")
       dependencies.add(":web-v2:web:build")
     }
-    dependsOn(cleanDistributionPackage)
+    dependsOn(checkGnuTar, cleanDistributionPackage)
     dependsOn(dependencies)
 
     group = "gravitino distribution"
@@ -1420,6 +1517,10 @@ tasks {
           delete(projectDir.dir("distribution/package/catalogs/$catalogName"))
         }
       }
+
+      // Share only within each package, after all copies and catalog removals are complete.
+      GnuTar.shareDuplicateJars(distributionPackageDir.asFile)
+      GnuTar.shareDuplicateJars(distributionPackageAllDir.asFile)
     }
   }
 
@@ -1526,7 +1627,7 @@ tasks {
     group = "gravitino distribution"
   }
 
-  val assembleDistribution by registering(Tar::class) {
+  val assembleDistribution by registering(GnuTar::class) {
     dependsOn(
       compileDistribution,
       ":trino-connector:trino-connector-469-472:assembleTrinoConnector",
@@ -1540,22 +1641,20 @@ tasks {
     )
     group = "gravitino distribution"
     finalizedBy("checksumDistribution")
-    into("${rootProject.name}-$version-bin")
-    from(distributionPackageDir)
-    compression = Compression.GZIP
-    archiveFileName.set("${rootProject.name}-$version-bin.tar.gz")
-    destinationDirectory.set(projectDir.dir("distribution"))
+    archiveRoot.set("${rootProject.name}-$version-bin")
+    sourceDirectory.set(distributionPackageDir)
+    tarExecutable.set(gnuTarExecutable)
+    archiveFile.set(outputDir.file("${rootProject.name}-$version-bin.tar.gz"))
   }
 
-  val assembleDistributionAll by registering(Tar::class) {
+  val assembleDistributionAll by registering(GnuTar::class) {
     dependsOn(compileDistribution)
     group = "gravitino distribution"
     finalizedBy("checksumDistributionAll")
-    into("${rootProject.name}-$version-bin-all")
-    from(projectDir.dir("distribution/package-all"))
-    compression = Compression.GZIP
-    archiveFileName.set("${rootProject.name}-$version-bin-all.tar.gz")
-    destinationDirectory.set(projectDir.dir("distribution"))
+    archiveRoot.set("${rootProject.name}-$version-bin-all")
+    sourceDirectory.set(distributionPackageAllDir)
+    tarExecutable.set(gnuTarExecutable)
+    archiveFile.set(outputDir.file("${rootProject.name}-$version-bin-all.tar.gz"))
   }
 
   register("checksumDistributionAll") {
@@ -1737,6 +1836,8 @@ tasks {
     dependsOn(cleanDistribution)
   }
 }
+
+apply(from = "dev/release/test-distribution-packaging.gradle")
 
 gradle.projectsEvaluated {
   val cleanDistributionPackageTask = rootProject.tasks.named("cleanDistributionPackage")
