@@ -50,6 +50,7 @@ import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
@@ -997,7 +998,77 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       levels[levels.length - 1] = newDbName;
       finalIdent = NameIdentifier.of(Namespace.of(levels), finalId.name());
     }
+    if (removesTheCommentProperty(changes)) {
+      clearCommentLeftInGlue(finalIdent, newDbName);
+    }
     return loadTable(finalIdent);
+  }
+
+  /**
+   * Returns whether the changes remove the {@code comment} property of an Iceberg table: by a
+   * comment update without a comment, or by a removal of the property.
+   */
+  private static boolean removesTheCommentProperty(TableChange... changes) {
+    for (TableChange change : changes) {
+      if (change instanceof TableChange.RemoveProperty) {
+        if (GlueIcebergTableHelper.COMMENT_PROPERTY.equals(
+            ((TableChange.RemoveProperty) change).getProperty())) {
+          return true;
+        }
+      } else if (change instanceof TableChange.UpdateComment
+          && ((TableChange.UpdateComment) change).getNewComment() == null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Clears the comment that the Iceberg SDK leaves in Glue's description of a table once its {@code
+   * comment} property is removed. The SDK writes the property into the description when it is set,
+   * but keeps the old description when the property is removed, and a loaded table takes its
+   * comment from the description.
+   *
+   * <p>The table is read from Glue before the property is read again, and the clearing write
+   * carries the version id of that read. So it cannot remove a comment another engine sets after
+   * this request was committed: when the property is there again, the description is left alone;
+   * otherwise such a comment either sits in Glue behind a newer version id, which makes Glue refuse
+   * the write, or is not written to Glue yet.
+   */
+  private void clearCommentLeftInGlue(NameIdentifier ident, String dbName) {
+    Table raw = getRawTable(dbName, ident.name());
+    if (raw.description() == null) {
+      return;
+    }
+    Map<String, String> properties;
+    try {
+      properties =
+          icebergGlueCatalog
+              .loadStaticTable(
+                  TableIdentifier.of(dbName, ident.name()),
+                  raw.parameters().get(GlueConstants.METADATA_LOCATION))
+              .properties();
+    } catch (RuntimeException e) {
+      throw GlueExceptionConverter.toIcebergException(e, "altering table " + ident.name());
+    }
+    if (properties.containsKey(GlueIcebergTableHelper.COMMENT_PROPERTY)) {
+      return;
+    }
+    LOG.info("Clearing the comment Glue keeps for Iceberg table {}.{}", dbName, ident.name());
+    try {
+      executeUpdateTable(
+          ident,
+          UpdateTableRequest.builder()
+              .databaseName(dbName)
+              .tableInput(tableInputFrom(raw).description(null).build())
+              .versionId(raw.versionId()));
+    } catch (OptimisticLockException e) {
+      throw new OptimisticLockException(
+          e,
+          "altering table %s: the alter was committed, but clearing the comment Glue kept failed;"
+              + " retry the comment removal only",
+          ident.name());
+    }
   }
 
   /**
@@ -1116,14 +1187,16 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   }
 
   /**
-   * Alters an Iceberg table registered through Gravitino. Only its Glue parameters change; the
-   * metadata file and the data files belong to the table it was registered from. Properties of the
-   * metadata file cannot be changed: Iceberg engines read them from the file, and so does a load.
+   * Alters an Iceberg table registered through Gravitino. Only its Glue parameters and its
+   * description change; the metadata file and the data files belong to the table it was registered
+   * from. Properties of the metadata file cannot be changed: Iceberg engines read them from the
+   * file, and so does a load.
    */
   private GlueTable alterRegisteredIcebergTable(
       NameIdentifier ident, String dbName, Table rawGlueTable, TableChange... changes) {
     Map<String, String> newParams = new HashMap<>(rawGlueTable.parameters());
     Set<String> changedProperties = new HashSet<>();
+    String description = rawGlueTable.description();
     for (TableChange change : changes) {
       if (change instanceof TableChange.SetProperty) {
         TableChange.SetProperty sp = (TableChange.SetProperty) change;
@@ -1135,11 +1208,14 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         checkIcebergTableParameterKey(property);
         newParams.remove(property);
         changedProperties.add(property);
+      } else if (change instanceof TableChange.UpdateComment) {
+        // The comment of a registered table lives in Glue alone, so only the description changes.
+        description = ((TableChange.UpdateComment) change).getNewComment();
       } else {
         throw new IllegalArgumentException(
             String.format(
                 "Iceberg table %s was registered from an existing metadata file, so only its"
-                    + " properties can be changed; %s is not supported",
+                    + " properties and its comment can be changed; %s is not supported",
                 ident.name(), change.getClass().getSimpleName()));
       }
     }
@@ -1160,14 +1236,15 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
           ident.name());
     }
 
-    TableInput input = tableInputFrom(rawGlueTable).parameters(newParams).build();
+    TableInput input =
+        tableInputFrom(rawGlueTable).description(description).parameters(newParams).build();
     executeUpdateTable(
         ident,
         UpdateTableRequest.builder()
             .databaseName(dbName)
             .tableInput(input)
             .versionId(rawGlueTable.versionId()));
-    LOG.info("Altered registered Iceberg table {}.{} properties", dbName, ident.name());
+    LOG.info("Altered registered Iceberg table {}.{} in Glue", dbName, ident.name());
     return loadTable(ident);
   }
 
