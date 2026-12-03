@@ -22,7 +22,7 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-Additional License files can be found in the 'licenses' folder located in the same directory as the LICENSE file (i.e. this file)
+The OnGres components listed below are available under the BSD-2-Clause license; see ongres.txt in this directory.
 
 - Software produced outside the ASF which is available under other licenses (not Apache-2.0)
 
