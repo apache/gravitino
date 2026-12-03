@@ -435,17 +435,20 @@
    Schubfach
    gethostname4j, see licenses/gethostname4j.txt
    ISO RELAX (shaded in Woodstox Core), see licenses/isorelax.txt
-   jQuery (bundled in the Scala compiler inside Apache Paimon codegen loader)
+   jQuery 3.6.4, jQuery Mousewheel 3.1.13, jQuery Panzoom 3.2.3 and Modernizr 2.5.3
+     (bundled in the Scala compiler inside Apache Paimon codegen loader), see
+     licenses/jquery.txt, licenses/jquery-mousewheel.txt, licenses/jquery-panzoom.txt
+     and licenses/modernizr.txt
    Bitshuffle (bundled in Snappy Java, see licenses/bitshuffle.txt)
    Reactive Streams (MIT No Attribution)
 
    This product bundles various third-party components also under the
-   Boost Software License 1.0
+   Boost Software License 1.0 (see licenses/FastDoubleParser-thirdparty.txt)
 
    fast_double_parser
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.0
+   Common Development and Distribution License 1.0 (see licenses/CDDL1.0.txt)
 
    Javax Annotation API 1.3.2 (the published JAR carries the CDDL 1.0 text; the 1.3.2 source
      is CDDL 1.1 + GPLv2 with Classpath Exception, see
@@ -459,17 +462,15 @@
      client runtime)
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.1
+   Common Development and Distribution License 1.1 (see licenses/CDDL1.1.txt)
 
-   JavaServlet
    JAXB API (javax.xml.bind)
    JavaBeans Activation Framework 1.2.0 (com.sun.activation)
    Jersey 1.x (Jersey Bundle and Jersey Guice; Jersey Core, Client and Servlet are
      shaded in Hadoop client runtime)
-   Eclipse Jersey
 
    This product bundles various third-party components also under the
-   Eclipse Public License 1.0
+   Eclipse Public License 1.0 (see licenses/EPL1.0.txt)
 
    Eclipse Jetty
    Eclipse Jetty Continuation
@@ -484,7 +485,7 @@
    H2 Database Engine
 
    This product bundles various third-party components also under the
-   Eclipse Public License 2.0
+   Eclipse Public License 2.0 (see licenses/EPL2.0.txt)
 
    Eclipse AspectJ
    Eclipse Jetty
@@ -505,11 +506,20 @@
    Mozilla Public License
 
    Public Suffix List (data file bundled in Apache HttpClient, Apache HttpClient 5,
-     Hadoop client runtime, and OkHttp shaded in Apache Paimon API; Guava embeds
-     a table generated from it;
+     Hadoop client runtime, and OkHttp shaded in Apache Paimon API;
      see licenses/MPL.txt). OkHttp embeds a table generated from the list; its
      source (OkHttp 4.12.0, in Apache Paimon API 1.2.0):
      https://github.com/square/okhttp/blob/parent-4.12.0/okhttp/src/test/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat
+     Guava embeds a table generated from the list
+     (com.google.thirdparty.publicsuffix.PublicSuffixPatterns); its source for each
+     bundled Guava version is
+     https://github.com/google/guava/tree/v<VERSION>/guava/src/com/google/thirdparty/publicsuffix
+     with <VERSION>:
+     33.8.0 (Guava, also shaded in the Gravitino CLI and jobs JARs)
+     33.4.8 (Hadoop shaded Guava, also in Hadoop client runtime)
+     33.3.1 (shaded in Lance core)
+     30.1.1 (Paimon shaded Guava, also in Apache Paimon API)
+     27.0.1 (shaded in Apache Curator client, also in Hadoop client runtime)
    Javassist
 
    This product bundles various third-party components also placed in

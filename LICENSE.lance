@@ -274,19 +274,22 @@
      see licenses/CC-BY-2.5.txt and NOTICE)
 
    This product bundles various third-party components also under the
-   Boost Software License 1.0
+   Boost Software License 1.0 (see licenses/FastDoubleParser-thirdparty.txt)
 
    fast_double_parser
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.1
+   Common Development and Distribution License 1.0 (see licenses/CDDL1.0.txt)
 
    Java Servlet API
-   JAXB API (javax.xml.bind)
-   Eclipse Jersey
 
    This product bundles various third-party components also under the
-   Eclipse Public License 1.0
+   Common Development and Distribution License 1.1 (see licenses/CDDL1.1.txt)
+
+   JAXB API (javax.xml.bind)
+
+   This product bundles various third-party components also under the
+   Eclipse Public License 1.0 (see licenses/EPL1.0.txt)
 
    Eclipse Jetty
    Eclipse Jetty Continuation
@@ -300,7 +303,7 @@
    Eclipse Jetty XML
 
    This product bundles various third-party components also under the
-   Eclipse Public License 2.0
+   Eclipse Public License 2.0 (see licenses/EPL2.0.txt)
 
    Eclipse GlassFish
    AOP Alliance Repackaged
@@ -323,9 +326,13 @@
    This product bundles various third-party components also under the
    Mozilla Public License
 
-   Public Suffix List (data file bundled in Apache HttpClient 5; Guava embeds a
-     table generated from it;
-     see licenses/MPL.txt)
+   Public Suffix List (data file bundled in Apache HttpClient 5; see licenses/MPL.txt).
+     Guava embeds a table generated from the list
+     (com.google.thirdparty.publicsuffix.PublicSuffixPatterns); its source for each
+     bundled Guava version is
+     https://github.com/google/guava/tree/v<VERSION>/guava/src/com/google/thirdparty/publicsuffix
+     with <VERSION>:
+     33.8.0 (Guava)
    Javassist
 
    This product bundles various third-party components also placed in
