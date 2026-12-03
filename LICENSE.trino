@@ -221,6 +221,8 @@
    JSpecify
    Airlift
    Trino JDBC Driver
+   OkHttp (shaded in Trino JDBC Driver)
+   Okio (shaded in Trino JDBC Driver)
    fast_double_parser
    fast_float
 
@@ -243,6 +245,13 @@
    the public domain.
 
    AOP Alliance
+
+   This product bundles various third-party components also under the
+   Mozilla Public License 2.0
+
+   Public Suffix List (data file bundled in OkHttp shaded in Trino JDBC Driver, and
+     Apache HttpClient 5 shaded in the Gravitino Java client runtime;
+     see licenses/MPL.txt)
 
    For the FastDoubleParser license text, see licenses/FastDoubleParser.txt.
    For the Schubfach license text, see licenses/Schubfach.txt.

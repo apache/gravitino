@@ -272,7 +272,8 @@
    ANTLR4
    ASM
    bigint
-   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5, see NOTICE)
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5,
+     see licenses/CC-BY-2.5.txt and NOTICE)
 
    This product bundles various third-party components also under the
    Boost Software License 1.0
@@ -334,6 +335,8 @@
    This product bundles various third-party components also under the
    Mozilla Public License
 
+   Public Suffix List (data file bundled in Apache HttpClient 5;
+     see licenses/MPL.txt)
    Javassist
 
    This product bundles various third-party components also placed in
