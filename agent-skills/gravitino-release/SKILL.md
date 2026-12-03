@@ -558,14 +558,13 @@ The `--state-key docker-final` flag causes `publish-docker.sh` to write `docker-
 
 Every past release has a GitHub release page carrying the same artifacts as `dist/release`. Nothing in `dev/release/` creates it.
 
-**Independent of the `svn mv`.** It needs only the pushed `v{VERSION}` tag and the RC artifacts, so it can be done while waiting on PMC karma for `dist/release`.
+**Run after `finalize`.** It needs the `v{VERSION}` tag that `finalize` creates, and the artifacts come from `dist/release`: `finalize` moves the RC directory there, so the `dist/dev` RC URL no longer exists (`svn export` fails with `E170000`).
 
-**Artifacts:** export the RC directory into a clean directory and upload exactly what is in it. Do not glob the release working directory — it holds other build leftovers. Remove the RC Python sdist (`apache_gravitino-*`) and its sidecars first: it is staged for voting only, and the final Python package is published to PyPI.
+**Artifacts:** export the release directory into a clean directory and upload exactly what is in it. Do not glob the release working directory — it holds other build leftovers. `finalize` already left out the RC Python sdist, and the final Python package is published to PyPI.
 
 ```bash
 mkdir -p ~/v{VERSION}-assets && cd ~/v{VERSION}-assets
-svn export --force https://dist.apache.org/repos/dist/dev/gravitino/v{VERSION}-rc{RC} .
-rm -f apache_gravitino-*     # RC Python sdist and its sidecars: voting only, not a release asset
+svn export --force https://dist.apache.org/repos/dist/release/gravitino/{VERSION} .
 ls | wc -l                   # note this count; the release page must end up matching it
 shasum -a 512 -c *.sha512    # all must print OK
 ```
