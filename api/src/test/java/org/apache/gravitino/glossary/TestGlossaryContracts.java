@@ -103,6 +103,14 @@ public class TestGlossaryContracts {
   }
 
   @Test
+  void testLegacyDirectionalRelationshipDefaults() {
+    GlossaryTerm legacy =
+        term((proxy, method, args) -> InvocationHandler.invokeDefault(proxy, method, args));
+    Assertions.assertEquals(0, legacy.contains().length);
+    Assertions.assertTrue(legacy.replacedBy().isEmpty());
+  }
+
+  @Test
   void testTermPublicationValidation() {
     TermPublication p = new TermPublication(10L, 2L, TermPublication.State.SUBMITTED, 1L, 2L);
     Assertions.assertEquals(10L, p.termId());

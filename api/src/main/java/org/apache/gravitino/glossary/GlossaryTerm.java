@@ -156,6 +156,24 @@ public interface GlossaryTerm extends Auditable {
   String[] related();
 
   /**
+   * Returns the names of visible parts whose identities were captured in this version.
+   *
+   * @return contained term names, or an empty array for projections without containment data
+   */
+  default String[] contains() {
+    return new String[0];
+  }
+
+  /**
+   * Returns the name of the visible successor whose identity was captured in this version.
+   *
+   * @return the designated replacement, or empty for projections without replacement data
+   */
+  default Optional<String> replacedBy() {
+    return Optional.empty();
+  }
+
+  /**
    * Returns the documentation links of the term.
    *
    * @return The links of the term, or an empty array if there are none.
