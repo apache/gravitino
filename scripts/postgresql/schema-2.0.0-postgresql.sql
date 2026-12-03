@@ -1749,7 +1749,7 @@ CREATE INDEX IF NOT EXISTS idx_glossary_binding_deleted ON glossary_term_binding
 COMMENT ON TABLE glossary_term_binding IS 'glossary term bindings to metadata objects and semantic-model metrics';
 COMMENT ON COLUMN glossary_term_binding.metalake_id IS 'owning metalake id';
 COMMENT ON COLUMN glossary_term_binding.term_id IS 'bound glossary term id';
-COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, or METRIC)';
+COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, or METRIC)';
 COMMENT ON COLUMN glossary_term_binding.target_id IS 'stable id of the bound metadata object, table column, or semantic-model metric';
 COMMENT ON COLUMN glossary_term_binding.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
 
