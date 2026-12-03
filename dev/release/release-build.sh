@@ -141,26 +141,27 @@ if [[ "$1" == "finalize" ]]; then
   echo "Python Gravitino package uploaded"
   rm -fr gravitino
 
+  # The RC Python package was staged for voting only; the final Python package is published
+  # to PyPI above. Remove the RC sdist from the dev directory before the move, so it never
+  # appears in dist/release (and so never reaches archive.apache.org).
+  rc_dir_url="$RELEASE_STAGING_LOCATION/$RELEASE_TAG"
+  rc_dir_files=$(svn ls "$rc_dir_url") || error "Failed to list $rc_dir_url"
+  rc_py_files=$(echo "$rc_dir_files" | grep "^apache_gravitino-${RELEASE_VERSION}rc[0-9][0-9]*\.tar\.gz" || true)
+  if [[ -n "$rc_py_files" ]]; then
+    echo "Removing RC Python package from $rc_dir_url"
+    rc_py_urls=()
+    for f in $rc_py_files; do
+      rc_py_urls+=("$rc_dir_url/$f")
+    done
+    svn rm --username "$ASF_USERNAME" --password "$ASF_PASSWORD" --no-auth-cache \
+      -m"Remove RC Python package before releasing Apache Gravitino $RELEASE_VERSION" "${rc_py_urls[@]}"
+  fi
+
   # Moves the binaries from dev directory to release directory.
   echo "Moving Gravitino binaries to the release directory"
   svn mv --username "$ASF_USERNAME" --password "$ASF_PASSWORD" -m"Apache Gravitino $RELEASE_VERSION" \
-    --no-auth-cache "$RELEASE_STAGING_LOCATION/$RELEASE_TAG" "$RELEASE_LOCATION/$RELEASE_VERSION"
+    --no-auth-cache "$rc_dir_url" "$RELEASE_LOCATION/$RELEASE_VERSION"
   echo "Gravitino binaries moved"
-
-  # The RC Python package was staged for voting only. The final Python package is
-  # published to PyPI above, so remove the RC-versioned one from the release directory.
-  release_files=$(svn ls "$RELEASE_LOCATION/$RELEASE_VERSION") \
-    || error "Failed to list $RELEASE_LOCATION/$RELEASE_VERSION"
-  rc_py_files=$(echo "$release_files" | grep '^apache_gravitino-.*rc[0-9]*\.tar\.gz' || true)
-  if [[ -n "$rc_py_files" ]]; then
-    echo "Removing RC Python package from the release directory"
-    rc_py_urls=()
-    for f in $rc_py_files; do
-      rc_py_urls+=("$RELEASE_LOCATION/$RELEASE_VERSION/$f")
-    done
-    svn rm --username "$ASF_USERNAME" --password "$ASF_PASSWORD" --no-auth-cache \
-      -m"Remove RC Python package from Apache Gravitino $RELEASE_VERSION" "${rc_py_urls[@]}"
-  fi
 
   # Update the KEYS file.
   echo "Sync'ing KEYS"

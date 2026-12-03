@@ -434,7 +434,7 @@
    This product bundles various third-party components also under the
    BSD license
 
-   JSR305
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5, see NOTICE)
    LevelDB JNI
    JCraft
    Javolution

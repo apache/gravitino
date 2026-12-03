@@ -736,6 +736,15 @@ which has the following notices:
     Copyright 2002-2012 Ramnivas Laddad, Juergen Hoeller, Chris Beams
 
 The binary distribution of this product bundles binaries of
+JSR305 3.0.2, whose javax.annotation.concurrent annotations
+have the following notices:
+ * Copyright (c) 2005 Brian Goetz Released under the Creative
+  Commons Attribution License (http://creativecommons.org/licenses/by/2.5)
+  Official home: http://www.jcip.net Any republication or derived work
+  distributed in source code form must include this copyright and license
+  notice.
+
+The binary distribution of this product bundles binaries of
 Jetty 9.4.58.v20250814,
 which has the following notices:
  * ==============================================================

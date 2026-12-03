@@ -454,7 +454,7 @@ No script covers this stage.
 
 **Send `[VOTE]` to dev@gravitino.apache.org** once the RC artifacts, Maven staging and Docker images are all verified. The mail must carry the git tag and commit, the `dist/dev` URL, the staging repository, the KEYS URL, and how to verify signatures.
 
-**The Python RC is not on PyPI.** Release candidates must not be published to PyPI. Point voters at the sdist in the `dist/dev` directory instead, e.g. `pip install https://dist.apache.org/repos/dist/dev/gravitino/v{VERSION}-rc{RC}/apache_gravitino-{VERSION}rc{RC}.tar.gz` (after verifying its signature and checksum).
+**The Python RC is not on PyPI.** Release candidates must not be published to PyPI. Point voters at the sdist in the `dist/dev` directory instead, e.g. `pip install "apache-gravitino[storage] @ https://dist.apache.org/repos/dist/dev/gravitino/v{VERSION}-rc{RC}/apache_gravitino-{VERSION}rc{RC}.tar.gz"` (after verifying its signature and checksum). The `[storage]` extra pulls in the GVFS dependencies; drop it to test only the metadata client.
 
 **The rules** ([ASF release policy](https://www.apache.org/legal/release-policy.html#release-approval)):
 - Open at least **72 hours**. A shorter period must be justified in the mail.
@@ -478,8 +478,8 @@ No script covers this stage.
 finalize will permanently:
   - Create git tag v{VERSION} (no rc suffix)
   - Upload final Python package to PyPI (without rc suffix)
+  - Remove the RC Python sdist from dev/gravitino/v{VERSION}-rc{RC}
   - Move SVN artifacts: dev/gravitino/v{VERSION}-rc{RC} → release/gravitino/{VERSION}
-  - Remove the RC Python sdist from release/gravitino/{VERSION}
   - Update the public KEYS file
 
 This cannot be undone. Type 'yes' to proceed:

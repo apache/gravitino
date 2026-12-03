@@ -172,7 +172,7 @@ function mock_stage {
       ;;
     finalize)
       echo "= Would: create tag v$RELEASE_VERSION, upload final Python package to PyPI,"
-      echo "=        move SVN dev → release, update KEYS"
+      echo "=        remove RC Python sdist from SVN dev, move SVN dev → release, update KEYS"
       ;;
   esac
 
