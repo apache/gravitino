@@ -59,6 +59,7 @@ import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.ObjectTermsResponse;
 import org.apache.gravitino.dto.responses.TermListResponse;
 import org.apache.gravitino.dto.responses.TermResponse;
+import org.apache.gravitino.dto.responses.TermRevisionListResponse;
 import org.apache.gravitino.dto.responses.TermTreeResponse;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.LookupTooBroadException;
@@ -254,8 +255,8 @@ public class TestTermOperations extends BaseOperationsTest {
   void testCreateReturnsSubmittedVersionOnTheWire() throws Exception {
     String pending =
         """
-        {"name":"Term","status":"DRAFT","publication":{"termId":"2345678912345678901","versionId":1,
-        "state":"SUBMITTED","publishedVersionId":null,"candidateVersionId":1}}
+        {"name":"Term","status":"DRAFT","publication":{"termId":"2345678912345678901","revisionId":1,
+        "state":"SUBMITTED","publishedRevisionId":null,"candidateRevisionId":1}}
         """;
     TermDTO term = JsonUtils.objectMapper().readValue(pending, TermDTO.class);
     when(dispatcher.createTerm("test", TermSpec.builder("Term").build())).thenReturn(term);
@@ -268,6 +269,87 @@ public class TestTermOperations extends BaseOperationsTest {
       TermDTO decoded = JsonUtils.objectMapper().readValue(body, TermResponse.class).getTerm();
       assertEquals(2345678912345678901L, decoded.getPublication().getTermId());
       assertEquals(TermPublication.State.SUBMITTED, decoded.getPublication().getState());
+    }
+  }
+
+  @Test
+  void testRevisionHistoryResources() throws Exception {
+    String revisions = BASE + "/Term/revisions";
+    when(dispatcher.listTermRevisions("test", "Term", null, 100)).thenReturn(new long[] {4, 2});
+    when(dispatcher.listTermRevisions("test", "Term", 2L, 1)).thenReturn(new long[] {1});
+    try (Response page = target(revisions).request(ACCEPT_V1).get();
+        Response next =
+            target(revisions)
+                .queryParam("beforeRevisionId", 2)
+                .queryParam("limit", 1)
+                .request()
+                .get()) {
+      assertEquals(200, page.getStatus());
+      assertArrayEquals(
+          new long[] {4, 2}, page.readEntity(TermRevisionListResponse.class).getRevisions());
+      assertEquals(200, next.getStatus());
+      assertArrayEquals(
+          new long[] {1}, next.readEntity(TermRevisionListResponse.class).getRevisions());
+    }
+    TermDTO saved =
+        JsonUtils.objectMapper()
+            .readValue(
+                """
+        {"name":"Old name","publication":{"termId":"123","state":"PUBLISHED","revisionId":2,
+         "publishedRevisionId":4,"candidateRevisionId":null}}
+        """,
+                TermDTO.class);
+    when(dispatcher.getTermRevision("test", "Term", 2)).thenReturn(saved);
+    when(dispatcher.getTermRevision("test", "Term", 3))
+        .thenThrow(new NoSuchTermException("Glossary revision does not exist"));
+    try (Response response = target(revisions + "/2").request().get();
+        Response hidden = target(revisions + "/3").request().get()) {
+      assertEquals(200, response.getStatus());
+      TermDTO term = response.readEntity(TermResponse.class).getTerm();
+      assertEquals("Old name", term.getName());
+      assertEquals(2L, term.getPublication().getRevisionId());
+      assertEquals(404, hidden.getStatus());
+    }
+  }
+
+  @Test
+  void testHistoryNotFoundResponses() throws Exception {
+    String history = BASE + "/Term/revisions";
+    when(dispatcher.listTermRevisions("test", "Term", null, 100))
+        .thenThrow(new NoSuchTermException("Missing term"))
+        .thenThrow(new NoSuchTermException("Private term"));
+    when(dispatcher.getTermRevision("test", "Term", 1))
+        .thenThrow(new NoSuchTermException("Missing version"))
+        .thenThrow(new NoSuchTermException("Hidden version"));
+    try (Response absentTerm = target(history).request().get();
+        Response hiddenTerm = target(history).request().get();
+        Response absentVersion = target(history + "/1").request().get();
+        Response hiddenVersion = target(history + "/1").request().get()) {
+      assertEquals(404, absentTerm.getStatus());
+      JsonNode expected = JsonUtils.objectMapper().readTree(absentTerm.readEntity(String.class));
+      assertEquals("NoSuchTermException", expected.path("type").asText());
+      assertFalse(expected.hasNonNull("stack"));
+      for (Response response : List.of(hiddenTerm, absentVersion, hiddenVersion)) {
+        assertEquals(404, response.getStatus());
+        assertEquals(
+            expected, JsonUtils.objectMapper().readTree(response.readEntity(String.class)));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"0", "-1", "bad", "9223372036854775808"})
+  void testInvalidRevisionIdentifiers(String invalid) {
+    String revisions = BASE + "/T/revisions";
+    try (Response exact = target(revisions + "/" + invalid).request().get();
+        Response cursor =
+            target(revisions).queryParam("beforeRevisionId", invalid).request().get();
+        Response limit = target(revisions).queryParam("limit", invalid).request().get();
+        Response oversized = target(revisions).queryParam("limit", 101).request().get()) {
+      assertEquals(400, exact.getStatus());
+      assertEquals(400, cursor.getStatus());
+      assertEquals(400, limit.getStatus());
+      assertEquals(400, oversized.getStatus());
     }
   }
 

@@ -31,7 +31,7 @@ import org.apache.ibatis.annotations.SelectProvider;
 import org.apache.ibatis.annotations.UpdateProvider;
 
 /** Immutable glossary definition snapshots and the pointers protected by the term write lock. */
-public interface GlossaryTermVersionMapper {
+public interface GlossaryTermRevisionMapper {
   /**
    * Current pointers for a stable identity, including a name reservation before first publication.
    */
@@ -39,18 +39,18 @@ public interface GlossaryTermVersionMapper {
   @Setter
   class Head {
     private long termId;
-    private Long publishedVersion;
-    private Long candidateVersion;
-    private long lastVersion;
+    private Long publishedRevision;
+    private Long candidateRevision;
+    private long lastRevision;
     private String reservedName;
   }
 
   /** A frozen definition and its decision state. */
   @Getter
   @Setter
-  class Version {
-    private long versionId;
-    private long baseRevision;
+  class Revision {
+    private long revisionId;
+    private long baseMetaVersion;
     private String lifecycle;
     private String snapshot;
   }
@@ -58,102 +58,108 @@ public interface GlossaryTermVersionMapper {
   /** Reads pointers scoped by both identity and metalake. */
   @Nullable
   @SelectProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
-      method = "getVersionHeadByMetalakeAndTermId")
-  Head getVersionHeadByMetalakeAndTermId(
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "getRevisionHeadByMetalakeAndTermId")
+  Head getRevisionHeadByMetalakeAndTermId(
       @Param("metalakeId") long metalakeId, @Param("termId") long termId);
 
   /** Finds the identity reserved by an unpublished create. */
   @Nullable
   @SelectProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
+      type = GlossaryTermRevisionSQLProviderFactory.class,
       method = "findTermIdByReservedName")
   Long findTermIdByReservedName(
       @Param("metalakeId") long metalakeId, @Param("normalizedName") String normalizedName);
 
   /** Initializes pointers in the caller's transaction. */
-  @InsertProvider(type = GlossaryTermVersionSQLProviderFactory.class, method = "insertVersionHead")
-  void insertVersionHead(
+  @InsertProvider(
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "insertRevisionHead")
+  void insertRevisionHead(
       @Param("metalakeId") long metalakeId,
       @Param("termId") long termId,
       @Param("normalizedName") @Nullable String normalizedName);
 
   /** Advances the pointers after the snapshot or decision is persisted. */
-  @UpdateProvider(type = GlossaryTermVersionSQLProviderFactory.class, method = "updateVersionHead")
-  void updateVersionHead(Head head);
+  @UpdateProvider(
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "updateRevisionHead")
+  void updateRevisionHead(Head head);
 
   /** Appends the proposed or published content; subsequent decisions only change lifecycle. */
-  @InsertProvider(type = GlossaryTermVersionSQLProviderFactory.class, method = "insertTermVersion")
-  void insertTermVersion(@Param("termId") long termId, @Param("version") Version version);
+  @InsertProvider(
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "insertTermRevision")
+  void insertTermRevision(@Param("termId") long termId, @Param("revision") Revision revision);
 
-  /** Reads one exact version. */
+  /** Reads one exact revision. */
   @Nullable
   @SelectProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
-      method = "getVersionByTermIdAndVersionId")
-  Version getVersionByTermIdAndVersionId(
-      @Param("termId") long termId, @Param("versionId") long versionId);
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "getRevisionByTermIdAndRevisionId")
+  Revision getRevisionByTermIdAndRevisionId(
+      @Param("termId") long termId, @Param("revisionId") long revisionId);
 
   /** Lists snapshots and their publication states, newest first. */
   @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
   @SelectProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
-      method = "listVersionsByTermId")
-  List<Version> listVersionsByTermId(
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "listRevisionsByTermId")
+  List<Revision> listRevisionsByTermId(
       @Param("termId") long termId,
-      @Param("maxVersionId") long maxVersionId,
+      @Param("maxRevisionId") long maxRevisionId,
       @Param("limit") int limit);
 
-  /** Lists business version IDs, newest first. */
+  /** Lists business revision IDs, newest first. */
   @SelectProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
-      method = "listVersionIdsByTermId")
-  List<Long> listVersionIdsByTermId(
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "listRevisionIdsByTermId")
+  List<Long> listRevisionIdsByTermId(
       @Param("termId") long termId,
-      @Param("maxVersionId") long maxVersionId,
+      @Param("maxRevisionId") long maxRevisionId,
       @Param("limit") int limit);
 
   /** Records the effective domain of a legacy candidate before retiring its open state. */
   @UpdateProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
+      type = GlossaryTermRevisionSQLProviderFactory.class,
       method = "freezeLegacySnapshot")
   void freezeLegacySnapshot(
       @Param("termId") long termId,
-      @Param("versionId") long versionId,
+      @Param("revisionId") long revisionId,
       @Param("snapshot") String snapshot);
 
   /** Records the decision without replacing the snapshot. */
   @UpdateProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
-      method = "updateVersionLifecycle")
-  void updateVersionLifecycle(
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "updateRevisionLifecycle")
+  void updateRevisionLifecycle(
       @Param("termId") long termId,
-      @Param("versionId") long versionId,
+      @Param("revisionId") long revisionId,
       @Param("state") String state);
 
   /** Removes one collected identity's snapshots. */
   @DeleteProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
-      method = "deleteVersionsByTermId")
-  void deleteVersionsByTermId(long termId);
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "deleteRevisionsByTermId")
+  void deleteRevisionsByTermId(long termId);
 
   /** Removes the pointers for a collected identity. */
   @DeleteProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
-      method = "deleteVersionHeadByTermId")
-  void deleteVersionHeadByTermId(long termId);
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "deleteRevisionHeadByTermId")
+  void deleteRevisionHeadByTermId(long termId);
 
   /**
    * Removes snapshots including those belonging to unpublished identities during metalake deletion.
    */
   @DeleteProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
-      method = "deleteVersionsByMetalakeId")
-  void deleteVersionsByMetalakeId(long metalakeId);
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "deleteRevisionsByMetalakeId")
+  void deleteRevisionsByMetalakeId(long metalakeId);
 
   /** Releases all pointers and candidate name reservations during metalake deletion. */
   @DeleteProvider(
-      type = GlossaryTermVersionSQLProviderFactory.class,
-      method = "deleteVersionHeadsByMetalakeId")
-  void deleteVersionHeadsByMetalakeId(long metalakeId);
+      type = GlossaryTermRevisionSQLProviderFactory.class,
+      method = "deleteRevisionHeadsByMetalakeId")
+  void deleteRevisionHeadsByMetalakeId(long metalakeId);
 }

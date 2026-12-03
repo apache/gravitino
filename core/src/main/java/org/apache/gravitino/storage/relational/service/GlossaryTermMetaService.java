@@ -54,7 +54,7 @@ import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.meta.GlossaryTermNames;
 import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
-import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
@@ -281,10 +281,10 @@ public final class GlossaryTermMetaService {
         GlossaryTermMetaMapper.class,
         mapper -> {
           SessionUtils.doWithoutCommit(
-              GlossaryTermVersionMapper.class,
+              GlossaryTermRevisionMapper.class,
               versions -> {
-                versions.deleteVersionsByMetalakeId(metalakeId);
-                versions.deleteVersionHeadsByMetalakeId(metalakeId);
+                versions.deleteRevisionsByMetalakeId(metalakeId);
+                versions.deleteRevisionHeadsByMetalakeId(metalakeId);
               });
           mapper.dropMetalake(metalakeId, deletedAt);
           mapper.dropMetalakeSynonyms(metalakeId, deletedAt);
@@ -315,10 +315,10 @@ public final class GlossaryTermMetaService {
             // have no glossary_term_meta row and remain retained until Step 2 workflow retention
             // or metalake deletion.
             SessionUtils.doWithoutCommit(
-                GlossaryTermVersionMapper.class,
+                GlossaryTermRevisionMapper.class,
                 versions -> {
-                  versions.deleteVersionsByTermId(id);
-                  versions.deleteVersionHeadByTermId(id);
+                  versions.deleteRevisionsByTermId(id);
+                  versions.deleteRevisionHeadByTermId(id);
                 });
             mapper.purgeSynonyms(id);
             count += mapper.purge(id);
@@ -657,7 +657,7 @@ public final class GlossaryTermMetaService {
 
   /** Advances a locked term after a binding change, preserving its definition and synonyms. */
   public void advanceBindingRevision(long metalakeId, long termId, long version, Audit audit) {
-    GlossaryTermVersions.loadOrCreateVersionHead(metalakeId, termId);
+    GlossaryTermRevisions.loadOrCreateRevisionHead(metalakeId, termId);
     int updated =
         SessionUtils.getWithoutCommit(
             GlossaryTermMetaMapper.class,
