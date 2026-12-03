@@ -80,9 +80,10 @@ class TestGcpBundleSdk {
   }
 
   /**
-   * The relocated jackson-core has no pom.properties of its own: the one in the jar belongs to the
-   * Jackson that hadoop-client-runtime shades. The bundled license directory is the only record of
-   * the packaged release, so it has to name the release of the relocated classes.
+   * Checks that the bundled license directory of jackson-core names the release of the relocated
+   * classes: the version in the directory name must equal the version that the relocated {@code
+   * PackageVersion.VERSION} reports. The test compares these two directly, so it does not depend on
+   * which jackson-core {@code pom.properties} wins when the jars are merged.
    */
   @Test
   void testBundledJacksonCoreLicenseMatchesRelocatedVersion() throws Exception {
