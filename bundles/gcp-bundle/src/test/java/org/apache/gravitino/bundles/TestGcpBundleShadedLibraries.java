@@ -31,34 +31,12 @@ import java.util.jar.JarFile;
 import org.junit.jupiter.api.Test;
 
 /**
- * Checks the versions of the libraries in the gcp bundle: the Jackson that the Google API client
- * uses, and the libraries that hadoop-client-runtime shades.
+ * Checks the versions of the libraries that hadoop-client-runtime shades into the gcp bundle. The
+ * Jackson version is checked in {@link TestGcpBundleSdk}.
  */
 class TestGcpBundleShadedLibraries {
 
   private static final File BUNDLE = new File(System.getProperty("shadowJarPath"));
-
-  @Test
-  void testJacksonCoreIsNotOutdated() throws Exception {
-    // The relocated jackson-core, which the Google API client uses instead of the 2.9.2 release
-    // that gcs-connector brings in, has no pom.properties: its bundled license directory names
-    // the release that is packaged.
-    List<String> versions = new ArrayList<>();
-    String prefix = "META-INF/licenses/com.fasterxml.jackson.core/jackson-core/";
-    try (JarFile jar = new JarFile(BUNDLE)) {
-      for (JarEntry entry : (Iterable<JarEntry>) jar.stream()::iterator) {
-        String name = entry.getName();
-        if (name.startsWith(prefix)) {
-          versions.add(name.substring(prefix.length(), name.indexOf('/', prefix.length())));
-          break;
-        }
-      }
-    }
-    assertFalse(versions.isEmpty(), "No bundled jackson-core license directory");
-    for (String version : versions) {
-      assertTrue(compare(version, "2.18.11") >= 0, "Outdated jackson-core " + version);
-    }
-  }
 
   @Test
   void testAvroIsNotOutdated() throws Exception {
