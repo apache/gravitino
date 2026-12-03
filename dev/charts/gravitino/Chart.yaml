@@ -50,4 +50,4 @@ maintainers:
 name: gravitino-helm
 sources:
   - https://github.com/apache/gravitino
-version: 2.0.4
+version: 2.0.6
