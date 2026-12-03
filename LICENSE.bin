@@ -224,9 +224,8 @@
    Jackson Core
    Jackson Databind
    Jackson Dataformat YAML
-   Jackson Datatype Guava
+   Jackson Dataformat CSV
    Jackson Datatype JDK8
-   Jackson Datatype Joda
    Jackson Datatype JSR310
    Jackson Jaxb Annotations
    Jackson JAXRS
@@ -294,14 +293,16 @@
    Apache Hadoop MapReduce Core
    Apache Hadoop MapReduce JobClient
    Apache Hadoop Yarn Client
-   Apache Hive
    Google HTTP Client
    Google HTTP Client GSON
    gRPC API
    gRPC Context
    Apache HttpCore
    Apache HttpClient
-   Apache Iceberg
+   Apache HttpComponents Client5
+   Apache HttpComponents Core5
+   Helger Profiler
+   OpenAPI Tools Jackson Databind Nullable
    Apache Iceberg Aliyun
    Apache Iceberg api
    Apache Iceberg AWS
@@ -309,7 +310,6 @@
    Apache Iceberg core
    Apache Iceberg Hive metastore
    Apache Iceberg GCP
-   Apache Iceberg GCP bundle
    Apache Log4j 1.x Compatibility API
    Apache Log4j API
    Apache Log4j Core
@@ -387,7 +387,6 @@
    JCraft
    Javolution
    ANTLR4
-   JAXB
    Jakarta XML Binding
    Jakarta Activation API (Eclipse Distribution License 1.0)
    MSV XML Schema Library and RELAX NG Datatype (shaded in Woodstox Core)
@@ -407,15 +406,12 @@
    fsspec
    Google auth HTTP
    Google auth Credentials
-   Apache HttpComponents Client5
-   Apache HttpComponents Core5
-   Helger Profiler
-   OpenAPI Tools Jackson Databind Nullable
    dnsjava
    PostgreSQL JDBC Driver
    SQLLine
    ThreeTen-Extra
    ANTLR 3 Runtime
+   Janino and Commons Compiler (shaded in Apache Paimon)
    JDOM
 
    This product bundles various third-party components also under the
@@ -427,7 +423,6 @@
    FastDoubleParser
    fast_float
    Schubfach
-   Janino Common Compiler
    Protocol Buffers
    Kyligence/kylinpy
    elarivie/pyReaderWriterLock
@@ -460,6 +455,8 @@
    Common Development and Distribution License 1.1
 
    JavaServlet
+   JAXB API (javax.xml.bind)
+   JavaBeans Activation Framework 1.2.0 (com.sun.activation)
    Jersey 1.x (Jersey Bundle and Jersey Guice; Jersey Core, Client and Servlet are
      shaded in Hadoop client runtime)
    Eclipse Jersey

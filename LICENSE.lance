@@ -224,12 +224,10 @@
    Error Prone Annotations
    Guava InternalFutureFailureAccess and InternalFutures
    Guava: Google Core Libraries For Java
-   Google Guice Core Library
    J2ObjC Annotations
    Jackson Annotations
    Jackson Core
    Jackson Databind
-   Jackson Datatype Guava
    JJWT
    Jackson Datatype JDK8
    Jackson Datatype JSR310
@@ -241,12 +239,10 @@
    LanceDB Lance Namespace Apache Client
    Apache Arrow Vector
    Apache Arrow Memory Core
-   Apache Arrow Memory Netty
    Apache Arrow Format
    Apache HttpComponents Client5
    Apache HttpComponents Core5
    Apache HttpComponents Core5 H2
-   The Netty Project
    Prometheus instrumentation library
    Prometheus Simpleclient
    Prometheus Simpleclient Common
@@ -262,7 +258,6 @@
    This product bundles various third-party components also under the
    MIT license
 
-   Checker Framework
    FastDoubleParser
    fast_float
    Schubfach
@@ -286,13 +281,13 @@
    This product bundles various third-party components also under the
    Common Development and Distribution License 1.0
 
-   Javax Activation
    Java Servlet API
 
    This product bundles various third-party components also under the
    Common Development and Distribution License 1.1
 
    JavaServlet
+   JAXB API (javax.xml.bind)
    Eclipse Jersey
 
    This product bundles various third-party components also under the
@@ -329,7 +324,6 @@
    Jakarta Annotations API
    Jakarta Inject
    Jakarta RESTful WS API
-   Jakarta XML Binding API
 
    This product bundles various third-party components also under the
    Mozilla Public License
