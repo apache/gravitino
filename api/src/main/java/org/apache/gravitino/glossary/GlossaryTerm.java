@@ -47,7 +47,7 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
 public interface GlossaryTerm extends Auditable {
 
   /**
-   * Identifies the returned business version and its publication outcome on a version-aware write
+   * Identifies the returned business revision and its publication outcome on a revision-aware write
    * or history read. A submitted or saved candidate is private and uses DRAFT in the legacy status
    * field.
    *

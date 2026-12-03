@@ -287,4 +287,32 @@ public interface GlossaryOperations {
     }
     throw new UnsupportedOperationException("Definition-only term lookup is not supported.");
   }
+
+  /**
+   * Lists up to {@code limit} visible business revision IDs in descending order. Use the current
+   * term name, or its reserved candidate name before first publication. Pass null for the first
+   * page and the last returned ID as the exclusive cursor for the next page.
+   *
+   * @param name the current term name
+   * @param beforeRevisionId an optional positive exclusive upper bound
+   * @param limit the page size, from 1 to 100
+   * @return the visible revision IDs
+   * @throws NoSuchTermException if the term is missing or hidden
+   */
+  default long[] listTermRevisions(String name, @Nullable Long beforeRevisionId, int limit) {
+    throw new UnsupportedOperationException("Listing term revisions is not supported");
+  }
+
+  /**
+   * Reads an exact business revision, including its publication state and visible saved definition.
+   * Owner, bindings and derived narrower terms are outside the revision snapshot.
+   *
+   * @param name the current term name, including the reserved name before first publication
+   * @param revisionId the positive business revision ID
+   * @return the visible snapshot
+   * @throws NoSuchTermException if the term or revision is missing or hidden
+   */
+  default GlossaryTerm getTermRevision(String name, long revisionId) {
+    throw new UnsupportedOperationException("Reading term revisions is not supported");
+  }
 }
