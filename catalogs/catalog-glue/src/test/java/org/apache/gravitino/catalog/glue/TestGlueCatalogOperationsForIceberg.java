@@ -23,26 +23,36 @@ import static org.apache.gravitino.catalog.glue.GlueConstants.METADATA_LOCATION;
 import static org.apache.gravitino.catalog.glue.GlueConstants.TABLE_TYPE_PARAM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.sorts.SortDirection;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
+import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Types;
+import org.apache.iceberg.PartitionField;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.SortOrder;
@@ -58,6 +68,7 @@ import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.Database;
 import software.amazon.awssdk.services.glue.model.DeleteTableRequest;
+import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.GetDatabaseRequest;
 import software.amazon.awssdk.services.glue.model.GetDatabaseResponse;
 import software.amazon.awssdk.services.glue.model.GetPartitionsRequest;
@@ -65,6 +76,7 @@ import software.amazon.awssdk.services.glue.model.GetTableRequest;
 import software.amazon.awssdk.services.glue.model.GetTableResponse;
 import software.amazon.awssdk.services.glue.model.GlueException;
 import software.amazon.awssdk.services.glue.model.StorageDescriptor;
+import software.amazon.awssdk.services.glue.model.ThrottlingException;
 import software.amazon.awssdk.services.glue.model.UpdateTableRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
@@ -73,6 +85,8 @@ class TestGlueCatalogOperationsForIceberg {
   private static final String DB = "mydb";
   private static final String TABLE = "ice1";
   private static final String LOCATION = "s3://my-bucket/warehouse/ice1";
+  private static final Instant CREATED = Instant.parse("2026-01-01T00:00:00Z");
+  private static final Instant UPDATED = Instant.parse("2026-02-01T00:00:00Z");
 
   private GlueClient mockClient;
   private GlueCatalogOperations ops;
@@ -330,6 +344,457 @@ class TestGlueCatalogOperationsForIceberg {
     assertEquals(metadataLocation, params.get(METADATA_LOCATION));
     assertEquals("registered", captor.getValue().tableInput().description());
     verify(mockIcebergCatalog, never()).buildTable(any(TableIdentifier.class), any(Schema.class));
+  }
+
+  @Test
+  void testLoadTableTakesThePartitioningAndSortOrderFromIceberg() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table icebergTable = partitionedIcebergTable(Map.of("format-version", "2"));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(icebergTable);
+    // The Glue table has a partition key and a sort column of its own, which Iceberg's replace.
+    software.amazon.awssdk.services.glue.model.Table raw =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .versionId("3")
+            .parameters(
+                Map.of(
+                    TABLE_TYPE_PARAM,
+                    ICEBERG_TABLE_TYPE_VALUE,
+                    METADATA_LOCATION,
+                    metadataLocation))
+            .partitionKeys(
+                software.amazon.awssdk.services.glue.model.Column.builder()
+                    .name("ds")
+                    .type("string")
+                    .build())
+            .storageDescriptor(
+                StorageDescriptor.builder()
+                    .columns(
+                        software.amazon.awssdk.services.glue.model.Column.builder()
+                            .name("id")
+                            .type("bigint")
+                            .build())
+                    .sortColumns(
+                        software.amazon.awssdk.services.glue.model.Order.builder()
+                            .column("data")
+                            .sortOrder(1)
+                            .build())
+                    .build())
+            .build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(raw).build());
+
+    GlueTable table = ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE));
+
+    assertEquals(2, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    assertEquals("data", table.columns()[1].name());
+    assertEquals(1, table.partitioning().length);
+    assertEquals(Transforms.identity("data"), table.partitioning()[0]);
+    assertEquals(1, table.sortOrder().length);
+    assertEquals(NamedReference.field("id"), table.sortOrder()[0].expression());
+    assertEquals("2", table.properties().get("format-version"));
+  }
+
+  @Test
+  void testLoadTableKeepsTheGluePartitioningAndSortOrderWhereIcebergHasNone() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    stubIcebergTable();
+    software.amazon.awssdk.services.glue.model.Table raw =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .versionId("3")
+            .parameters(
+                Map.of(
+                    TABLE_TYPE_PARAM,
+                    ICEBERG_TABLE_TYPE_VALUE,
+                    METADATA_LOCATION,
+                    metadataLocation))
+            .partitionKeys(
+                software.amazon.awssdk.services.glue.model.Column.builder()
+                    .name("ds")
+                    .type("string")
+                    .build())
+            .storageDescriptor(
+                StorageDescriptor.builder()
+                    .sortColumns(
+                        software.amazon.awssdk.services.glue.model.Order.builder()
+                            .column("id")
+                            .sortOrder(1)
+                            .build())
+                    .build())
+            .build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(raw).build());
+
+    GlueTable table = ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE));
+
+    assertEquals(1, table.partitioning().length);
+    assertEquals(Transforms.identity("ds"), table.partitioning()[0]);
+    assertEquals(1, table.sortOrder().length);
+    assertEquals(NamedReference.field("id"), table.sortOrder()[0].expression());
+  }
+
+  @Test
+  void testRegisterIcebergTableReturnsItWhenTheReadBackFails() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    // table_type is what Glue holds about the table: the metadata cannot give it another value.
+    Table registered =
+        partitionedIcebergTable(
+            Map.of("format-version", "2", TABLE_TYPE_PARAM, "not an Iceberg table"));
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    // Glue serves the table once, for the marker update, and throttles the read-back.
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(glueTableOf(metadataLocation)).build())
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+
+    GlueTable table =
+        ops.createTable(
+            NameIdentifier.of("cat", "ns", DB, TABLE),
+            new Column[0],
+            "registered",
+            Map.of(
+                GlueConstants.TABLE_FORMAT,
+                "iceberg",
+                METADATA_LOCATION,
+                metadataLocation,
+                "k",
+                "v"),
+            new Transform[0],
+            Distributions.NONE,
+            null,
+            Indexes.EMPTY_INDEXES);
+
+    // The table comes from what the registration wrote and from the metadata, not from the
+    // read-back.
+    assertEquals(TABLE, table.name());
+    assertEquals("registered", table.comment());
+    assertEquals(2, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    assertEquals(Types.LongType.get(), table.columns()[0].dataType());
+    assertFalse(table.columns()[0].nullable());
+    assertEquals("the identifier", table.columns()[0].comment());
+    assertEquals("data", table.columns()[1].name());
+    assertEquals(Types.StringType.get(), table.columns()[1].dataType());
+    assertTrue(table.columns()[1].nullable());
+    assertEquals(1, table.partitioning().length);
+    assertEquals(Transforms.identity("data"), table.partitioning()[0]);
+    assertEquals(1, table.sortOrder().length);
+    assertEquals(NamedReference.field("id"), table.sortOrder()[0].expression());
+    assertEquals(SortDirection.ASCENDING, table.sortOrder()[0].direction());
+    Map<String, String> props = table.properties();
+    assertEquals("true", props.get(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
+    assertEquals("v", props.get("k"));
+    assertEquals("2", props.get("format-version"));
+    // What Glue holds about the table is what the marker update sent.
+    assertEquals(metadataLocation, props.get(METADATA_LOCATION));
+    assertEquals(ICEBERG_TABLE_TYPE_VALUE, props.get(TABLE_TYPE_PARAM));
+    assertEquals(GlueConstants.TABLE_FORMAT_ICEBERG, props.get(GlueConstants.TABLE_FORMAT));
+    // The Glue table has audit times; the returned table has none.
+    assertNull(table.auditInfo().createTime());
+    assertNull(table.auditInfo().lastModifiedTime());
+
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+    verify(mockClient).updateTable(any(UpdateTableRequest.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+    verify(mockIcebergCatalog, never()).loadStaticTable(any(TableIdentifier.class), any());
+  }
+
+  @Test
+  void testRegisterIcebergTableReturnsItWhenTheReadBackIsDenied() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = partitionedIcebergTable(Map.of("format-version", "2"));
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(glueTableOf(metadataLocation)).build());
+    // Glue answers the read-back, but S3 denies reading the metadata file for it: a failure other
+    // than the throttled read above.
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenThrow(
+            S3Exception.builder()
+                .statusCode(403)
+                .awsErrorDetails(
+                    AwsErrorDetails.builder()
+                        .errorCode("AccessDenied")
+                        .errorMessage("Access Denied")
+                        .build())
+                .build());
+
+    GlueTable table =
+        ops.createTable(
+            NameIdentifier.of("cat", "ns", DB, TABLE),
+            new Column[0],
+            "registered",
+            Map.of(GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+            new Transform[0],
+            Distributions.NONE,
+            null,
+            Indexes.EMPTY_INDEXES);
+
+    assertEquals(TABLE, table.name());
+    assertEquals(2, table.columns().length);
+    assertEquals("data", table.columns()[1].name());
+    assertEquals(Transforms.identity("data"), table.partitioning()[0]);
+    assertEquals("2", table.properties().get("format-version"));
+    assertEquals("true", table.properties().get(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
+    verify(mockClient).updateTable(any(UpdateTableRequest.class));
+    verify(mockClient, times(2)).getTable(any(GetTableRequest.class));
+    verify(mockIcebergCatalog, times(1)).loadStaticTable(any(TableIdentifier.class), any());
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+  }
+
+  @Test
+  void testRegisterIcebergTableReturnsItWhenTheReadBackFindsNoTable() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mockIcebergTable();
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    // Glue serves the table once, for the marker update, and then no longer knows it, as after
+    // someone drops it meanwhile.
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(glueTableOf(metadataLocation)).build())
+        .thenThrow(EntityNotFoundException.builder().message("Table not found").build());
+
+    GlueTable table =
+        ops.createTable(
+            NameIdentifier.of("cat", "ns", DB, TABLE),
+            new Column[0],
+            "registered",
+            Map.of(GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+            new Transform[0],
+            Distributions.NONE,
+            null,
+            Indexes.EMPTY_INDEXES);
+
+    assertEquals(TABLE, table.name());
+    assertEquals("true", table.properties().get(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
+    verify(mockClient).updateTable(any(UpdateTableRequest.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+  }
+
+  @Test
+  void testRegisterIcebergTableIsUndoneWhenItsTableCannotBeBuilt() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    // A partition field whose source is not in the schema cannot be turned into a Gravitino
+    // partitioning.
+    Schema schema =
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                1, "id", org.apache.iceberg.types.Types.LongType.get()));
+    PartitionField dangling = mock(PartitionField.class);
+    when(dangling.sourceId()).thenReturn(99);
+    when(dangling.fieldId()).thenReturn(1000);
+    when(dangling.name()).thenReturn("dangling");
+    Mockito.doReturn(org.apache.iceberg.transforms.Transforms.identity())
+        .when(dangling)
+        .transform();
+    PartitionSpec spec = mock(PartitionSpec.class);
+    when(spec.fields()).thenReturn(Collections.singletonList(dangling));
+    Table registered = mock(Table.class);
+    when(registered.schema()).thenReturn(schema);
+    when(registered.spec()).thenReturn(spec);
+    when(registered.sortOrder()).thenReturn(SortOrder.unsorted());
+    when(registered.properties()).thenReturn(Map.of());
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    // For the read-back a load would do, so that it fails on the conversion as well.
+    when(mockIcebergCatalog.loadStaticTable(any(TableIdentifier.class), any()))
+        .thenReturn(registered);
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(glueTableOf(metadataLocation)).build());
+
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    new Column[0],
+                    "registered",
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    assertTrue(e.getMessage().contains("No column found for Iceberg field ID 99"), e.getMessage());
+    // Refused before the marker is written, and the Glue table is removed as after any other
+    // failed registration.
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+    verify(mockIcebergCatalog).dropTable(TableIdentifier.of(DB, TABLE), false);
+  }
+
+  @Test
+  void testRegisterIcebergTableIsUndoneWhenTwoColumnsShareAName() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    // Glue column names are case-insensitive, so a table with the columns ID and id cannot be
+    // represented in Gravitino, and a load refuses it. The SDK writes the columns of every schema
+    // of the metadata into Glue, so a table whose column was renamed from ID to id has both there
+    // and only id in its current schema; the check has to run on the Glue columns.
+    Schema schema =
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                2, "id", org.apache.iceberg.types.Types.StringType.get()));
+    Table registered = mock(Table.class);
+    when(registered.schema()).thenReturn(schema);
+    when(registered.spec()).thenReturn(PartitionSpec.unpartitioned());
+    when(registered.sortOrder()).thenReturn(SortOrder.unsorted());
+    when(registered.properties()).thenReturn(Map.of());
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    software.amazon.awssdk.services.glue.model.Table raw =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .versionId("1")
+            .parameters(
+                Map.of(
+                    TABLE_TYPE_PARAM,
+                    ICEBERG_TABLE_TYPE_VALUE,
+                    METADATA_LOCATION,
+                    metadataLocation))
+            .storageDescriptor(
+                StorageDescriptor.builder()
+                    .location(LOCATION)
+                    .columns(
+                        software.amazon.awssdk.services.glue.model.Column.builder()
+                            .name("ID")
+                            .type("bigint")
+                            .build(),
+                        software.amazon.awssdk.services.glue.model.Column.builder()
+                            .name("id")
+                            .type("string")
+                            .build())
+                    .build())
+            .build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(raw).build());
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    new Column[0],
+                    "registered",
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    // Refused with the error a load gives, before the marker update; the Glue table is removed.
+    IllegalArgumentException ofALoad =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE)));
+    assertEquals(ofALoad.getMessage(), e.getMessage());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+    verify(mockIcebergCatalog).dropTable(TableIdentifier.of(DB, TABLE), false);
+  }
+
+  @Test
+  void testRegisterIcebergTableReturnsWhatTheReadBackGivesWhenItWorks() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mockIcebergTable();
+    when(registered.properties()).thenReturn(Map.of("source", "registration"));
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    Table loaded = mockIcebergTable();
+    when(loaded.properties()).thenReturn(Map.of("source", "read-back"));
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(glueTableOf(metadataLocation)).build());
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(loaded);
+
+    GlueTable table =
+        ops.createTable(
+            NameIdentifier.of("cat", "ns", DB, TABLE),
+            new Column[0],
+            "registered",
+            Map.of(GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+            new Transform[0],
+            Distributions.NONE,
+            null,
+            Indexes.EMPTY_INDEXES);
+
+    assertEquals("read-back", table.properties().get("source"));
+    // The table of the read-back carries the audit times of the Glue table.
+    assertEquals(CREATED, table.auditInfo().createTime());
+    assertEquals(UPDATED, table.auditInfo().lastModifiedTime());
+  }
+
+  @Test
+  void testRegisterIcebergTableIsUndoneWhenTheMarkerUpdateFails() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = partitionedIcebergTable(Map.of("format-version", "2"));
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(glueTableOf(metadataLocation)).build());
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+
+    assertThrows(
+        ServiceUnavailableException.class,
+        () ->
+            ops.createTable(
+                NameIdentifier.of("cat", "ns", DB, TABLE),
+                new Column[0],
+                "registered",
+                Map.of(GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                new Transform[0],
+                Distributions.NONE,
+                null,
+                Indexes.EMPTY_INDEXES));
+
+    // Only the read-back falls back: without the marker the table is still removed.
+    verify(mockIcebergCatalog).dropTable(TableIdentifier.of(DB, TABLE), false);
+    verify(mockClient, times(1)).getTable(any(GetTableRequest.class));
+  }
+
+  /** The Glue table of a registration as Iceberg leaves it, before the marker update. */
+  private static software.amazon.awssdk.services.glue.model.Table glueTableOf(
+      String metadataLocation) {
+    return software.amazon.awssdk.services.glue.model.Table.builder()
+        .name(TABLE)
+        .createTime(CREATED)
+        .updateTime(UPDATED)
+        .versionId("1")
+        .tableType(GlueConstants.EXTERNAL_TABLE_TYPE)
+        .parameters(
+            Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, METADATA_LOCATION, metadataLocation))
+        .storageDescriptor(
+            StorageDescriptor.builder()
+                .location(LOCATION)
+                .columns(
+                    software.amazon.awssdk.services.glue.model.Column.builder()
+                        .name("id")
+                        .type("bigint")
+                        .build())
+                .build())
+        .build();
+  }
+
+  /** A two-column Iceberg table, partitioned by the string column and sorted by the long one. */
+  private static Table partitionedIcebergTable(Map<String, String> properties) {
+    Schema schema =
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                1, "id", org.apache.iceberg.types.Types.LongType.get(), "the identifier"),
+            org.apache.iceberg.types.Types.NestedField.optional(
+                2, "data", org.apache.iceberg.types.Types.StringType.get()));
+    Table table = mock(Table.class);
+    when(table.schema()).thenReturn(schema);
+    when(table.spec()).thenReturn(PartitionSpec.builderFor(schema).identity("data").build());
+    when(table.sortOrder()).thenReturn(SortOrder.builderFor(schema).asc("id").build());
+    when(table.properties()).thenReturn(properties);
+    return table;
   }
 
   @Test
