@@ -466,10 +466,11 @@ public final class GlossaryManager {
   }
 
   /**
-   * Drops a visible term of any status. Missing and hidden terms both return false.
+   * Drops a visible term. Under deferred publication, an approved term must first be deprecated.
+   * Missing and hidden terms both return false.
    *
    * @throws ForbiddenException if the term is visible but the caller lacks management access, or if
-   *     deletion is disabled while publication requires approval
+   *     the published term is approved and publication requires approval
    */
   public boolean dropTerm(String metalake, String name) {
     NameIdentifier ident = NameIdentifierUtil.ofGlossaryTerm(metalake, name);
@@ -480,7 +481,7 @@ public final class GlossaryManager {
           try {
             root = terms.get(ident);
           } catch (NoSuchEntityException e) {
-            return false;
+            return dropUnpublishedTerm(ident, lake);
           }
           GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
           if (!access.canRead(root) || !readable.test(root)) {
@@ -490,8 +491,7 @@ public final class GlossaryManager {
             throw new ForbiddenException("Deleting a glossary term requires MANAGE_DEFINITIONS");
           }
           if (policy.requiresApproval(metalake)) {
-            throw new ForbiddenException(
-                "Deleting terms is disabled while publication requires approval");
+            requireDeletableStatus(root);
           }
           Set<Long> children = edges.listNarrower(lake, root.id());
           Set<Long> related = edges.listRelated(lake, root.id());
@@ -513,6 +513,9 @@ public final class GlossaryManager {
                 if (!lockedAccess.canManage(locked)) {
                   throw new ForbiddenException(
                       "Deleting a glossary term requires MANAGE_DEFINITIONS");
+                }
+                if (policy.requiresApproval(metalake)) {
+                  requireDeletableStatus(locked);
                 }
                 handler.handle(
                     locked,
@@ -1383,8 +1386,6 @@ public final class GlossaryManager {
     return editPublishedTerm(metalake, ident, conditional, token, changes, false);
   }
 
-<<<<<<< HEAD
-=======
   private static void requireDeletableStatus(GlossaryTermEntity term) {
     if (term.status() == GlossaryTerm.Status.APPROVED) {
       throw new ForbiddenException("Deprecate the approved glossary term before deleting it");
@@ -1425,7 +1426,6 @@ public final class GlossaryManager {
         });
   }
 
->>>>>>> 625659073 ([MINOR] fix(core): Use revision APIs when deleting unpublished glossary terms (#15594))
   private GlossaryTermEntity editWithPublicationToken(
       String metalake,
       NameIdentifier ident,

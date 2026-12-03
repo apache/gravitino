@@ -198,9 +198,9 @@ public interface GlossaryOperations {
   }
 
   /**
-   * Drops a term in any status, with its synonyms, relations, domain links and bindings. The caller
-   * needs effective {@code VIEW_DEFINITION} and {@code MANAGE_DEFINITIONS}, regardless of ownership
-   * or status. An approved term need not be deprecated first.
+   * Drops a term, with its synonyms, relations, domain links and bindings. The caller needs
+   * effective {@code VIEW_DEFINITION} and {@code MANAGE_DEFINITIONS}, regardless of ownership or
+   * status. Under deferred publication, an approved live term must first be deprecated.
    *
    * <p>The checks run in this order:
    *
@@ -208,17 +208,17 @@ public interface GlossaryOperations {
    *   <li>If the term does not exist, or the caller cannot see it, nothing is dropped and the
    *       result is false. Both cases give the same result, so a hidden term stays hidden.
    *   <li>If the caller can see the term but lacks the required management privilege, or if the
-   *       server publication policy requires approval, a {@link ForbiddenException} is thrown.
+   *       term is approved under deferred publication, a {@link ForbiddenException} is thrown.
    *       Owning the term with create access does not permit its deletion, even after changing its
    *       status.
-   *   <li>Otherwise the term is dropped, whether draft, approved or deprecated.
+   *   <li>Otherwise the term is dropped, including a private candidate awaiting first publication.
    * </ol>
    *
    * @param name The name of the term.
    * @return True if the term was dropped, false if it does not exist or is not visible to the
    *     caller.
    * @throws ForbiddenException If the caller can see the term but may not drop it, or if deletion
-   *     is disabled while the publication policy requires approval.
+   *     requires deprecating the live definition first.
    */
   boolean dropTerm(String name) throws ForbiddenException;
 

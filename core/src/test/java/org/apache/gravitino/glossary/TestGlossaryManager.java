@@ -946,7 +946,7 @@ class TestGlossaryManager extends TestJDBCBackend {
         Set.of(dropParent.id()), manager.getTermRevision(LAKE, dropChild.id(), 1).broader());
     Assertions.assertTrue(manager.getTermRevision(LAKE, dropChild.id(), 2).broader().isEmpty());
 
-    // Drop is rejected under approval policy; dropping live term while disabled hides its
+    // Direct deletion of the approved term is rejected; dropping live term while disabled hides its
     // candidate without blaming a referenced term.
     Assertions.assertThrows(ForbiddenException.class, () -> gated.dropTerm(LAKE, "root"));
     Assertions.assertTrue(manager.dropTerm(LAKE, "root"));
@@ -997,8 +997,6 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
-<<<<<<< HEAD
-=======
   void testDeferredDeletionUsesLiveStatus() throws IOException {
     createAndInsertMakeLake(LAKE);
     GlossaryManager gated = approvalManager();
@@ -1028,7 +1026,6 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
->>>>>>> 625659073 ([MINOR] fix(core): Use revision APIs when deleting unpublished glossary terms (#15594))
   void testCreateOwnerAndDropInEveryStatus() throws IOException {
     long lakeId = createAndInsertMakeLake(LAKE).id();
     String user = PrincipalUtils.getCurrentUserName();

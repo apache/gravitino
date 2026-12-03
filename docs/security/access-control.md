@@ -316,7 +316,10 @@ role grants. This version has no built-in PUBLIC role.
 - `VIEW_DEFINITION` reads approved and deprecated terms.
 - `CREATE_DEFINITION` includes view, creates terms, and edits terms owned by the caller or their group.
 - `MANAGE_DEFINITIONS` includes create and view, edits other owners' terms, reads their drafts,
-  approves or deprecates terms, and deletes terms in any status.
+  approves or deprecates terms, and deletes terms. With immediate publication a manager may
+  delete a term in any status. With deferred publication a manager may delete a draft or a
+  deprecated term, including a draft awaiting first publication. A live approved term must be
+  deprecated before deletion.
 
 An explicit view deny hides the term even from its owner. A create deny prevents creation but
 a manager can still edit an existing term. A manage deny leaves an owner's effective create
