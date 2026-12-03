@@ -541,7 +541,55 @@ Add regression fixtures for pre-#817 0.3.0.dev0 documents with dialects, rejecti
 development versions/shapes without writes, and native load/history after upgrade for models already
 stored with development labels. Verify supported historical export or its explicit diagnostic,
 unchanged stored versions/revisions/AI context, and explicit migration to a supported release.
-Do not claim support for the reporting user's full shape until a reproducible fixture is verified.
+The user-provided fixture below records the reported case; its inclusion does not establish a
+verified historical adapter or runtime compatibility.
+
+### User-provided pre-#817 regression example
+
+[MehulBatra supplied this minimal fixture](https://github.com/apache/gravitino/pull/15482#issuecomment-7375758166),
+produced with the Ossie Python SDK at d700cde. The reporter states that it imports on Gravitino main
+at 19e44f9 as revision 1 with PUBLISHED status, and accepts the clear-error-plus-re-export policy.
+This is reported behavior, not an independently reproduced import or ClickHouse execution test.
+
+```yaml
+version: 0.3.0.dev0
+name: shop
+description: Minimal pre-apache/ossie#817 model (written with the Ossie Python SDK at d700cde) on ClickHouse.
+ai_context:
+  instructions: Always read orders with FINAL (ReplacingMergeTree).
+datasets:
+  - name: orders
+    source: clickhouse.app.orders
+    primary_key: [id]
+    fields:
+      - name: id
+        expression:
+          dialects:
+            - dialect: CLICKHOUSE
+              expression: id
+      - name: amount_usd
+        expression:
+          dialects:
+            - dialect: CLICKHOUSE
+              expression: amount_cents / 100
+metrics:
+  - name: revenue
+    expression:
+      dialects:
+        - dialect: CLICKHOUSE
+          expression: sumIf(orders.amount_cents, orders.status != 3) / 100
+    description: Revenue in US dollars, excluding refunded orders.
+```
+
+Use this example for import/conversion diagnostics and upgrade regression tests. Without an
+explicitly verified historical adapter, new import must return the actionable pre-release error
+above without persisting a model or revision. For a native snapshot previously imported from this
+example, load and history must retain its stored version, field and metric expressions, AI context,
+and existing revision/publication metadata. Export must either use a verified historical mapping
+or return the explicit unsupported-profile diagnostic without changing the stored model.
+After an explicit migration to a supported version, verify that the revenue predicate and arithmetic
+and the AI instructions survive export/re-import. Metadata preservation does not verify FINAL
+behavior or execute the ClickHouse expressions.
 
 ### Transitional input aliases for expression dialects
 
@@ -584,8 +632,8 @@ Implementation fixtures cover JSON/YAML with each spelling, canonical version-di
 field/model/dataset metric locations, both-name rejection (including equal/empty/null variants),
 malformed arrays and duplicate dialects, sql coexistence/precedence, unchanged native DTO strictness,
 legacy-version content rejection, replacement guards, and storage/revision/ai_context round trips.
-Use a minimal reproducible ClickHouse example when supplied by the reporting user; do not claim a
-user-provided fixture has been received or that ClickHouse execution is covered by metadata tests.
+Include the user-provided pre-#817 ClickHouse example above in the regression fixtures. Its reported
+import result still requires independent reproduction; metadata tests do not cover ClickHouse execution.
 
 After the release is pinned, regenerate the complete member/variant inventory and JSON/YAML golden
 fixtures, validate against its schema and existing profile restrictions, and test semantic round trips.
