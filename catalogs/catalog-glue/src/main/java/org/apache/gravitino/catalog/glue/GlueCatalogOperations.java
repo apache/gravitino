@@ -561,21 +561,23 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         icebergProps.put(GlueConstants.LOCATION, resolveTableLocation(null, dbName, ident.name()));
       }
       // Use Iceberg SDK to create the table (writes metadata.json to S3 and registers in Glue).
+      GlueIcebergTableHelper.IcebergTableDefinition definition;
       try {
-        GlueIcebergTableHelper.createTable(
-            icebergGlueCatalog,
-            dbName,
-            ident.name(),
-            columns,
-            comment,
-            icebergProps,
-            partitions,
-            sortOrders);
+        definition =
+            GlueIcebergTableHelper.createTable(
+                icebergGlueCatalog,
+                dbName,
+                ident.name(),
+                columns,
+                comment,
+                icebergProps,
+                partitions,
+                sortOrders);
       } catch (RuntimeException e) {
         throw GlueExceptionConverter.toIcebergException(e, "table " + ident.name());
       }
       LOG.info("Created Iceberg table {}.{} via Iceberg SDK", dbName, ident.name());
-      return loadTable(ident);
+      return loadAfterIcebergWrite(ident, dbName, definition);
     }
 
     TableInput input =
@@ -613,6 +615,33 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
           ident.name(),
           e);
       GlueTable table = GlueTable.fromGlueTable(toTable(dbName, input), typeConverter);
+      table.initOpsContext(glueClient, catalogId, dbName);
+      return table;
+    }
+  }
+
+  /**
+   * Reads back an Iceberg table that the SDK has just created, as a later load does. The table is
+   * committed at this point, so a failed read returns the table as the create was told to write it,
+   * without another read, rather than reporting the create as failed: unless someone drops the
+   * table meanwhile, a retry of the create would end in a table-already-exists error, whatever the
+   * failed read said. Compared with the next load, that table lacks the properties Iceberg adds to
+   * the metadata, the metadata location and the audit times.
+   */
+  private GlueTable loadAfterIcebergWrite(
+      NameIdentifier ident,
+      String dbName,
+      GlueIcebergTableHelper.IcebergTableDefinition definition) {
+    try {
+      return loadTable(ident);
+    } catch (RuntimeException e) {
+      LOG.warn(
+          "Created Iceberg table {}.{}, but failed to read it back; returning it as it was defined",
+          dbName,
+          ident.name(),
+          e);
+      GlueTable table =
+          GlueIcebergTableHelper.toGlueTable(definition, dbName, ident.name(), typeConverter);
       table.initOpsContext(glueClient, catalogId, dbName);
       return table;
     }
