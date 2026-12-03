@@ -1837,8 +1837,6 @@ tasks {
   }
 }
 
-apply(from = "dev/release/test-distribution-packaging.gradle")
-
 gradle.projectsEvaluated {
   val cleanDistributionPackageTask = rootProject.tasks.named("cleanDistributionPackage")
   val distributionPackagePaths =
