@@ -211,6 +211,7 @@
    Caffeine
    cglib
    Apache Commons CLI
+   Apache Avro
    Apache Commons Codec
    Apache Commons Collections
    Apache Commons Compress
@@ -295,7 +296,6 @@
 
    ANTLR4
    ANTLR 3 Runtime
-   Apache Avro
    ASM
    OGNL (shaded in MyBatis 3.5.6)
    bigint
@@ -335,12 +335,12 @@
    JSR311 API (shaded in Hadoop client runtime)
    JavaServer Pages API and Expression Language API (shaded in Hadoop client runtime)
    Java Servlet API
-   JAXB API
 
    This product bundles various third-party components also under the
    Common Development and Distribution License 1.1
 
    Jersey 1.x (Jersey Core, Client and Servlet, shaded in Hadoop client runtime)
+   JAXB API (javax.xml.bind)
 
    This product bundles various third-party components also under the
    Eclipse Public License 1.0
@@ -352,6 +352,7 @@
 
    Eclipse GlassFish
    OSGi Resource Locator
+   AOP Alliance Repackaged
    HK2 API Module
    HK2 Service Locator
    HK2 Utils

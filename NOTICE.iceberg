@@ -7,9 +7,6 @@ The Apache Software Foundation (http://www.apache.org/).
 The initial code for the Gravitino project was donated
 to the ASF by Datastrato (https://datastrato.ai/) copyright 2023-2024.
 
-Apache Commons Lang
-Copyright 2001-2020 The Apache Software Foundation
-
 Apache Avro
 Copyright 2009-2023 The Apache Software Foundation
 
@@ -92,12 +89,6 @@ Copyright 2011-2018 The Apache Software Foundation
 Curator Recipes
 Copyright 2011-2018 The Apache Software Foundation
 
-Apache Gravitino
-Copyright 2026 The Apache Software Foundation
-
-The initial code for the Gravitino project was donated
-to the ASF by Datastrato (https://datastrato.ai/) copyright 2023-2024.
-
 Apache Spark
 Copyright 2014 and onwards The Apache Software Foundation.
 
@@ -106,9 +97,6 @@ Copyright 2008-2023 The Apache Software Foundation
 
 Apache Zeppelin
 Copyright 2016-2023 The Apache Software Foundation
-
-Apache Hadoop
-Copyright 2006 and onwards The Apache Software Foundation.
 
 Apache Kafka
 Copyright 2011-2023 The Apache Software Foundation
@@ -341,9 +329,6 @@ Kerby-kerb core
 Copyright 2014-2022 The Apache Software Foundation
 
 Kerby-kerb Common
-Copyright 2014-2022 The Apache Software Foundation
-
-Kerby-kerb core
 Copyright 2014-2022 The Apache Software Foundation
 
 Kerby-kerb Crypto
