@@ -299,15 +299,15 @@
    ASM
    OGNL (shaded in MyBatis 3.5.6)
    bigint
-   Google auth Credentials
-   Google auth HTTP
+   Google auth Credentials, see licenses/google-auth.txt
+   Google auth HTTP, see licenses/google-auth.txt
    Javolution
    JLine
    JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5,
      see licenses/CC-BY-2.5.txt and NOTICE)
    Protobuf
    Stax2 API
-   dnsjava
+   dnsjava, see licenses/dnsjava.txt
    RE2/J
    Jakarta Activation API (Eclipse Distribution License 1.0)
    Jakarta XML Binding API (Eclipse Distribution License 1.0)
@@ -395,6 +395,9 @@
 For the BSD license of OGNL shaded in MyBatis, see licenses/mybatis-ognl.txt.
 
 For the BSD license of the ANTLR 3 runtime, see licenses/antlr3.txt.
+
+For the license texts of code included in Apache Commons Math 3.6.1 (shaded in Hadoop
+   client runtime), see licenses/commons-math3.txt.
 
 For the BSD license of the native Snappy code and the MIT license of the Bitshuffle code bundled
    in Snappy Java, see licenses/snappy.txt and licenses/bitshuffle.txt.

@@ -102,6 +102,15 @@ FastDoubleParser includes code derived from the following projects:
   bigint, Copyright 2020 Tim Buktu. 2-clause BSD License.
   <https://github.com/tbuktu/bigint>
 
+## Schubfach
+
+jackson-core bundles a copy of the Schubfach number writing code
+<https://github.com/c4f7fcce9cb06515/Schubfach>. That code is available under an MIT
+license <https://github.com/c4f7fcce9cb06515/Schubfach/blob/master/todec/LICENSE>
+under the following copyright.
+
+Copyright 2018-2020 Raffaello Giulietti
+
 ## Base64 implementation
 
 JJWT's `io.jsonwebtoken.io.Base64` implementation is based on [MigBase64](https://github.com/brsanthu/migbase64) with
