@@ -203,15 +203,6 @@
    The Web UI also bundles various third-party components also under
    different licenses, please see web/LICENSE and web-v2/LICENSE for these.
 
-   The iceberg-rest-server-experiment/libs directory bundles Datastrato
-   Experimental Iceberg experimental-1.13.1 (com.datastrato:iceberg-*),
-   licensed under the Apache License, Version 2.0 above. These artifacts
-   are built from https://github.com/datastrato/iceberg and include
-   Datastrato read restrictions. This fork retains the org.apache.iceberg
-   Java packages and is not an official Apache Iceberg release. Each
-   artifact includes its licensing and attribution details in
-   META-INF/LICENSE and META-INF/NOTICE.
-
    This product bundles various third-party components also under the
    Apache Software License 2.0 from:
 

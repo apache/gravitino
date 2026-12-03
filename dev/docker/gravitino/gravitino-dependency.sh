@@ -66,6 +66,13 @@ mkdir -p "${gravitino_dir}/packages"
 
 cp -r "${gravitino_home}/distribution/package" "${gravitino_package_dir}"
 
+# The binary package omits the optional vendor runtime. Add the resolved JARs only to the image.
+experimental_iceberg_version="$(sed -n 's/^datastrato-iceberg = "\([^"]*\)"/\1/p' "${gravitino_home}/gradle/libs.versions.toml")"
+bash "${gravitino_dir}/add-experimental-iceberg-jars.sh" \
+  "${gravitino_home}/iceberg/iceberg-rest-server-experiment/build/dependencies" \
+  "${gravitino_package_dir}" \
+  "${experimental_iceberg_version}"
+
 echo "Start to download the jar package"
 
 jdbc_driver_dir="${gravitino_dir}/packages/gravitino/jdbc-drivers"

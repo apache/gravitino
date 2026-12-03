@@ -62,7 +62,7 @@ if [ -d "${iceberg_bundle_dir}" ]; then
   find "${iceberg_bundle_dir}" -name '*.jar' \
     -exec ln -sfv {} "${lakehouse_iceberg_lib_dir}" \; \
     -exec ln -sfv {} "${iceberg_rest_lib_dir}" \;
-  # The experimental server packages its matching AWS SDK bundle through Gradle.
+  # The image build installs the experimental runtime's matching AWS SDK bundle.
   # Linking the stable AWS bundle here would mix incompatible SDK classes.
   find "${iceberg_bundle_dir}" -name '*.jar' \
     ! -name 'gravitino-iceberg-aws-bundle-*.jar' \

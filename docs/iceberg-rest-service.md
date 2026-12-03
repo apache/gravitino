@@ -116,8 +116,28 @@ The server-level `gravitino.fetchFile.blockUnsafeRemoteUri` configuration contro
 These settings apply only to `gravitino.conf`.
 Do not add them to the standalone server configuration.
 
-The auxiliary service name and all Iceberg REST configuration keys remain the same when using the
-experimental dependencies. Only select the experimental classpath:
+The binary distributions include Gravitino's experimental service JAR and its non-Datastrato
+dependencies. The optional Datastrato Iceberg JARs must be downloaded separately before selecting
+the experimental classpath. From an installed Gravitino server package, set `GRAVITINO_HOME` to
+the installation directory and download the matching runtime artifacts:
+
+```shell
+experimental_iceberg_version=experimental-1.13.1
+experimental_lib_dir="${GRAVITINO_HOME}/iceberg-rest-server-experiment/libs"
+mkdir -p "${experimental_lib_dir}"
+
+for module in aliyun api aws aws-bundle azure bundled-guava common core gcp hive-metastore; do
+  artifact="iceberg-${module}"
+  curl --fail --location --retry 3 \
+    --output "${experimental_lib_dir}/${artifact}-${experimental_iceberg_version}.jar" \
+    "https://repo.maven.apache.org/maven2/com/datastrato/${artifact}/${experimental_iceberg_version}/${artifact}-${experimental_iceberg_version}.jar"
+done
+```
+
+The Gravitino Docker image already includes these optional JARs. The image build installs them
+and adds their licensing and attribution to the image's LICENSE and NOTICE. Select the experimental
+classpath in either deployment; the auxiliary service name and all Iceberg REST configuration keys
+remain the same:
 
 ```properties
 gravitino.auxService.names = iceberg-rest
@@ -128,8 +148,9 @@ The selected directory is prepended to the Iceberg REST auxiliary service classp
 the regular and experimental directories can be active at a time. The selection takes effect when
 Iceberg classes are absent from the Gravitino server's base classpath; the binary distribution is
 packaged this way. The service logs the loaded Iceberg version and code source during startup so
-the effective runtime can be verified. The experimental directory uses the Datastrato Iceberg
-distribution published under the `com.datastrato` Maven group. Its version is pinned by
+the effective runtime can be verified. The optional Datastrato Experimental Iceberg runtime is a
+fork of Apache Iceberg with read restrictions, published under the `com.datastrato` Maven group.
+It is not an official Apache Iceberg release. Its version is pinned by
 `datastrato-iceberg` in `gradle/libs.versions.toml`, independently of the regular Iceberg version.
 
 #### HTTP Server
