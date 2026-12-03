@@ -57,6 +57,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
@@ -75,10 +76,12 @@ import org.apache.gravitino.rel.expressions.sorts.SortOrders;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.types.Type;
+import org.apache.iceberg.HasTableOperations;
 import org.apache.iceberg.NullOrder;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.Transaction;
 import org.apache.iceberg.UpdateProperties;
 import org.apache.iceberg.UpdateSchema;
@@ -286,25 +289,47 @@ final class GlueIcebergTableHelper {
       GlueTable table) {
     Table icebergTable =
         icebergCatalog.loadStaticTable(TableIdentifier.of(dbName, tableName), metadataLocation);
+    applyIcebergTable(
+        icebergTable.schema(),
+        icebergTable.spec(),
+        icebergTable.sortOrder(),
+        icebergTable.properties(),
+        table);
+  }
 
+  /**
+   * Takes the columns of an Iceberg table in place of the Glue columns, and takes its partitioning
+   * and sort order where it has any, because only Iceberg knows them and the Glue columns are only
+   * a Hive-style copy. Its properties are merged into the table's properties: they take precedence,
+   * except for the ones Glue holds about the table itself.
+   *
+   * @param icebergSchema the schema of the Iceberg table
+   * @param spec the partition spec of the Iceberg table
+   * @param sortOrder the sort order of the Iceberg table
+   * @param icebergProperties the properties of the Iceberg table
+   * @param table the GlueTable to populate
+   */
+  static void applyIcebergTable(
+      Schema icebergSchema,
+      PartitionSpec spec,
+      org.apache.iceberg.SortOrder sortOrder,
+      Map<String, String> icebergProperties,
+      GlueTable table) {
     // Merge Iceberg table properties (stored in metadata.json) into the Gravitino properties.
     // Iceberg properties take precedence over Glue parameters for overlapping keys, except for the
     // ones Glue holds about the table itself, such as its format and metadata file.
     Map<String, String> mergedProps = new HashMap<>(table.properties());
-    icebergTable
-        .properties()
-        .forEach(
-            (key, value) -> {
-              if (!GLUE_OWNED_PROPS.contains(key)) {
-                mergedProps.put(key, value);
-              }
-            });
+    icebergProperties.forEach(
+        (key, value) -> {
+          if (!GLUE_OWNED_PROPS.contains(key)) {
+            mergedProps.put(key, value);
+          }
+        });
     table.setProperties(mergedProps);
 
     // Overwrite Glue's Hive-style column types with the accurate types from the Iceberg schema.
     // Glue stores Iceberg TIME as "string", REAL as "float", etc., so the Iceberg schema is the
     // authoritative source for column types on Iceberg tables.
-    Schema icebergSchema = icebergTable.schema();
     Column[] columns =
         icebergSchema.columns().stream()
             .map(
@@ -318,11 +343,11 @@ final class GlueIcebergTableHelper {
             .toArray(Column[]::new);
     table.setColumns(columns);
 
-    if (!icebergTable.spec().fields().isEmpty()) {
-      table.setPartitioning(convertPartitionSpec(icebergTable.spec(), icebergTable.schema()));
+    if (!spec.fields().isEmpty()) {
+      table.setPartitioning(convertPartitionSpec(spec, icebergSchema));
     }
-    if (!icebergTable.sortOrder().fields().isEmpty()) {
-      table.setSortOrders(convertIcebergSortOrder(icebergTable.sortOrder(), icebergTable.schema()));
+    if (!sortOrder.fields().isEmpty()) {
+      table.setSortOrders(convertIcebergSortOrder(sortOrder, icebergSchema));
     }
   }
 
@@ -508,6 +533,36 @@ final class GlueIcebergTableHelper {
    */
   static TableIdentifier alterTable(
       Catalog icebergCatalog, String dbName, String tableName, TableChange... changes) {
+    return alterTable(icebergCatalog, dbName, tableName, committed -> {}, changes);
+  }
+
+  /**
+   * Applies the table changes through the Iceberg SDK, and gives {@code committed} the table as the
+   * SDK committed it when the changes went through a transaction: its columns, partition spec, sort
+   * order and properties are those after the change, in memory. A rename loads no table, so nothing
+   * is given for it, nor for a change that leaves the metadata as it is: the SDK writes nothing to
+   * Glue for such a change, as for a property set to the value it has. When another writer changed
+   * the table before the commit and something was staged, the SDK applies the pending updates again
+   * on what it read: a request of property changes only is handed out whether that leaves the
+   * metadata as it is, although the SDK then writes nothing, or the SDK commits; a request with a
+   * column change makes the commit fail. A table that is not a {@link HasTableOperations} is taken
+   * for one that changed.
+   *
+   * @param icebergCatalog the Iceberg Glue catalog
+   * @param dbName the Glue database name
+   * @param tableName the table name
+   * @param committed receives the table of the transaction once the change is in effect, also when
+   *     another writer applied it and the SDK wrote nothing
+   * @param changes the table changes to apply
+   * @return the final {@link TableIdentifier} (differs from the input only when a rename is
+   *     applied, including cross-schema renames)
+   */
+  static TableIdentifier alterTable(
+      Catalog icebergCatalog,
+      String dbName,
+      String tableName,
+      Consumer<Table> committed,
+      TableChange... changes) {
     for (TableChange change : changes) {
       if (change instanceof TableChange.RenameTable) {
         Preconditions.checkArgument(
@@ -541,6 +596,10 @@ final class GlueIcebergTableHelper {
     // Schema and property changes are staged in one transaction, so a request is applied as a
     // whole or not at all.
     Transaction transaction = table.newTransaction();
+    Table transactionTable = transaction.table();
+    // Taken before anything is staged: the SDK replaces the metadata of the transaction's table
+    // when a staged change changes something, and keeps it when a change changes nothing.
+    TableMetadata metadataBefore = metadataOf(transactionTable);
 
     if (hasSchemaChange) {
       UpdateSchema update = transaction.updateSchema();
@@ -619,8 +678,35 @@ final class GlueIcebergTableHelper {
     }
 
     transaction.commitTransaction();
+    // As a rule, the SDK commits the metadata of the transaction's table when it is another
+    // object than the one the transaction started from, and writes nothing to Glue otherwise. A
+    // change that leaves the metadata as it is leaves that object, whatever other writers do.
+    // When another writer changed the table before the commit and something was staged, the SDK
+    // refreshes the table and applies the pending updates again on what it read: a request of
+    // property changes only is handed out when that leaves the metadata as it is, although the
+    // SDK then writes nothing; a request with a column change makes the commit fail, and nothing
+    // is handed out then.
+    if (metadataBefore == null || metadataOf(transactionTable) != metadataBefore) {
+      committed.accept(transactionTable);
+    }
     LOG.info("Altered Iceberg table {}.{} via Iceberg SDK", dbName, tableName);
     return TableIdentifier.of(dbName, tableName);
+  }
+
+  /**
+   * Returns the metadata the operations of the table give, or {@code null} when the table is not a
+   * {@link HasTableOperations}, so that a change to it is taken for one that changed something.
+   *
+   * @param table the table of a transaction; the tables the SDK gives as a transaction's table give
+   *     their operations
+   * @return the metadata the table works on, or {@code null} when the table is not a {@link
+   *     HasTableOperations}
+   */
+  @Nullable
+  private static TableMetadata metadataOf(@Nullable Table table) {
+    return table instanceof HasTableOperations
+        ? ((HasTableOperations) table).operations().current()
+        : null;
   }
 
   /**
