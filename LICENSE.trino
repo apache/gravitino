@@ -204,11 +204,14 @@
    Apache Software License 2.0 from:
 
    Apache Commons Collections
+   Apache Commons IO (shaded in the Gravitino Java client runtime)
+   Apache HttpComponents Client5 and Core5 (bundled in the Gravitino Java client runtime)
    Apache Commons Lang
    Error Prone Annotations
    Guava InternalFutureFailureAccess and InternalFutures
    Guava: Google Core Libraries For Java
    Google Guice Core Library
+   J2ObjC Annotations
    Jackson Annotations
    Jackson Core
    Jackson Databind
@@ -217,12 +220,19 @@
    Jackson Datatype Joda
    Jackson Datatype JSR310
    Jackson Parameter Names
+   Jackson Module Blackbird
    Jakarta Dependency Injection
+   Jakarta Bean Validation API
    JSpecify
    Airlift
    Trino JDBC Driver
    OkHttp (shaded in Trino JDBC Driver)
    Okio (shaded in Trino JDBC Driver)
+   Kotlin Standard Library (shaded in Trino JDBC Driver)
+   Failsafe (shaded in Trino JDBC Driver)
+   Joda Time (shaded in Trino JDBC Driver)
+   OpenTelemetry Semantic Conventions
+   OpenTelemetry OkHttp Instrumentation (shaded in Trino JDBC Driver)
    fast_double_parser
    fast_float
 
@@ -240,6 +250,11 @@
       
    bigint
 
+   This product bundles various third-party components also under the
+   Eclipse Public License 2.0
+
+   Jakarta Annotations API (shaded in Trino JDBC Driver)
+
    This product bundles various third-party components also placed in
    the public domain.
 
@@ -249,7 +264,9 @@
    Mozilla Public License 2.0
 
    Public Suffix List (data file bundled in OkHttp shaded in Trino JDBC Driver, and
-     Apache HttpClient 5 shaded in the Gravitino Java client runtime;
+     Apache HttpClient 5 bundled in the Gravitino Java client runtime; Guava, including
+     the copies shaded in Trino JDBC Driver and the Gravitino Java client runtime,
+     embeds a table generated from it;
      see licenses/MPL.txt). OkHttp embeds a table generated from the list; its
      source, by Trino JDBC Driver version:
      469, 473 (OkHttp 4.12.0):
