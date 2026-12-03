@@ -1161,6 +1161,24 @@ class TestGlueCatalogTableOperations {
   }
 
   @Test
+  void testLoadRefusesTableWithColumnsDifferingOnlyInCase() {
+    useFakeGlueTable(
+        Table.builder()
+            .name("twin")
+            .storageDescriptor(
+                StorageDescriptor.builder()
+                    .columns(glueCol("ID", "int"), glueCol("id", "string"))
+                    .build())
+            .build());
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.loadTable(NameIdentifier.of("metalake", "catalog", "mydb", "twin")));
+    assertTrue(e.getMessage().contains("more than one column named id"), e.getMessage());
+  }
+
+  @Test
   void testLoadRefusesTableWithDuplicateColumns() {
     useFakeGlueTable(
         Table.builder()
