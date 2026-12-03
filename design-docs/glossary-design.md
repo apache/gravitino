@@ -124,7 +124,7 @@ CSV remains planned, with its scope tracked in S2.6.
    Then the agent loads the table or the semantic model with the existing tools. The full flow is
    in Agent integration.
 6. Later the term is replaced. The owner or the admin can set it to `DEPRECATED`, and agents stop
-   seeing it. The admin can delete it in any status; deprecation is optional before deletion.
+   seeing it. Under publish-on-save, the admin can delete the term in any status.
 
 ## Design
 
@@ -519,8 +519,9 @@ pending-content rules are specified separately below.
   reviewer in Step 1. Step 2 introduces review separately.
 - **Delete** requires `MANAGE_DEFINITIONS` in every status, including `APPROVED`. Being the owner
   with CREATE never permits deletion, even after changing a term back to `DRAFT`. Deprecation
-  before deletion is optional. MANAGE is an administration privilege in Step 1, not an approval
-  privilege.
+  before deletion is optional under publish-on-save. Under a deferred policy, a manager may delete a
+  live draft, a deprecated definition, or a private create awaiting first publication. An approved
+  live definition must be deprecated before deletion, even if it has a pending edit.
 - **Why three states**: each term is used on its own. `DRAFT` keeps a term out of approved-only
   glossary queries while it is written. Bindings and people keep using a term after it is
   replaced, so `DEPRECATED` keeps it readable, which a delete cannot do. In Step 2, `APPROVED` also records that a reviewer
@@ -579,17 +580,20 @@ pending-content rules are specified separately below.
   one transaction. Rejection keeps the previous published version. Existing definitions acquire
   a baseline snapshot on first history access or mutation. Existing audit describes creation;
   a baseline does not imply a reviewer decision. The extension supplies reviewer authorization.
-- With approval enabled, deletion through the boolean drop API is disabled until a deletion
-  proposal and its result can be represented. The OSS policy retains ordinary drop behavior.
+- The server discovers a single `TermPublicationPolicy` using `ServiceLoader`. With no provider
+  it publishes on save. Multiple providers fail startup. Approval actions are server extension points.
+- With approval enabled, an approved definition must go through deprecation before a manager
+  can drop it. The boolean drop API can delete drafts and deprecated definitions directly.
 - **Step 2 live and pending content**: an edit to an approved term creates proposed content;
   its existing approved version and bindings remain live for ordinary readers and agents until
   approval. Pending content is visible only to the current owner with effective CREATE, or to
   an authorized MANAGE reviewer. Being a former owner or the submitter does not independently
   grant continued read access. Proposal status is separate from the
   live term's status. Rejection leaves the approved version unchanged; approval replaces it.
-- Dropping a term soft-deletes its synonyms, relations, domain links and bindings in the same
+- Dropping a live term soft-deletes its synonyms, relations, domain links and bindings in the same
   transaction. Collection also removes the deleted term’s version rows. Until then, each
-  effective edit retains a full snapshot, including under immediate publication. A rejected
+  effective edit retains a full snapshot, including under immediate publication. Dropping an
+  unpublished create removes its version rows and name reservation in the same transaction. A rejected
   term that was never published has no live row for collection. Its history and version head
   remain until metalake deletion. `MetalakeMetaService#deleteMetalake` removes the metalake’s
   glossary version rows and soft-deletes its definitions and relationships alongside tag cleanup.
@@ -675,9 +679,10 @@ and rejection. MANAGE does not become an approval-only privilege.
   mean all terms in the caller's effective authorized scope. A domain grant does not confer
   metalake-wide rights; S2.3 defines domain inheritance and deny handling. Glossary MANAGE still
   grants neither access to bound assets nor permission to administer role grants.
-- **No workflow bypass**: ordinary edits, binding changes and requested deletion follow the
-  Step 2 review workflow, even when submitted by MANAGE. Required cleanup after endpoint deletion
-  remains the exception described in Cleanup revisions. Ownership, domain ownership and metalake
+- **No workflow bypass**: ordinary edits and binding changes follow the Step 2 review workflow,
+  even when submitted by MANAGE. Deleting a live approved term requires reviewed deprecation
+  first. A manager can then delete it directly, and can also delete a draft directly. Required
+  cleanup after endpoint deletion follows the rules in Cleanup revisions. Ownership, domain ownership and metalake
   ownership do not waive the workflow or the no-self-approval rule.
 - **No self-approval**: the approval endpoint checks effective MANAGE for the proposal's scope
   and rejects approval by the authenticated principal that submitted it. Owner/group membership
@@ -895,6 +900,11 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
   Python clients preserve the two new typed errors; MCP reports a lookup-work failure as a tool
   error, never as `unmatched` or an empty binding list. No client automatically retries the same
   expensive or conflicting request. Core/REST/client tasks add the exception mappings and tests.
+- Revision history uses `GET /terms/{term}/revisions?limit=&beforeRevisionId=` and
+  `GET /terms/{term}/revisions/{revision}`. A current name resolves to one stable identity, including
+  a reserved name before first publication. Pages contain up to 100 visible business revision IDs
+  in descending order. Supply the last ID as the next exclusive cursor. A hidden revision and a
+  missing revision both return 404. Owner, bindings and incoming edges are outside the snapshot.
 - Pagination for glossary lists is deferred to a shared Gravitino list API design. Inline
   binding previews in term lookup retain their separate size and work limits.
 - **Encoding**: a term name can contain `/`. In `{term}` it must be URL-encoded as `%2F`, the same
@@ -1999,7 +2009,7 @@ are not issue numbers, and no follow-up issues have been created by this documen
 - [ ] **S2.1. Review and no self-approval**: proposed-change storage, the review handler for
       `TermChangeHandler`, explicit submit/approve/reject APIs, scoped MANAGE reviewer
       authorization and rejection of self-approval, including content, status, relations,
-      membership, both binding paths and requested deletion. Ordinary MANAGE writes cannot
+      membership, both binding paths and deprecation before deleting an approved term. Ordinary MANAGE writes cannot
       bypass review; its own submissions need another authorized MANAGE reviewer.
 - [ ] **S2.2. Version comparisons**: expose diffs between Step 1 snapshots.
 - [ ] **S2.3. Domain grants**: grants on domains, inherited by subdomains, with deny handling
@@ -2031,7 +2041,7 @@ are not issue numbers, and no follow-up issues have been created by this documen
   Repeat the self-approval and direct-publication rejection as the metalake owner.
 - Submit a content or binding change to an approved term. Ordinary reads and MCP continue to
   return the previous approved state, never pending content. Rejection preserves that state;
-  approval exposes the new state. A requested deletion remains pending until approval.
+  approval exposes the new state. Approval of deprecation makes the live definition eligible for deletion.
 - Enabling Step 2 preserves existing IDs/statuses and records no invented reviewer decisions;
   normal creates return SUBMITTED candidates with legacy status DRAFT, including for managers.
 - An existing client omitting status gets a successful create response with `status=DRAFT`

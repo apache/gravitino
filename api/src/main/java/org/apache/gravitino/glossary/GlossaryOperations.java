@@ -198,9 +198,9 @@ public interface GlossaryOperations {
   }
 
   /**
-   * Drops a term in any status, with its synonyms, relations, domain links and bindings. The caller
-   * needs effective {@code VIEW_DEFINITION} and {@code MANAGE_DEFINITIONS}, regardless of ownership
-   * or status. An approved term need not be deprecated first.
+   * Drops a term, with its synonyms, relations, domain links and bindings. The caller needs
+   * effective {@code VIEW_DEFINITION} and {@code MANAGE_DEFINITIONS}, regardless of ownership or
+   * status. Under deferred publication, an approved live term must first be deprecated.
    *
    * <p>The checks run in this order:
    *
@@ -208,17 +208,17 @@ public interface GlossaryOperations {
    *   <li>If the term does not exist, or the caller cannot see it, nothing is dropped and the
    *       result is false. Both cases give the same result, so a hidden term stays hidden.
    *   <li>If the caller can see the term but lacks the required management privilege, or if the
-   *       server publication policy requires approval, a {@link ForbiddenException} is thrown.
+   *       term is approved under deferred publication, a {@link ForbiddenException} is thrown.
    *       Owning the term with create access does not permit its deletion, even after changing its
    *       status.
-   *   <li>Otherwise the term is dropped, whether draft, approved or deprecated.
+   *   <li>Otherwise the term is dropped, including a private candidate awaiting first publication.
    * </ol>
    *
    * @param name The name of the term.
    * @return True if the term was dropped, false if it does not exist or is not visible to the
    *     caller.
    * @throws ForbiddenException If the caller can see the term but may not drop it, or if deletion
-   *     is disabled while the publication policy requires approval.
+   *     requires deprecating the live definition first.
    */
   boolean dropTerm(String name) throws ForbiddenException;
 
@@ -286,5 +286,33 @@ public interface GlossaryOperations {
       return matchTerms(words, domain);
     }
     throw new UnsupportedOperationException("Definition-only term lookup is not supported.");
+  }
+
+  /**
+   * Lists up to {@code limit} visible business revision IDs in descending order. Use the current
+   * term name, or its reserved candidate name before first publication. Pass null for the first
+   * page and the last returned ID as the exclusive cursor for the next page.
+   *
+   * @param name the current term name
+   * @param beforeRevisionId an optional positive exclusive upper bound
+   * @param limit the page size, from 1 to 100
+   * @return the visible revision IDs
+   * @throws NoSuchTermException if the term is missing or hidden
+   */
+  default long[] listTermRevisions(String name, @Nullable Long beforeRevisionId, int limit) {
+    throw new UnsupportedOperationException("Listing term revisions is not supported");
+  }
+
+  /**
+   * Reads an exact business revision, including its publication state and visible saved definition.
+   * Owner, bindings and derived narrower terms are outside the revision snapshot.
+   *
+   * @param name the current term name, including the reserved name before first publication
+   * @param revisionId the positive business revision ID
+   * @return the visible snapshot
+   * @throws NoSuchTermException if the term or revision is missing or hidden
+   */
+  default GlossaryTerm getTermRevision(String name, long revisionId) {
+    throw new UnsupportedOperationException("Reading term revisions is not supported");
   }
 }

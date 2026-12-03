@@ -1476,20 +1476,20 @@ public class TestSQLScripts extends TestJDBCBackend {
       // Multiple published/rejected rows with NULL reserved_name may coexist in the same metalake,
       // while two unpublished candidates cannot reserve the same normalized name.
       statement.executeUpdate(
-          "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (101, 100, 1, NULL)");
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (101, 100, 1, NULL)");
       statement.executeUpdate(
-          "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (102, 100, 1, NULL)");
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (102, 100, 1, NULL)");
       statement.executeUpdate(
-          "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (103, 100, 1, 'pending')");
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (103, 100, 1, 'pending')");
       Assertions.assertThrows(
           SQLException.class,
           () ->
               statement.executeUpdate(
-                  "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (104, 100, 1, 'pending')"));
+                  "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (104, 100, 1, 'pending')"));
       statement.executeUpdate(
-          "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (105, 101, 1, 'pending')");
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (105, 101, 1, 'pending')");
       statement.executeUpdate(
-          "DELETE FROM glossary_term_version_head WHERE term_id BETWEEN 101 AND 105");
+          "DELETE FROM glossary_term_revision_head WHERE term_id BETWEEN 101 AND 105");
     }
   }
 
@@ -1498,8 +1498,8 @@ public class TestSQLScripts extends TestJDBCBackend {
             SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
         Connection connection = session.getConnection();
         Statement statement = connection.createStatement()) {
-      assertTableAndColumnComments(connection, "glossary_term_version_head");
-      assertTableAndColumnComments(connection, "glossary_term_version_info");
+      assertTableAndColumnComments(connection, "glossary_term_revision_head");
+      assertTableAndColumnComments(connection, "glossary_term_revision_info");
       try (ResultSet rows =
           statement.executeQuery(
               "SELECT term_id, metalake_id, name, name_key, definition, status, links, source_ref, properties, audit_info, current_version, deleted_at FROM glossary_term_meta WHERE 1=0")) {
@@ -1512,12 +1512,12 @@ public class TestSQLScripts extends TestJDBCBackend {
       }
       try (ResultSet rows =
           statement.executeQuery(
-              "SELECT term_id, version_id, base_revision, lifecycle, snapshot FROM glossary_term_version_info WHERE 1=0")) {
+              "SELECT term_id, revision_id, base_meta_version, lifecycle, snapshot FROM glossary_term_revision_info WHERE 1=0")) {
         Assertions.assertEquals(5, rows.getMetaData().getColumnCount());
       }
       try (ResultSet rows =
           statement.executeQuery(
-              "SELECT term_id, metalake_id, published_version, candidate_version, last_version, reserved_name FROM glossary_term_version_head WHERE 1=0")) {
+              "SELECT term_id, metalake_id, published_revision, candidate_revision, last_revision, reserved_name FROM glossary_term_revision_head WHERE 1=0")) {
         Assertions.assertEquals(6, rows.getMetaData().getColumnCount());
       }
     }

@@ -407,15 +407,15 @@ class TestGlossaryRelations extends TestJDBCBackend {
     for (var entry : expected.entrySet()) {
       GlossaryTermEntity survivor = get(entry.getKey());
       assertEquals(3, survivor.version());
-      assertEquals(List.of(3L, 2L, 1L), manager.listTermVersions(LAKE, survivor.id()));
-      GlossaryManager.TermVersion before = manager.getTermVersion(LAKE, survivor.id(), 2);
+      assertEquals(List.of(3L, 2L, 1L), manager.listTermRevisions(LAKE, survivor.id()));
+      GlossaryManager.TermRevision before = manager.getTermRevision(LAKE, survivor.id(), 2);
       if (entry.getValue().contains(RelationType.CONTAINS)) {
         assertEquals(Set.of(target), before.contains());
       }
       if (entry.getValue().contains(RelationType.REPLACED_BY)) {
         assertEquals(target, before.replacedBy());
       }
-      GlossaryManager.TermVersion after = manager.getTermVersion(LAKE, survivor.id(), 3);
+      GlossaryManager.TermRevision after = manager.getTermRevision(LAKE, survivor.id(), 3);
       assertTrue(after.contains().isEmpty());
       assertNull(after.replacedBy());
       for (RelationType kind : entry.getValue()) {

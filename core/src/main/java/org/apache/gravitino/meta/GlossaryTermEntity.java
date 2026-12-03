@@ -141,7 +141,7 @@ public final class GlossaryTermEntity implements Entity, HasIdentifier, Auditabl
   public String revisionToken() {
     String identity = namespace.level(0) + ":" + id + ":" + version;
     if (publication != null && publication.state() != TermPublication.State.PUBLISHED) {
-      identity += ":candidate:" + publication.versionId();
+      identity += ":candidate:" + publication.revisionId();
     }
     return UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString();
   }

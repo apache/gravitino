@@ -105,7 +105,7 @@ import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermBindingMapper;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermBindingSQLProviderFactory;
-import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelMetricMapper;
 import org.apache.gravitino.storage.relational.mapper.TableColumnMapper;
 import org.apache.gravitino.storage.relational.mapper.TableMetaMapper;
@@ -455,12 +455,12 @@ class TestGlossaryBindings extends TestJDBCBackend {
     GlossaryTermMetaService.getInstance().insert(legacy, false);
     MetadataObject table = MetadataObjects.of(List.of(CAT, SCH, TBL), MetadataObject.Type.TABLE);
     openManager.associateTerms(LAKE, table, new String[] {legacy.name()}, null);
-    GlossaryTermEntity baseline = openManager.getTermVersion(LAKE, legacy.id(), 1).term();
+    GlossaryTermEntity baseline = openManager.getTermRevision(LAKE, legacy.id(), 1).term();
     assertEquals(legacy.version(), baseline.version());
     assertEquals(legacy.auditInfo().lastModifier(), baseline.auditInfo().lastModifier());
     assertArrayEquals(legacy.synonyms(), baseline.synonyms());
     assertEquals(legacy.version() + 1, openManager.getTerm(LAKE, legacy.name()).version());
-    assertEquals(List.of(1L), openManager.listTermVersions(LAKE, legacy.id()));
+    assertEquals(List.of(1L), openManager.listTermRevisions(LAKE, legacy.id()));
 
     GlossaryTermEntity live = openManager.getTerm(LAKE, legacy.name());
     GlossaryTermViews views = new GlossaryTermViews(openManager);
@@ -470,7 +470,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
             legacy.name(),
             live.revisionToken(),
             new TermChange[] {TermChange.updateDefinition(legacy.definition())});
-    assertEquals(1L, unchanged.getPublication().getVersionId());
+    assertEquals(1L, unchanged.getPublication().getRevisionId());
     assertEquals(baseline.auditInfo().lastModifier(), unchanged.getAudit().lastModifier());
     assertEquals(baseline.auditInfo().lastModifiedTime(), unchanged.getAudit().lastModifiedTime());
     assertEquals(live.revisionToken(), unchanged.getRevisionToken());
@@ -480,7 +480,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
             legacy.name(),
             unchanged.getRevisionToken(),
             new TermChange[] {TermChange.updateDefinition("changed")});
-    assertEquals(2L, changed.getPublication().getVersionId());
+    assertEquals(2L, changed.getPublication().getRevisionId());
   }
 
   @TestTemplate
@@ -493,10 +493,10 @@ class TestGlossaryBindings extends TestJDBCBackend {
     GlossaryTermEntity before = openManager.getTerm(LAKE, term.name());
     // Model a term and binding that already existed when version storage was introduced.
     SessionUtils.doWithCommit(
-        GlossaryTermVersionMapper.class,
+        GlossaryTermRevisionMapper.class,
         mapper -> {
-          mapper.deleteVersionsByTermId(term.id());
-          mapper.deleteVersionHeadByTermId(term.id());
+          mapper.deleteRevisionsByTermId(term.id());
+          mapper.deleteRevisionHeadByTermId(term.id());
         });
     NameIdentifier target = NameIdentifier.of(schNs, TBL);
     assertThrows(
@@ -509,18 +509,18 @@ class TestGlossaryBindings extends TestJDBCBackend {
                 }));
     assertNull(
         SessionUtils.getWithoutCommit(
-            GlossaryTermVersionMapper.class,
-            mapper -> mapper.getVersionByTermIdAndVersionId(term.id(), 1)));
+            GlossaryTermRevisionMapper.class,
+            mapper -> mapper.getRevisionByTermIdAndRevisionId(term.id(), 1)));
     assertEquals(before.revisionToken(), openManager.getTerm(LAKE, term.name()).revisionToken());
 
     TableMetaService.getInstance().deleteTable(target);
-    GlossaryManager.TermVersion baseline = openManager.getTermVersion(LAKE, term.id(), 1);
+    GlossaryManager.TermRevision baseline = openManager.getTermRevision(LAKE, term.id(), 1);
     assertEquals(before.revisionToken(), baseline.term().revisionToken());
     assertEquals(
         before.auditInfo().lastModifiedTime(), baseline.term().auditInfo().lastModifiedTime());
     assertEquals(Set.of(parent.id()), baseline.broader());
     assertEquals(before.version() + 1, openManager.getTerm(LAKE, term.name()).version());
-    assertEquals(List.of(1L), openManager.listTermVersions(LAKE, term.id()));
+    assertEquals(List.of(1L), openManager.listTermRevisions(LAKE, term.id()));
   }
 
   @TestTemplate
@@ -535,9 +535,9 @@ class TestGlossaryBindings extends TestJDBCBackend {
     String[] names = {"Customer"};
     glossary.associateTerms(LAKE, table, names, null);
     assertEquals(term.version() + 1, glossary.getTerm(LAKE, "Customer").version());
-    assertEquals(List.of(1L), glossary.listTermVersions(LAKE, term.id()));
+    assertEquals(List.of(1L), glossary.listTermRevisions(LAKE, term.id()));
     glossary.alterTerm(LAKE, "Customer", TermChange.updateDefinition("published"));
-    assertEquals(List.of(2L, 1L), glossary.listTermVersions(LAKE, term.id()));
+    assertEquals(List.of(2L, 1L), glossary.listTermRevisions(LAKE, term.id()));
     assertEquals(term.id(), glossary.listObjectTerms(LAKE, table, null).get(0).id());
 
     approval.set(true);
@@ -555,7 +555,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
     assertEquals(
         TermPublication.State.SUBMITTED,
         glossary
-            .getTermVersion(LAKE, term.id(), candidate.publication().versionId())
+            .getTermRevision(LAKE, term.id(), candidate.publication().revisionId())
             .term()
             .publication()
             .state());

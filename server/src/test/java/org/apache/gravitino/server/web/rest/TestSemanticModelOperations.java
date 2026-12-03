@@ -659,6 +659,49 @@ public class TestSemanticModelOperations extends BaseOperationsTest {
   }
 
   @Test
+  void testRenameWithTargetSchemaIsForwarded() {
+    when(dispatcher.alterSemanticModel(any(), any(), any(), any(SemanticModelChange[].class)))
+        .thenReturn(semanticModel("sales_v2", null));
+    SemanticModelUpdatesRequest request =
+        new SemanticModelUpdatesRequest(
+            List.of(
+                new SemanticModelUpdateRequest.RenameSemanticModelRequest("sales_v2", "curated")));
+
+    Assertions.assertEquals(
+        Response.Status.OK.getStatusCode(),
+        put(semanticModelPath() + "/sales", request).getStatus());
+
+    ArgumentCaptor<SemanticModelChange[]> changesCaptor =
+        ArgumentCaptor.forClass(SemanticModelChange[].class);
+    verify(dispatcher)
+        .alterSemanticModel(
+            eq(semanticModelIdentifier("sales")),
+            eq(null),
+            eq(SemanticModelSourceUpdate.preserve()),
+            changesCaptor.capture());
+    Assertions.assertArrayEquals(
+        new SemanticModelChange[] {SemanticModelChange.rename("sales_v2", "curated")},
+        changesCaptor.getValue());
+  }
+
+  @Test
+  void testMoveToMissingSchemaReturnsNotFound() {
+    doThrow(new NoSuchSchemaException("Schema curated does not exist"))
+        .when(dispatcher)
+        .alterSemanticModel(any(), any(), any(), any(SemanticModelChange[].class));
+    SemanticModelUpdatesRequest request =
+        new SemanticModelUpdatesRequest(
+            List.of(new SemanticModelUpdateRequest.RenameSemanticModelRequest("sales", "curated")));
+
+    assertError(
+        put(semanticModelPath() + "/sales", request),
+        Response.Status.NOT_FOUND,
+        ErrorConstants.NOT_FOUND_CODE,
+        NoSuchSchemaException.class.getSimpleName(),
+        "Schema curated does not exist");
+  }
+
+  @Test
   void testAlterSemanticModelRejectsInvalidBatchBeforeDispatch() {
     SemanticModelDefinitionDTO invalidDefinition =
         SemanticModelDefinitionDTO.builder().withDatasets(new DatasetDTO[] {null}).build();

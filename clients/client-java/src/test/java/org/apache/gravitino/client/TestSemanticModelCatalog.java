@@ -58,6 +58,7 @@ import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.dto.responses.MetricInfoListResponse;
 import org.apache.gravitino.dto.responses.SemanticModelResponse;
 import org.apache.gravitino.dto.responses.SemanticModelRevisionListResponse;
+import org.apache.gravitino.dto.responses.TagNameListResponse;
 import org.apache.gravitino.dto.semantic.MetricDTO;
 import org.apache.gravitino.dto.semantic.SemanticModelDTO;
 import org.apache.gravitino.dto.semantic.SemanticModelDefinitionDTO;
@@ -513,6 +514,45 @@ public class TestSemanticModelCatalog extends TestBase {
     assertEquals("", serializedUpdates.get(0).path("newComment").asText());
     assertTrue(serializedUpdates.get(3).path("definition").has("datasets"));
     assertSemanticModel(responseDTO, altered);
+  }
+
+  @Test
+  public void testRenameWithTargetSchemaReturnsModelUnderTargetSchema()
+      throws JsonProcessingException {
+    SemanticModelUpdatesRequest request =
+        new SemanticModelUpdatesRequest(
+            List.of(
+                new SemanticModelUpdateRequest.RenameSemanticModelRequest(
+                    "renamed_model", "curated")),
+            null);
+    SemanticModelDTO responseDTO = semanticModelDTO("renamed_model");
+    String path = withSlash(semanticModelPath() + "/" + RESTUtils.encodeString(MODEL_NAME));
+    buildMockResource(Method.PUT, path, request, new SemanticModelResponse(responseDTO), SC_OK);
+    String movedTagsPath =
+        "/api/metalakes/"
+            + METALAKE_NAME
+            + "/objects/semantic_model/"
+            + CATALOG_NAME
+            + ".curated.renamed_model/tags";
+    buildMockResource(
+        Method.GET,
+        movedTagsPath,
+        null,
+        new TagNameListResponse(new String[] {"certified"}, false),
+        SC_OK);
+
+    SemanticModel moved =
+        catalog
+            .asSemanticModelCatalog()
+            .alterSemanticModel(
+                NameIdentifier.of(SCHEMA_NAME, MODEL_NAME),
+                SemanticModelChange.rename("renamed_model", "curated"));
+
+    assertEquals(
+        "curated",
+        MAPPER.valueToTree(request).path("updates").get(0).path("newSchemaName").asText());
+    assertSemanticModel(responseDTO, moved);
+    assertArrayEquals(new String[] {"certified"}, moved.supportsTags().listTags());
   }
 
   @Test

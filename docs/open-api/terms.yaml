@@ -181,7 +181,7 @@ paths:
         - glossary
       summary: Alter a glossary term
       description: Applies all edits in order in one transaction. A matching no-op
-        preserves the revision. The response identifies the exact returned business version.
+        preserves the revision. The response identifies the exact returned business revision.
         To continue a pending rename, address a published term by its live name and a term
         awaiting first publication by its current candidate name.
         A stale expectedRevision returns 409. Clearing a
@@ -225,6 +225,8 @@ paths:
       summary: Drop a glossary term
       description: Returns dropped=false for an absent or hidden term. With authorization enabled,
         deleting a visible term requires effective VIEW_DEFINITION and MANAGE_DEFINITIONS.
+        Under deferred publication, deprecate an approved live term before deletion. Draft and
+        deprecated terms, including private creates awaiting first publication, may be dropped directly.
       responses:
         "200":
           $ref: ./openapi.yaml#/components/responses/DropResponse
@@ -242,6 +244,97 @@ paths:
                 $ref: ./openapi.yaml#/components/schemas/ErrorModel
         "409":
           $ref: "#/components/responses/Conflict"
+        5XX:
+          $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
+  "/metalakes/{metalake}/terms/{term}/revisions":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - name: term
+        in: path
+        required: true
+        description: Term name. Encode a slash in the name as %2F.
+        schema:
+          type: string
+    get:
+      operationId: listTermRevisions
+      tags: [glossary]
+      summary: List visible glossary term revisions
+      description: Returns business revision IDs newest first. Address a published term by its current name
+        and an unpublished create by its reserved name. Private revisions are filtered before pagination.
+        Use the last returned ID as beforeRevisionId for the next page. An empty page ends the list.
+      parameters:
+        - in: query
+          name: beforeRevisionId
+          description: Exclusive upper bound. Omit for the first page.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - in: query
+          name: limit
+          description: Maximum number of visible IDs to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 100
+      responses:
+        "200":
+          description: Successful glossary operation.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/TermRevisionListResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
+        5XX:
+          $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
+  "/metalakes/{metalake}/terms/{term}/revisions/{revision}":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - name: term
+        in: path
+        required: true
+        description: Term name. Encode a slash in the name as %2F.
+        schema:
+          type: string
+      - name: revision
+        in: path
+        required: true
+        description: Positive business revision ID returned by listTermRevisions.
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+    get:
+      operationId: getTermRevision
+      tags: [glossary]
+      summary: Read a glossary term revision
+      description: Returns the saved definition and publication state. Hidden or missing revisions return 404.
+        Saved domain and relationship names follow the current access rules for their stable identities.
+        For older revisions without saved relation names, surviving endpoints supply their current names.
+        Ownership, derived narrower terms and bindings are outside the snapshot.
+      responses:
+        "200":
+          description: Successful glossary operation.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/TermRevisionResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
         5XX:
           $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
   "/metalakes/{metalake}/terms/{term}/hierarchy":
@@ -828,35 +921,39 @@ components:
             conditional edits.
     TermPublication:
       type: object
-      description: Publication outcome of a write. Pending versions have legacy term status DRAFT.
-      required: [termId, versionId, state, publishedVersionId, candidateVersionId]
+      description: Publication metadata of a write or historical read. Pending revisions have legacy term status DRAFT.
+      required: [termId, revisionId, state, publishedRevisionId, candidateRevisionId]
       properties:
         termId:
           type: string
           pattern: '^[0-9]+$'
           description: Stable term identity encoded as a decimal string to preserve 64-bit precision.
-        versionId:
+        revisionId:
           type: integer
           format: int64
           minimum: 1
-          description: Business version returned by this write.
+          description: Business revision of the returned snapshot.
         state:
           type: string
           enum: [PUBLISHED, DRAFT, SUBMITTED, REJECTED, SUPERSEDED]
-        publishedVersionId:
+        publishedRevisionId:
           type: integer
           format: int64
           nullable: true
-          description: Current published version, or null before first publication.
-        candidateVersionId:
+          description: Current published revision, or null before first publication.
+        candidateRevisionId:
           type: integer
           format: int64
           nullable: true
-          description: Current candidate version, or null when there is no candidate.
+          description: Current candidate revision, or null when no candidate is visible to the caller.
     TermWriteResponse:
       description: Definition, audit, domain membership and direct broader and related terms
-        come from the returned version. Narrower terms are derived from visible children that
+        come from the returned revision. Narrower terms are derived from visible children that
         reference this term. The revision token can be used for the next conditional edit.
+      allOf:
+        - $ref: "#/components/schemas/TermRevisionResponse"
+    TermRevisionResponse:
+      description: Term snapshot with its publication metadata.
       allOf:
         - $ref: "#/components/schemas/TermResponse"
         - type: object
@@ -876,6 +973,20 @@ components:
             - 0
         term:
           $ref: "#/components/schemas/Term"
+    TermRevisionListResponse:
+      type: object
+      required: [code, revisions]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        revisions:
+          type: array
+          maxItems: 100
+          items:
+            type: integer
+            format: int64
+            minimum: 1
     TermListResponse:
       type: object
       required:
