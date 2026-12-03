@@ -101,17 +101,15 @@ Pull request tests run with GitHub Actions in your fork, not in `apache/gravitin
 
 ### Warming the Gradle cache in your fork
 
-If Fork CI hits Maven Central's HTTP 429 rate limit, **Warm Gradle cache** can populate your fork's default-branch cache for PR branches that use the same Gradle build files as upstream `main`.
+**Warm Gradle cache** populates your fork's default-branch Gradle cache from upstream `main`. Fork CI first looks for an exact cache key for the build it is running. On a miss, it tries the most recently created Gradle cache key for the same runner OS and architecture on your fork's default branch. This also helps branches targeting releases such as `branch-2.0`. Gradle downloads any missing dependencies and resolves them normally when no cache is available.
 
 Before enabling daily warm-ups, check your fork's cache usage under **Actions → Caches**. A hosted run produced a 4.76 GB Gradle cache. If upstream Gradle changes create a new key, two entries of that size use about 9.52 GB of GitHub's default 10 GB per repository. When a new entry pushes the repository over its limit, GitHub evicts the least recently accessed entries first. These can include caches used by other PR branches. [Measured cache size](https://github.com/yuqi1129/gravitino/actions/runs/45794362869/job/139821766623) · [GitHub's cache limits and eviction policy](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy)
 
 Sync your fork's default branch to get the workflow. In your fork, open **Actions → Warm Gradle cache** and select **Enable workflow** if prompted. It checks daily and resolves Gradle dependencies across the repository only on a cache miss. To warm the cache immediately, select **Run workflow** on your fork's default branch. [GitHub's workflow enablement guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
 
-If Fork CI still downloads missing dependencies after a cache hit, compare the full Gradle cache key in the affected job's `actions/setup-java` log with the key in the latest successful **Warm Gradle cache** run.
+The job log records exact hits under `actions/setup-java` and fallback keys under **Find a default-branch Gradle cache**. A fallback can have a different build-file hash. Missing dependencies are expected if the branch uses different dependency versions.
 
-If the keys differ because upstream `main` changed its Gradle files, keep the existing entries. For a PR targeting `main`, use **Run workflow** on the PR branch or **Re-run all jobs** on its current commit so Fork CI picks up the latest upstream base. **Re-run failed jobs** reuses the base SHA from the successful eligibility job. Check the key again after the new run starts. A PR that changes the Gradle files used in the key may need its own cache.
-
-If the keys match, open **Actions → Caches** in your fork and find the entry by key and branch.
+If an exact hit still appears incomplete, open **Actions → Caches** in your fork and find the entry by key and branch.
 
 1. If the **default branch** has a partial entry for that key, delete that entry, run **Warm Gradle cache** on the default branch, and wait for it to save the new cache. An exact hit skips dependency resolution.
 2. If the **PR branch** has a stale entry for the same key, delete that branch's entry before rerunning **Fork CI**. GitHub checks the current branch first, so a matching PR-branch entry takes precedence over the warmed default-branch entry. [GitHub's cache lookup order](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching)
