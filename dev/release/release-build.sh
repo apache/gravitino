@@ -103,6 +103,10 @@ if [[ "$1" == "finalize" ]]; then
   if [[ -z "$PYPI_API_TOKEN" ]]; then
     error 'The environment variable PYPI_API_TOKEN is not set. Exiting.'
   fi
+  # Check before any publication step (tag push, PyPI upload) so finalize cannot stop half done.
+  if ! command -v svnmucc &> /dev/null; then
+    error 'svnmucc (part of Subversion) is required to finalize. Exiting.'
+  fi
 
   git config --global user.name "$GIT_NAME"
   git config --global user.email "$GIT_EMAIL"
@@ -142,25 +146,21 @@ if [[ "$1" == "finalize" ]]; then
   rm -fr gravitino
 
   # The RC Python package was staged for voting only; the final Python package is published
-  # to PyPI above. Remove the RC sdist from the dev directory before the move, so it never
-  # appears in dist/release (and so never reaches archive.apache.org).
+  # to PyPI above. Drop the RC sdist and move the rest of the RC directory to dist/release in
+  # one SVN commit, so the RC sdist never appears in dist/release (or archive.apache.org) and
+  # is not lost from dist/dev if the write to dist/release is rejected.
   rc_dir_url="$RELEASE_STAGING_LOCATION/$RELEASE_TAG"
   rc_dir_files=$(svn ls "$rc_dir_url") || error "Failed to list $rc_dir_url"
   rc_py_files=$(echo "$rc_dir_files" | grep "^apache_gravitino-${RELEASE_VERSION}rc[0-9][0-9]*\.tar\.gz" || true)
-  if [[ -n "$rc_py_files" ]]; then
-    echo "Removing RC Python package from $rc_dir_url"
-    rc_py_urls=()
-    for f in $rc_py_files; do
-      rc_py_urls+=("$rc_dir_url/$f")
-    done
-    svn rm --username "$ASF_USERNAME" --password "$ASF_PASSWORD" --no-auth-cache \
-      -m"Remove RC Python package before releasing Apache Gravitino $RELEASE_VERSION" "${rc_py_urls[@]}"
-  fi
+  # svnmucc applies the operations in order within a single commit.
+  svnmucc_ops=(mv "$rc_dir_url" "$RELEASE_LOCATION/$RELEASE_VERSION")
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && svnmucc_ops+=(rm "$RELEASE_LOCATION/$RELEASE_VERSION/$f")
+  done <<< "$rc_py_files"
 
-  # Moves the binaries from dev directory to release directory.
   echo "Moving Gravitino binaries to the release directory"
-  svn mv --username "$ASF_USERNAME" --password "$ASF_PASSWORD" -m"Apache Gravitino $RELEASE_VERSION" \
-    --no-auth-cache "$rc_dir_url" "$RELEASE_LOCATION/$RELEASE_VERSION"
+  svnmucc --username "$ASF_USERNAME" --password "$ASF_PASSWORD" --no-auth-cache \
+    -m"Apache Gravitino $RELEASE_VERSION" "${svnmucc_ops[@]}"
   echo "Gravitino binaries moved"
 
   # Update the KEYS file.

@@ -388,6 +388,7 @@
    Javax Inject
    Javax JDO API
    JBoss Threads
+   JCIP Annotations Under Apache License (shaded in Hadoop client runtime and Nimbus JOSE + JWT)
    Jetty SSLEngine
    JJWT
    LZ4 and XxHash
@@ -497,6 +498,9 @@
    This product bundles various third-party components also under the
    Common Development and Distribution License 1.0
 
+   Javax Annotation API 1.3.2 (the published JAR carries the CDDL 1.0 text; the 1.3.2 source
+     is CDDL 1.1 + GPLv2 with Classpath Exception, see
+     https://github.com/javaee/javax.annotation/blob/1.3.2/LICENSE)
    Javax Activation
    Javax Mail
    Stax API
@@ -506,7 +510,6 @@
    This product bundles various third-party components also under the
    Common Development and Distribution License 1.1
 
-   Javax Annotation API
    JSR 374 (JSON Processing) Default Provider
    JavaServlet
    Eclipse Jersey

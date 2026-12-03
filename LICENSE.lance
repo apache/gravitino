@@ -272,7 +272,7 @@
    ANTLR4
    ASM
    bigint
-   JSR305
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5, see NOTICE)
 
    This product bundles various third-party components also under the
    Boost Software License 1.0

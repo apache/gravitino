@@ -217,7 +217,6 @@
    BoneCP
    Caffeine
    cglib
-   Apache Commons Beanutils
    Apache Commons CLI
    Apache Commons Codec
    Apache Commons Collections
@@ -284,6 +283,7 @@
    Javax JDO API
    JBoss Logging
    JBoss Threads
+   JCIP Annotations Under Apache License (shaded in Hadoop client runtime and Nimbus JOSE + JWT)
    JCasbin
    Apache Java Data Objects (JDO)
    JetS3t
@@ -297,8 +297,6 @@
    The Netty Project
    Nimbus JOSE + JWT
    OGNL
-   OkHttp
-   Okio
    OpenCSV
    ORC Core
    Profiler
@@ -337,7 +335,7 @@
    Google auth HTTP
    Javolution
    JLine
-   JSR305
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5, see NOTICE)
    LevelDB JNI
    Protobuf
    Stax2 API
