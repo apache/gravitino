@@ -27,6 +27,7 @@ import org.apache.gravitino.Entity;
 import org.apache.gravitino.cache.CacheFactory;
 import org.apache.gravitino.cache.RedisEntityCache;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.storage.relational.CoreBackend;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
@@ -45,6 +46,7 @@ import redis.clients.jedis.UnifiedJedis;
  * {@code GRAVITINO_REDIS_ADDRESS} environment variable when set, otherwise starts a Redis
  * container.
  */
+@CoreBackend.H2
 @Tag("gravitino-docker-test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class RedisEntityCacheIT extends RedisEntityCacheTestBase {

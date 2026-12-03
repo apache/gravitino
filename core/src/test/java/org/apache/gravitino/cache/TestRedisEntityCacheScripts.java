@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableList;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
+import org.apache.gravitino.storage.relational.CoreBackend;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -41,6 +42,7 @@ import redis.clients.jedis.params.SetParams;
  * arriving after a concurrent fill, an invalidation of a container with many cached descendants,
  * and memory pressure under an eviction policy.
  */
+@CoreBackend.H2
 @Tag("gravitino-docker-test")
 public class TestRedisEntityCacheScripts {
 

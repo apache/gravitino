@@ -19,69 +19,80 @@
 package org.apache.gravitino.maintenance.scheduler.job.commit;
 
 import com.google.common.base.Preconditions;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
+import org.apache.gravitino.maintenance.MaintenanceActionManager;
+import org.apache.gravitino.maintenance.MaintenanceJobManager;
+import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec;
-import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Operation;
-import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.TableTarget;
+import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Task;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpecFactory;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceTaskIds;
-import org.apache.gravitino.maintenance.scheduler.job.cron.MaintenanceJobConfBuilder;
-import org.apache.gravitino.maintenance.scheduler.job.cron.MaintenanceJobSubmitter;
-import org.apache.gravitino.maintenance.scheduler.job.cron.MaintenanceJobTemplates;
-import org.apache.gravitino.maintenance.storage.service.OccupancyClaim;
+import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Commit-pool control-plane submit (§5.2.3): consume enqueue-time {@link MaintenanceJobSpec} →
- * abort if any step is in-flight → soft-slot claim for every chain policy → one chained {@code
- * runJob} → bind the same job id on every claim.
+ * Commit-pool control-plane submit (§5.2.3): consume schedule-time {@link MaintenanceJobSpec} →
+ * abort if any step still occupies the soft slot or is inside {@code minIntervalMs} → soft-slot
+ * claim for every chain policy → {@link MaintenanceJobManager#submitAndBind} for one chained Spark
+ * job.
  *
- * <p>Chain collection, cooldown filtering, auth consistency, and jobConf merge happen at enqueue
- * (see {@link CommitJobClient}). The caller always deletes the one-shot {@code commit-job} row
- * after this method returns.
+ * <p>Chain collection, the first cooldown filter, auth consistency, and task_data assembly happen
+ * at schedule (see {@link CommitJobPlanner}). Submit rechecks cooldown with the schedule-time
+ * {@link Task#getMinIntervalMs()} against the latest finished action: a maintenance rewrite can
+ * insert this row while the action is still in flight, before that finish exists, and the row is
+ * only picked after that finish. A task without a schedule-time interval, such as one queued before
+ * the interval was recorded, takes the policy default instead. The caller always deletes the
+ * one-shot {@code commit-job} row after this method returns.
  */
 public final class MaintenanceCommitSubmitPipeline {
 
   private static final Logger LOG = LoggerFactory.getLogger(MaintenanceCommitSubmitPipeline.class);
 
-  private final CommitOccupancyGate occupancyGate;
+  private final MaintenanceActionManager actionManager;
   private final TableMaintenanceActionMetaService actionMetaService;
-  private final MaintenanceJobSubmitter jobSubmitter;
+  private final MaintenanceJobManager jobManager;
   private final MaintenanceJobConfBuilder jobConfBuilder;
   private final long claimTimeoutMs;
+  private final Function<Long, Long> defaultMinIntervalMs;
 
   /**
-   * @param occupancyGate in-flight checks
-   * @param actionMetaService soft-slot claim / bind
-   * @param jobSubmitter Gravitino Job submitter
-   * @param jobConfBuilder resolves enqueue-time conf-key refs before {@code runJob}
+   * @param actionManager occupancy and cooldown checks
+   * @param actionMetaService soft-slot claim
+   * @param jobManager runJob + bind (and orphan cancel)
+   * @param jobConfBuilder resolves schedule-time conf-key refs before submit
    * @param claimTimeoutMs unbound claim TTL
+   * @param defaultMinIntervalMs maps a policy id to its default {@code minIntervalMs}, used for a
+   *     task that has none; returns {@code null} when the policy no longer exists
    */
   public MaintenanceCommitSubmitPipeline(
-      CommitOccupancyGate occupancyGate,
+      MaintenanceActionManager actionManager,
       TableMaintenanceActionMetaService actionMetaService,
-      MaintenanceJobSubmitter jobSubmitter,
+      MaintenanceJobManager jobManager,
       MaintenanceJobConfBuilder jobConfBuilder,
-      long claimTimeoutMs) {
-    this.occupancyGate = Preconditions.checkNotNull(occupancyGate);
+      long claimTimeoutMs,
+      Function<Long, Long> defaultMinIntervalMs) {
+    this.actionManager = Preconditions.checkNotNull(actionManager);
     this.actionMetaService = Preconditions.checkNotNull(actionMetaService);
-    this.jobSubmitter = Preconditions.checkNotNull(jobSubmitter);
+    this.jobManager = Preconditions.checkNotNull(jobManager);
     this.jobConfBuilder = Preconditions.checkNotNull(jobConfBuilder);
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
     this.claimTimeoutMs = claimTimeoutMs;
+    this.defaultMinIntervalMs = Preconditions.checkNotNull(defaultMinIntervalMs);
   }
 
   /**
    * Runs one commit-job pick for {@code instanceId} ({@code table:{table_id}}).
    *
    * @param instanceId db-scheduler commit-job instance id
-   * @param spec enqueue-time payload; required
+   * @param spec schedule-time payload; required
    */
   public void submit(String instanceId, @Nullable MaintenanceJobSpec spec) {
     Optional<Long> parsed = MaintenanceTaskIds.parseCommitTable(instanceId);
@@ -99,29 +110,44 @@ public final class MaintenanceCommitSubmitPipeline {
           "Skipping commit-job submit for table {} with missing/invalid task_data spec", tableId);
       return;
     }
-    TableTarget target = spec.getTables().get(0);
-    if (target.getTableId() != tableId) {
+    if (spec.getTasks().stream().anyMatch(task -> task.getTableId() != tableId)) {
       LOG.warn(
-          "Skipping commit-job submit for instance {} whose spec tableId is {}",
+          "Skipping commit-job submit for instance {} whose spec tableIds are {}",
           instanceId,
-          target.getTableId());
+          spec.tableIds());
       return;
     }
 
-    // Design §5.2.3: any remaining type in-flight → delete commit-job and stop.
-    for (Operation step : spec.getOperations()) {
-      if (occupancyGate.isInFlight(tableId, step.getPolicyId())) {
+    Map<Long, Long> minIntervals = resolveMinIntervals(tableId, spec);
+    if (minIntervals == null) {
+      return;
+    }
+
+    // Design §5.2.3: any remaining type still occupied or inside minIntervalMs → stop.
+    // Cooldown uses the schedule-time interval baked into the task, or the policy default when the
+    // task has none, checked against a fresh read.
+    for (Task task : spec.getTasks()) {
+      if (actionManager.isOccupied(tableId, task.getPolicyId())) {
         LOG.info(
-            "Skipping commit-job submit for table {} (type {} policy {} still in-flight)",
+            "Skipping commit-job submit for table {} (type {} policy {} still occupied)",
             tableId,
-            step.getMaintenanceType(),
-            step.getPolicyId());
+            task.getPolicyType(),
+            task.getPolicyId());
+        return;
+      }
+      if (actionManager.isCoolingDown(
+          tableId, task.getPolicyId(), minIntervals.get(task.getPolicyId()))) {
+        LOG.info(
+            "Skipping commit-job submit for table {} (type {} policy {} within minIntervalMs)",
+            tableId,
+            task.getPolicyType(),
+            task.getPolicyId());
         return;
       }
     }
 
     List<Long> policyIds =
-        spec.getOperations().stream().map(Operation::getPolicyId).collect(Collectors.toList());
+        spec.getTasks().stream().map(Task::getPolicyId).collect(Collectors.toList());
     Optional<List<OccupancyClaim>> claims =
         actionMetaService.tryAcquireInFlightBatch(tableId, policyIds, claimTimeoutMs);
     if (claims.isEmpty()) {
@@ -132,61 +158,51 @@ public final class MaintenanceCommitSubmitPipeline {
       return;
     }
 
-    runAndBind(spec, claims.get(), tableId);
-  }
-
-  private void runAndBind(MaintenanceJobSpec spec, List<OccupancyClaim> claims, long tableId) {
-    String metalake = spec.metalake();
     Map<String, String> jobConf;
     try {
-      jobConf =
-          jobConfBuilder.resolveForSubmit(
-              MaintenanceJobSpecFactory.jobConfForTable(
-                  spec.getJobConf(), spec.getTables().get(0)));
+      jobConf = jobConfBuilder.resolveForSubmit(MaintenanceJobSpecFactory.jobConfForSpec(spec));
     } catch (RuntimeException e) {
-      actionMetaService.deleteClaims(claims);
+      actionMetaService.deleteClaims(claims.get());
       LOG.warn(
-          "Skipping commit-job submit for table {}: invalid spec table target: {}",
-          tableId,
-          e.toString());
+          "Skipping commit-job submit for table {}: invalid task_data: {}", tableId, e.toString());
       return;
     }
-    Long jobId = null;
-    try {
-      jobId =
-          jobSubmitter.runJob(
-              metalake, MaintenanceJobTemplates.ICEBERG_MAINTENANCE_TEMPLATE, jobConf);
-      actionMetaService.bindJobIds(claims, jobId);
+
+    Optional<Long> jobId = jobManager.submitAndBind(spec.metalake(), jobConf, claims.get());
+    if (jobId.isPresent()) {
       LOG.info(
           "Submitted commit-job for table {} as job {} (chain={}, policies={})",
           tableId,
-          jobId,
-          spec.getOperations().stream()
-              .map(Operation::getMaintenanceType)
-              .collect(Collectors.toList()),
-          spec.getOperations().stream().map(Operation::getPolicyId).collect(Collectors.toList()));
-    } catch (RuntimeException e) {
-      if (jobId != null) {
-        cancelJobQuietly(metalake, jobId);
-      }
-      actionMetaService.deleteClaims(claims);
-      LOG.warn(
-          "Failed commit-job submit for table {} policies={}: {}",
-          tableId,
-          spec.getOperations().stream().map(Operation::getPolicyId).collect(Collectors.toList()),
-          e.toString());
+          jobId.get(),
+          spec.getTasks().stream().map(Task::getPolicyType).collect(Collectors.toList()),
+          policyIds);
     }
   }
 
-  private void cancelJobQuietly(String metalake, long jobId) {
-    try {
-      jobSubmitter.cancelJob(metalake, jobId);
-    } catch (RuntimeException cancelError) {
-      LOG.warn(
-          "Failed to cancel orphaned commit Spark job {} under metalake {} after bind failure",
-          jobId,
-          metalake,
-          cancelError);
+  /**
+   * Resolves each task's {@code minIntervalMs}, falling back to the policy default for a task that
+   * has none.
+   *
+   * @return policy id to interval in milliseconds, or {@code null} when a task's policy no longer
+   *     exists, in which case the caller skips the submit
+   */
+  @Nullable
+  private Map<Long, Long> resolveMinIntervals(long tableId, MaintenanceJobSpec spec) {
+    Map<Long, Long> minIntervals = new LinkedHashMap<>();
+    for (Task task : spec.getTasks()) {
+      Long minIntervalMs = task.getMinIntervalMs();
+      if (minIntervalMs == null) {
+        minIntervalMs = defaultMinIntervalMs.apply(task.getPolicyId());
+      }
+      if (minIntervalMs == null) {
+        LOG.warn(
+            "Skipping commit-job submit for table {}: policy {} no longer exists",
+            tableId,
+            task.getPolicyId());
+        return null;
+      }
+      minIntervals.put(task.getPolicyId(), minIntervalMs);
     }
+    return minIntervals;
   }
 }

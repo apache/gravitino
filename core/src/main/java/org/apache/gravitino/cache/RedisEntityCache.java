@@ -613,6 +613,7 @@ public class RedisEntityCache extends BaseEntityCache {
    *
    * <p>Redis expires values on its own and keeps no index of them, so there is nothing to do.
    */
+  @Deprecated
   @Override
   protected void invalidateExpiredItem(EntityCacheKey key) {}
 

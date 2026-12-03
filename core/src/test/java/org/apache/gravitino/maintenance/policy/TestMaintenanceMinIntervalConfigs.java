@@ -18,8 +18,13 @@
  */
 package org.apache.gravitino.maintenance.policy;
 
+import java.util.Set;
 import org.apache.gravitino.Config;
+import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.Policy;
+import org.apache.gravitino.policy.PolicyContent;
+import org.apache.gravitino.policy.PolicyContents;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -37,9 +42,6 @@ public class TestMaintenanceMinIntervalConfigs {
     Assertions.assertEquals(
         MaintenanceMinIntervalConfigs.DEFAULT_HOURLY_MIN_INTERVAL_MS,
         config.get(MaintenanceMinIntervalConfigs.SNAPSHOT_EXPIRY_MIN_INTERVAL_MS));
-    Assertions.assertEquals(
-        MaintenanceMinIntervalConfigs.DEFAULT_ORPHAN_CLEANUP_MIN_INTERVAL_MS,
-        config.get(MaintenanceMinIntervalConfigs.ORPHAN_CLEANUP_MIN_INTERVAL_MS));
   }
 
   @Test
@@ -56,10 +58,24 @@ public class TestMaintenanceMinIntervalConfigs {
         MaintenanceMinIntervalConfigs.SNAPSHOT_EXPIRY_MIN_INTERVAL_MS_KEY,
         MaintenanceMinIntervalConfigs.forBuiltInType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
             .getKey());
-    Assertions.assertEquals(
-        MaintenanceMinIntervalConfigs.ORPHAN_CLEANUP_MIN_INTERVAL_MS_KEY,
-        MaintenanceMinIntervalConfigs.forBuiltInType(Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL)
-            .getKey());
+  }
+
+  @Test
+  void testOrphanCleanupHasNoMinIntervalConfig() {
+    Assertions.assertNull(
+        MaintenancePolicyDefinitions.require(Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL)
+            .minIntervalMs());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceMinIntervalConfigs.forBuiltInType(
+                Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL));
+    Config config = new Config(false) {};
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceMinIntervalConfigs.resolve(
+                config, Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL, null));
   }
 
   @Test
@@ -77,9 +93,9 @@ public class TestMaintenanceMinIntervalConfigs {
 
     Config defaultsOnly = new Config(false) {};
     Assertions.assertEquals(
-        MaintenanceMinIntervalConfigs.DEFAULT_ORPHAN_CLEANUP_MIN_INTERVAL_MS,
+        MaintenanceMinIntervalConfigs.DEFAULT_HOURLY_MIN_INTERVAL_MS,
         MaintenanceMinIntervalConfigs.resolve(
-            defaultsOnly, Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL, null));
+            defaultsOnly, Policy.BuiltInType.ICEBERG_COMPACTION, null));
   }
 
   @Test
@@ -130,5 +146,33 @@ public class TestMaintenanceMinIntervalConfigs {
     Assertions.assertEquals(
         MaintenanceMinIntervalConfigs.COMPACTION_MIN_INTERVAL_MS_KEY,
         compaction.minIntervalMsKey());
+  }
+
+  @Test
+  void testContentHelpers() {
+    Assertions.assertFalse(MaintenancePolicyDefinitions.isMaintenance((PolicyContent) null));
+    Assertions.assertNull(MaintenancePolicyDefinitions.timeTrigger(null));
+    Assertions.assertFalse(
+        MaintenancePolicyDefinitions.isMaintenance(
+            PolicyContents.custom(java.util.Map.of(), Set.of(MetadataObject.Type.TABLE), null)));
+
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent)
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
+                IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
+                IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
+                IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
+                IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
+                "0 0 2 * * ?",
+                null,
+                null,
+                null,
+                null);
+    Assertions.assertTrue(MaintenancePolicyDefinitions.isMaintenance(content));
+    Assertions.assertEquals("0 0 2 * * ?", MaintenancePolicyDefinitions.timeTrigger(content));
   }
 }

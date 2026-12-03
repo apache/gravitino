@@ -18,77 +18,92 @@
  */
 package org.apache.gravitino.cache;
 
-import com.google.common.collect.ImmutableList;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
+import java.util.function.BiPredicate;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.meta.EntityIdResolver;
 import org.apache.gravitino.meta.NamespacedEntityId;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 
 public class CachedEntityIdResolver implements EntityIdResolver {
 
   private final EntityCache entityCache;
   private final EntityIdResolver underlyingResolver;
+  private final BiPredicate<NameIdentifier, Entity.EntityType> allowCacheRead;
 
   public CachedEntityIdResolver(EntityCache entityCache, EntityIdResolver underlyingResolver) {
-    this.entityCache = entityCache;
-    this.underlyingResolver = underlyingResolver;
+    this(entityCache, underlyingResolver, (ident, type) -> true);
   }
 
   /**
-   * Resolves the ids of an identifier and its ancestors, looking all of them up in the cache at
-   * once. Levels are taken from the cache from the identifier upwards until the first one that is
-   * not cached; that level and everything above it is resolved by the underlying resolver.
+   * Creates a resolver that consults {@code allowCacheRead} before using a cache hit.
+   *
+   * @param entityCache The entity cache.
+   * @param underlyingResolver Resolver used on a cache miss or when the predicate disallows a cache
+   *     read.
+   * @param allowCacheRead Whether a cache hit may be used for the given key.
    */
+  public CachedEntityIdResolver(
+      EntityCache entityCache,
+      EntityIdResolver underlyingResolver,
+      BiPredicate<NameIdentifier, Entity.EntityType> allowCacheRead) {
+    this.entityCache = entityCache;
+    this.underlyingResolver = underlyingResolver;
+    this.allowCacheRead = allowCacheRead;
+  }
+
   @Override
   public NamespacedEntityId getEntityIds(NameIdentifier nameIdentifier, Entity.EntityType type) {
-    if (!BaseEntityCache.isCacheable(type)) {
+    if (SqlSessions.hasActiveSession()) {
       return underlyingResolver.getEntityIds(nameIdentifier, type);
     }
-
-    // The identifier first, then each ancestor up to the metalake.
-    List<EntityCacheKey> chain = new ArrayList<>();
-    NameIdentifier ident = nameIdentifier;
-    Entity.EntityType levelType = type;
-    chain.add(EntityCacheKey.of(ident, levelType));
-    while (ident.hasNamespace()) {
-      ident = NameIdentifierUtil.parentNameIdentifier(ident, levelType);
-      levelType = NameIdentifierUtil.parentEntityType(levelType);
-      chain.add(EntityCacheKey.of(ident, levelType));
-    }
-
-    List<Optional<HasIdentifier>> cached = entityCache.peekAll(chain);
-    int firstMiss = 0;
-    while (firstMiss < chain.size() && cached.get(firstMiss).isPresent()) {
-      firstMiss++;
-    }
-
-    NamespacedEntityId ids;
-    int level;
-    if (firstMiss == chain.size()) {
-      level = chain.size() - 1;
-      ids = new NamespacedEntityId(cached.get(level).get().id());
-    } else {
-      EntityCacheKey missed = chain.get(firstMiss);
-      ids = underlyingResolver.getEntityIds(missed.identifier(), missed.entityType());
-      level = firstMiss;
-    }
-    for (int i = level - 1; i >= 0; i--) {
-      ids = new NamespacedEntityId(cached.get(i).get().id(), ids.fullIds());
-    }
-    return ids;
+    // All-or-nothing: never stitch a cached leaf id with parents from another resolution. Gate +
+    // getIfPresent stay under the key lock (matching RelationalEntityStore#get); JDBC stays
+    // outside.
+    return tryCachedEntityIds(nameIdentifier, type)
+        .orElseGet(() -> underlyingResolver.getEntityIds(nameIdentifier, type));
   }
 
   @Override
   public Long getEntityId(NameIdentifier nameIdentifier, Entity.EntityType type) {
-    return entityCache
-        .peekAll(ImmutableList.of(EntityCacheKey.of(nameIdentifier, type)))
-        .get(0)
-        .map(HasIdentifier::id)
+    if (SqlSessions.hasActiveSession()) {
+      return underlyingResolver.getEntityId(nameIdentifier, type);
+    }
+    // Same all-or-nothing gate as getEntityIds: an ancestor pending/publishing blocks the leaf
+    // cache hit so the two entry points stay consistent.
+    return tryCachedEntityIds(nameIdentifier, type)
+        .map(NamespacedEntityId::entityId)
         .orElseGet(() -> underlyingResolver.getEntityId(nameIdentifier, type));
+  }
+
+  /**
+   * Returns a namespaced id only when every ancestor is also resolved from cache. Empty means the
+   * caller must use the underlying resolver for the original identifier.
+   */
+  private Optional<NamespacedEntityId> tryCachedEntityIds(
+      NameIdentifier nameIdentifier, Entity.EntityType type) {
+    Optional<Long> cachedId =
+        entityCache.withCacheLock(
+            EntityCacheKey.of(nameIdentifier, type),
+            () -> {
+              if (!allowCacheRead.test(nameIdentifier, type)) {
+                return Optional.empty();
+              }
+              return entityCache.getIfPresent(nameIdentifier, type).map(HasIdentifier::id);
+            });
+    if (cachedId.isEmpty()) {
+      return Optional.empty();
+    }
+    if (!nameIdentifier.hasNamespace()) {
+      return Optional.of(new NamespacedEntityId(cachedId.get()));
+    }
+    Optional<NamespacedEntityId> parents =
+        tryCachedEntityIds(
+            NameIdentifierUtil.parentNameIdentifier(nameIdentifier, type),
+            NameIdentifierUtil.parentEntityType(type));
+    return parents.map(p -> new NamespacedEntityId(cachedId.get(), p.fullIds()));
   }
 }

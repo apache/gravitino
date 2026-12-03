@@ -29,6 +29,26 @@ public class CompatibilityUtils {
 
   private static final ImmutableMap<OperationType, Operation> OPERATION_TYPE_MAP =
       ImmutableMap.<OperationType, Operation>builder()
+          .put(OperationType.LIST_DOMAIN, Operation.LIST_DOMAIN)
+          .put(OperationType.LIST_DOMAINS_INFO, Operation.LIST_DOMAINS_INFO)
+          .put(OperationType.GET_DOMAIN, Operation.GET_DOMAIN)
+          .put(OperationType.CREATE_DOMAIN, Operation.CREATE_DOMAIN)
+          .put(OperationType.ALTER_DOMAIN, Operation.ALTER_DOMAIN)
+          .put(OperationType.DELETE_DOMAIN, Operation.DELETE_DOMAIN)
+          .put(OperationType.PUBLISH_DOMAIN, Operation.PUBLISH_DOMAIN)
+          .put(OperationType.UNPUBLISH_DOMAIN, Operation.UNPUBLISH_DOMAIN)
+          .put(OperationType.UPDATE_DOMAIN_BACKING_TAG, Operation.UPDATE_DOMAIN_BACKING_TAG)
+          .put(OperationType.ATTACH_DOMAIN, Operation.ATTACH_DOMAIN)
+          .put(OperationType.DETACH_DOMAIN, Operation.DETACH_DOMAIN)
+          .put(OperationType.LIST_SUBDOMAINS, Operation.LIST_SUBDOMAINS)
+          .put(OperationType.LIST_SUBDOMAINS_INFO, Operation.LIST_SUBDOMAINS_INFO)
+          .put(
+              OperationType.LIST_DOMAIN_DEFINITION_MEMBERS,
+              Operation.LIST_DOMAIN_DEFINITION_MEMBERS)
+          .put(OperationType.LIST_DOMAIN_MEMBERS, Operation.LIST_DOMAIN_MEMBERS)
+          .put(
+              OperationType.LIST_DOMAINS_FOR_METADATA_OBJECT,
+              Operation.LIST_DOMAINS_FOR_METADATA_OBJECT)
           .put(OperationType.CREATE_METALAKE, Operation.CREATE_METALAKE)
           .put(OperationType.ALTER_METALAKE, Operation.ALTER_METALAKE)
           .put(OperationType.DROP_METALAKE, Operation.DROP_METALAKE)
@@ -62,6 +82,7 @@ public class CompatibilityUtils {
           .put(OperationType.RENAME_TABLE, Operation.RENAME_TABLE)
           .put(OperationType.REGISTER_TABLE, Operation.REGISTER_TABLE)
           .put(OperationType.TABLE_EXISTS, Operation.TABLE_EXISTS)
+          .put(OperationType.REPORT_TABLE_METRICS, Operation.REPORT_TABLE_METRICS)
           .put(OperationType.CREATE_TAG, Operation.CREATE_TAG)
           .put(OperationType.GET_TAG, Operation.GET_TAG)
           .put(OperationType.GET_TAG_FOR_METADATA_OBJECT, Operation.GET_TAG_FOR_METADATA_OBJECT)
@@ -203,10 +224,31 @@ public class CompatibilityUtils {
           .put(OperationType.LIST_SEMANTIC_MODEL, Operation.LIST_SEMANTIC_MODEL)
           .put(OperationType.LIST_SEMANTIC_MODEL_METRIC, Operation.LIST_SEMANTIC_MODEL_METRIC)
           .put(
+              OperationType.LIST_SEMANTIC_MODEL_DATASETS_BY_SOURCE,
+              Operation.LIST_SEMANTIC_MODEL_DATASETS_BY_SOURCE)
+          .put(
               OperationType.LIST_SEMANTIC_MODEL_METRIC_INFOS,
               Operation.LIST_SEMANTIC_MODEL_METRIC_INFOS)
           .put(OperationType.IMPORT_SEMANTIC_MODEL, Operation.IMPORT_SEMANTIC_MODEL)
           .put(OperationType.EXPORT_SEMANTIC_MODEL, Operation.EXPORT_SEMANTIC_MODEL)
+          .put(
+              OperationType.PUBLISH_SEMANTIC_MODEL_REVISION,
+              Operation.PUBLISH_SEMANTIC_MODEL_REVISION)
+          .put(OperationType.CREATE_ONTOLOGY, Operation.CREATE_ONTOLOGY)
+          .put(OperationType.LOAD_ONTOLOGY, Operation.LOAD_ONTOLOGY)
+          .put(OperationType.ALTER_ONTOLOGY, Operation.ALTER_ONTOLOGY)
+          .put(OperationType.DROP_ONTOLOGY, Operation.DROP_ONTOLOGY)
+          .put(OperationType.LIST_ONTOLOGY, Operation.LIST_ONTOLOGY)
+          .put(OperationType.IMPORT_ONTOLOGY, Operation.IMPORT_ONTOLOGY)
+          .put(OperationType.EXPORT_ONTOLOGY, Operation.EXPORT_ONTOLOGY)
+          .put(OperationType.CREATE_ONTOLOGY_MAPPING, Operation.CREATE_ONTOLOGY_MAPPING)
+          .put(OperationType.LOAD_ONTOLOGY_MAPPING, Operation.LOAD_ONTOLOGY_MAPPING)
+          .put(OperationType.ALTER_ONTOLOGY_MAPPING, Operation.ALTER_ONTOLOGY_MAPPING)
+          .put(OperationType.DROP_ONTOLOGY_MAPPING, Operation.DROP_ONTOLOGY_MAPPING)
+          .put(OperationType.LIST_ONTOLOGY_MAPPING, Operation.LIST_ONTOLOGY_MAPPING)
+          .put(OperationType.IMPORT_ONTOLOGY_MAPPING, Operation.IMPORT_ONTOLOGY_MAPPING)
+          .put(OperationType.EXPORT_ONTOLOGY_MAPPING, Operation.EXPORT_ONTOLOGY_MAPPING)
+          .put(OperationType.LIST_MAPPINGS_BY_ONTOLOGY, Operation.LIST_MAPPINGS_BY_ONTOLOGY)
           .put(OperationType.REGISTER_FUNCTION, Operation.REGISTER_FUNCTION)
           .put(OperationType.GET_FUNCTION, Operation.GET_FUNCTION)
           .put(OperationType.ALTER_FUNCTION, Operation.ALTER_FUNCTION)

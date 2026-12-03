@@ -35,6 +35,14 @@ Copyright 2017-2026 The Apache Software Foundation
 
 Apache Kafka
 Copyright 2011-2023 The Apache Software Foundation
+Apache Kafka (kafka-clients)
+Copyright 2026 The Apache Software Foundation.
+This project contains the following code copied from Apache Hadoop:
+clients/src/main/java/org/apache/kafka/common/utils/PureJavaCrc32C.java
+Some portions of this file Copyright (c) 2004-2006 Intel Corporation and licensed under the BSD license.
+
+Objenesis
+Copyright 2006-2022 Joe Walnes, Henri Tremblay, Leonardo Mesquita
 
 Apache Arrow
 Copyright 2016-2024 The Apache Software Foundation
@@ -86,9 +94,10 @@ under the following copyright.
 Copyright © 2023 Werner Randelshofer, Switzerland. MIT License.
 Copyright © 2024 Werner Randelshofer, Switzerland. MIT License.
 
-FastDoubleParser includes code derived from the following projects. Jackson 2.15.2
-includes fast_double_parser and fast_float under the Apache 2.0 License; newer
-bundled Jackson versions include them under the licenses listed below:
+FastDoubleParser includes code derived from the following projects. Older bundled
+Jackson versions, used by Paimon, include fast_double_parser and fast_float under
+the Apache 2.0 License; newer bundled Jackson versions include them under the
+licenses listed below:
 
   fast_double_parser, Copyright (c) 2022 Daniel Lemire. Boost Software License 1.0.
   <https://github.com/lemire/fast_double_parser>
@@ -861,7 +870,7 @@ which has the following notices:
    granted provided that the copyright notice appears in all copies./
 
 The binary distribution of this product bundles binaries of
-Snappy for Java 1.0.4.1,
+Snappy for Java (snappy-java),
 which has the following notices:
  * This product includes software developed by Google
     Snappy: http://code.google.com/p/snappy/ (New BSD License)
@@ -1123,7 +1132,7 @@ Copyright 2021 The fast_float authors. Apache 2.0 License.
 bigint <https://github.com/tbuktu/bigint/tree/floatfft> (only using code from the  BSD License source files)
 Copyright 2020 Tim Buktu. 2-clause BSD License
 
-Code included in Micrometer 1.12.2
+Code included in Micrometer 1.15.12
 
 This product contains a modified portion of 'io.netty.util.internal.logging',
 in the Netty/Common library distributed by The Netty Project:
@@ -1138,6 +1147,13 @@ in the Commons Lang library distributed by The Apache Software Foundation:
   * Copyright 2001-2019 The Apache Software Foundation
   * License: Apache License v2.0
   * Homepage: https://commons.apache.org/proper/commons-lang/
+
+This product contains a modified portion of 'JsonUtf8Writer',
+in the Moshi library distributed by Square, Inc:
+
+  * Copyright 2010 Google Inc.
+  * License: Apache License v2.0
+  * Homepage: https://github.com/square/moshi
 
 This product contains a modified portion of the 'org.springframework.lang'
 package in the Spring Framework library, distributed by VMware, Inc:

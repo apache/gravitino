@@ -132,6 +132,24 @@ public class TestGravitinoMetalake extends TestBase {
     gravitinoClient.close();
   }
 
+  /** Verifies that full and relative REST identifiers use the same client representation. */
+  @Test
+  public void testListOntologyMappingsRelativeToMetalake() throws JsonProcessingException {
+    String path = "/api/metalakes/" + metalakeName + "/ontologies/Sales/mappings";
+    NameIdentifier relative = NameIdentifier.of("catalog", "schema", "model", "mapping");
+    NameIdentifier full = NameIdentifier.of(metalakeName, "catalog", "schema", "model", "mapping");
+    for (NameIdentifier identifier : List.of(full, relative)) {
+      buildMockResource(
+          Method.GET,
+          path,
+          null,
+          new EntityListResponse(new NameIdentifier[] {identifier}),
+          HttpStatus.SC_OK);
+      Assertions.assertArrayEquals(
+          new NameIdentifier[] {relative}, gravitinoClient.listOntologyMappings("Sales"));
+    }
+  }
+
   @Test
   public void testListCatalogs() throws JsonProcessingException {
     String path = "/api/metalakes/" + metalakeName + "/catalogs";
@@ -202,6 +220,15 @@ public class TestGravitinoMetalake extends TestBase {
     Assertions.assertEquals("mock2", catalogs[1].name());
     Assertions.assertEquals("comment2", catalogs[1].comment());
     Assertions.assertEquals(Catalog.Type.RELATIONAL, catalogs[1].type());
+
+    Map<String, String> lightweightParams =
+        ImmutableMap.of("details", "true", "includeProperties", "false");
+    buildMockResource(Method.GET, path, lightweightParams, null, resp, HttpStatus.SC_OK);
+    Catalog[] catalogDescriptors = gravitinoClient.listCatalogsInfo(false);
+    Assertions.assertEquals(2, catalogDescriptors.length);
+    Assertions.assertEquals("mock", catalogDescriptors[0].name());
+    Assertions.assertEquals(Catalog.Type.RELATIONAL, catalogDescriptors[0].type());
+    Assertions.assertEquals("test", catalogDescriptors[0].provider());
 
     // Test return no found
     ErrorResponse errorResponse =

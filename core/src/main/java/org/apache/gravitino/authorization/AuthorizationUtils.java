@@ -70,6 +70,11 @@ public class AuthorizationUtils {
   static final String GROUP_DOES_NOT_EXIST_MSG = "Group %s does not exist in the metalake %s";
   static final String ROLE_DOES_NOT_EXIST_MSG = "Role %s does not exist in the metalake %s";
 
+  /** Message for deleting a role that an access control policy names; takes role and metalake. */
+  public static final String ROLE_IN_USE_MSG =
+      "Role %s in metalake %s is referenced by access control policies; remove it from those"
+          + " policies before deleting it";
+
   /**
    * Bidirectional map of deprecated privilege names to their new equivalents. This map is used for
    * backward compatibility when handling legacy privilege names.
@@ -98,6 +103,10 @@ public class AuthorizationUtils {
           MetadataObject.Type.JOB,
           MetadataObject.Type.JOB_TEMPLATE,
           MetadataObject.Type.TAG,
+          MetadataObject.Type.DOMAIN,
+          MetadataObject.Type.ONTOLOGY,
+          MetadataObject.Type.GLOSSARY_TERM,
+          MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
           MetadataObject.Type.POLICY,
           MetadataObject.Type.VIEW,
           // Semantic models live only in Gravitino, underlying connectors know nothing about
@@ -129,7 +138,19 @@ public class AuthorizationUtils {
           Privilege.Name.USE_SEMANTIC_MODEL,
           Privilege.Name.MODIFY_SEMANTIC_MODEL);
 
-  private static final Set<Privilege.Name> SKIP_APPLY_PRIVILEGES = SEMANTIC_MODEL_PRIVILEGES;
+  private static final Set<Privilege.Name> SKIP_APPLY_PRIVILEGES =
+      Sets.immutableEnumSet(
+          Privilege.Name.CREATE_SEMANTIC_MODEL,
+          Privilege.Name.USE_SEMANTIC_MODEL,
+          Privilege.Name.MODIFY_SEMANTIC_MODEL,
+          Privilege.Name.MANAGE_DOMAIN,
+          Privilege.Name.USE_DOMAIN,
+          Privilege.Name.CREATE_ONTOLOGY,
+          Privilege.Name.USE_ONTOLOGY,
+          Privilege.Name.MODIFY_ONTOLOGY,
+          Privilege.Name.VIEW_DEFINITION,
+          Privilege.Name.CREATE_DEFINITION,
+          Privilege.Name.MANAGE_DEFINITIONS);
 
   private AuthorizationUtils() {}
 
@@ -366,7 +387,7 @@ public class AuthorizationUtils {
     // authorization plugin.
     if (GravitinoEnv.getInstance().internalAccessControlDispatcher() != null) {
       notifyEntityNameIdMappingChange(ident, type);
-      MetadataObject metadataObject = NameIdentifierUtil.toMetadataObject(ident, type);
+      MetadataObject metadataObject = NameIdentifierUtil.toMetadataObjectForRead(ident, type);
       String metalake =
           type == Entity.EntityType.METALAKE ? ident.name() : ident.namespace().level(0);
 
@@ -427,7 +448,7 @@ public class AuthorizationUtils {
     // authorization plugin.
     if (GravitinoEnv.getInstance().internalAccessControlDispatcher() != null) {
       notifyEntityNameIdMappingChange(ident, type);
-      MetadataObject oldMetadataObject = NameIdentifierUtil.toMetadataObject(ident, type);
+      MetadataObject oldMetadataObject = NameIdentifierUtil.toMetadataObjectForRead(ident, type);
       MetadataObject newMetadataObject = NameIdentifierUtil.toMetadataObject(newIdent, type);
 
       MetadataObjectChange renameChange =
@@ -503,8 +524,8 @@ public class AuthorizationUtils {
         .build();
   }
 
-  // Compare the connector-visible states before choosing the callback and its payload. A
-  // Semantic Model-only change must neither contact a connector nor leak into its role snapshot.
+  // Compare connector-visible states so Gravitino-only changes stay out of callbacks and role
+  // snapshots.
   static void notifyRolePrivilegesUpdated(
       String metalake,
       RoleEntity role,

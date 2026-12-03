@@ -68,9 +68,9 @@ import org.apache.gravitino.rel.types.Type;
  *       JsonUtils} returns those singletons.
  *   <li>Guava immutable collections keep their contents in transient fields, so they are written as
  *       their elements and rebuilt on read.
- *   <li>{@link Column#DEFAULT_VALUE_NOT_SET} is a lambda, whose class has a JVM-specific hidden
- *       name, so it is registered under a fixed id and written as a marker that reads back as the
- *       same instance.
+ *   <li>{@link Column#DEFAULT_VALUE_NOT_SET} and {@link Column#INITIAL_DEFAULT_VALUE_NOT_SET} are
+ *       lambdas, whose classes have JVM-specific hidden names, so each is registered under a fixed
+ *       id and written as a marker that reads back as the same instance.
  * </ul>
  *
  * <p>A value that cannot be read back, for example after an incompatible class change, surfaces as
@@ -96,6 +96,9 @@ class KryoEntitySerializer {
 
   /** Registration id of the {@link Column#DEFAULT_VALUE_NOT_SET} marker; above Kryo's own ids. */
   private static final int DEFAULT_VALUE_NOT_SET_ID = 100;
+
+  /** Registration id of the {@link Column#INITIAL_DEFAULT_VALUE_NOT_SET} marker. */
+  private static final int INITIAL_DEFAULT_VALUE_NOT_SET_ID = 101;
 
   private static final String GRAVITINO_PACKAGE = "org.apache.gravitino.";
 
@@ -232,6 +235,10 @@ class KryoEntitySerializer {
         Column.DEFAULT_VALUE_NOT_SET.getClass(),
         new SingletonSerializer<>(Column.DEFAULT_VALUE_NOT_SET),
         DEFAULT_VALUE_NOT_SET_ID);
+    kryo.register(
+        Column.INITIAL_DEFAULT_VALUE_NOT_SET.getClass(),
+        new SingletonSerializer<>(Column.INITIAL_DEFAULT_VALUE_NOT_SET),
+        INITIAL_DEFAULT_VALUE_NOT_SET_ID);
     return kryo;
   }
 

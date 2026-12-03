@@ -26,55 +26,71 @@ import org.apache.gravitino.dto.responses.ErrorConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.dto.responses.OAuth2ErrorResponse;
 import org.apache.gravitino.exceptions.AlreadyExistsException;
+import org.apache.gravitino.exceptions.ArticleRevisionConflictException;
+import org.apache.gravitino.exceptions.BackingTagAlreadyBoundException;
 import org.apache.gravitino.exceptions.BadRequestException;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogInUseException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
+import org.apache.gravitino.exceptions.DomainAlreadyExistsException;
 import org.apache.gravitino.exceptions.FilesetAlreadyExistsException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.FunctionAlreadyExistsException;
 import org.apache.gravitino.exceptions.GroupAlreadyExistsException;
 import org.apache.gravitino.exceptions.IllegalJobTemplateOperationException;
 import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
+import org.apache.gravitino.exceptions.IllegalOntologyException;
+import org.apache.gravitino.exceptions.IllegalOntologyMappingException;
 import org.apache.gravitino.exceptions.IllegalPrivilegeException;
 import org.apache.gravitino.exceptions.IllegalRoleException;
 import org.apache.gravitino.exceptions.IllegalSemanticModelException;
 import org.apache.gravitino.exceptions.IllegalStatisticNameException;
 import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.JobTemplateAlreadyExistsException;
+import org.apache.gravitino.exceptions.KnowledgeBaseArticleAlreadyExistsException;
 import org.apache.gravitino.exceptions.MetalakeAlreadyExistsException;
 import org.apache.gravitino.exceptions.MetalakeInUseException;
 import org.apache.gravitino.exceptions.MetalakeNotInUseException;
 import org.apache.gravitino.exceptions.ModelAlreadyExistsException;
 import org.apache.gravitino.exceptions.ModelVersionAliasesAlreadyExistException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
+import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchFilesetException;
 import org.apache.gravitino.exceptions.NoSuchFunctionException;
 import org.apache.gravitino.exceptions.NoSuchGroupException;
 import org.apache.gravitino.exceptions.NoSuchJobException;
 import org.apache.gravitino.exceptions.NoSuchJobTemplateException;
+import org.apache.gravitino.exceptions.NoSuchKnowledgeBaseArticleException;
 import org.apache.gravitino.exceptions.NoSuchLocationNameException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchModelException;
 import org.apache.gravitino.exceptions.NoSuchModelVersionException;
 import org.apache.gravitino.exceptions.NoSuchModelVersionURINameException;
+import org.apache.gravitino.exceptions.NoSuchOntologyException;
+import org.apache.gravitino.exceptions.NoSuchOntologyMappingException;
 import org.apache.gravitino.exceptions.NoSuchPartitionException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.NoSuchRoleException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
+import org.apache.gravitino.exceptions.NoSuchSemanticModelRevisionException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NoSuchTopicException;
 import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.exceptions.NoSuchViewException;
 import org.apache.gravitino.exceptions.NonEmptyCatalogException;
+import org.apache.gravitino.exceptions.NonEmptyDomainException;
 import org.apache.gravitino.exceptions.NonEmptyMetalakeException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.NotInUseException;
+import org.apache.gravitino.exceptions.OntologyAlreadyExistsException;
+import org.apache.gravitino.exceptions.OntologyInUseException;
+import org.apache.gravitino.exceptions.OntologyMappingAlreadyExistsException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.PartitionAlreadyExistsException;
 import org.apache.gravitino.exceptions.PolicyAlreadyAssociatedException;
@@ -88,6 +104,7 @@ import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.exceptions.TopicAlreadyExistsException;
+import org.apache.gravitino.exceptions.UnapprovedTermException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
 import org.apache.gravitino.exceptions.UnmodifiableStatisticException;
 import org.apache.gravitino.exceptions.UserAlreadyExistsException;
@@ -235,6 +252,20 @@ public class ErrorHandlers {
   }
 
   /**
+   * Returns the error handler for domain operations.
+   *
+   * @return The domain error handler.
+   */
+  public static Consumer<ErrorResponse> domainErrorHandler() {
+    return DomainErrorHandler.INSTANCE;
+  }
+
+  /** Returns the error handler for Knowledge Base Article operations. */
+  static Consumer<ErrorResponse> articleErrorHandler() {
+    return ArticleErrorHandler.INSTANCE;
+  }
+
+  /**
    * Creates an error handler specific to policy operations.
    *
    * @return A Consumer representing the policy error handler.
@@ -313,6 +344,13 @@ public class ErrorHandlers {
    */
   public static Consumer<ErrorResponse> semanticModelErrorHandler() {
     return SemanticModelErrorHandler.INSTANCE;
+  }
+
+  /**
+   * @return A handler for ontology and mapping errors.
+   */
+  public static Consumer<ErrorResponse> ontologyErrorHandler() {
+    return OntologyErrorHandler.INSTANCE;
   }
 
   private ErrorHandlers() {}
@@ -813,6 +851,9 @@ public class ErrorHandlers {
         case ErrorConstants.ALREADY_EXISTS_CODE:
           throw new TopicAlreadyExistsException(errorMessage);
 
+        case ErrorConstants.UNSUPPORTED_OPERATION_CODE:
+          throw new UnsupportedOperationException(errorMessage);
+
         case ErrorConstants.FORBIDDEN_CODE:
           throw new ForbiddenException(errorMessage);
 
@@ -967,6 +1008,9 @@ public class ErrorHandlers {
         case ErrorConstants.NOT_IN_USE_CODE:
           throw new MetalakeNotInUseException(errorMessage);
 
+        case ErrorConstants.IN_USE_CODE:
+          throw new InUseException(errorMessage);
+
         case ErrorConstants.INTERNAL_ERROR_CODE:
           throw new RuntimeException(errorMessage);
 
@@ -1095,6 +1139,93 @@ public class ErrorHandlers {
     }
   }
 
+  /** Maps Article REST errors to the public Article API exceptions. */
+  private static class ArticleErrorHandler extends RestErrorHandler {
+    private static final ArticleErrorHandler INSTANCE = new ArticleErrorHandler();
+
+    @Override
+    public void accept(ErrorResponse response) {
+      String message = formatErrorMessage(response);
+      String type = response.getType();
+      switch (response.getCode()) {
+        case ErrorConstants.ILLEGAL_ARGUMENTS_CODE:
+          throw new IllegalArgumentException(message);
+        case ErrorConstants.NOT_FOUND_CODE:
+          if (NoSuchKnowledgeBaseArticleException.class.getSimpleName().equals(type)) {
+            throw new NoSuchKnowledgeBaseArticleException("%s", message);
+          }
+          if (NoSuchTermException.class.getSimpleName().equals(type)) {
+            throw new NoSuchTermException("%s", message);
+          }
+          if (NoSuchDomainException.class.getSimpleName().equals(type)) {
+            throw new NoSuchDomainException("%s", message);
+          }
+          if (NoSuchMetadataObjectException.class.getSimpleName().equals(type)) {
+            throw new NoSuchMetadataObjectException("%s", message);
+          }
+          if (NoSuchMetalakeException.class.getSimpleName().equals(type)) {
+            throw new NoSuchMetalakeException("%s", message);
+          }
+          throw new NotFoundException("%s", message);
+        case ErrorConstants.ALREADY_EXISTS_CODE:
+          if (KnowledgeBaseArticleAlreadyExistsException.class.getSimpleName().equals(type)) {
+            throw new KnowledgeBaseArticleAlreadyExistsException("%s", message);
+          }
+          throw new AlreadyExistsException("%s", message);
+        case ErrorConstants.OPTIMISTIC_LOCK_CONFLICT_CODE:
+          if (ArticleRevisionConflictException.class.getSimpleName().equals(type)) {
+            throw new ArticleRevisionConflictException("%s", message);
+          }
+          break;
+        case ErrorConstants.UNSUPPORTED_OPERATION_CODE:
+          if (UnapprovedTermException.class.getSimpleName().equals(type)) {
+            throw new UnapprovedTermException("%s", message);
+          }
+          break;
+        case ErrorConstants.NOT_IN_USE_CODE:
+          if (MetalakeNotInUseException.class.getSimpleName().equals(type)) {
+            throw new MetalakeNotInUseException("%s", message);
+          }
+          throw new NotInUseException("%s", message);
+        default:
+          break;
+      }
+      super.accept(response);
+    }
+  }
+
+  /** Error handler specific to domain operations. */
+  private static class DomainErrorHandler extends TagErrorHandler {
+    private static final DomainErrorHandler INSTANCE = new DomainErrorHandler();
+
+    @Override
+    public void accept(ErrorResponse response) {
+      String message = formatErrorMessage(response);
+      if (response.getCode() == ErrorConstants.NOT_FOUND_CODE) {
+        if (response.getType().equals(NoSuchDomainException.class.getSimpleName())) {
+          throw new NoSuchDomainException("%s", message);
+        }
+        if (response.getType().equals(NoSuchMetadataObjectException.class.getSimpleName())) {
+          throw new NoSuchMetadataObjectException("%s", message);
+        }
+      }
+      if (response.getCode() == ErrorConstants.ALREADY_EXISTS_CODE) {
+        if (response.getType().equals(DomainAlreadyExistsException.class.getSimpleName())) {
+          throw new DomainAlreadyExistsException("%s", message);
+        }
+        if (response.getType().equals(BackingTagAlreadyBoundException.class.getSimpleName())) {
+          throw new BackingTagAlreadyBoundException("%s", message);
+        }
+      }
+      if ((response.getCode() == ErrorConstants.UNSUPPORTED_OPERATION_CODE
+              || response.getCode() == ErrorConstants.NON_EMPTY_CODE)
+          && response.getType().equals(NonEmptyDomainException.class.getSimpleName())) {
+        throw new NonEmptyDomainException("%s", message);
+      }
+      super.accept(response);
+    }
+  }
+
   /** Error handler specific to Tag operations. */
   @SuppressWarnings("FormatStringAnnotation")
   private static class TagErrorHandler extends RestErrorHandler {
@@ -1157,6 +1288,10 @@ public class ErrorHandlers {
 
       switch (errorResponse.getCode()) {
         case ErrorConstants.ILLEGAL_ARGUMENTS_CODE:
+          // An access control policy naming a role that does not exist.
+          if (errorResponse.getType().equals(IllegalRoleException.class.getSimpleName())) {
+            throw new IllegalRoleException(errorMessage);
+          }
           throw new IllegalArgumentException(errorMessage);
 
         case ErrorConstants.NOT_FOUND_CODE:
@@ -1532,6 +1667,9 @@ public class ErrorHandlers {
           throw new IllegalArgumentException(errorMessage);
 
         case ErrorConstants.NOT_FOUND_CODE:
+          if (NoSuchMetadataObjectException.class.getSimpleName().equals(errorResponse.getType())) {
+            throw new NoSuchMetadataObjectException(errorMessage);
+          }
           if (NoSuchMetalakeException.class.getSimpleName().equals(errorResponse.getType())) {
             throw new NoSuchMetalakeException(errorMessage);
           } else if (NoSuchCatalogException.class.getSimpleName().equals(errorResponse.getType())) {
@@ -1542,6 +1680,11 @@ public class ErrorHandlers {
               .getSimpleName()
               .equals(errorResponse.getType())) {
             throw new NoSuchSemanticModelException(errorMessage);
+          }
+          if (NoSuchSemanticModelRevisionException.class
+              .getSimpleName()
+              .equals(errorResponse.getType())) {
+            throw new NoSuchSemanticModelRevisionException(errorMessage);
           }
           throw new NotFoundException(errorMessage);
 
@@ -1577,6 +1720,54 @@ public class ErrorHandlers {
 
         default:
           super.accept(errorResponse);
+      }
+    }
+  }
+
+  private static final class OntologyErrorHandler extends RestErrorHandler {
+    private static final OntologyErrorHandler INSTANCE = new OntologyErrorHandler();
+
+    @Override
+    public void accept(ErrorResponse response) {
+      String message = formatErrorMessage(response);
+      switch (response.getType()) {
+        case "IllegalOntologyException":
+          throw new IllegalOntologyException("%s", message);
+        case "IllegalOntologyMappingException":
+          throw new IllegalOntologyMappingException("%s", message);
+        case "NoSuchOntologyException":
+          throw new NoSuchOntologyException("%s", message);
+        case "NoSuchOntologyMappingException":
+          throw new NoSuchOntologyMappingException("%s", message);
+        case "OntologyAlreadyExistsException":
+          throw new OntologyAlreadyExistsException("%s", message);
+        case "OntologyInUseException":
+          throw new OntologyInUseException("%s", message);
+        case "OntologyMappingAlreadyExistsException":
+          throw new OntologyMappingAlreadyExistsException("%s", message);
+        case "CatalogNotInUseException":
+          throw new CatalogNotInUseException("%s", message);
+        case "MetalakeNotInUseException":
+          throw new MetalakeNotInUseException("%s", message);
+        case "NoSuchSemanticModelException":
+          throw new NoSuchSemanticModelException("%s", message);
+        case "NoSuchMetalakeException":
+          throw new NoSuchMetalakeException("%s", message);
+        case "NoSuchCatalogException":
+          throw new NoSuchCatalogException("%s", message);
+        case "NoSuchSchemaException":
+          throw new NoSuchSchemaException("%s", message);
+        default:
+          switch (response.getCode()) {
+            case ErrorConstants.ILLEGAL_ARGUMENTS_CODE:
+              throw new IllegalArgumentException(message);
+            case ErrorConstants.ALREADY_EXISTS_CODE:
+              throw new AlreadyExistsException("%s", message);
+            case ErrorConstants.NOT_FOUND_CODE:
+              throw new NotFoundException("%s", message);
+            default:
+              super.accept(response);
+          }
       }
     }
   }

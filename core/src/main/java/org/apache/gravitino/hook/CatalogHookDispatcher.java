@@ -69,6 +69,12 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
   }
 
   @Override
+  public Catalog[] listCatalogsInfo(Namespace namespace, boolean includeProperties)
+      throws NoSuchMetalakeException {
+    return dispatcher.listCatalogsInfo(namespace, includeProperties);
+  }
+
+  @Override
   public Catalog loadCatalog(NameIdentifier ident) throws NoSuchCatalogException {
     return dispatcher.loadCatalog(ident);
   }
@@ -187,6 +193,20 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
       Map<String, String> properties)
       throws Exception {
     dispatcher.testConnection(ident, type, provider, comment, properties);
+  }
+
+  @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    dispatcher.testConnection(
+        ident, type, provider, comment, properties, secretBindings, secretReferences);
   }
 
   @Override

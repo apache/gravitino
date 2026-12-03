@@ -83,10 +83,13 @@ import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.InvalidConfigurationException;
+import org.apache.kafka.common.errors.InvalidPartitionsException;
 import org.apache.kafka.common.errors.InvalidReplicationFactorException;
+import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.slf4j.Logger;
@@ -97,6 +100,17 @@ public class KafkaCatalogOperations implements CatalogOperations, SupportsSchema
   private static final Logger LOG = LoggerFactory.getLogger(KafkaCatalogOperations.class);
   private static final String DEFAULT_SCHEMA_NAME = "default";
   @VisibleForTesting static final String CLIENT_ID_TEMPLATE = "%s-%s.%s";
+
+  // Kafka resolves "${provider:path:key}" placeholders in client configs through the providers
+  // named by "config.providers". Those providers read the Gravitino server's own environment
+  // variables and files, so they must not be selectable through catalog properties.
+  @VisibleForTesting static final String CONFIG_PROVIDERS_KEY = "config.providers";
+
+  // JVM system property that lists the token endpoints Kafka's OAUTHBEARER login callback handler
+  // may fetch from. The name is a literal because Kafka declares it only in an internal class.
+  @VisibleForTesting
+  static final String OAUTHBEARER_ALLOWED_URLS_PROPERTY =
+      "org.apache.kafka.sasl.oauthbearer.allowed.urls";
 
   private final EntityStore store;
   private final IdGenerator idGenerator;
@@ -120,6 +134,7 @@ public class KafkaCatalogOperations implements CatalogOperations, SupportsSchema
   public void initialize(
       Map<String, String> config, CatalogInfo info, HasPropertyMetadata propertiesMetadata)
       throws RuntimeException {
+    applyClientJvmDefaults();
     this.propertiesMetadata = propertiesMetadata;
     Preconditions.checkArgument(
         config.containsKey(KafkaCatalogPropertiesMetadata.BOOTSTRAP_SERVERS),
@@ -141,6 +156,7 @@ public class KafkaCatalogOperations implements CatalogOperations, SupportsSchema
                 Collectors.toMap(
                     e -> e.getKey().substring(CATALOG_BYPASS_PREFIX.length()),
                     Map.Entry::getValue));
+    checkNoConfigProviders(config);
     adminClientConfig.putAll(bypassConfigs);
     adminClientConfig.put(
         AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
@@ -291,6 +307,12 @@ public class KafkaCatalogOperations implements CatalogOperations, SupportsSchema
     } catch (ExecutionException e) {
       if (e.getCause() instanceof TopicExistsException) {
         throw new TopicAlreadyExistsException(e, "Topic %s already exists", ident);
+
+      } else if (e.getCause() instanceof InvalidPartitionsException) {
+        throw ExceptionMessages.illegalArgument("Invalid partition count for topic " + ident, e);
+
+      } else if (e.getCause() instanceof InvalidTopicException) {
+        throw ExceptionMessages.illegalArgument("Invalid topic name " + ident, e);
 
       } else if (e.getCause() instanceof InvalidReplicationFactorException) {
         throw ExceptionMessages.illegalArgument("Invalid replication factor for topic " + ident, e);
@@ -450,6 +472,36 @@ public class KafkaCatalogOperations implements CatalogOperations, SupportsSchema
       adminClient.close();
       adminClient = null;
     }
+  }
+
+  /**
+   * Sets secure defaults for the Kafka client JVM properties that the operator has not set.
+   *
+   * <p>The Kafka client reads these JVM system properties each time it is created, and a catalog
+   * property cannot change them. An operator sets them with {@code -D} in {@code JAVA_OPTS}, {@code
+   * JAVA_TOOL_OPTIONS} or {@code JDK_JAVA_OPTIONS}, and the JVM has merged them into system
+   * properties before this method runs, so it only fills in the ones that are absent.
+   *
+   * <p>An empty {@code org.apache.kafka.sasl.oauthbearer.allowed.urls} stops Kafka's OAUTHBEARER
+   * login callback handler from fetching a token from any {@code
+   * sasl.oauthbearer.token.endpoint.url}, such as a {@code file://} URL. A catalog that uses the
+   * handler needs the operator to list its token endpoint. {@code
+   * org.apache.kafka.automatic.config.providers=none} makes the Kafka client reject every {@code
+   * config.providers} class, even one that a client config names, unless the operator lists it in
+   * this property with {@code -D}. The defaults live in the server JVM only, so processes that the
+   * server starts do not inherit them.
+   *
+   * <p>System properties are JVM-wide, so every Kafka client in the server JVM whose Kafka version
+   * supports a property reads it, whichever classloader the client comes from, whether it belongs
+   * to a catalog or to a plugin. A client of an older version, such as Kafka 3.4.0, reads neither
+   * property and keeps its previous behavior. The defaults are set when Gravitino first initializes
+   * Kafka catalog operations, including a connection test before a catalog is created, not when the
+   * server starts.
+   */
+  @VisibleForTesting
+  static void applyClientJvmDefaults() {
+    System.getProperties().putIfAbsent(AbstractConfig.AUTOMATIC_CONFIG_PROVIDERS_PROPERTY, "none");
+    System.getProperties().putIfAbsent(OAUTHBEARER_ALLOWED_URLS_PROPERTY, "");
   }
 
   /**
@@ -631,5 +683,29 @@ public class KafkaCatalogOperations implements CatalogOperations, SupportsSchema
     } catch (IOException ioe) {
       throw ExceptionMessages.wrap("Failed to create default schema for Kafka catalog", ioe);
     }
+  }
+
+  /**
+   * Rejects Kafka config provider properties passed through the bypass prefix.
+   *
+   * @param config the catalog configuration
+   * @throws IllegalArgumentException if any {@code gravitino.bypass.config.providers} property is
+   *     set
+   */
+  static void checkNoConfigProviders(Map<String, String> config) {
+    String disallowedKeys =
+        config.keySet().stream()
+            .filter(KafkaCatalogOperations::isConfigProviderKey)
+            .sorted()
+            .collect(Collectors.joining(", "));
+    Preconditions.checkArgument(
+        disallowedKeys.isEmpty(),
+        "Kafka config providers are not supported, please remove the properties: %s",
+        disallowedKeys);
+  }
+
+  private static boolean isConfigProviderKey(String key) {
+    String providersKey = CATALOG_BYPASS_PREFIX + CONFIG_PROVIDERS_KEY;
+    return key.equals(providersKey) || key.startsWith(providersKey + ".");
   }
 }

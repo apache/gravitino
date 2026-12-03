@@ -31,6 +31,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.cache.RedisEntityCache;
+import org.apache.gravitino.storage.relational.CoreBackend;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -58,6 +59,7 @@ import redis.clients.jedis.exceptions.JedisException;
  * works from a host that can route to it, which a Linux Docker host (the CI runners) can and Docker
  * Desktop cannot. On a host that cannot reach the container the suite is skipped, with the reason.
  */
+@CoreBackend.H2
 @Tag("gravitino-docker-test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class RedisClusterEntityCacheIT extends RedisEntityCacheTestBase {

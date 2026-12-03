@@ -28,7 +28,24 @@ plugins {
 // Note: exclusion lists here are intentionally kept in sync with hive-metastore3-libs/build.gradle.kts.
 // Guava and Logback are excluded because they are provided by the Gravitino runtime classpath.
 
+// Keeps the Jackson artifacts pulled in by hadoop-mapreduce-client-core (via hadoop-yarn-common)
+// on the Jackson version of the catalog. The BOM sits in a dedicated configuration so that it
+// only applies to this module and is not exported to the modules that depend on it.
+val jacksonBom: Configuration by configurations.creating {
+  isCanBeConsumed = false
+  isCanBeResolved = false
+}
+listOf(
+  "compileClasspath",
+  "runtimeClasspath",
+  "testCompileClasspath",
+  "testRuntimeClasspath"
+).forEach {
+  configurations.named(it) { extendsFrom(jacksonBom) }
+}
+
 dependencies {
+  jacksonBom(platform(libs.jackson.bom))
   // Only needed to compile HiveShimV2 against the shared HiveShim base class; compileOnly keeps
   // hive-metastore-common's own classes out of the shaded runtime jar produced by copyDepends.
   compileOnly(project(":catalogs:hive-metastore-common"))
@@ -39,6 +56,12 @@ dependencies {
     implementation(libs.snappy.java)
     implementation(libs.commons.beanutils)
     implementation(libs.woodstox.core)
+    // Not a new dependency: hadoop-common, hadoop-auth, Curator and the Hive shims already bring
+    // ZooKeeper transitively, resolved to 3.6.3 (end of life). Gravitino does not use ZooKeeper; only
+    // Hadoop/Hive code paths that Gravitino does not call (HA failover, ZooKeeper token stores and
+    // discovery) reference it. This constraint only upgrades the version that is shipped.
+    implementation(libs.zookeeper)
+    implementation(libs.zookeeper.jute)
   }
 
   implementation(libs.hadoop3.common) {
@@ -54,19 +77,25 @@ dependencies {
     exclude(group = "net.java.dev.jets3t")
     exclude(group = "org.apache.avro")
     exclude(group = "org.apache.logging.log4j")
+    // hadoop-common 3.4 declares these, Hadoop 3.3 did not bring them. No Hadoop class on the
+    // metastore client path uses them.
+    exclude(group = "org.bouncycastle", module = "bcprov-jdk18on")
+    exclude(group = "org.codehaus.jettison", module = "jettison")
     exclude(group = "org.eclipse.jetty")
     exclude(group = "org.eclipse.jetty.aggregate", module = "jetty-all")
     exclude(group = "org.eclipse.jetty.orbit", module = "javax.servlet")
     exclude(group = "org.slf4j")
   }
   implementation(libs.hadoop3.mapreduce.client.core) {
+    exclude(group = "ch.qos.logback")
     exclude(group = "ch.qos.reload4j")
     exclude(group = "com.github.pjfanning", module = "jersey-json")
     exclude(group = "com.github.spotbugs")
     exclude(group = "com.google.code.findbugs")
     exclude(group = "com.google.guava")
     exclude(group = "com.sun.jersey")
-    exclude(group = "io.netty", module = "netty")
+    // hadoop-mapreduce-client-core 3.4 brings netty-all and the netty modules, which are not needed.
+    exclude(group = "io.netty")
     exclude(group = "log4j")
     exclude(group = "org.apache.avro")
     exclude(group = "org.apache.logging.log4j")

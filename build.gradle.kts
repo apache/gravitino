@@ -27,20 +27,26 @@ import com.github.jk1.license.filter.LicenseBundleNormalizer
 import com.github.jk1.license.render.InventoryHtmlReportRenderer
 import com.github.jk1.license.render.ReportRenderer
 import com.github.vlsi.gradle.dsl.configureEach
+import groovy.json.JsonSlurper
 import net.ltgt.gradle.errorprone.errorprone
 import org.apache.tools.zip.ZipEntry
 import org.apache.tools.zip.ZipOutputStream
 import org.gradle.api.attributes.java.TargetJvmVersion
+import org.gradle.api.publish.maven.tasks.GenerateMavenPom
+import org.gradle.api.publish.tasks.GenerateModuleMetadata
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.internal.hash.ChecksumService
 import org.gradle.internal.os.OperatingSystem
 import org.gradle.kotlin.dsl.support.serviceOf
+import org.w3c.dom.Element
+import org.w3c.dom.Node
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.zip.ZipFile
+import javax.xml.parsers.DocumentBuilderFactory
 
 Locale.setDefault(Locale.US)
 
@@ -405,7 +411,11 @@ allprojects {
         // logging so plugin log output routes into Trino's unified log, instead of SLF4J.
         // integration-test is intentionally excluded from this carve-out: it runs outside
         // Trino's isolated plugin classloader, so it should keep using SLF4J as normal.
-        if (!project.path.startsWith(":trino-connector:trino-connector")) {
+        // The :trino-connector project itself formats the shared common-* source trees.
+        val isTrinoPluginSource =
+          project.path == ":trino-connector" ||
+            project.path.startsWith(":trino-connector:trino-connector")
+        if (!isTrinoPluginSource) {
           replaceRegex(
             "Use SLF4J Logger instead of other logging frameworks",
             "import\\s+.*\\.(Logger|LoggerFactory);",
@@ -583,6 +593,8 @@ fun excludePackagesForSparkConnector(project: Project) {
 }
 
 val commonsBeanutilsVersion: String = libs.versions.commons.beanutils.get()
+val httpcore5Version: String = libs.versions.httpcore5.get()
+val jsr305Dependency = libs.jsr305
 
 subprojects {
   // Gravitino Python client project didn't need to apply the java plugin
@@ -604,20 +616,30 @@ subprojects {
   // Force upgrade commons-beanutils/snappy-java for all subprojects to resolve outdated transitive versions
   // commons-beanutils: pulled by Hadoop, Hive, Spark, Flink, etc.
   // snappy-java: pulled by Hadoop, Kafka, Iceberg, etc.
+  // httpcore5/httpcore5-h2: pulled by httpclient5 (directly and via Iceberg), whose POM still
+  // manages them on the 5.3/5.4.0 line; force the 5.4.4 patch so every module uses the same,
+  // latest 5.4 patch. It stays API-compatible with the httpclient5 versions on the classpath.
   configurations.all {
     resolutionStrategy.force("commons-beanutils:commons-beanutils:$commonsBeanutilsVersion")
     resolutionStrategy.force("org.xerial.snappy:snappy-java:$snappyJavaVersion")
+    resolutionStrategy.force("org.apache.httpcomponents.core5:httpcore5:$httpcore5Version")
+    resolutionStrategy.force("org.apache.httpcomponents.core5:httpcore5-h2:$httpcore5Version")
 
     // Exclude log4j 1.x (CVE-2020-9493, CVSS 9.8) pulled transitively by Hive and Hadoop.
     // The safe log4j-1.2-api bridge from Log4j 2.x is already included in the log4j bundle.
     exclude(group = "log4j", module = "log4j")
   }
-
   repositories {
     mavenCentral()
     mavenLocal()
   }
 
+  // Guava no longer brings jsr305 transitively since 33.5.0, but the sources use
+  // javax.annotation.Nullable and friends. Keep them on the compile classpath only.
+  dependencies {
+    compileOnly(jsr305Dependency)
+    testCompileOnly(jsr305Dependency)
+  }
   val jdk8CompatibleProjectPathPrefixes = setOf(
     ":api",
     ":common",
@@ -638,7 +660,9 @@ subprojects {
   // though the rest of :spark-connector (3.x) stays on Java 8.
   val jdk17OnlyProjectPaths = setOf(
     ":spark-connector:spark-4.0",
-    ":spark-connector:spark-runtime-4.0"
+    ":spark-connector:spark-runtime-4.0",
+    ":spark-connector:spark-4.1",
+    ":spark-connector:spark-runtime-4.1"
   )
 
   fun compatibleWithJDK8(project: Project): Boolean {
@@ -786,7 +810,8 @@ subprojects {
       projectName == "client-java" ||
       projectName == "client-cli" ||
       projectName == "common" ||
-      projectName == "filesystem-hadoop3"
+      projectName == "filesystem-hadoop3" ||
+      project.path == ":plugins:maintenance"
     ) {
       options {
         (this as CoreJavadocOptions).addStringOption("Xwerror", "-quiet")
@@ -808,7 +833,7 @@ subprojects {
   // These notices cover copied production sources, not dependencies declared only in the POM.
   val sourceNoticeNames = mapOf(
     ":api" to listOf("spark", "iceberg"),
-    ":common" to listOf("iceberg", "hadoop"),
+    ":common" to listOf("iceberg", "hadoop", "ossie"),
     ":core" to listOf("spark", "iceberg", "kafka", "aws"),
     ":clients:client-java" to listOf("iceberg"),
     ":bundles:aws" to listOf("doris"),
@@ -817,6 +842,7 @@ subprojects {
     ":catalogs:catalog-lakehouse-paimon" to listOf("paimon"),
     ":spark-connector:spark-3.5" to listOf("iceberg"),
     ":spark-connector:spark-4.0" to listOf("iceberg"),
+    ":spark-connector:spark-4.1" to listOf("iceberg"),
     ":server-common" to listOf("hadoop"),
     ":iceberg:iceberg-common" to listOf("iceberg"),
     ":iceberg:iceberg-rest-server" to listOf("iceberg"),
@@ -833,7 +859,8 @@ subprojects {
     // SparkTransformConverter's Iceberg-derived findWidth method is private and absent from Javadoc.
     sourceNotices.set(
       when (project.path) {
-        ":spark-connector:spark-3.5", ":spark-connector:spark-4.0" -> sourceNoticeNames.filterNot { it == "iceberg" }
+        ":spark-connector:spark-3.5", ":spark-connector:spark-4.0", ":spark-connector:spark-4.1" ->
+          sourceNoticeNames.filterNot { it == "iceberg" }
         else -> sourceNoticeNames
       }
     )
@@ -879,6 +906,84 @@ subprojects {
     shadowJar.configure {
       dependsOn(bundledLegalFiles)
       transform(LegalFilesTransformer(bundledLegalFiles.get().outputArchive.get().asFile))
+    }
+
+    // A module that declares a `shadedDependencies` configuration packages those inputs into its
+    // shaded jar, so they must not be republished as dependencies: consumers resolving the
+    // coordinate would otherwise download unshaded copies of the classes the jar already contains.
+    // See https://github.com/apache/gravitino/issues/13171
+    afterEvaluate {
+      if (configurations.findByName("shadedDependencies") == null) {
+        return@afterEvaluate
+      }
+      // The plain `jar` is an empty placeholder (classifier `empty`); the actual content lives in
+      // the shaded jar. Point the ordinary Java variants at the shaded jar so consumers resolving
+      // through Gradle module metadata get the implementation classes. Otherwise `runtimeElements`
+      // selects the empty jar and, with the bundled inputs no longer published as dependencies,
+      // consumers receive neither the classes nor the transitive dependencies.
+      listOf("apiElements", "runtimeElements").forEach { variantName ->
+        configurations.named(variantName) {
+          outgoing.artifacts.clear()
+          outgoing.artifact(tasks.named("shadowJar"))
+        }
+      }
+      val generatePom = tasks.named<GenerateMavenPom>("generatePomFileForMavenJavaPublication")
+      val verifyShadedRuntimePom = tasks.register("verifyShadedRuntimePom") {
+        group = "verification"
+        description = "Fails when a self-contained shaded artifact republishes bundled inputs."
+        val pom = generatePom.map { it.destination }
+        dependsOn(generatePom)
+        doLast {
+          val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(pom.get())
+          val published = document.getElementsByTagName("dependency")
+          check(published.length == 0) {
+            val coordinates =
+              (0 until published.length).joinToString { index ->
+                val element = published.item(index) as Element
+                val children = (0 until element.childNodes.length).map { element.childNodes.item(it) }
+                fun childText(name: String) =
+                  children
+                    .firstOrNull { it.nodeType == Node.ELEMENT_NODE && it.nodeName == name }
+                    ?.textContent
+                "${childText("groupId")}:${childText("artifactId")}"
+              }
+            "${project.path} publishes dependencies its jar already contains: $coordinates"
+          }
+        }
+      }
+      val generateMetadata =
+        tasks.named<GenerateModuleMetadata>("generateMetadataFileForMavenJavaPublication")
+      val shadedJarName = tasks.named<ShadowJar>("shadowJar").flatMap { it.archiveFileName }
+      val verifyShadedRuntimeModuleMetadata =
+        tasks.register("verifyShadedRuntimeModuleMetadata") {
+          group = "verification"
+          description =
+            "Fails when the ordinary Java variants do not expose the shaded jar, or republish bundled dependencies."
+          dependsOn(generateMetadata)
+          val metadataFile = generateMetadata.flatMap { it.outputFile }
+          doLast {
+            @Suppress("UNCHECKED_CAST")
+            val variants =
+              (JsonSlurper().parse(metadataFile.get().asFile) as Map<String, Any>)["variants"]
+                as List<Map<String, Any>>
+            listOf("apiElements", "runtimeElements").forEach { variantName ->
+              val variant = variants.first { it["name"] == variantName }
+
+              @Suppress("UNCHECKED_CAST")
+              val files = (variant["files"] as List<Map<String, String>>).map { it["name"] }
+              check(files == listOf(shadedJarName.get())) {
+                "${project.path} variant $variantName publishes $files instead of the shaded jar ${shadedJarName.get()}"
+              }
+              check((variant["dependencies"] as? List<*>).orEmpty().isEmpty()) {
+                "${project.path} variant $variantName republishes dependencies its jar already contains"
+              }
+            }
+          }
+        }
+      tasks.named("check") {
+        dependsOn(verifyShadedRuntimePom)
+        dependsOn(verifyShadedRuntimeModuleMetadata)
+      }
     }
   }
   if (project.path == ":clients:cli") {
@@ -1165,6 +1270,54 @@ jacoco {
   reportsDirectory.set(layout.buildDirectory.dir("JacocoReport"))
 }
 
+// Single source of truth for which runtime jars land in distribution/package/libs.
+// Consumers (e.g. optimizer packaging) must derive from packageLibsJarNames — do not re-list jars.
+fun Project.contributesRuntimeJarsToPackageLibs(): Boolean {
+  val parentName = parent?.name
+  return !name.startsWith("authorization") &&
+    !name.startsWith("catalog") &&
+    !name.startsWith("cli") &&
+    !name.startsWith("client") &&
+    !name.startsWith("filesystem") &&
+    !name.startsWith("flink") &&
+    !name.startsWith("iceberg") &&
+    !name.startsWith("lance") &&
+    !name.startsWith("optimizer") &&
+    !name.startsWith("spark") &&
+    !name.startsWith("hive-metastore") &&
+    !name.startsWith("trino-connector") &&
+    name != "hadoop-common" &&
+    name != "integration-test" &&
+    parentName != "bundles" &&
+    parentName != "maintenance" &&
+    parentName != "plugins" &&
+    name != "mcp-server"
+}
+
+fun Project.packageLibsRuntimeJars(): FileCollection {
+  var collection: FileCollection = files()
+  subprojects.forEach { sp ->
+    if (!sp.contributesRuntimeJarsToPackageLibs()) {
+      return@forEach
+    }
+    val runtime = sp.configurations.findByName("runtimeClasspath") ?: return@forEach
+    if (!runtime.isCanBeResolved) {
+      return@forEach
+    }
+    collection =
+      collection.plus(
+        runtime.asFileTree.matching {
+          // Historical package exclude (annotation-only jar); keep beside this helper only.
+          exclude("error_prone_annotations-*.jar")
+        }
+      )
+  }
+  return collection
+}
+
+extra["packageLibsJarNames"] =
+  provider { packageLibsRuntimeJars().files.mapTo(sortedSetOf()) { it.name } }
+
 tasks {
   val projectDir = layout.projectDirectory
   val outputDir = projectDir.dir("distribution")
@@ -1303,6 +1456,14 @@ tasks {
       }
 
       copy {
+        from(projectDir.dir("scripts")) {
+          include("**/iceberg-*.sql")
+          into("${rootProject.name}-iceberg-rest-server/scripts")
+        }
+        into(outputDir)
+      }
+
+      copy {
         from(projectDir.dir("licenses")) { into("${rootProject.name}-iceberg-rest-server/licenses") }
         from(projectDir.file("LICENSE.iceberg")) { into("${rootProject.name}-iceberg-rest-server") }
         from(projectDir.file("NOTICE.iceberg")) { into("${rootProject.name}-iceberg-rest-server") }
@@ -1361,18 +1522,19 @@ tasks {
   }
 
   val compileTrinoConnector by registering {
-    dependsOn("trino-connector:trino-connector-473-478:copyLibs")
+    dependsOn("trino-connector:trino-connector-482-483:copyLibs")
     group = "gravitino distribution"
   }
 
   val assembleDistribution by registering(Tar::class) {
     dependsOn(
       compileDistribution,
-      ":trino-connector:trino-connector-440-445:assembleTrinoConnector",
-      ":trino-connector:trino-connector-446-451:assembleTrinoConnector",
-      ":trino-connector:trino-connector-452-468:assembleTrinoConnector",
       ":trino-connector:trino-connector-469-472:assembleTrinoConnector",
-      ":trino-connector:trino-connector-473-478:assembleTrinoConnector",
+      ":trino-connector:trino-connector-473-477:assembleTrinoConnector",
+      ":trino-connector:trino-connector-478-479:assembleTrinoConnector",
+      ":trino-connector:trino-connector-480:assembleTrinoConnector",
+      ":trino-connector:trino-connector-481:assembleTrinoConnector",
+      ":trino-connector:trino-connector-482-483:assembleTrinoConnector",
       "assembleIcebergRESTServer",
       "assembleLanceRESTServer"
     )
@@ -1488,32 +1650,8 @@ tasks {
   }
 
   register("copySubprojectDependencies", Copy::class) {
-    subprojects.forEach() {
-      if (!it.name.startsWith("authorization") &&
-        !it.name.startsWith("catalog") &&
-        !it.name.startsWith("cli") &&
-        !it.name.startsWith("client") &&
-        !it.name.startsWith("filesystem") &&
-        !it.name.startsWith("flink") &&
-        !it.name.startsWith("iceberg") &&
-        !it.name.startsWith("lance") &&
-        !it.name.startsWith("optimizer") &&
-        !it.name.startsWith("spark") &&
-        !it.name.startsWith("hive-metastore") &&
-        !it.name.startsWith("trino-connector") &&
-        it.name != "hadoop-common" &&
-        it.name != "integration-test" &&
-        it.parent?.name != "bundles" &&
-        it.parent?.name != "maintenance" &&
-        it.parent?.name != "plugins" &&
-        it.name != "mcp-server"
-      ) {
-        from(it.configurations.runtimeClasspath) {
-          exclude("error_prone_annotations-*.jar")
-        }
-        into("distribution/package/libs")
-      }
-    }
+    from(packageLibsRuntimeJars())
+    into("distribution/package/libs")
     setDuplicatesStrategy(DuplicatesStrategy.EXCLUDE)
   }
 
