@@ -49,6 +49,7 @@ import org.apache.iceberg.Schema;
 import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.aws.AwsClientProperties;
+import org.apache.iceberg.aws.HttpClientProperties;
 import org.apache.iceberg.aws.glue.GlueCatalog;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.Namespace;
@@ -70,6 +71,10 @@ import org.apache.iceberg.types.Types.StructType;
 import org.apache.iceberg.types.Types.TimeType;
 import org.apache.iceberg.types.Types.TimestampType;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3ClientBuilder;
 
 class TestGlueIcebergTableHelper {
 
@@ -363,6 +368,25 @@ class TestGlueIcebergTableHelper {
     assertEquals("apache", icebergProps.get("http-client.type"));
     assertEquals("2500", icebergProps.get("http-client.apache.connection-timeout-ms"));
     assertEquals("2500", icebergProps.get("http-client.apache.socket-timeout-ms"));
+  }
+
+  @Test
+  void testIcebergHttpClientTypeApacheBuildsAnS3Client() {
+    Map<String, String> config = new HashMap<>();
+    config.put(GlueConstants.AWS_REGION, "us-east-1");
+    config.put(GlueConstants.WAREHOUSE, "s3://test-bucket/warehouse");
+    Map<String, String> icebergProps = GlueIcebergTableHelper.buildIcebergCatalogProperties(config);
+
+    // Iceberg loads the Apache HTTP client of the AWS SDK by reflection, so a client that is not
+    // on the runtime classpath only fails here, not at compile time.
+    S3ClientBuilder builder =
+        S3Client.builder()
+            .region(Region.US_EAST_1)
+            .credentialsProvider(AnonymousCredentialsProvider.create());
+    new HttpClientProperties(icebergProps).applyHttpClientConfigurations(builder);
+    try (S3Client client = builder.build()) {
+      assertEquals("s3", client.serviceName());
+    }
   }
 
   @Test
