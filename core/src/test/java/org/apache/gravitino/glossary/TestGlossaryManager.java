@@ -997,6 +997,38 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
+<<<<<<< HEAD
+=======
+  void testDeferredDeletionUsesLiveStatus() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryManager gated = approvalManager();
+    manager.createTerm(LAKE, TermSpec.builder("Live").build());
+    gated.alterTerm(LAKE, "Live", TermChange.setStatus(GlossaryTerm.Status.DRAFT));
+    Assertions.assertThrows(ForbiddenException.class, () -> gated.dropTerm(LAKE, "Live"));
+    GlossaryTermEntity deprecation =
+        gated.alterTerm(LAKE, "Live", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    gated.publishCandidate(LAKE, deprecation.id(), deprecation.publication().revisionId());
+    Assertions.assertTrue(gated.dropTerm(LAKE, "Live"));
+    manager.createTerm(
+        LAKE, TermSpec.builder("Live draft").withStatus(GlossaryTerm.Status.DRAFT).build());
+    Assertions.assertTrue(gated.dropTerm(LAKE, "Live draft"));
+    GlossaryTermEntity draft =
+        gated.createTerm(
+            LAKE, TermSpec.builder("Private").withStatus(GlossaryTerm.Status.DRAFT).build());
+    Assertions.assertTrue(gated.dropTerm(LAKE, "Private"));
+    Assertions.assertFalse(gated.dropTerm(LAKE, "Private"));
+    GlossaryTermEntity submitted = gated.createTerm(LAKE, TermSpec.builder("Submitted").build());
+    Assertions.assertTrue(gated.dropTerm(LAKE, "Submitted"));
+    Assertions.assertThrows(
+        TermVersionConflictException.class, () -> gated.publishCandidate(LAKE, submitted.id(), 1));
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> gated.getTermRevision(LAKE, draft.id(), 1));
+    Assertions.assertNotEquals(
+        draft.id(), manager.createTerm(LAKE, TermSpec.builder("Private").build()).id());
+  }
+
+  @TestTemplate
+>>>>>>> 625659073 ([MINOR] fix(core): Use revision APIs when deleting unpublished glossary terms (#15594))
   void testCreateOwnerAndDropInEveryStatus() throws IOException {
     long lakeId = createAndInsertMakeLake(LAKE).id();
     String user = PrincipalUtils.getCurrentUserName();

@@ -1383,6 +1383,49 @@ public final class GlossaryManager {
     return editPublishedTerm(metalake, ident, conditional, token, changes, false);
   }
 
+<<<<<<< HEAD
+=======
+  private static void requireDeletableStatus(GlossaryTermEntity term) {
+    if (term.status() == GlossaryTerm.Status.APPROVED) {
+      throw new ForbiddenException("Deprecate the approved glossary term before deleting it");
+    }
+  }
+
+  // Unpublished creates have a name reservation and revision rows, but no live definition or
+  // bindings.
+  // The metalake hierarchy mutex serializes deletion with candidate edits and publication.
+  private boolean dropUnpublishedTerm(NameIdentifier ident, long lake) {
+    String metalake = ident.namespace().level(0);
+    return withRevisionMapper(
+        mapper -> {
+          Long id = mapper.findTermIdByReservedName(lake, GlossaryTermNames.key(ident.name()));
+          if (id == null) return false;
+          Head head = mapper.getRevisionHeadByMetalakeAndTermId(lake, id);
+          Revision row = mapper.getRevisionByTermIdAndRevisionId(id, head.getCandidateRevision());
+          Snapshot snapshot = GlossaryTermRevisions.decodeSnapshot(row);
+          GlossaryTermEntity term = snapshot.term(ident.namespace());
+          GlossaryAccess access = accessForMetalake(metalake);
+          lockAuthorityDomains(lake, id, snapshot, access);
+          TermPublication publication =
+              readablePublication(head, row, access, snapshot, term, null);
+          if (publication == null) return false;
+          if (!access.canManage(revisionAuthority(access, head, snapshot, term))) {
+            throw new ForbiddenException("Deleting a glossary term requires MANAGE_DEFINITIONS");
+          }
+          GlossaryTermEntity draft =
+              revisionView(snapshot, term, access, publication, term.version());
+          handler.handle(
+              draft,
+              null,
+              () -> {
+                mapper.deleteRevisionsByTermId(id);
+                mapper.deleteRevisionHeadByTermId(id);
+              });
+          return true;
+        });
+  }
+
+>>>>>>> 625659073 ([MINOR] fix(core): Use revision APIs when deleting unpublished glossary terms (#15594))
   private GlossaryTermEntity editWithPublicationToken(
       String metalake,
       NameIdentifier ident,
