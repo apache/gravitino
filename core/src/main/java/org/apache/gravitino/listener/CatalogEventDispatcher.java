@@ -21,6 +21,7 @@ package org.apache.gravitino.listener;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
@@ -104,9 +105,20 @@ public class CatalogEventDispatcher implements CatalogDispatcher {
 
   @Override
   public Catalog[] listCatalogsInfo(Namespace namespace) throws NoSuchMetalakeException {
+    return listCatalogsInfo(namespace, () -> dispatcher.listCatalogsInfo(namespace));
+  }
+
+  @Override
+  public Catalog[] listCatalogsInfo(Namespace namespace, boolean includeProperties)
+      throws NoSuchMetalakeException {
+    return listCatalogsInfo(
+        namespace, () -> dispatcher.listCatalogsInfo(namespace, includeProperties));
+  }
+
+  private Catalog[] listCatalogsInfo(Namespace namespace, Supplier<Catalog[]> listOperation) {
     eventBus.dispatchEvent(new ListCatalogPreEvent(PrincipalUtils.getCurrentUserName(), namespace));
     try {
-      Catalog[] catalogs = dispatcher.listCatalogsInfo(namespace);
+      Catalog[] catalogs = listOperation.get();
       eventBus.dispatchEvent(
           new ListCatalogEvent(
               PrincipalUtils.getCurrentUserName(),
@@ -229,6 +241,28 @@ public class CatalogEventDispatcher implements CatalogDispatcher {
         catalogInfo,
         null,
         () -> dispatcher.testConnection(ident, type, provider, comment, properties));
+  }
+
+  @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    // Events carry only the non-secret properties; secret plaintext is never dispatched.
+    CatalogInfo catalogInfo =
+        new CatalogInfo(ident.name(), type, provider, comment, properties, null);
+    dispatchTestConnection(
+        ident,
+        catalogInfo,
+        null,
+        () ->
+            dispatcher.testConnection(
+                ident, type, provider, comment, properties, secretBindings, secretReferences));
   }
 
   @Override

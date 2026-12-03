@@ -800,6 +800,38 @@ gcli.sh role grant --name catalog_postgres --role admin --privilege create_table
 gcli.sh role revoke --metalake metalake_demo --name catalog_postgres --role admin --privilege create_table modify_table
 ```
 
+#### Glossary Privileges on a Metalake
+
+Supply the metalake and omit `--name` to grant or revoke a metalake privilege.
+The CLI revokes by name, removing any explicit ALLOW or DENY for that privilege on the target.
+These commands grant and then revoke permission to create definitions for the `editor` role.
+
+```bash
+gcli.sh role grant --metalake metalake_demo --role editor --privilege create_definition
+gcli.sh role revoke --metalake metalake_demo --role editor --privilege create_definition
+```
+
+`view_definition` permits reading approved and deprecated terms. `create_definition`
+also permits creating terms and editing or viewing drafts the caller owns, including through
+a group. `manage_definitions` additionally permits editing and deleting any term in the
+metalake. An explicit deny on viewing prevents access through either higher privilege.
+The metalake owner has access to all terms. To grant these privileges on a domain, use the
+[permissions REST API](./security/access-control.md#glossary-privileges).
+
+Custom implementations of `gravitino.authorization.impl` must expand allowed MANAGE and
+CREATE privileges before applying explicit denies. Implement `canAccessGlossaryTerm` for
+generic metadata endpoints and `isGlossaryTermOwner` to check current ownership by term ID
+in the caller's transaction. Both checks default to denying access.
+
+For Knowledge Base Articles, implement `canAccessArticle` to check visibility for generic
+metadata endpoints such as Owner GET. Use the caller's read snapshot and deny access to
+both missing and hidden Articles. Implement `isArticleOwner` to check whether the caller
+or one of their groups owns the stable Article ID in that transaction. Both methods
+default to `false`. A provider that grants `CREATE_DEFINITION` but inherits these defaults
+can allow an author to create a draft and then deny them access to it. The optional
+`ownedArticleIds` method batches draft ownership checks when listing Articles. Its results
+must match the single-Article check in the same snapshot.
+
 #### Revoke All Privileges
 
 ```bash

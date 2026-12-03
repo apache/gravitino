@@ -58,6 +58,9 @@ Use either to manage metadata. See
 
 * [Manage metalake using Gravitino](./manage-metalake-using-gravitino.md) to learn how to manage
   metalakes.
+* [Manage domains in Gravitino](./manage-domains-in-gravitino.md) to learn how to create domains,
+  manage backing tags, and query membership using REST and the Java/Python clients. Start with
+  [Domains](./domains.md) for concepts, hierarchy, and membership semantics.
 * [Manage relational metadata using Gravitino](./manage-relational-metadata-using-gravitino.md)
   to learn how to manage relational metadata.
 * [Manage view metadata using Gravitino](./manage-view-metadata-using-gravitino.md)
@@ -65,6 +68,9 @@ Use either to manage metadata. See
 * [Manage Semantic Model metadata using Gravitino](./manage-semantic-model-metadata-using-gravitino.md)
   to learn how to define, govern, and exchange semantic metadata. Start with
   [Semantic Models](./semantic-models.md) for concepts and supported use cases.
+* [Manage ontologies and mappings](./manage-ontologies-and-mappings-in-gravitino.md) to map a shared
+  business vocabulary to a semantic model. See [Ontologies and Mappings](./ontologies-and-mappings.md)
+  for scope and permissions.
 * [Manage fileset metadata using Gravitino](./manage-fileset-metadata-using-gravitino.md) to learn
   how to manage fileset metadata.
 * [Manage messaging metadata using Gravitino](./manage-messaging-metadata-using-gravitino.md) to learn how to manage
@@ -115,7 +121,8 @@ To manage table and partition statistics, see [Manage statistics in Gravitino](.
 
 * [**Model catalog**](./model-catalog.md)
 
-If you want to automate table maintenance workflows, see [Table Maintenance Service (Optimizer)](./table-maintenance-service/optimizer.md).
+To run maintenance inside the Gravitino server, see [Service](./table-maintenance-service/service.md).
+For the manual CLI workflow, see [Table Maintenance Service (Optimizer)](./table-maintenance-service/optimizer.md).
 Start with Gravitino built-in policies and built-in job templates, and extend via optimizer interfaces when needed.
 
 Catalogs with an asterisk (\*) aren’t in the standard release tarball and Docker image.  Gravitino provides a
@@ -163,6 +170,10 @@ Gravitino supports different catalogs to manage the metadata in different source
 
 Gravitino provides governance features to manage metadata in a unified way. See:
 
+* [Business glossary](./glossary.md#business-glossary): define business terms and connect them to data and metrics.
+* [Domains](./domains.md): business groupings, membership and hierarchy.
+* [Manage domains in Gravitino](./manage-domains-in-gravitino.md): Java/Python examples, REST lifecycle and backing tags.
+* [Knowledge Base Articles](./knowledge-base-articles.md): publish explanations and find them from a term or data asset.
 * [Manage tags in Gravitino](./manage-tags-in-gravitino.md): a complete guide to using Gravitino
   to manage tags.
 * [Manage policies in Gravitino](./manage-policies-in-gravitino.md): a complete guide to using Gravitino
@@ -224,6 +235,7 @@ Gravitino provides security configurations for Gravitino, including HTTPS, authe
 * [Authentication](./security/how-to-authenticate.md): provides authentication configurations including simple, basic, OAuth, and Kerberos.
 * [Local users and groups](./security/local-users-and-groups.md): operator guide for the local user store behind HTTP Basic authentication, including service admin setup and `/api/idp` management APIs.
 * [Access Control](./security/access-control.md): provides access control configurations.
+* [Secret Manager](./security/secret-manager.md): stores connection secrets as URNs and returns plaintext through the secrets API.
 * [CORS](./security/how-to-use-cors.md): provides CORS configurations.
 
 ### Gravitino MCP Server

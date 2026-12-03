@@ -25,7 +25,10 @@ import javax.annotation.Nullable;
 import org.apache.gravitino.Auditable;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.annotation.Unstable;
+import org.apache.gravitino.domain.SupportsDomains;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.secret.SupportsSecrets;
+import org.apache.gravitino.semantic.SupportsSemanticModels;
 import org.apache.gravitino.tag.SupportsTags;
 
 /**
@@ -135,10 +138,41 @@ public interface View extends Auditable {
   }
 
   /**
+   * Returns the domain operations for this view.
+   *
+   * @return The {@link SupportsDomains} if the view supports domain operations.
+   * @throws UnsupportedOperationException If the view does not support domain operations.
+   */
+  default SupportsDomains supportsDomains() {
+    throw new UnsupportedOperationException("View does not support domain operations.");
+  }
+
+  /**
+   * Returns the glossary term operations for this view itself. This does not support bindings on
+   * view output columns or {@link SupportsTerms#listColumnTerms()}.
+   *
+   * @return The {@link SupportsTerms} if the view supports glossary term operations.
+   * @throws UnsupportedOperationException If the view does not support glossary term operations.
+   */
+  default SupportsTerms supportsTerms() {
+    throw new UnsupportedOperationException("View does not support glossary term operations.");
+  }
+
+  /**
    * @return the {@link SupportsSecrets} if the view supports secret property operations.
    * @throws UnsupportedOperationException if the view does not support secret property operations.
    */
   default SupportsSecrets supportsSecrets() {
     throw new UnsupportedOperationException("View does not support secret property operations.");
+  }
+
+  /**
+   * Returns the Semantic Model dataset lookup operations for this source.
+   *
+   * @return The source-scoped Semantic Model dataset lookup capability.
+   * @throws UnsupportedOperationException If lookup is not supported by this implementation.
+   */
+  default SupportsSemanticModels supportsSemanticModels() {
+    throw new UnsupportedOperationException("Semantic Model dataset lookup is not supported");
   }
 }

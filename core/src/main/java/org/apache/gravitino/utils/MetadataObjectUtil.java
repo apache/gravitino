@@ -24,6 +24,7 @@ import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.BiMap;
 import com.google.common.collect.ImmutableBiMap;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -32,18 +33,26 @@ import java.util.Set;
 import java.util.function.Supplier;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.SupportsOntologyIdLookup;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
+import org.apache.gravitino.exceptions.NoSuchDomainException;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchJobException;
 import org.apache.gravitino.exceptions.NoSuchJobTemplateException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.NoSuchRoleException;
+import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.kb.KnowledgeBaseArticle;
+import org.apache.gravitino.meta.OntologyEntity;
 
 public class MetadataObjectUtil {
 
@@ -67,6 +76,10 @@ public class MetadataObjectUtil {
           .put(MetadataObject.Type.VIEW, Entity.EntityType.VIEW)
           .put(MetadataObject.Type.SEMANTIC_MODEL, Entity.EntityType.SEMANTIC_MODEL)
           .put(MetadataObject.Type.FUNCTION, Entity.EntityType.FUNCTION)
+          .put(MetadataObject.Type.GLOSSARY_TERM, Entity.EntityType.GLOSSARY_TERM)
+          .put(MetadataObject.Type.DOMAIN, Entity.EntityType.DOMAIN)
+          .put(MetadataObject.Type.ONTOLOGY, Entity.EntityType.ONTOLOGY)
+          .put(MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE, Entity.EntityType.KNOWLEDGE_BASE_ARTICLE)
           .build();
 
   private MetadataObjectUtil() {}
@@ -103,6 +116,16 @@ public class MetadataObjectUtil {
   }
 
   /**
+   * Returns the entity types that metadata object types are mapped to. A metadata object type that
+   * is not backed by an entity yet has no entry here.
+   *
+   * @return The entity types of the metadata objects.
+   */
+  public static Set<Entity.EntityType> metadataObjectEntityTypes() {
+    return TYPE_TO_TYPE_MAP.values();
+  }
+
+  /**
    * Convert the given {@link MetadataObject} full name to the corresponding {@link NameIdentifier}.
    *
    * @param metalakeName The metalake name
@@ -128,6 +151,17 @@ public class MetadataObjectUtil {
         return NameIdentifierUtil.ofJob(metalakeName, metadataObject.name());
       case JOB_TEMPLATE:
         return NameIdentifierUtil.ofJobTemplate(metalakeName, metadataObject.name());
+      case ONTOLOGY:
+        return NameIdentifierUtil.ofOntology(metalakeName, metadataObject.name());
+      case GLOSSARY_TERM:
+        return NameIdentifierUtil.ofGlossaryTerm(metalakeName, metadataObject.name());
+      case KNOWLEDGE_BASE_ARTICLE:
+        return NameIdentifier.of(
+            metalakeName, KnowledgeBaseArticle.normalizeName(metadataObject.fullName()));
+      case DOMAIN:
+        String domainName = metadataObject.fullName();
+        NameValidationUtils.validateName("domain", domainName);
+        return NameIdentifierUtil.ofDomain(metalakeName, domainName);
       case VIEW:
       case SEMANTIC_MODEL:
       case CATALOG:
@@ -262,7 +296,13 @@ public class MetadataObjectUtil {
       case COLUMN:
         NameIdentifierUtil.checkColumn(identifier);
         NameIdentifier tableIdent = NameIdentifier.of(identifier.namespace().levels());
-        check(env.internalTableDispatcher().tableExists(tableIdent), exceptionToThrowSupplier);
+        try {
+          // Column IDs must reflect source schema changes even when the table identity is
+          // unchanged.
+          env.internalTableDispatcher().loadTable(tableIdent);
+        } catch (NoSuchTableException | NoSuchSchemaException e) {
+          throw exceptionToThrowSupplier.get();
+        }
         break;
 
       case TOPIC:
@@ -338,6 +378,31 @@ public class MetadataObjectUtil {
         }
         break;
 
+      case ONTOLOGY:
+        try {
+          // An existence check needs only the ID, not the ontology definition.
+          EntityStore store = env.entityStore();
+          if (store instanceof SupportsOntologyIdLookup) {
+            ((SupportsOntologyIdLookup) store).getOntologyId(identifier);
+          } else {
+            store.get(identifier, Entity.EntityType.ONTOLOGY, OntologyEntity.class);
+          }
+        } catch (NoSuchEntityException e) {
+          throw exceptionToThrowSupplier.get();
+        } catch (IOException e) {
+          throw new RuntimeException("Failed to load ontology metadata", e);
+        }
+        break;
+
+      case DOMAIN:
+        NameIdentifierUtil.checkDomain(identifier);
+        try {
+          env.internalDomainDispatcher().getDomain(metalake, object.fullName());
+        } catch (NoSuchDomainException e) {
+          throw exceptionToThrowSupplier.get();
+        }
+        break;
+
       default:
         throw new IllegalArgumentException(
             String.format("Doesn't support the type %s", object.type()));
@@ -345,7 +410,7 @@ public class MetadataObjectUtil {
   }
 
   /**
-   * Checks metadata objects, checking each distinct table only once for tables and their columns.
+   * Checks metadata objects, probing each table and refreshing its columns at most once per call.
    *
    * <p>Every object's identifier is validated. Successful table checks are shared only within this
    * call. Like {@link #checkMetadataObject(String, MetadataObject)}, this must be called outside
@@ -357,6 +422,7 @@ public class MetadataObjectUtil {
    */
   public static void checkMetadataObjects(String metalake, List<MetadataObject> objects) {
     Set<NameIdentifier> checkedTables = new HashSet<>();
+    Set<NameIdentifier> refreshedTables = new HashSet<>();
     for (MetadataObject object : objects) {
       Preconditions.checkArgument(object != null, "metadataObject cannot be null");
       if (object.type() != MetadataObject.Type.TABLE
@@ -374,7 +440,12 @@ public class MetadataObjectUtil {
         NameIdentifierUtil.checkTable(identifier);
         tableIdentifier = identifier;
       }
-      if (checkedTables.add(tableIdentifier)) {
+      if (object.type() == MetadataObject.Type.COLUMN) {
+        if (refreshedTables.add(tableIdentifier)) {
+          checkMetadataObject(metalake, object);
+          checkedTables.add(tableIdentifier);
+        }
+      } else if (checkedTables.add(tableIdentifier)) {
         checkMetadataObject(metalake, object);
       }
     }

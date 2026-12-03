@@ -41,6 +41,7 @@ import javax.servlet.Servlet;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.metrics.MetricsSystem;
 import org.apache.gravitino.server.authentication.AuthenticationFilter;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.eclipse.jetty.server.ConnectionFactory;
 import org.eclipse.jetty.server.HttpConfiguration;
 import org.eclipse.jetty.server.HttpConnectionFactory;
@@ -50,6 +51,7 @@ import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.server.SslConnectionFactory;
 import org.eclipse.jetty.server.handler.ErrorHandler;
 import org.eclipse.jetty.server.handler.HandlerCollection;
+import org.eclipse.jetty.server.handler.StatisticsHandler;
 import org.eclipse.jetty.servlet.DefaultServlet;
 import org.eclipse.jetty.servlet.FilterHolder;
 import org.eclipse.jetty.servlet.ServletContextHandler;
@@ -99,6 +101,9 @@ public class JettyServer {
 
   public synchronized void initialize(
       JettyServerConfig serverConfig, String serverName, boolean shouldEnableUI) {
+    // Session-close cleanup runs in core, which cannot see this server's health state. Point the
+    // close-failure recorder at it before any request can commit.
+    SqlSessions.setCloseFailureRecorder(ServerHealth.getInstance()::recordFailure);
     this.serverConfig = serverConfig;
     this.serverName = serverName;
 
@@ -183,7 +188,11 @@ public class JettyServer {
 
     HandlerCollection handlers = new HandlerCollection();
     handlers.addHandler(servletContextHandler);
-    server.setHandler(handlers);
+    // Without a StatisticsHandler, stopping the server closes the connections of in-flight
+    // requests at once. With it, stop waits up to the stop timeout for them to finish.
+    StatisticsHandler statisticsHandler = new StatisticsHandler();
+    statisticsHandler.setHandler(handlers);
+    server.setHandler(statisticsHandler);
   }
 
   public synchronized void start() throws RuntimeException {

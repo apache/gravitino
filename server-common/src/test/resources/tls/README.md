@@ -22,9 +22,10 @@
 `TestTlsServerUtils.generateTlsMaterial(Path)` generates self-signed certificates
 and PKCS12 stores using `keytool` from the JDK running the tests.
 
-`TestHttpsServerAuthentication` and `TestHTTPClientTLS` generate the files once
-per test class in a JUnit `@TempDir`. JUnit removes the directory after the class
-finishes. No committed certificate files or manual regeneration are needed.
+`TestHttpsServerAuthentication`, `TestHTTPClientTLS`, and `TestGravitinoClientTLS`
+generate the files once per test class in a JUnit `@TempDir`. JUnit removes the
+directory after the class finishes. No committed certificate files or manual
+regeneration are needed.
 
 All store and private-key passwords are `changeit`, for testing only. The server
 certificate covers `localhost` and `127.0.0.1`. Certificates are valid for 30 days
@@ -55,5 +56,6 @@ From the repository root:
   --tests '*TestHttpsServerAuthentication' \
   :clients:client-java:test \
   --tests '*TestHTTPClientTLS' \
+  --tests '*TestGravitinoClientTLS' \
   -PskipITs
 ```

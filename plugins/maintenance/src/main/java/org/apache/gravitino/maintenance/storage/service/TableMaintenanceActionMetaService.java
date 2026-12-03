@@ -29,8 +29,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
-import org.apache.gravitino.maintenance.TableMaintenanceConfig;
+import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
 import org.apache.gravitino.metrics.Monitored;
@@ -38,6 +39,12 @@ import org.apache.gravitino.storage.relational.utils.SessionUtils;
 
 /** DAO service for {@code table_maintenance_action}. */
 public class TableMaintenanceActionMetaService {
+
+  /**
+   * Number of attempts for a finish-time write that collides with an existing completed row on the
+   * same {@code finished_at} millisecond. The database clock advances between attempts.
+   */
+  private static final int FINISHED_AT_ATTEMPTS = 3;
 
   private static final TableMaintenanceActionMetaService INSTANCE =
       new TableMaintenanceActionMetaService();
@@ -55,8 +62,9 @@ public class TableMaintenanceActionMetaService {
    * Tries to acquire an unbound occupancy claim before {@code runJob}.
    *
    * <ol>
-   *   <li>Abandon an expired unbound row by setting {@code finished_at} to the database clock (row
-   *       is retained; soft slot freed)
+   *   <li>Close a row bound to a job that reached a terminal state at least {@code claimTimeoutMs}
+   *       ago, and abandon an expired unbound row, by setting {@code finished_at} to the database
+   *       clock (rows are retained; soft slot freed)
    *   <li>{@code INSERT} a new row with {@code finished_at = 0} and DB {@code created_at}; unique
    *       conflict means lost race
    * </ol>
@@ -67,8 +75,10 @@ public class TableMaintenanceActionMetaService {
    * action_id}; Spark must be injected with the new id.
    *
    * <p><b>Submit contract:</b> {@link #bindJobId} only fences the DB bind. It cannot undo a {@code
-   * runJob} that already succeeded. OccupancyGate / submit follow-ups must cancel orphaned Spark
-   * work when bind fails so a crash between submit and bind cannot leave dual runners.
+   * runJob} that already succeeded. {@link
+   * org.apache.gravitino.maintenance.MaintenanceActionManager} / submit follow-ups must cancel
+   * orphaned Spark work when bind fails so a crash between submit and bind cannot leave dual
+   * runners.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
@@ -82,9 +92,24 @@ public class TableMaintenanceActionMetaService {
   public Optional<OccupancyClaim> tryAcquireInFlight(
       long tableId, long policyId, long claimTimeoutMs) {
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
-    SessionUtils.doWithCommit(
-        TableMaintenanceActionMapper.class,
-        mapper -> mapper.reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs));
+    try {
+      retryOnFinishedAtCollision(
+          () -> {
+            SessionUtils.doWithCommit(
+                TableMaintenanceActionMapper.class,
+                mapper -> {
+                  mapper.reclaimTerminalJobAction(tableId, policyId, claimTimeoutMs);
+                  mapper.reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs);
+                });
+            return null;
+          });
+    } catch (RuntimeException e) {
+      if (isUniqueViolation(e)) {
+        // Another close kept colliding on finished_at; treat the slot as busy for this attempt.
+        return Optional.empty();
+      }
+      throw e;
+    }
 
     TableMaintenanceActionPO live =
         SessionUtils.getWithoutCommit(
@@ -140,9 +165,12 @@ public class TableMaintenanceActionMetaService {
     List<Long> distinct = new ArrayList<>(new LinkedHashSet<>(policyIds));
     try {
       return Optional.of(
-          SessionUtils.doWithCommitAndFetchResult(
-              TableMaintenanceActionMapper.class,
-              mapper -> acquireBatchInTransaction(mapper, tableId, distinct, claimTimeoutMs)));
+          retryOnFinishedAtCollision(
+              () ->
+                  SessionUtils.doWithCommitAndFetchResult(
+                      TableMaintenanceActionMapper.class,
+                      mapper ->
+                          acquireBatchInTransaction(mapper, tableId, distinct, claimTimeoutMs))));
     } catch (SoftSlotBusyException e) {
       return Optional.empty();
     } catch (RuntimeException e) {
@@ -159,6 +187,7 @@ public class TableMaintenanceActionMetaService {
       List<Long> policyIds,
       long claimTimeoutMs) {
     for (long policyId : policyIds) {
+      mapper.reclaimTerminalJobAction(tableId, policyId, claimTimeoutMs);
       mapper.reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs);
       TableMaintenanceActionPO live =
           mapper.selectLiveUnboundByTableAndPolicy(tableId, policyId, claimTimeoutMs);
@@ -176,36 +205,6 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
-   * Acquires an unbound claim using {@link TableMaintenanceConfig#claimTimeoutMs()} or fails.
-   *
-   * @param tableId table entity id
-   * @param policyId policy entity id
-   * @param config maintenance config supplying the unbound claim TTL
-   * @return acquired claim
-   */
-  public OccupancyClaim insertInFlight(long tableId, long policyId, TableMaintenanceConfig config) {
-    Preconditions.checkNotNull(config, "config must not be null");
-    return insertInFlight(tableId, policyId, config.claimTimeoutMs());
-  }
-
-  /**
-   * Acquires an unbound claim with the given claim timeout or fails.
-   *
-   * @param tableId table entity id
-   * @param policyId policy entity id
-   * @param claimTimeoutMs unbound claim TTL
-   * @return acquired claim
-   */
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "insertTableMaintenanceAction")
-  public OccupancyClaim insertInFlight(long tableId, long policyId, long claimTimeoutMs) {
-    Optional<OccupancyClaim> acquired = tryAcquireInFlight(tableId, policyId, claimTimeoutMs);
-    Preconditions.checkState(acquired.isPresent(), "failed to acquire unbound occupancy claim");
-    return acquired.get();
-  }
-
-  /**
    * Binds {@code job_run_meta.job_run_id} after a successful {@code runJob}. Does not release the
    * soft slot ({@code finished_at} stays {@code 0} until {@link #markFinished}).
    *
@@ -220,7 +219,7 @@ public class TableMaintenanceActionMetaService {
    * <p>This CAS does <em>not</em> prevent duplicate Spark submissions if {@code runJob} already
    * ran; see {@link #tryAcquireInFlight} submit contract.
    *
-   * @param claim claim returned by {@link #tryAcquireInFlight} / {@link #insertInFlight}
+   * @param claim claim returned by {@link #tryAcquireInFlight}
    * @param jobId Gravitino job run id
    */
   @Monitored(
@@ -245,43 +244,6 @@ public class TableMaintenanceActionMetaService {
     throw new IllegalStateException(
         String.format(
             "expected to bind job_id on exactly one in-flight action, updated=%s", updated));
-  }
-
-  /**
-   * Lazy-binds {@code jobId} onto the unbound in-flight claim for {@code (tableId, policyId)}.
-   *
-   * <p><b>Not for Spark callbacks.</b> Callbacks must address the soft slot by the injected {@code
-   * action_id} ({@link #getById} / metrics APIs). Ownership must not be inferred from {@code
-   * (table_id, policy_id)} after TTL reclaim (old row finished, new {@code action_id}). Kept for
-   * tests and rare control-plane repair; submit-side {@link #bindJobId} remains the normal path.
-   *
-   * @param tableId table entity id
-   * @param policyId policy entity id
-   * @param jobId Gravitino job run id
-   * @return {@code true} when a row is now bound to {@code jobId}
-   */
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "bindTableMaintenanceActionJobIdIfUnbound")
-  public boolean bindJobIdIfUnbound(long tableId, long policyId, long jobId) {
-    TableMaintenanceActionPO already = getByJobIdAndTableIdAndPolicyId(jobId, tableId, policyId);
-    if (already != null && already.finishedAt() != null && already.finishedAt() == 0L) {
-      return true;
-    }
-    TableMaintenanceActionPO unbound =
-        SessionUtils.getWithoutCommit(
-            TableMaintenanceActionMapper.class,
-            mapper -> mapper.selectUnboundByTableAndPolicy(tableId, policyId));
-    if (unbound == null || unbound.actionId() == null || unbound.createdAt() == null) {
-      return false;
-    }
-    try {
-      bindJobId(new OccupancyClaim(unbound.actionId(), unbound.createdAt()), jobId);
-      return true;
-    } catch (IllegalStateException e) {
-      TableMaintenanceActionPO bound = getByJobIdAndTableIdAndPolicyId(jobId, tableId, policyId);
-      return bound != null && bound.finishedAt() != null && bound.finishedAt() == 0L;
-    }
   }
 
   /**
@@ -402,31 +364,6 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
-   * Convenience for single-table jobs. Prefer {@link #getByJobIdAndTableIdAndPolicyId}, {@link
-   * #getByJobIdAndTableId}, or {@link #listByJobId} when a job may cover multiple tables or
-   * policies.
-   *
-   * @param jobId Gravitino job run id
-   * @return the sole action row, or null when none
-   * @throws IllegalStateException when more than one table is bound to {@code jobId}
-   */
-  @Nullable
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "getTableMaintenanceActionByJobId")
-  public TableMaintenanceActionPO getByJobId(long jobId) {
-    List<TableMaintenanceActionPO> rows = listByJobId(jobId);
-    if (rows.isEmpty()) {
-      return null;
-    }
-    Preconditions.checkState(
-        rows.size() == 1,
-        "multiple maintenance actions for job_id=%s; use getByJobIdAndTableIdAndPolicyId or listByJobId",
-        jobId);
-    return rows.get(0);
-  }
-
-  /**
    * Records the S0 metrics row id for a bound in-flight action.
    *
    * <p>Requires {@code job_id IS NOT NULL} and {@code finished_at = 0}. Safe to retry with the same
@@ -497,27 +434,28 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
-   * Marks one bound in-flight action finished by {@code action_id}.
+   * Marks one bound in-flight action finished by {@code action_id}, setting {@code finished_at} to
+   * the database clock.
    *
    * <p>{@code UNIQUE(table_id, policy_id, finished_at)} exists so {@code finished_at = 0} is a
-   * single soft slot per pair (like {@code deleted_at}). Only one in-flight row can finish that
-   * pair at a time, so two completed rows cannot race to the same millisecond {@code finished_at}.
+   * single soft slot per pair (like {@code deleted_at}). The same index also rejects two completed
+   * rows of one pair with the same millisecond, so a collision is retried a few times before the
+   * error is raised.
    *
    * <p>Does not write metrics pointers; call {@link #recordBeforeMetrics} / {@link
    * #recordAfterMetrics} separately when sampling. Safe to retry when the row is already finished.
    *
    * @param actionId action row id
-   * @param finishedAt finish timestamp millis
    */
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "markTableMaintenanceActionFinished")
-  public void markFinished(long actionId, long finishedAt) {
-    Preconditions.checkArgument(finishedAt > 0, "finishedAt must be positive");
+  public void markFinished(long actionId) {
     int updated =
-        SessionUtils.doWithCommitAndFetchResult(
-            TableMaintenanceActionMapper.class,
-            mapper -> mapper.markFinished(actionId, finishedAt));
+        retryOnFinishedAtCollision(
+            () ->
+                SessionUtils.doWithCommitAndFetchResult(
+                    TableMaintenanceActionMapper.class, mapper -> mapper.markFinished(actionId)));
     if (updated == 1) {
       return;
     }
@@ -550,7 +488,7 @@ public class TableMaintenanceActionMetaService {
    * concurrent abandon that closed this row leaves the successor soft slot intact (returns {@code
    * false}).
    *
-   * @param claim claim returned by {@link #tryAcquireInFlight} / {@link #insertInFlight}
+   * @param claim claim returned by {@link #tryAcquireInFlight}
    * @return {@code true} when this claim lease was deleted
    */
   @Monitored(
@@ -596,6 +534,29 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
+   * Whether an open row is bound to a Gravitino job that has not reached a terminal state. A row
+   * whose job is {@code CANCELLED}, {@code FAILED} or {@code SUCCEEDED} can no longer be closed by
+   * the Spark finish callback, so it does not hold the soft slot; the next acquire closes it. This
+   * is a pure read.
+   *
+   * @param tableId table entity id
+   * @param policyId policy entity id
+   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
+   * @return true when a bound row still waits on a live job or on that grace period
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "hasActiveBoundTableMaintenanceAction")
+  public boolean hasActiveBoundAction(long tableId, long policyId, long claimTimeoutMs) {
+    Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
+    TableMaintenanceActionPO active =
+        SessionUtils.getWithoutCommit(
+            TableMaintenanceActionMapper.class,
+            mapper -> mapper.selectActiveBoundByTableAndPolicy(tableId, policyId, claimTimeoutMs));
+    return active != null;
+  }
+
+  /**
    * Whether an unbound claim is still within TTL on the <strong>database</strong> clock.
    *
    * <p>Must not be evaluated with {@code System.currentTimeMillis()} against {@code created_at}:
@@ -619,18 +580,45 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
+   * Whether a completed action of the table and policy finished within the last {@code
+   * minIntervalMs}. Both sides of the comparison use the database clock, so JVM skew between
+   * servers does not affect the cooldown.
+   *
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @return latest {@code finished_at}, or null when none finished yet
+   * @param minIntervalMs cooldown length in milliseconds
+   * @return true when the cooldown is still active
    */
-  @Nullable
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "getMaxFinishedAtTableMaintenanceAction")
-  public Long maxFinishedAt(long tableId, long policyId) {
-    return SessionUtils.getWithoutCommit(
-        TableMaintenanceActionMapper.class,
-        mapper -> mapper.selectMaxFinishedAt(tableId, policyId));
+      baseMetricName = "hasFinishedWithinTableMaintenanceAction")
+  public boolean hasFinishedWithin(long tableId, long policyId, long minIntervalMs) {
+    Preconditions.checkArgument(minIntervalMs > 0, "minIntervalMs must be positive");
+    long count =
+        SessionUtils.getWithoutCommit(
+            TableMaintenanceActionMapper.class,
+            mapper -> mapper.selectFinishedWithinCooldown(tableId, policyId, minIntervalMs));
+    return count > 0;
+  }
+
+  /**
+   * Runs a write that sets {@code finished_at} and retries it when another completed row of the
+   * same pair already has the same millisecond. Each retry runs on a later database clock reading.
+   *
+   * @param action the write to run
+   * @return the result of the first attempt that does not collide
+   * @throws RuntimeException the collision when every attempt collides, or any other failure
+   */
+  private static <T> T retryOnFinishedAtCollision(Supplier<T> action) {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return action.get();
+      } catch (RuntimeException e) {
+        if (!isUniqueViolation(e) || attempt >= FINISHED_AT_ATTEMPTS) {
+          throw e;
+        }
+      }
+    }
   }
 
   private static boolean isUniqueViolation(Throwable throwable) {

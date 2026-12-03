@@ -27,6 +27,7 @@ import static org.apache.gravitino.Configs.TREE_LOCK_MAX_NODE_IN_MEMORY;
 import static org.apache.gravitino.Configs.TREE_LOCK_MIN_NODE_IN_MEMORY;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -66,6 +67,8 @@ import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.ErrorConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
+import org.apache.gravitino.dto.secret.SecretBindingDTO;
+import org.apache.gravitino.dto.secret.SecretReferenceDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
@@ -75,6 +78,8 @@ import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.rest.RESTUtils;
+import org.apache.gravitino.secret.SecretBinding;
+import org.apache.gravitino.secret.SecretReference;
 import org.glassfish.hk2.utilities.binding.AbstractBinder;
 import org.glassfish.jersey.client.HttpUrlConnectorProvider;
 import org.glassfish.jersey.server.ResourceConfig;
@@ -177,7 +182,8 @@ public class TestCatalogOperations extends BaseOperationsTest {
     TestCatalog catalog1 = buildCatalog("metalake1", "catalog1");
     TestCatalog catalog2 = buildCatalog("metalake1", "catalog2");
 
-    when(manager.listCatalogsInfo(any())).thenReturn(new Catalog[] {catalog1, catalog2});
+    when(manager.listCatalogsInfo(any(), anyBoolean()))
+        .thenReturn(new Catalog[] {catalog1, catalog2});
 
     Response resp =
         target("/metalakes/metalake1/catalogs")
@@ -209,7 +215,32 @@ public class TestCatalogOperations extends BaseOperationsTest {
     Assertions.assertEquals(
         ImmutableMap.of("key", "value", PROPERTY_IN_USE, "true"), catalogDTO2.properties());
 
-    doThrow(new NoSuchMetalakeException("mock error")).when(manager).listCatalogsInfo(any());
+    verify(manager).listCatalogsInfo(any(), eq(true));
+
+    when(manager.listCatalogsInfo(any(), eq(false)))
+        .thenReturn(
+            new Catalog[] {
+              buildCatalogWithProperties(
+                  "metalake1", "catalog1", ImmutableMap.of(PROPERTY_IN_USE, "true")),
+              buildCatalogWithProperties(
+                  "metalake1", "catalog2", ImmutableMap.of(PROPERTY_IN_USE, "false"))
+            });
+    Response lightweightResp =
+        target("/metalakes/metalake1/catalogs")
+            .queryParam("details", "true")
+            .queryParam("includeProperties", "false")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get();
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), lightweightResp.getStatus());
+    verify(manager).listCatalogsInfo(any(), eq(false));
+    CatalogDTO[] descriptors = lightweightResp.readEntity(CatalogListResponse.class).getCatalogs();
+    Assertions.assertEquals(ImmutableMap.of(PROPERTY_IN_USE, "true"), descriptors[0].properties());
+    Assertions.assertEquals(ImmutableMap.of(PROPERTY_IN_USE, "false"), descriptors[1].properties());
+
+    doThrow(new NoSuchMetalakeException("mock error"))
+        .when(manager)
+        .listCatalogsInfo(any(), anyBoolean());
     Response resp1 =
         target("/metalakes/metalake1/catalogs")
             .queryParam("details", "true")
@@ -331,7 +362,7 @@ public class TestCatalogOperations extends BaseOperationsTest {
     // A missing request body never reaches the connection test, so it is reported as a regular
     // HTTP 400 rather than through the HTTP 200 envelope used for connection-test failures.
     assertNullRequestBodyRejected(resp);
-    verify(manager, never()).testConnection(any(), any(), any(), any(), any());
+    verify(manager, never()).testConnection(any(), any(), any(), any(), any(), any(), any());
   }
 
   @Test
@@ -343,7 +374,7 @@ public class TestCatalogOperations extends BaseOperationsTest {
             "test",
             "comment",
             ImmutableMap.of("key", "value"));
-    doNothing().when(manager).testConnection(any(), any(), any(), any(), any());
+    doNothing().when(manager).testConnection(any(), any(), any(), any(), any(), any(), any());
     Response resp =
         target("/metalakes/metalake1/catalogs/testConnection")
             .request(MediaType.APPLICATION_JSON_TYPE)
@@ -359,7 +390,7 @@ public class TestCatalogOperations extends BaseOperationsTest {
     // test throw RuntimeException
     doThrow(new RuntimeException("connection failed"))
         .when(manager)
-        .testConnection(any(), any(), any(), any(), any());
+        .testConnection(any(), any(), any(), any(), any(), any(), any());
     Response resp1 =
         target("/metalakes/metalake1/catalogs/testConnection")
             .request(MediaType.APPLICATION_JSON_TYPE)
@@ -376,7 +407,9 @@ public class TestCatalogOperations extends BaseOperationsTest {
     ConnectionFailedException legacyFailure =
         new ConnectionFailedException(
             new IllegalStateException("database connection detail"), "connection failed");
-    doThrow(legacyFailure).when(manager).testConnection(any(), any(), any(), any(), any());
+    doThrow(legacyFailure)
+        .when(manager)
+        .testConnection(any(), any(), any(), any(), any(), any(), any());
     Response failedResponse =
         target("/metalakes/metalake1/catalogs/testConnection")
             .request(MediaType.APPLICATION_JSON_TYPE)
@@ -388,6 +421,50 @@ public class TestCatalogOperations extends BaseOperationsTest {
     Assertions.assertNotNull(connectionError.getStack());
     Assertions.assertTrue(
         String.join("\n", connectionError.getStack()).contains("database connection detail"));
+  }
+
+  @Test
+  public void testConnectionForwardsSecretBindingsAndReferences() {
+    Map<String, SecretBindingDTO> bindings =
+        ImmutableMap.of(
+            "jdbc-password",
+            SecretBindingDTO.fromSecretBinding(new SecretBinding("vault", "pw-plaintext")));
+    Map<String, SecretReferenceDTO> refs =
+        ImmutableMap.of(
+            "jdbc-user",
+            SecretReferenceDTO.fromSecretReference(
+                new SecretReference("vault", ImmutableMap.of("path", "secret/jdbc-user"))));
+    CatalogCreateRequest req =
+        new CatalogCreateRequest(
+            "catalog1",
+            Catalog.Type.RELATIONAL,
+            "test",
+            "comment",
+            ImmutableMap.of("key", "value"),
+            bindings,
+            refs);
+    doNothing().when(manager).testConnection(any(), any(), any(), any(), any(), any(), any());
+
+    Response resp =
+        target("/metalakes/metalake1/catalogs/testConnection")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .post(Entity.entity(req, MediaType.APPLICATION_JSON_TYPE));
+
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), resp.getStatus());
+    Assertions.assertEquals(0, resp.readEntity(BaseResponse.class).getCode());
+    verify(manager)
+        .testConnection(
+            eq(NameIdentifier.of("metalake1", "catalog1")),
+            eq(Catalog.Type.RELATIONAL),
+            eq("test"),
+            eq("comment"),
+            eq(ImmutableMap.of("key", "value")),
+            eq(ImmutableMap.of("jdbc-password", new SecretBinding("vault", "pw-plaintext"))),
+            eq(
+                ImmutableMap.of(
+                    "jdbc-user",
+                    new SecretReference("vault", ImmutableMap.of("path", "secret/jdbc-user")))));
   }
 
   @Test
@@ -733,6 +810,27 @@ public class TestCatalogOperations extends BaseOperationsTest {
               + "]",
           error.getMessage());
     }
+  }
+
+  @Test
+  void testSetCatalogRequiresExplicitState() {
+    for (String json : new String[] {"{}", "{\"inUse\":null}"}) {
+      try (Response response =
+          target("/metalakes/metalake1/catalogs/catalog1")
+              .property(HttpUrlConnectorProvider.SET_METHOD_WORKAROUND, true)
+              .request(MediaType.APPLICATION_JSON_TYPE)
+              .accept("application/vnd.gravitino.v1+json")
+              .method("PATCH", Entity.entity(json, MediaType.APPLICATION_JSON_TYPE))) {
+        Assertions.assertEquals(400, response.getStatus());
+        ErrorResponse error = response.readEntity(ErrorResponse.class);
+        Assertions.assertEquals(
+            "Failed to operate catalog(s) [catalog1] operation [SET] under metalake [metalake1], "
+                + "reason [inUse field is required and must not be null]",
+            error.getMessage());
+      }
+    }
+    Mockito.verify(manager, Mockito.never()).enableCatalog(any());
+    Mockito.verify(manager, Mockito.never()).disableCatalog(any());
   }
 
   @Test
