@@ -1005,7 +1005,7 @@ class TestGlossaryManager extends TestJDBCBackend {
     Assertions.assertThrows(ForbiddenException.class, () -> gated.dropTerm(LAKE, "Live"));
     GlossaryTermEntity deprecation =
         gated.alterTerm(LAKE, "Live", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
-    gated.publishCandidate(LAKE, deprecation.id(), deprecation.publication().versionId());
+    gated.publishCandidate(LAKE, deprecation.id(), deprecation.publication().revisionId());
     Assertions.assertTrue(gated.dropTerm(LAKE, "Live"));
     manager.createTerm(
         LAKE, TermSpec.builder("Live draft").withStatus(GlossaryTerm.Status.DRAFT).build());
@@ -1020,7 +1020,7 @@ class TestGlossaryManager extends TestJDBCBackend {
     Assertions.assertThrows(
         TermVersionConflictException.class, () -> gated.publishCandidate(LAKE, submitted.id(), 1));
     Assertions.assertThrows(
-        NoSuchTermException.class, () -> gated.getTermVersion(LAKE, draft.id(), 1));
+        NoSuchTermException.class, () -> gated.getTermRevision(LAKE, draft.id(), 1));
     Assertions.assertNotEquals(
         draft.id(), manager.createTerm(LAKE, TermSpec.builder("Private").build()).id());
   }
