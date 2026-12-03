@@ -149,7 +149,9 @@ if [[ "$1" == "finalize" ]]; then
 
   # The RC Python package was staged for voting only. The final Python package is
   # published to PyPI above, so remove the RC-versioned one from the release directory.
-  rc_py_files=$(svn ls "$RELEASE_LOCATION/$RELEASE_VERSION" | grep '^apache_gravitino-.*rc[0-9]*\.tar\.gz' || true)
+  release_files=$(svn ls "$RELEASE_LOCATION/$RELEASE_VERSION") \
+    || error "Failed to list $RELEASE_LOCATION/$RELEASE_VERSION"
+  rc_py_files=$(echo "$release_files" | grep '^apache_gravitino-.*rc[0-9]*\.tar\.gz' || true)
   if [[ -n "$rc_py_files" ]]; then
     echo "Removing RC Python package from the release directory"
     rc_py_urls=()

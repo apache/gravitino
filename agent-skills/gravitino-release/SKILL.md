@@ -561,11 +561,12 @@ Every past release has a GitHub release page carrying the same artifacts as `dis
 
 **Independent of the `svn mv`.** It needs only the pushed `v{VERSION}` tag and the RC artifacts, so it can be done while waiting on PMC karma for `dist/release`.
 
-**Artifacts:** export the RC directory into a clean directory and upload exactly what is in it. Do not glob the release working directory — it holds other build leftovers. Skip the RC Python sdist (`apache_gravitino-*rc*`): it is staged for voting only, and the final Python package is published to PyPI.
+**Artifacts:** export the RC directory into a clean directory and upload exactly what is in it. Do not glob the release working directory — it holds other build leftovers. Remove the RC Python sdist (`apache_gravitino-*`) and its sidecars first: it is staged for voting only, and the final Python package is published to PyPI.
 
 ```bash
 mkdir -p ~/v{VERSION}-assets && cd ~/v{VERSION}-assets
 svn export --force https://dist.apache.org/repos/dist/dev/gravitino/v{VERSION}-rc{RC} .
+rm -f apache_gravitino-*     # RC Python sdist and its sidecars: voting only, not a release asset
 ls | wc -l                   # note this count; the release page must end up matching it
 shasum -a 512 -c *.sha512    # all must print OK
 ```
