@@ -375,6 +375,8 @@ public final class GlossaryTermViews {
     Set<Long> endpoints = new HashSet<>(children);
     endpoints.addAll(snapshot.broader());
     endpoints.addAll(snapshot.related());
+    endpoints.addAll(snapshot.contains());
+    if (snapshot.replacedBy() != null) endpoints.add(snapshot.replacedBy());
     Map<Long, String> visible = new HashMap<>();
     if (includeRetired) {
       visible.putAll(snapshot.referenceNames());
@@ -399,7 +401,9 @@ public final class GlossaryTermViews {
         visibleRelationNames(snapshot.related(), visible),
         owner,
         null,
-        null);
+        null,
+        visibleRelationNames(snapshot.contains(), visible),
+        snapshot.replacedBy() == null ? null : visible.get(snapshot.replacedBy()));
   }
 
   private TermDTO[] projectTermSnapshots(
@@ -480,7 +484,9 @@ public final class GlossaryTermViews {
                     visibleRelationNames(related.getOrDefault(term.id(), List.of()), names),
                     owners.get(term.name()),
                     lookup == null ? null : lookup.matches(term),
-                    previews.get(term.id())))
+                    previews.get(term.id()),
+                    null,
+                    null))
         .toArray(TermDTO[]::new);
   }
 
@@ -522,7 +528,9 @@ public final class GlossaryTermViews {
       String[] related,
       @Nullable OwnerDTO owner,
       @Nullable List<TermMatchDTO> matches,
-      @Nullable GlossaryTermQuery.Preview preview) {
+      @Nullable GlossaryTermQuery.Preview preview,
+      @Nullable String[] contains,
+      @Nullable String replacedBy) {
     return new TermDTO(
         term.name(),
         term.definition(),
@@ -544,7 +552,9 @@ public final class GlossaryTermViews {
         matches,
         preview == null ? null : preview.bindings(),
         preview == null ? null : preview.truncated(),
-        term.publication() == null ? null : TermPublicationDTO.from(term.publication()));
+        term.publication() == null ? null : TermPublicationDTO.from(term.publication()),
+        contains,
+        replacedBy);
   }
 
   private static void recordRelationEndpoint(

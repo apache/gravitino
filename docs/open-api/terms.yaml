@@ -884,6 +884,14 @@ components:
           type: object
           additionalProperties:
             type: string
+        contains:
+          description: Visible whole-to-part targets in a version snapshot.
+          type: array
+          items:
+            type: string
+        replacedBy:
+          description: Visible successor recorded in a version snapshot, when assigned.
+          type: string
         narrower:
           type: array
           items:

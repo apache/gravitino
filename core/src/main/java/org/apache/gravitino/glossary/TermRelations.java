@@ -70,7 +70,13 @@ final class TermRelations {
 
   void edit(Edit edit, long target) {
     Preconditions.checkArgument(root != target, "A term cannot reference itself");
-    Set<Long> targets = edit.type == RelationType.BROADER ? parents : related;
+    Set<Long> targets =
+        switch (edit.type) {
+          case BROADER -> parents;
+          case RELATED -> related;
+          default -> throw new IllegalArgumentException(
+              "Unsupported definition edit: " + edit.type);
+        };
     if (edit.add) {
       targets.add(target);
     } else {
