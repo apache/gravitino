@@ -873,7 +873,7 @@ class TestGlossaryManager extends TestJDBCBackend {
         Set.of(dropParent.id()), manager.getTermVersion(LAKE, dropChild.id(), 1).broader());
     Assertions.assertTrue(manager.getTermVersion(LAKE, dropChild.id(), 2).broader().isEmpty());
 
-    // Drop is rejected under approval policy; dropping live term while disabled hides its
+    // Direct deletion of the approved term is rejected; dropping live term while disabled hides its
     // candidate without blaming a referenced term.
     Assertions.assertThrows(ForbiddenException.class, () -> gated.dropTerm(LAKE, "root"));
     Assertions.assertTrue(manager.dropTerm(LAKE, "root"));
@@ -921,6 +921,35 @@ class TestGlossaryManager extends TestJDBCBackend {
       Assertions.assertTrue(missing.getMessage().contains(LAKE));
       Assertions.assertInstanceOf(NoSuchEntityException.class, missing.getCause());
     }
+  }
+
+  @TestTemplate
+  void testDeferredDeletionUsesLiveStatus() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryManager gated = approvalManager();
+    manager.createTerm(LAKE, TermSpec.builder("Live").build());
+    gated.alterTerm(LAKE, "Live", TermChange.setStatus(GlossaryTerm.Status.DRAFT));
+    Assertions.assertThrows(ForbiddenException.class, () -> gated.dropTerm(LAKE, "Live"));
+    GlossaryTermEntity deprecation =
+        gated.alterTerm(LAKE, "Live", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    gated.publishCandidate(LAKE, deprecation.id(), deprecation.publication().versionId());
+    Assertions.assertTrue(gated.dropTerm(LAKE, "Live"));
+    manager.createTerm(
+        LAKE, TermSpec.builder("Live draft").withStatus(GlossaryTerm.Status.DRAFT).build());
+    Assertions.assertTrue(gated.dropTerm(LAKE, "Live draft"));
+    GlossaryTermEntity draft =
+        gated.createTerm(
+            LAKE, TermSpec.builder("Private").withStatus(GlossaryTerm.Status.DRAFT).build());
+    Assertions.assertTrue(gated.dropTerm(LAKE, "Private"));
+    Assertions.assertFalse(gated.dropTerm(LAKE, "Private"));
+    GlossaryTermEntity submitted = gated.createTerm(LAKE, TermSpec.builder("Submitted").build());
+    Assertions.assertTrue(gated.dropTerm(LAKE, "Submitted"));
+    Assertions.assertThrows(
+        TermVersionConflictException.class, () -> gated.publishCandidate(LAKE, submitted.id(), 1));
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> gated.getTermVersion(LAKE, draft.id(), 1));
+    Assertions.assertNotEquals(
+        draft.id(), manager.createTerm(LAKE, TermSpec.builder("Private").build()).id());
   }
 
   @TestTemplate

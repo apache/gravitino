@@ -225,6 +225,8 @@ paths:
       summary: Drop a glossary term
       description: Returns dropped=false for an absent or hidden term. With authorization enabled,
         deleting a visible term requires effective VIEW_DEFINITION and MANAGE_DEFINITIONS.
+        Under deferred publication, deprecate an approved live term before deletion. Draft and
+        deprecated terms, including private creates awaiting first publication, may be dropped directly.
       responses:
         "200":
           $ref: ./openapi.yaml#/components/responses/DropResponse

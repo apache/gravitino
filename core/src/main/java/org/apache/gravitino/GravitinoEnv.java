@@ -67,6 +67,7 @@ import org.apache.gravitino.domain.DomainManager;
 import org.apache.gravitino.domain.DomainNormalizeDispatcher;
 import org.apache.gravitino.encryption.kms.KmsClientRegistry;
 import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.TermPublicationPolicy;
 import org.apache.gravitino.hook.AccessControlHookDispatcher;
 import org.apache.gravitino.hook.CatalogHookDispatcher;
 import org.apache.gravitino.hook.DomainHookDispatcher;
@@ -981,7 +982,8 @@ public class GravitinoEnv {
     this.internalTagDispatcher = new TagManager(idGenerator, entityStore);
     this.internalPolicyDispatcher = new PolicyManager(idGenerator, entityStore);
     this.glossaryManager =
-        new GlossaryManager(idGenerator, config.get(Configs.ENABLE_AUTHORIZATION));
+        new GlossaryManager(
+            idGenerator, config.get(Configs.ENABLE_AUTHORIZATION), TermPublicationPolicy.load());
     this.articleManager =
         new ArticleManager(
             idGenerator,
