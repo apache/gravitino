@@ -538,6 +538,22 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         GlueConstants.TABLE_FORMAT,
         GlueConstants.TABLE_TYPE_PARAM);
 
+    // A metadata file can only be registered for an Iceberg table. On a Hive-format table the
+    // property would be stored as a plain Glue parameter and nothing would be registered.
+    Preconditions.checkArgument(
+        isIceberg || !props.containsKey(GlueConstants.METADATA_LOCATION),
+        "Set '%s'=ICEBERG to register a table from '%s'; '%s' is not allowed on a Hive-format"
+            + " table",
+        GlueConstants.TABLE_FORMAT,
+        GlueConstants.METADATA_LOCATION,
+        GlueConstants.METADATA_LOCATION);
+
+    // The registered marker is written by Gravitino alone, when it registers a table.
+    Preconditions.checkArgument(
+        !props.containsKey(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM),
+        "Property %s is written by Gravitino when it registers a table; do not set it",
+        GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM);
+
     validateColumns(columns);
     // Iceberg tables delegate partitioning and ordering to GlueIcebergTableHelper.
     if (!isIceberg) {
@@ -716,6 +732,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
           storageChanged = true;
         } else {
           checkTableParameterKey(property);
+          refuseRegistrationProperty(property);
           params.put(property, sp.getValue());
         }
         changed = true;
@@ -807,6 +824,24 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
             && !GlueConstants.TABLE_TYPE_PARAM.equals(property),
         "Property %s of a Glue table cannot be changed",
         property);
+  }
+
+  /**
+   * Refuses on a Hive-format table the property that only a table created in Iceberg format can be
+   * given, and the marker that only Gravitino writes; {@code createTable} refuses both as well.
+   * Removing them stays allowed, so that a parameter stored before these checks existed can be
+   * removed again.
+   */
+  private static void refuseRegistrationProperty(String property) {
+    Preconditions.checkArgument(
+        !GlueConstants.METADATA_LOCATION.equals(property),
+        "Property %s can only be given when a table is created in Iceberg format; it cannot be set"
+            + " on a Hive-format table",
+        GlueConstants.METADATA_LOCATION);
+    Preconditions.checkArgument(
+        !GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM.equals(property),
+        "Property %s is written by Gravitino when it registers a table; do not set it",
+        GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM);
   }
 
   /**
