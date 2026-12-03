@@ -107,12 +107,12 @@ Before enabling daily warm-ups, check your fork's cache usage under **Actions �
 
 Sync your fork's default branch to get the workflow. In your fork, open **Actions → Warm Gradle cache** and select **Enable workflow** if prompted. It checks daily and resolves Gradle dependencies across the repository only on a cache miss. To warm the cache immediately, select **Run workflow** on your fork's default branch. [GitHub's workflow enablement guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
 
-The job log records exact hits under `actions/setup-java` and fallback keys under **Find a default-branch Gradle cache**. A fallback can have a different build-file hash. Missing dependencies are expected if the branch uses different dependency versions.
+The job log records exact hits under `actions/setup-java` and the selected fallback key under **Find a default-branch Gradle cache**. Check **Restore the fallback Gradle cache** to see whether the restore succeeded. Gradle may still download dependencies if the PR branch uses different versions.
 
-If an exact hit still appears incomplete, open **Actions → Caches** in your fork and find the entry by key and branch.
+If an exact or fallback hit appears incomplete, look up the logged key on **both the PR branch and the default branch** under **Actions → Caches** in your fork. The fallback key comes from the default branch, but GitHub restores the PR branch's copy first when both branches have a matching entry. [GitHub's cache lookup order](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching)
 
-1. If the **default branch** has a partial entry for that key, delete that entry, run **Warm Gradle cache** on the default branch, and wait for it to save the new cache. An exact hit skips dependency resolution.
-2. If the **PR branch** has a stale entry for the same key, delete that branch's entry before rerunning **Fork CI**. GitHub checks the current branch first, so a matching PR-branch entry takes precedence over the warmed default-branch entry. [GitHub's cache lookup order](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching)
+1. If the **PR branch** has a stale copy and the default branch has a complete one, delete only the PR branch's entry and rerun **Fork CI**.
+2. If the **default branch** has a partial entry, delete it and run **Warm Gradle cache** on that branch. The warm-up skips dependency resolution on an exact hit. Once it saves the cache, remove any stale PR-branch copy of the logged key and rerun **Fork CI**.
 
 ### Running Fork CI again
 
