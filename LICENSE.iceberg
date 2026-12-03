@@ -335,7 +335,8 @@
    Google auth HTTP
    Javolution
    JLine
-   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5, see NOTICE)
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5,
+     see licenses/CC-BY-2.5.txt and NOTICE)
    LevelDB JNI
    Protobuf
    Stax2 API
@@ -408,6 +409,9 @@
    This product bundles various third-party components also under the
    Mozilla Public License
 
+   Public Suffix List (data file bundled in Apache HttpClient, Apache HttpClient 5,
+     and Hadoop client runtime;
+     see licenses/MPL.txt)
    Javassist
 
    This product bundles various third-party components also placed in

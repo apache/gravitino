@@ -435,7 +435,8 @@
    This product bundles various third-party components also under the
    BSD license
 
-   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5, see NOTICE)
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5,
+     see licenses/CC-BY-2.5.txt and NOTICE)
    LevelDB JNI
    JCraft
    Javolution
@@ -557,6 +558,9 @@
    This product bundles various third-party components also under the
    Mozilla Public License
 
+   Public Suffix List (data file bundled in Apache HttpClient, Apache HttpClient 5,
+     Hadoop client runtime, and OkHttp shaded in Apache Paimon API;
+     see licenses/MPL.txt)
    Javassist
 
    This product bundles various third-party components also placed in
