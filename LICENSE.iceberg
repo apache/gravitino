@@ -384,6 +384,7 @@
      with <VERSION>:
      33.8.0 (Guava)
      33.4.8 (shaded in Hadoop client runtime)
+     32.0.1 (shaded in Hadoop client runtime under org.apache.hadoop.shaded)
      27.0.1 (shaded in the Apache Curator copy inside Hadoop client runtime)
    Javassist
 

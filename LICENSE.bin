@@ -517,6 +517,7 @@
      with <VERSION>:
      33.8.0 (Guava, also shaded in the Gravitino CLI and jobs JARs)
      33.4.8 (Hadoop shaded Guava, also in Hadoop client runtime)
+     32.0.1 (shaded in Hadoop client runtime under org.apache.hadoop.shaded)
      33.3.1 (shaded in Lance core)
      30.1.1 (Paimon shaded Guava, also in Apache Paimon API)
      27.0.1 (shaded in Apache Curator client, also in Hadoop client runtime)
