@@ -1392,35 +1392,35 @@ public final class GlossaryManager {
     }
   }
 
-  // Unpublished creates have a name reservation and version rows, but no live definition or
+  // Unpublished creates have a name reservation and revision rows, but no live definition or
   // bindings.
   // The metalake hierarchy mutex serializes deletion with candidate edits and publication.
   private boolean dropUnpublishedTerm(NameIdentifier ident, long lake) {
     String metalake = ident.namespace().level(0);
-    return withVersionMapper(
+    return withRevisionMapper(
         mapper -> {
           Long id = mapper.findTermIdByReservedName(lake, GlossaryTermNames.key(ident.name()));
           if (id == null) return false;
-          Head head = mapper.getVersionHeadByMetalakeAndTermId(lake, id);
-          Version row = mapper.getVersionByTermIdAndVersionId(id, head.getCandidateVersion());
-          Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
+          Head head = mapper.getRevisionHeadByMetalakeAndTermId(lake, id);
+          Revision row = mapper.getRevisionByTermIdAndRevisionId(id, head.getCandidateRevision());
+          Snapshot snapshot = GlossaryTermRevisions.decodeSnapshot(row);
           GlossaryTermEntity term = snapshot.term(ident.namespace());
           GlossaryAccess access = accessForMetalake(metalake);
           lockAuthorityDomains(lake, id, snapshot, access);
           TermPublication publication =
               readablePublication(head, row, access, snapshot, term, null);
           if (publication == null) return false;
-          if (!access.canManage(versionAuthority(access, head, snapshot, term))) {
+          if (!access.canManage(revisionAuthority(access, head, snapshot, term))) {
             throw new ForbiddenException("Deleting a glossary term requires MANAGE_DEFINITIONS");
           }
           GlossaryTermEntity draft =
-              versionView(snapshot, term, access, publication, term.version());
+              revisionView(snapshot, term, access, publication, term.version());
           handler.handle(
               draft,
               null,
               () -> {
-                mapper.deleteVersionsByTermId(id);
-                mapper.deleteVersionHeadByTermId(id);
+                mapper.deleteRevisionsByTermId(id);
+                mapper.deleteRevisionHeadByTermId(id);
               });
           return true;
         });
