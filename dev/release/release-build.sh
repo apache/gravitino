@@ -141,10 +141,26 @@ if [[ "$1" == "finalize" ]]; then
   echo "Python Gravitino package uploaded"
   rm -fr gravitino
 
+  # The RC Python package was staged for voting only; the final Python package is published
+  # to PyPI above. Remove the RC sdist from the dev directory before the move, so it never
+  # appears in dist/release (and so never reaches archive.apache.org).
+  rc_dir_url="$RELEASE_STAGING_LOCATION/$RELEASE_TAG"
+  rc_dir_files=$(svn ls "$rc_dir_url") || error "Failed to list $rc_dir_url"
+  rc_py_files=$(echo "$rc_dir_files" | grep "^apache_gravitino-${RELEASE_VERSION}rc[0-9][0-9]*\.tar\.gz" || true)
+  if [[ -n "$rc_py_files" ]]; then
+    echo "Removing RC Python package from $rc_dir_url"
+    rc_py_urls=()
+    for f in $rc_py_files; do
+      rc_py_urls+=("$rc_dir_url/$f")
+    done
+    svn rm --username "$ASF_USERNAME" --password "$ASF_PASSWORD" --no-auth-cache \
+      -m"Remove RC Python package before releasing Apache Gravitino $RELEASE_VERSION" "${rc_py_urls[@]}"
+  fi
+
   # Moves the binaries from dev directory to release directory.
   echo "Moving Gravitino binaries to the release directory"
   svn mv --username "$ASF_USERNAME" --password "$ASF_PASSWORD" -m"Apache Gravitino $RELEASE_VERSION" \
-    --no-auth-cache "$RELEASE_STAGING_LOCATION/$RELEASE_TAG" "$RELEASE_LOCATION/$RELEASE_VERSION"
+    --no-auth-cache "$rc_dir_url" "$RELEASE_LOCATION/$RELEASE_VERSION"
   echo "Gravitino binaries moved"
 
   # Update the KEYS file.
@@ -268,22 +284,16 @@ if [[ "$1" == "package" ]]; then
   rm -rf gravitino-$GRAVITINO_VERSION-bin/
 
   if ! is_dry_run; then
-    if [[ -z "$PYPI_API_TOKEN" ]]; then
-      error 'The environment variable PYPI_API_TOKEN is not set. Exiting.'
-    fi
-
-    echo "Uploading Gravitino Python package $RC_PYGRAVITINO_VERSION to PyPi"
-    twine upload -u __token__  -p $PYPI_API_TOKEN \
-      --repository-url https://upload.pypi.org/legacy/ \
-      --skip-existing \
-      "apache_gravitino-$RC_PYGRAVITINO_VERSION.tar.gz"
-
+    # The RC Python package is staged with the other release candidate artifacts in the
+    # ASF dev dist directory. It must not be uploaded to PyPI: only the final release is
+    # published to PyPI, in the finalize step.
     svn co --depth=empty $RELEASE_STAGING_LOCATION svn-gravitino
     rm -rf "svn-gravitino/${DEST_DIR_NAME}"
     mkdir -p "svn-gravitino/${DEST_DIR_NAME}"
 
     echo "Copying release tarballs"
     cp gravitino-* "svn-gravitino/${DEST_DIR_NAME}/"
+    cp apache_gravitino-$RC_PYGRAVITINO_VERSION.tar.gz* "svn-gravitino/${DEST_DIR_NAME}/"
     svn add "svn-gravitino/${DEST_DIR_NAME}"
 
     cd svn-gravitino
