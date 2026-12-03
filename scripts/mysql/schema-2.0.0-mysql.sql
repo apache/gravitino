@@ -929,24 +929,24 @@ CREATE TABLE IF NOT EXISTS `ontology_mapping_version_info` (
     KEY `idx_onmvi_deleted` (`deleted_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'ontology mapping versions';
 
-CREATE TABLE IF NOT EXISTS glossary_term_version_head (
-    term_id BIGINT PRIMARY KEY COMMENT 'Stable term ID shared by all versions, including candidates created before first publication',
+CREATE TABLE IF NOT EXISTS glossary_term_revision_head (
+    term_id BIGINT PRIMARY KEY COMMENT 'Stable term ID shared by all revisions, including candidates created before first publication',
     metalake_id BIGINT NOT NULL COMMENT 'Metalake that owns the term and scopes its reserved name',
-    last_version BIGINT NOT NULL COMMENT 'Highest business version allocated for this term, including superseded and rejected versions',
-    published_version BIGINT COMMENT 'Version currently served to readers, NULL until the first publication',
-    candidate_version BIGINT COMMENT 'Current draft or submitted version, NULL when the term has no pending changes',
+    last_revision BIGINT NOT NULL COMMENT 'Highest business revision_id allocated in glossary_term_revision_info for this term (independent of glossary_term_meta.current_version)',
+    published_revision BIGINT COMMENT 'References glossary_term_revision_info.revision_id for the live snapshot in glossary_term_meta, NULL before first publication',
+    candidate_revision BIGINT COMMENT 'References glossary_term_revision_info.revision_id for the active DRAFT or SUBMITTED snapshot, NULL when no pending change exists',
     reserved_name VARCHAR(384) COLLATE utf8mb4_bin COMMENT 'Normalized term name held by an unpublished candidate, released on publication or rejection',
     CONSTRAINT uk_glossary_candidate_name UNIQUE (metalake_id, reserved_name)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Publication pointers and pending name reservation for one glossary term';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Business revision pointers (referencing glossary_term_revision_info.revision_id) and pending name reservation for one glossary term';
 
-CREATE TABLE IF NOT EXISTS glossary_term_version_info (
+CREATE TABLE IF NOT EXISTS glossary_term_revision_info (
     term_id BIGINT NOT NULL COMMENT 'Stable term ID to which this snapshot belongs',
-    version_id BIGINT NOT NULL COMMENT 'Business version number within the term, used to address this exact snapshot',
-    base_revision BIGINT NOT NULL COMMENT 'Concurrency revision of the live definition when this snapshot was taken, zero for an unpublished creation',
-    lifecycle VARCHAR(16) NOT NULL COMMENT 'Publication state of this version: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED',
+    revision_id BIGINT NOT NULL COMMENT 'Business revision number within this term, referenced by glossary_term_revision_head.(last_revision, published_revision, candidate_revision), independent of glossary_term_meta.current_version',
+    base_meta_version BIGINT NOT NULL COMMENT 'Snapshot of glossary_term_meta.current_version when this revision was created (0 before first publication), checked on publication to prevent overwriting concurrent live updates',
+    lifecycle VARCHAR(16) NOT NULL COMMENT 'Publication state of this revision: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED',
     snapshot LONGTEXT NOT NULL COMMENT 'JSON containing the definition, audit fields, synonyms, domain membership and term relationships at capture time',
-    PRIMARY KEY (term_id, version_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Historical glossary term snapshots and their publication outcomes';
+    PRIMARY KEY (term_id, revision_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Immutable business revision snapshots where revision_id is referenced by glossary_term_revision_head and base_meta_version tracks glossary_term_meta.current_version';
 
 CREATE TABLE IF NOT EXISTS glossary_term_meta (
     term_id BIGINT NOT NULL PRIMARY KEY COMMENT 'globally unique glossary term id',
@@ -961,13 +961,13 @@ CREATE TABLE IF NOT EXISTS glossary_term_meta (
     source_ref_key VARBINARY(512) GENERATED ALWAYS AS (CAST(source_ref AS BINARY)) STORED COMMENT 'generated binary source reference key for exact uniqueness, e.g. "ref:A" -> 0x7265663A41 but "ref:A " -> 0x7265663A4120',
     properties MEDIUMTEXT NOT NULL COMMENT 'glossary term properties as a JSON object',
     audit_info MEDIUMTEXT NOT NULL COMMENT 'glossary term audit info as a JSON object',
-    current_version BIGINT NOT NULL DEFAULT 1 COMMENT 'glossary term revision, starting at 1 and incremented on update or overwrite',
+    current_version BIGINT NOT NULL DEFAULT 1 COMMENT 'Live row concurrency version starting at 1 and incremented on each live update, referenced by glossary_term_revision_info.base_meta_version and independent of business revision_id',
     deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'soft deletion time in epoch milliseconds, 0 means live',
     -- NULL exempts deleted generations from uniqueness, even at the same deletion time.
     live_row INT GENERATED ALWAYS AS (CASE WHEN deleted_at = 0 THEN 1 ELSE NULL END) STORED COMMENT 'generated live-row discriminator, only live rows reserve unique keys, e.g. deleted_at=0 -> 1 and deleted_at=1700000000000 -> NULL',
     CONSTRAINT uk_glossary_name UNIQUE (metalake_id, name_key, live_row),
     CONSTRAINT uk_glossary_source UNIQUE (metalake_id, source_ref_key, live_row)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'glossary term definitions';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'Live published glossary term definitions where row concurrency is tracked by current_version (independent of glossary_term_revision_info.revision_id)';
 
 CREATE TABLE IF NOT EXISTS glossary_term_synonym (
     term_id BIGINT NOT NULL COMMENT 'globally unique glossary term id',
