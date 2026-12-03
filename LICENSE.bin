@@ -255,7 +255,6 @@
    Java XMLBuilder
    BoneCP
    Open JSON
-   Apache Commons Beanutils
    Apache Commons CLI
    Apache Commons Codec
    Apache Commons Collections
@@ -379,8 +378,8 @@
    JVM CPU Profiler
    Slice
    Jakarta Oro
-   OkHttp
-   Okio
+   OkHttp (shaded in Apache Paimon API)
+   Okio (shaded in Apache Paimon API)
    J2ObjC
    SQLite JDBC Driver
    Immutables
@@ -389,7 +388,6 @@
    Javax Inject
    Javax JDO API
    JBoss Threads
-   JCIP Annotations Under Apache License
    Jetty SSLEngine
    JJWT
    LZ4 and XxHash
@@ -436,7 +434,7 @@
    This product bundles various third-party components also under the
    BSD license
 
-   JSR305
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5, see NOTICE)
    LevelDB JNI
    JCraft
    Javolution
@@ -508,6 +506,7 @@
    This product bundles various third-party components also under the
    Common Development and Distribution License 1.1
 
+   Javax Annotation API
    JSR 374 (JSON Processing) Default Provider
    JavaServlet
    Eclipse Jersey
