@@ -239,7 +239,6 @@
    BSD license
       
    bigint
-   JSR305
 
    This product bundles various third-party components also placed in
    the public domain.
@@ -251,7 +250,14 @@
 
    Public Suffix List (data file bundled in OkHttp shaded in Trino JDBC Driver, and
      Apache HttpClient 5 shaded in the Gravitino Java client runtime;
-     see licenses/MPL.txt)
+     see licenses/MPL.txt). OkHttp embeds a table generated from the list; its
+     source, by Trino JDBC Driver version:
+     469, 473 (OkHttp 4.12.0):
+     https://github.com/square/okhttp/blob/parent-4.12.0/okhttp/src/test/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat
+     479, 480, 481 (OkHttp 5.3.2):
+     https://github.com/square/okhttp/blob/parent-5.3.2/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat
+     483 (OkHttp 5.4.0):
+     https://github.com/square/okhttp/blob/parent-5.4.0/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat
 
    For the FastDoubleParser license text, see licenses/FastDoubleParser.txt.
    For the Schubfach license text, see licenses/Schubfach.txt.
