@@ -54,6 +54,22 @@ class TestSemanticModelChange(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "New name must not be null or blank"):
             SemanticModelChange.rename("")
 
+    def test_rename_with_target_schema(self):
+        change = SemanticModelChange.rename("new_model", "curated")
+
+        self.assertEqual("new_model", change.new_name())
+        self.assertEqual("curated", change.new_schema_name())
+        self.assertIsNone(SemanticModelChange.rename("new_model").new_schema_name())
+        self.assertEqual("RENAMESEMANTICMODEL curated.new_model", str(change))
+        self.assertEqual(SemanticModelChange.rename("new_model", "curated"), change)
+        self.assertEqual(
+            hash(SemanticModelChange.rename("new_model", "curated")), hash(change)
+        )
+        self.assertNotEqual(SemanticModelChange.rename("new_model"), change)
+
+        with self.assertRaisesRegex(ValueError, "New schema name must not be blank"):
+            SemanticModelChange.rename("new_model", " ")
+
     def test_update_comment(self):
         change = SemanticModelChange.update_comment("Updated sales definitions")
         equal_change = SemanticModelChange.update_comment("Updated sales definitions")

@@ -29,6 +29,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.ArrayUtils;
@@ -265,6 +266,20 @@ public class SemanticModelOperationDispatcher extends OperationDispatcher
     NameIdentifier schemaIdent = schemaIdentifier(ident);
     if (!schemaDispatcher.schemaExists(schemaIdent)) {
       throw new NoSuchSemanticModelException("Semantic Model %s does not exist", ident);
+    }
+    for (SemanticModelChange change : changes) {
+      if (change instanceof SemanticModelChange.RenameSemanticModel) {
+        Optional<String> targetSchema =
+            ((SemanticModelChange.RenameSemanticModel) change).getNewSchemaName();
+        if (targetSchema.isPresent()) {
+          NameIdentifier targetSchemaIdent =
+              NameIdentifier.of(
+                  ident.namespace().level(0), ident.namespace().level(1), targetSchema.get());
+          if (!schemaDispatcher.schemaExists(targetSchemaIdent)) {
+            throw new NoSuchSchemaException("Schema %s does not exist", targetSchemaIdent);
+          }
+        }
+      }
     }
     return managedOperations.alterSemanticModel(ident, sourceUpdate, expectedRevision, changes);
   }
