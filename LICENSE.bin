@@ -388,7 +388,7 @@
    Javax Inject
    Javax JDO API
    JBoss Threads
-   JCIP Annotations Under Apache License (shaded in Hadoop client runtime)
+   JCIP Annotations Under Apache License (shaded in Hadoop client runtime and Nimbus JOSE + JWT)
    Jetty SSLEngine
    JJWT
    LZ4 and XxHash
