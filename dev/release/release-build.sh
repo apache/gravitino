@@ -103,6 +103,10 @@ if [[ "$1" == "finalize" ]]; then
   if [[ -z "$PYPI_API_TOKEN" ]]; then
     error 'The environment variable PYPI_API_TOKEN is not set. Exiting.'
   fi
+  # Check before any publication step (tag push, PyPI upload) so finalize cannot stop half done.
+  if ! command -v svnmucc &> /dev/null; then
+    error 'svnmucc (part of Subversion) is required to finalize. Exiting.'
+  fi
 
   git config --global user.name "$GIT_NAME"
   git config --global user.email "$GIT_EMAIL"
@@ -145,7 +149,6 @@ if [[ "$1" == "finalize" ]]; then
   # to PyPI above. Drop the RC sdist and move the rest of the RC directory to dist/release in
   # one SVN commit, so the RC sdist never appears in dist/release (or archive.apache.org) and
   # is not lost from dist/dev if the write to dist/release is rejected.
-  command -v svnmucc &> /dev/null || error "svnmucc (part of Subversion) is required to finalize."
   rc_dir_url="$RELEASE_STAGING_LOCATION/$RELEASE_TAG"
   rc_dir_files=$(svn ls "$rc_dir_url") || error "Failed to list $rc_dir_url"
   rc_py_files=$(echo "$rc_dir_files" | grep "^apache_gravitino-${RELEASE_VERSION}rc[0-9][0-9]*\.tar\.gz" || true)
