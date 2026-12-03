@@ -206,6 +206,7 @@
 
    Apache Commons Codec
    Apache Commons Collections
+   Apache Commons IO
    Apache Commons Lang
    Apache Log4j 1.x Compatibility API
    Apache Log4j API
@@ -256,6 +257,7 @@
    Helger Profiler
    OpenAPI Tools Jackson Databind Nullable
    GSON
+   Jakarta Bean Validation API
 
    This product bundles various third-party components also under the
    MIT license
@@ -272,6 +274,7 @@
    ANTLR4
    ASM
    bigint
+   Jakarta Activation API (Eclipse Distribution License 1.0)
    JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5,
      see licenses/CC-BY-2.5.txt and NOTICE)
 
@@ -295,8 +298,6 @@
    This product bundles various third-party components also under the
    Eclipse Public License 1.0
 
-   Eclipse Collections
-   Eclipse Collections API
    Eclipse Jetty
    Eclipse Jetty Continuation
    Eclipse Jetty Security
@@ -307,13 +308,13 @@
    Eclipse Jetty Utilities JSON
    Eclipse Jetty Webapp
    Eclipse Jetty XML
-   AOP Alliance Repackaged
-   OSGi Resource Locator
 
    This product bundles various third-party components also under the
    Eclipse Public License 2.0
 
    Eclipse GlassFish
+   AOP Alliance Repackaged
+   OSGi Resource Locator
    Eclipse Jersey
    Eclipse Jersey Containers Jetty HTTP
    Eclipse Jersey Container Servlet Core
@@ -325,17 +326,16 @@
    HK2 API Module
    HK2 Service Locator
    HK2 Utils
-   Jakarta Activation API
    Jakarta Annotations API
    Jakarta Inject
-   Jakarta Validation API
    Jakarta RESTful WS API
    Jakarta XML Binding API
 
    This product bundles various third-party components also under the
    Mozilla Public License
 
-   Public Suffix List (data file bundled in Apache HttpClient 5;
+   Public Suffix List (data file bundled in Apache HttpClient 5; Guava embeds a
+     table generated from it;
      see licenses/MPL.txt)
    Javassist
 
