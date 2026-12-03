@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -50,12 +51,14 @@ import org.apache.iceberg.Table;
 import org.apache.iceberg.Transaction;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.NoSuchIcebergTableException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.services.glue.GlueClient;
+import software.amazon.awssdk.services.glue.model.CreateTableRequest;
 import software.amazon.awssdk.services.glue.model.Database;
 import software.amazon.awssdk.services.glue.model.DeleteTableRequest;
 import software.amazon.awssdk.services.glue.model.GetDatabaseRequest;
@@ -170,6 +173,82 @@ class TestGlueCatalogOperationsForIceberg {
 
     verify(mockIcebergCatalog).buildTable(any(TableIdentifier.class), any(Schema.class));
     verify(mockBuilder).create();
+  }
+
+  @Test
+  void testCreateIcebergTableOverANonIcebergGlueTableIsAlreadyExists() {
+    // Iceberg finds a Glue table of the name that is not an Iceberg table and reports that it
+    // cannot find an Iceberg table of that name.
+    Catalog.TableBuilder mockBuilder = mock(Catalog.TableBuilder.class, Mockito.RETURNS_SELF);
+    when(mockIcebergCatalog.buildTable(any(TableIdentifier.class), any(Schema.class)))
+        .thenReturn(mockBuilder);
+    Mockito.doThrow(
+            new NoSuchIcebergTableException(
+                "Input Glue table is not an iceberg table: %s (type=%s)", "ns." + TABLE, "HIVE"))
+        .when(mockBuilder)
+        .create();
+
+    TableAlreadyExistsException e =
+        assertThrows(
+            TableAlreadyExistsException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    icebergColumns(),
+                    "iceberg table",
+                    Map.of(GlueConstants.TABLE_FORMAT, "iceberg", GlueConstants.LOCATION, LOCATION),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    // The operation text tells the create from a registration, whose text also contains the name.
+    assertTrue(
+        e.getMessage().startsWith("table " + TABLE + ": Input Glue table is not an iceberg table"),
+        e.getMessage());
+    assertTrue(e.getMessage().contains("(type=HIVE)"), e.getMessage());
+    verify(mockClient, never()).createTable(any(CreateTableRequest.class));
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+    verify(mockClient, never()).deleteTable(any(DeleteTableRequest.class));
+  }
+
+  @Test
+  void testRegisterIcebergTableOverANonIcebergGlueTableIsAlreadyExists() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenThrow(
+            new NoSuchIcebergTableException(
+                "Input Glue table is not an iceberg table: %s (type=%s)", "ns." + TABLE, "HIVE"));
+
+    TableAlreadyExistsException e =
+        assertThrows(
+            TableAlreadyExistsException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    icebergColumns(),
+                    "registered",
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    assertTrue(
+        e.getMessage()
+            .startsWith(
+                "registering table "
+                    + TABLE
+                    + " from "
+                    + metadataLocation
+                    + ": Input Glue table is not an iceberg table"),
+        e.getMessage());
+    assertTrue(e.getMessage().contains("(type=HIVE)"), e.getMessage());
+    // A failed registration does not undo anything: the Glue table of the name is not this
+    // request's to drop, and the marker update comes after the SDK call.
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
   }
 
   // ---------------------------------------------------------------------------

@@ -33,6 +33,7 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
+import org.apache.iceberg.exceptions.NoSuchIcebergTableException;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -405,6 +406,56 @@ public class TestGlueExceptionConverter {
 
     assertInstanceOf(
         NotFoundException.class, GlueExceptionConverter.toIcebergException(raw, "table t"));
+  }
+
+  @Test
+  public void testIcebergCreateOverANonIcebergGlueTableIsAlreadyExists() {
+    String detail = "Input Glue table is not an iceberg table: db.t (type=HIVE)";
+    // The SDK's failure as it is, and wrapped in the exceptions its commit path uses.
+    RuntimeException[] shapes = {
+      new NoSuchIcebergTableException("%s", detail),
+      new RuntimeException("wrapped", new NoSuchIcebergTableException("%s", detail)),
+      new RuntimeException(
+          "wrapped twice",
+          new RuntimeException("wrapped", new NoSuchIcebergTableException("%s", detail))),
+      new org.apache.iceberg.exceptions.CommitFailedException(
+          new NoSuchIcebergTableException("%s", detail),
+          "Cannot commit db.t due to unexpected exception"),
+      new org.apache.iceberg.exceptions.CommitStateUnknownException(
+          new NoSuchIcebergTableException("%s", detail)),
+    };
+
+    for (RuntimeException failure : shapes) {
+      RuntimeException converted =
+          GlueExceptionConverter.toIcebergCreateException(failure, "table t");
+
+      assertInstanceOf(TableAlreadyExistsException.class, converted, failure.toString());
+      assertSame(failure, converted.getCause());
+      assertTrue(converted.getMessage().contains("table t: " + detail), converted.getMessage());
+    }
+  }
+
+  @Test
+  public void testIcebergCreateKeepsTheOtherFailures() {
+    String detail = "Input Glue table is not an iceberg table: db.t (type=HIVE)";
+    // A table that is missing is still reported as missing.
+    assertInstanceOf(
+        NoSuchTableException.class,
+        GlueExceptionConverter.toIcebergCreateException(
+            new org.apache.iceberg.exceptions.NoSuchTableException("Cannot find table db.t"),
+            "table t"));
+    // An Iceberg table of the name is still reported as existing, as before.
+    assertInstanceOf(
+        TableAlreadyExistsException.class,
+        GlueExceptionConverter.toIcebergCreateException(
+            new org.apache.iceberg.exceptions.AlreadyExistsException(
+                "Table already exists: %s.db.t", GlueIcebergTableHelper.ICEBERG_CATALOG_NAME),
+            "table t"));
+    // Loading or altering a table keeps reporting it as missing.
+    assertInstanceOf(
+        NoSuchTableException.class,
+        GlueExceptionConverter.toIcebergException(
+            new NoSuchIcebergTableException("%s", detail), "altering table t"));
   }
 
   @Test

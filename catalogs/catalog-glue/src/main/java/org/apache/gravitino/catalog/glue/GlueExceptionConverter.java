@@ -34,6 +34,7 @@ import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.utils.ExceptionMessages;
 import org.apache.iceberg.exceptions.CommitFailedException;
 import org.apache.iceberg.exceptions.CommitStateUnknownException;
+import org.apache.iceberg.exceptions.NoSuchIcebergTableException;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -438,6 +439,26 @@ final class GlueExceptionConverter {
       }
     }
     return new RuntimeException(context + ": " + describe(e), e);
+  }
+
+  /**
+   * Converts a failure raised by the Iceberg SDK while a table is created or registered. It does
+   * what {@link #toIcebergException} does, with one difference. When a Glue table of the name
+   * exists that is not an Iceberg table, the Iceberg SDK reports that it cannot find an Iceberg
+   * table of that name; for a create or a registration the name is taken, so the failure is
+   * reported as {@link TableAlreadyExistsException}, whatever the SDK wrapped it in.
+   *
+   * @param e the failure raised by an Iceberg catalog call that creates or registers a table
+   * @param context description of the operation context for error messages
+   * @return a Gravitino or standard Java runtime exception
+   */
+  static RuntimeException toIcebergCreateException(RuntimeException e, String context) {
+    for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+      if (t instanceof NoSuchIcebergTableException) {
+        return new TableAlreadyExistsException(e, "%s: %s", context, describe(t));
+      }
+    }
+    return toIcebergException(e, context);
   }
 
   /**
