@@ -217,6 +217,15 @@ resolved partition spec, not from Spark SQL.
 | After  | `custom-removed-file-number` | Removed-file count from the procedure result |
 | After  | `custom-removed-file-size`   | Removed-file bytes measured with FileIO      |
 
+### History-page labels and units
+
+Jobs keep storing raw values in `metricsJson` (sizes in **bytes**, fragmentation as a unitless
+ratio). UI labels and unit conversion live in
+`IcebergMaintenanceMetricDisplays`: binary suffixes (`B` / `KiB` / `MiB` / `GiB` / …) for size
+metrics, `N× threshold` for `custom-data-mse-ratio`, and dry-run alternate labels for orphan
+cleanup. Raw `custom-data-file-mse` remains in storage for scoring but is not shown on the history
+page.
+
 ## Commit Trigger
 
 Set `commitTrigger` to `true` on a policy that should run after a successful Iceberg REST table update (and omit `timeTrigger`). Orphan file removal cannot set `commitTrigger`. Optional `minIntervalMs` applies only on the commitTrigger path.
