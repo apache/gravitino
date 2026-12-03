@@ -283,7 +283,7 @@
    Apache Curator Framework
    Apache Curator Recipes
    Apache Hadoop
-   Apache Hadoop Annotatations
+   Apache Hadoop Annotations
    Apache Hadoop Auth
    Apache Hadoop Client Aggregator
    Apache Hadoop Common
@@ -339,6 +339,14 @@
    Kotlin Standard Library (shaded in Apache Paimon API)
    Zero-Allocation Hashing (shaded in Apache Paimon)
    Hilbert Curve (shaded in Apache Paimon)
+   fastutil (shaded in Apache Paimon)
+   Scala Library, Compiler and Reflect 2.12.15 (bundled in Apache Paimon codegen loader)
+   JCTools (shaded in Netty Common)
+   Jansi and HawtJNI (bundled in JLine 2)
+   AWS Common Runtime (CRT) for Java
+   AWS Analytics Accelerator Library for Amazon S3
+   Amazon S3 Access Grants Plugin for Java
+   Apache Parquet Format
    J2ObjC
    MyBatis
    OWASP Java HTML Sanitizer
@@ -389,7 +397,8 @@
    ANTLR4
    Jakarta XML Binding
    Jakarta Activation API (Eclipse Distribution License 1.0)
-   MSV XML Schema Library and RELAX NG Datatype (shaded in Woodstox Core)
+   MSV (MSV Core, XML Schema Library, RELAX NG Datatype; shaded in Woodstox Core),
+     see licenses/msv.txt
    JLine
    Stax2 API
    String Template 4
@@ -403,13 +412,14 @@
    LZ4 native library and xxHash (bundled in LZ4 Java, see licenses/lz4.txt)
    Zstandard native library (bundled in ZSTD JNI, see licenses/zstd-native.txt)
    Snappy native library (bundled in Snappy Java, see licenses/snappy.txt)
-   fsspec
-   Google auth HTTP
-   Google auth Credentials
-   dnsjava
-   PostgreSQL JDBC Driver
-   SQLLine
-   ThreeTen-Extra
+   Google auth HTTP, see licenses/google-auth.txt
+   Google auth Credentials, see licenses/google-auth.txt
+   dnsjava, see licenses/dnsjava.txt
+   PostgreSQL JDBC Driver, see licenses/postgresql.txt
+   OnGres SCRAM, Stringprep and SASLprep (shaded in PostgreSQL JDBC Driver),
+     see licenses/ongres.txt
+   SQLLine, see licenses/sqlline.txt
+   ThreeTen-Extra, see licenses/threeten-extra.txt
    ANTLR 3 Runtime
    Janino and Commons Compiler (shaded in Apache Paimon)
    JDOM
@@ -423,12 +433,9 @@
    FastDoubleParser
    fast_float
    Schubfach
-   Protocol Buffers
-   Kyligence/kylinpy
-   elarivie/pyReaderWriterLock
-   tkem/cachetools
-   gethostname4j
-   ISO RELAX (shaded in Woodstox Core)
+   gethostname4j, see licenses/gethostname4j.txt
+   ISO RELAX (shaded in Woodstox Core), see licenses/isorelax.txt
+   jQuery (bundled in the Scala compiler inside Apache Paimon codegen loader)
    Bitshuffle (bundled in Snappy Java, see licenses/bitshuffle.txt)
    Reactive Streams (MIT No Attribution)
 
@@ -528,7 +535,7 @@ For the BSD license of the native Snappy code and the MIT license of the Bitshuf
 For the BSD license of the ZSTD JNI wrapper, see licenses/zstd.txt. For the BSD license of the
    native Zstandard code it bundles, see licenses/zstd-native.txt.
 
-For the license texts of code included in Apache Commons Math 3.1.1,
+For the license texts of code included in Apache Commons Math 3.6.1,
    see licenses/commons-math3.txt.
 
 For the BSD license of the ANTLR 3 runtime, see licenses/antlr3.txt.
