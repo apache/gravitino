@@ -324,12 +324,12 @@
    Bitshuffle (bundled in Snappy Java, see licenses/bitshuffle.txt)
 
    This product bundles various third-party components also under the
-   Boost Software License 1.0
+   Boost Software License 1.0 (see licenses/FastDoubleParser-thirdparty.txt)
 
    fast_double_parser
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.0
+   Common Development and Distribution License 1.0 (see licenses/CDDL1.0.txt)
 
    JTA 1.1
    JSR311 API (shaded in Hadoop client runtime)
@@ -337,18 +337,18 @@
    Java Servlet API
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.1
+   Common Development and Distribution License 1.1 (see licenses/CDDL1.1.txt)
 
    Jersey 1.x (Jersey Core, Client and Servlet, shaded in Hadoop client runtime)
    JAXB API (javax.xml.bind)
 
    This product bundles various third-party components also under the
-   Eclipse Public License 1.0
+   Eclipse Public License 1.0 (see licenses/EPL1.0.txt)
 
    Eclipse Jetty
 
    This product bundles various third-party components also under the
-   Eclipse Public License 2.0
+   Eclipse Public License 2.0 (see licenses/EPL2.0.txt)
 
    Eclipse GlassFish
    OSGi Resource Locator
@@ -376,8 +376,15 @@
    Mozilla Public License
 
    Public Suffix List (data file bundled in Apache HttpClient, Apache HttpClient 5,
-     and Hadoop client runtime; Guava embeds a table generated from it;
-     see licenses/MPL.txt)
+     and Hadoop client runtime; see licenses/MPL.txt).
+     Guava embeds a table generated from the list
+     (com.google.thirdparty.publicsuffix.PublicSuffixPatterns); its source for each
+     bundled Guava version is
+     https://github.com/google/guava/tree/v<VERSION>/guava/src/com/google/thirdparty/publicsuffix
+     with <VERSION>:
+     33.8.0 (Guava)
+     33.4.8 (shaded in Hadoop client runtime)
+     27.0.1 (shaded in the Apache Curator copy inside Hadoop client runtime)
    Javassist
 
    This product bundles various third-party components also placed in
