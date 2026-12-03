@@ -466,10 +466,11 @@ public final class GlossaryManager {
   }
 
   /**
-   * Drops a visible term of any status. Missing and hidden terms both return false.
+   * Drops a visible term. Under deferred publication, an approved term must first be deprecated.
+   * Missing and hidden terms both return false.
    *
    * @throws ForbiddenException if the term is visible but the caller lacks management access, or if
-   *     deletion is disabled while publication requires approval
+   *     the published term is approved and publication requires approval
    */
   public boolean dropTerm(String metalake, String name) {
     NameIdentifier ident = NameIdentifierUtil.ofGlossaryTerm(metalake, name);
@@ -480,7 +481,7 @@ public final class GlossaryManager {
           try {
             root = terms.get(ident);
           } catch (NoSuchEntityException e) {
-            return false;
+            return dropUnpublishedTerm(ident, lake);
           }
           GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
           if (!access.canRead(root) || !readable.test(root)) {
@@ -490,8 +491,7 @@ public final class GlossaryManager {
             throw new ForbiddenException("Deleting a glossary term requires MANAGE_DEFINITIONS");
           }
           if (policy.requiresApproval(metalake)) {
-            throw new ForbiddenException(
-                "Deleting terms is disabled while publication requires approval");
+            requireDeletableStatus(root);
           }
           Set<Long> children = edges.listNarrower(lake, root.id());
           Set<Long> related = edges.listRelated(lake, root.id());
@@ -513,6 +513,9 @@ public final class GlossaryManager {
                 if (!lockedAccess.canManage(locked)) {
                   throw new ForbiddenException(
                       "Deleting a glossary term requires MANAGE_DEFINITIONS");
+                }
+                if (policy.requiresApproval(metalake)) {
+                  requireDeletableStatus(locked);
                 }
                 handler.handle(
                     locked,
@@ -1381,6 +1384,46 @@ public final class GlossaryManager {
           });
     }
     return editPublishedTerm(metalake, ident, conditional, token, changes, false);
+  }
+
+  private static void requireDeletableStatus(GlossaryTermEntity term) {
+    if (term.status() == GlossaryTerm.Status.APPROVED) {
+      throw new ForbiddenException("Deprecate the approved glossary term before deleting it");
+    }
+  }
+
+  // Unpublished creates have a name reservation and version rows, but no live definition or
+  // bindings.
+  // The metalake hierarchy mutex serializes deletion with candidate edits and publication.
+  private boolean dropUnpublishedTerm(NameIdentifier ident, long lake) {
+    String metalake = ident.namespace().level(0);
+    return withVersionMapper(
+        mapper -> {
+          Long id = mapper.findTermIdByReservedName(lake, GlossaryTermNames.key(ident.name()));
+          if (id == null) return false;
+          Head head = mapper.getVersionHeadByMetalakeAndTermId(lake, id);
+          Version row = mapper.getVersionByTermIdAndVersionId(id, head.getCandidateVersion());
+          Snapshot snapshot = GlossaryTermVersions.decodeSnapshot(row);
+          GlossaryTermEntity term = snapshot.term(ident.namespace());
+          GlossaryAccess access = accessForMetalake(metalake);
+          lockAuthorityDomains(lake, id, snapshot, access);
+          TermPublication publication =
+              readablePublication(head, row, access, snapshot, term, null);
+          if (publication == null) return false;
+          if (!access.canManage(versionAuthority(access, head, snapshot, term))) {
+            throw new ForbiddenException("Deleting a glossary term requires MANAGE_DEFINITIONS");
+          }
+          GlossaryTermEntity draft =
+              versionView(snapshot, term, access, publication, term.version());
+          handler.handle(
+              draft,
+              null,
+              () -> {
+                mapper.deleteVersionsByTermId(id);
+                mapper.deleteVersionHeadByTermId(id);
+              });
+          return true;
+        });
   }
 
   private GlossaryTermEntity editWithPublicationToken(
