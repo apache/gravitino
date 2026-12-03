@@ -124,20 +124,22 @@ its matching runtime dependencies when building a Gravitino package, enable the 
 ```
 
 For installations that already contain Gravitino's experimental service JAR and its non-Datastrato
-dependencies, the matching optional runtime artifacts can also be downloaded separately. Set
-`GRAVITINO_HOME` to the installation directory:
+dependencies, download the matching runtime ZIP from
+[Datastrato Iceberg Releases](https://github.com/datastrato/iceberg/releases/tag/experimental-1.13.1).
+The ZIP contains the 10 required Datastrato runtime JARs and their LICENSE and NOTICE files.
+Set `GRAVITINO_HOME` to the installation directory:
 
 ```shell
 experimental_iceberg_version=experimental-1.13.1
+experimental_iceberg_bundle="datastrato-iceberg-${experimental_iceberg_version}"
 experimental_lib_dir="${GRAVITINO_HOME}/iceberg-rest-server-experiment/libs"
 mkdir -p "${experimental_lib_dir}"
 
-for module in aliyun api aws aws-bundle azure bundled-guava common core gcp hive-metastore; do
-  artifact="iceberg-${module}"
-  curl --fail --location --retry 3 \
-    --output "${experimental_lib_dir}/${artifact}-${experimental_iceberg_version}.jar" \
-    "https://repo.maven.apache.org/maven2/com/datastrato/${artifact}/${experimental_iceberg_version}/${artifact}-${experimental_iceberg_version}.jar"
-done
+curl --fail --location --retry 3 \
+  --output "${experimental_iceberg_bundle}.zip" \
+  "https://github.com/datastrato/iceberg/releases/download/${experimental_iceberg_version}/${experimental_iceberg_bundle}.zip"
+unzip -j "${experimental_iceberg_bundle}.zip" \
+  "${experimental_iceberg_bundle}/libs/*.jar" -d "${experimental_lib_dir}"
 ```
 
 The Gravitino Docker image enables `includeExperimentalIceberg` automatically. Packages built
