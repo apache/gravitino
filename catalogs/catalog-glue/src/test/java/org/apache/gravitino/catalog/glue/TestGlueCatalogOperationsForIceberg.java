@@ -363,6 +363,7 @@ class TestGlueCatalogOperationsForIceberg {
                     null,
                     Indexes.EMPTY_INDEXES));
     assertTrue(e.getMessage().contains("bogus"), e.getMessage());
+    assertFalse(e.getMessage().contains("[id]"), e.getMessage());
     // The request is checked against the metadata file before anything is created in Glue, so
     // no entry has to be dropped again.
     verify(mockIcebergCatalog, never())
@@ -458,6 +459,39 @@ class TestGlueCatalogOperationsForIceberg {
                     null,
                     Indexes.EMPTY_INDEXES));
     assertTrue(e.getMessage().contains("write.format.default"), e.getMessage());
+    assertFalse(e.getMessage().contains("parquet"), e.getMessage());
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testRegisterIcebergTableReportsAFileTheParserRejects() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mock(Table.class);
+    when(registered.schema()).thenThrow(new IllegalArgumentException("Cannot parse: [not json]"));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    new Column[0],
+                    null,
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+    assertTrue(e.getMessage().contains("reading the metadata of table " + TABLE), e.getMessage());
+    assertTrue(e.getMessage().contains(metadataLocation), e.getMessage());
+    assertFalse(e.getMessage().contains("not json"), e.getMessage());
+    assertTrue(e.getCause().getMessage().contains("Cannot parse"), e.getMessage());
     verify(mockIcebergCatalog, never())
         .registerTable(any(TableIdentifier.class), any(String.class));
     verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());

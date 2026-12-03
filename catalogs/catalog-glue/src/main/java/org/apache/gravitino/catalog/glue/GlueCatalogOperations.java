@@ -1047,6 +1047,14 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       // The static table reads the metadata file on first access, so read it here.
       registeredSchema = registered.schema();
       registeredProperties = registered.properties();
+    } catch (IllegalArgumentException e) {
+      // The parser rejects the file itself. Keep the argument error, but say which read failed;
+      // the parser's message can quote the file, so it stays on the cause only.
+      throw new IllegalArgumentException(
+          String.format(
+              "reading the metadata of table %s from %s: the file is not valid Iceberg metadata",
+              ident.name(), metadataLocation),
+          e);
     } catch (RuntimeException e) {
       throw GlueExceptionConverter.toIcebergException(
           e,
@@ -1112,10 +1120,9 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
             .collect(Collectors.toList());
     Preconditions.checkArgument(
         requested.equals(stored),
-        "Columns %s differ from the columns %s in %s; pass an empty column list to take them from"
-            + " the metadata file",
+        "The requested columns %s differ from the columns in %s; pass an empty column list to take"
+            + " them from the metadata file",
         requested,
-        stored,
         metadataLocation);
   }
 
@@ -1128,9 +1135,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         (key, value) ->
             Preconditions.checkArgument(
                 !metadataProps.containsKey(key) || metadataProps.get(key).equals(value),
-                "Property %s is set to '%s' in %s and cannot be given another value",
+                "Property %s is set to another value in %s and cannot be given another value",
                 key,
-                metadataProps.get(key),
                 metadataLocation));
   }
 
