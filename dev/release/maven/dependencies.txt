@@ -37,9 +37,10 @@ io.netty:*=NOTICE.netty
 io.netty:netty-tcnative-classes=NOTICE.netty-tcnative
 io.netty:netty-common=NOTICE.netty,NOTICE.netty-harmony,LICENSE.netty-slf4j | Netty Common (Apache-2.0), including SLF4J code (MIT)
 io.netty:netty-codec=NOTICE.netty,LICENSE.netty-jbzip2,LICENSE.netty-libdivsufsort,LICENSE.netty-jfastlz,LICENSE.netty-protobuf | Netty Codec (Apache-2.0), including BSD and MIT components identified in the accompanying license texts
+io.netty:netty-codec-compression=NOTICE.netty,LICENSE.netty-jbzip2,LICENSE.netty-libdivsufsort,LICENSE.netty-jfastlz | Netty compression codecs (Apache-2.0), including BSD and MIT components identified in the accompanying license texts
 io.netty:netty-codec-http=NOTICE.netty,LICENSE.netty-webbit,LICENSE.netty-utf8 | Netty HTTP codec (Apache-2.0), including Webbit (BSD) and UTF-8 validation (MIT)
 io.netty:netty-codec-http2=NOTICE.netty,LICENSE.netty-hyper-hpack,LICENSE.netty-nghttp2-hpack | Netty HTTP/2 codec (Apache-2.0), including hyper-hpack and nghttp2 (MIT)
-io.netty:netty-resolver-dns-native-macos=NOTICE.netty,LICENSE.netty-dnsinfo | Netty macOS DNS resolver, including Apple dnsinfo (APSL-2.0, for Apple hardware); https://github.com/apple-oss-distributions/configd; covered source is available under APSL-2.0 at https://github.com/netty/netty/blob/netty-4.1.109.Final/resolver-dns-native-macos/src/main/c/dnsinfo.h
+io.netty:netty-resolver-dns-native-macos=NOTICE.netty,LICENSE.netty-dnsinfo | Netty macOS DNS resolver, including Apple dnsinfo (APSL-2.0, for Apple hardware); https://github.com/apple-oss-distributions/configd; covered source is available under APSL-2.0 at https://github.com/netty/netty/blob/netty-4.2.19.Final/resolver-dns-native-macos/src/main/c/dnsinfo.h
 jakarta.transaction:jakarta.transaction-api=LICENSE.transaction,NOTICE.transaction | Jakarta Transactions API (EPL-2.0); https://github.com/jakartaee/transactions
 org.jetbrains.kotlin:*=NOTICE.kotlin
 org.ow2.asm:asm=LICENSE.asm | ASM (BSD-3-Clause)
@@ -55,10 +56,10 @@ net.java.dev.jna:*= | Java Native Access (Apache-2.0 selected from dual license)
 # Version-specific rules require an explicit entry for every audited version.
 # These older versions do not contain FastDoubleParser or Schubfach.
 com.fasterxml.jackson.core:jackson-core:2.9.2=
-com.fasterxml.jackson.core:jackson-core:2.13.5=
 com.fasterxml.jackson.core:jackson-core:2.15.2=LICENSE.fastdoubleparser-0.9.0,LICENSE.schubfach | Jackson Core (Apache-2.0), including FastDoubleParser 0.9.0 and Schubfach (MIT), bigint (BSD-2-Clause)
 com.fasterxml.jackson.core:jackson-core:2.18.3=LICENSE.fastdoubleparser-1.0.90,LICENSE.schubfach,LICENSE.fastdoubleparser-boost | Jackson Core (Apache-2.0), including FastDoubleParser 1.0.90 and Schubfach (MIT), fast_double_parser (BSL-1.0), fast_float (MIT), bigint (BSD-2-Clause)
 # These versions already include the complete parser license texts.
+com.fasterxml.jackson.core:jackson-core:2.18.11=
 com.fasterxml.jackson.core:jackson-core:2.18.12=
 com.fasterxml.jackson.core:jackson-core:2.21.3=
 com.fasterxml.jackson.core:jackson-core:2.21.8=
