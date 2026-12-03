@@ -59,6 +59,38 @@ import org.apache.gravitino.exceptions.TermVersionConflictException;
 @Evolving
 public interface GlossaryOperations {
 
+  /** Direction in which to read the direct relationships of a term. */
+  enum RelationDirection {
+    /** Immediate broader terms. */
+    BROADER,
+    /** Immediate narrower terms. */
+    NARROWER,
+    /** Peers linked in either direction. */
+    RELATED,
+    /** Terms contained by the requested term. */
+    CONTAINS,
+    /** Terms containing the requested term. */
+    CONTAINED_BY,
+    /** The designated successor. */
+    REPLACED_BY,
+    /** Predecessors naming the requested term as their successor. */
+    REPLACES
+  }
+
+  /**
+   * Lists the visible direct neighbors of a term in the requested direction.
+   *
+   * @param name The root term name.
+   * @param direction The direction relative to the root.
+   * @param status Optional filter for both the root and its neighbors.
+   * @return Visible direct neighbors.
+   * @throws NoSuchTermException If the root is missing or excluded by visibility or status.
+   */
+  default GlossaryTerm[] listTermRelations(
+      String name, RelationDirection direction, @Nullable GlossaryTerm.Status status) {
+    throw new UnsupportedOperationException("Reading direct term relations is not supported");
+  }
+
   /**
    * Lists the names of the terms in the metalake that are visible to the caller.
    *

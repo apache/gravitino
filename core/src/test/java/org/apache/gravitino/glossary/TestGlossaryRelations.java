@@ -355,6 +355,78 @@ class TestGlossaryRelations extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testPublicDirectionalChangesAndVisibility() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    create("Whole", "Part", "Leaf", "Next");
+    manager.createTerm(
+        LAKE, TermSpec.builder("Old").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    edit("Whole", TermChange.addContains("Part"));
+    edit("Part", TermChange.addContains("Leaf"));
+    long version = get("Whole").version();
+    edit("Whole", TermChange.addContains("Part"));
+    assertEquals(version, get("Whole").version());
+    assertThrows(
+        IllegalArgumentException.class, () -> edit("Part", TermChange.addContains("Whole")));
+    edit("Part", TermChange.rename("Piece"));
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    assertEquals(
+        "Piece",
+        views
+            .listTermRelations(LAKE, "Whole", GlossaryOperations.RelationDirection.CONTAINS, null)[
+            0]
+            .getName());
+    assertEquals(
+        List.of("Whole"),
+        names(
+            manager.listRelations(
+                LAKE, "Piece", GlossaryManager.Direction.CONTAINED_BY, false, null)));
+    GlossaryTermViews restricted =
+        new GlossaryTermViews(manager.withTermVisibility(t -> !t.name().equals("Piece")));
+    assertEquals(
+        0,
+        restricted.listTermRelations(
+                LAKE, "Whole", GlossaryOperations.RelationDirection.CONTAINS, null)
+            .length);
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            restricted.listTermRelations(
+                LAKE, "Piece", GlossaryOperations.RelationDirection.CONTAINED_BY, null));
+    edit("Old", TermChange.setReplacement("Piece"));
+    manager.createTerm(
+        LAKE, TermSpec.builder("Draft successor").withStatus(GlossaryTerm.Status.DRAFT).build());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> edit("Old", TermChange.setReplacement("Draft successor")));
+    assertEquals("Piece", views.getTerm(LAKE, "Old", null).getReplacedBy());
+    assertNull(restricted.getTerm(LAKE, "Old", null).getReplacedBy());
+
+    assertEquals(
+        List.of("Old"),
+        names(
+            manager.listRelations(LAKE, "Piece", GlossaryManager.Direction.REPLACES, false, null)));
+    assertThrows(
+        IllegalArgumentException.class, () -> edit("Old", TermChange.setReplacement("Old")));
+    edit("Old", TermChange.setReplacement("Next"));
+    edit("Old", TermChange.clearReplacement("Piece"));
+    assertEquals(
+        List.of("Next"),
+        names(
+            manager.listRelations(
+                LAKE, "Old", GlossaryManager.Direction.REPLACED_BY, false, null)));
+    edit("Old", TermChange.clearReplacement("Next"));
+    assertTrue(
+        manager
+            .listRelations(LAKE, "Next", GlossaryManager.Direction.REPLACES, false, null)
+            .isEmpty());
+    edit("Whole", TermChange.removeContains("Piece"));
+    assertTrue(
+        manager
+            .listRelations(LAKE, "Whole", GlossaryManager.Direction.CONTAINS, false, null)
+            .isEmpty());
+  }
+
+  @TestTemplate
   void testDropPartAndSuccessorRecordsOneLossPerSurvivor() throws Exception {
     createAndInsertMakeLake(LAKE);
     create("Part and successor", "Whole");

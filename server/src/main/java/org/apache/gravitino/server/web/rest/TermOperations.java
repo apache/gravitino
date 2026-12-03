@@ -62,6 +62,7 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.GlossaryOperations.RelationDirection;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.glossary.TermBinding;
@@ -334,6 +335,32 @@ public class TermOperations {
           return Response.ok(
                   new TermTreeResponse(
                       views.getTermHierarchy(metalake, term, walk, parseStatus(status))))
+              .build();
+        });
+  }
+
+  /** Lists the visible direct neighbors of the root in the requested direction. */
+  @GET
+  @Path("{term}/relations")
+  @Timed(name = "list-term-relations." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-term-relations", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listTermRelations(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("term") String term,
+      @QueryParam("direction") String direction,
+      @QueryParam("status") @Nullable String status) {
+    return execute(
+        OperationType.LIST,
+        metalake,
+        term,
+        () -> {
+          Preconditions.checkArgument(direction != null, "direction is required");
+          RelationDirection relation =
+              RelationDirection.valueOf(direction.toUpperCase(Locale.ROOT));
+          return Response.ok(
+                  new TermListResponse(
+                      views.listTermRelations(metalake, term, relation, parseStatus(status))))
               .build();
         });
   }

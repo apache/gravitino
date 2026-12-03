@@ -106,6 +106,46 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testCandidateDirectionalChangesPublishTogether() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity original =
+        manager.createTerm(
+            LAKE, TermSpec.builder("Original").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    manager.createTerm(LAKE, TermSpec.builder("Part").build());
+    manager.createTerm(LAKE, TermSpec.builder("Next").build());
+    manager.createTerm(
+        LAKE, TermSpec.builder("Draft").withStatus(GlossaryTerm.Status.DRAFT).build());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> gated.alterTerm(LAKE, original.name(), TermChange.setReplacement("Draft")));
+    GlossaryTermEntity proposed =
+        gated.alterTerm(
+            LAKE,
+            original.name(),
+            TermChange.addContains("Part"),
+            TermChange.setReplacement("Next"));
+    GlossaryTermViews views = new GlossaryTermViews(gated);
+    Assertions.assertEquals(
+        "Next",
+        views
+            .getTermRevision(LAKE, original.name(), proposed.publication().revisionId())
+            .getReplacedBy());
+    Assertions.assertTrue(
+        manager
+            .listRelations(
+                LAKE, original.name(), GlossaryManager.Direction.REPLACED_BY, false, null)
+            .isEmpty());
+    GlossaryTermEntity edited =
+        gated.alterTerm(
+            LAKE, original.name(), proposed.revisionToken(), TermChange.updateDefinition("review"));
+    gated.publishCandidate(LAKE, original.id(), edited.publication().revisionId());
+    Assertions.assertArrayEquals(
+        new String[] {"Part"}, views.getTerm(LAKE, original.name(), null).getContains());
+    Assertions.assertEquals("Next", views.getTerm(LAKE, original.name(), null).getReplacedBy());
+  }
+
+  @TestTemplate
   void testWriteVisibilityRejectsHiddenCreateAndRenameBeforePersistence() throws IOException {
     createAndInsertMakeLake(LAKE);
     AtomicLong writes = new AtomicLong();

@@ -705,3 +705,18 @@ True
 - A graphical interface accessible through a web browser.
 
 
+
+### Edit and read directional relationships
+
+Use `PUT /metalakes/{metalake}/terms/{term}` with the usual `updates` array. For example,
+`{"updates":[{"@type":"addContains","contained":"Net revenue"}]}` makes the named term
+a direct part of the root. Use `removeContains` with the same field to remove that edge.
+Use `setReplacement` with the `replacement` field on a deprecated root to designate an
+approved successor. A new assignment replaces the previous successor atomically.
+Use `clearReplacement` with the expected successor name to remove that assignment.
+Existing asset and metric bindings stay on their original term. When editing a pending
+version, send its revision token in the usual `expectedRevision` field.
+
+Read direct neighbors with `GET /metalakes/{metalake}/terms/{term}/relations?direction=CONTAINS`.
+Use `CONTAINED_BY` for the reverse lookup, and `REPLACED_BY` or `REPLACES` for successors or
+predecessors. The optional `status` filter applies to the root and the visible neighbors.
