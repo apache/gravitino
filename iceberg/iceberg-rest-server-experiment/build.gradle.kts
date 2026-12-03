@@ -205,16 +205,7 @@ tasks {
   val copyLibs by registering(Sync::class) {
     dependsOn(copyDepends, "build")
     from(jar)
-    // Keep the optional vendor runtime available for tests and image builds, outside the binary package.
-    val datastratoJarNames = configurations.runtimeClasspath.map { classpath ->
-      classpath.resolvedConfiguration.resolvedArtifacts
-        .filter { it.moduleVersion.id.group == "com.datastrato" }
-        .map { it.file.name }
-        .toSet()
-    }
-    from(copyDepends) {
-      exclude { it.name in datastratoJarNames.get() }
-    }
+    from(copyDepends)
     into("$rootDir/distribution/package/iceberg-rest-server-experiment/libs")
   }
 

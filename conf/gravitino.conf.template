@@ -111,7 +111,7 @@ gravitino.authorization.serviceAdmins = anonymous
 gravitino.auxService.names = iceberg-rest,lance-rest
 # Iceberg REST service classpath
 gravitino.iceberg-rest.classpath = iceberg-rest-server/libs, iceberg-rest-server/conf
-# Download the optional experimental Iceberg JARs before selecting this classpath:
+# Build with -PincludeExperimentalIceberg=true before selecting this classpath:
 # gravitino.iceberg-rest.classpath = iceberg-rest-server-experiment/libs, iceberg-rest-server-experiment/conf
 # Iceberg REST service host
 gravitino.iceberg-rest.host = 0.0.0.0

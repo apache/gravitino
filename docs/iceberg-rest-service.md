@@ -116,10 +116,16 @@ The server-level `gravitino.fetchFile.blockUnsafeRemoteUri` configuration contro
 These settings apply only to `gravitino.conf`.
 Do not add them to the standalone server configuration.
 
-The binary distributions include Gravitino's experimental service JAR and its non-Datastrato
-dependencies. The optional Datastrato Iceberg JARs must be downloaded separately before selecting
-the experimental classpath. From an installed Gravitino server package, set `GRAVITINO_HOME` to
-the installation directory and download the matching runtime artifacts:
+Binary packages omit the experimental Iceberg service by default. To include the service and
+its matching runtime dependencies when building a Gravitino package, enable the build flag:
+
+```shell
+./gradlew compileDistribution -PincludeExperimentalIceberg=true -x test
+```
+
+For installations that already contain Gravitino's experimental service JAR and its non-Datastrato
+dependencies, the matching optional runtime artifacts can also be downloaded separately. Set
+`GRAVITINO_HOME` to the installation directory:
 
 ```shell
 experimental_iceberg_version=experimental-1.13.1
@@ -134,10 +140,10 @@ for module in aliyun api aws aws-bundle azure bundled-guava common core gcp hive
 done
 ```
 
-The Gravitino Docker image already includes these optional JARs. The image build installs them
-and adds their licensing and attribution to the image's LICENSE and NOTICE. Select the experimental
-classpath in either deployment; the auxiliary service name and all Iceberg REST configuration keys
-remain the same:
+The Gravitino Docker image enables `includeExperimentalIceberg` automatically. Packages built
+with this flag include the experimental runtime and its licensing and attribution in LICENSE and
+NOTICE. Select the experimental classpath; the auxiliary service name and all Iceberg REST
+configuration keys remain the same:
 
 ```properties
 gravitino.auxService.names = iceberg-rest
