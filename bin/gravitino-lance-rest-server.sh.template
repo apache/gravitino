@@ -183,6 +183,9 @@ fi
 #JAVA_OPTS+=" -Djava.security.krb5.conf=/etc/krb5.conf"
 
 if [ -d "${GRAVITINO_HOME}/lance-rest-server/libs" ]; then
+  # Running from the Gravitino binary package: jars shared with the server are packaged only
+  # in libs/, so add it after (addJarInDir prepends) the service's own libs, which take priority.
+  addJarInDir "${GRAVITINO_HOME}/libs"
   addJarInDir "${GRAVITINO_HOME}/lance-rest-server/libs"
   addDirToClasspath "${GRAVITINO_HOME}/lance-rest-server/conf"
 else

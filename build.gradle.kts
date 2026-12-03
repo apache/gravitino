@@ -44,6 +44,7 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.util.Locale
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
@@ -1320,6 +1321,42 @@ fun Project.packageLibsRuntimeJars(): FileCollection {
 extra["packageLibsJarNames"] =
   provider { packageLibsRuntimeJars().files.mapTo(sortedSetOf()) { it.name } }
 
+// Catalogs, authorization plugins and auxiliary services are loaded by IsolatedClassLoader,
+// whose parent is the server class loader, so a class found in package/libs always wins over
+// the copy in the plugin's own libs directory. A jar that is byte-identical to one in
+// package/libs is therefore never used and only inflates the binary package. When an auxiliary
+// service is started standalone from this package, its launch script in bin/ appends libs/
+// after the service's own libs, so the pruned jars are still on its classpath.
+// Only the top-level jars of each plugin's libs directory are pruned: nested directories such
+// as catalogs/hive/libs/hive-metastore{2,3}-libs are loaded by HiveClientClassLoader, which
+// does not delegate to the server class loader, and must keep their own copies.
+fun pruneJarsDuplicatedInPackageLibs(packageDir: File) {
+  val serverLibsDir = packageDir.resolve("libs")
+  val pluginLibsDirs =
+    listOf("catalogs", "authorizations").flatMap { parent ->
+      packageDir.resolve(parent).listFiles()?.map { it.resolve("libs") } ?: emptyList()
+    } + listOf("iceberg-rest-server", "lance-rest-server").map { packageDir.resolve("$it/libs") }
+
+  var prunedFiles = 0
+  var prunedBytes = 0L
+  pluginLibsDirs.filter { it.isDirectory }.forEach { libsDir ->
+    libsDir.listFiles { f -> f.isFile && f.name.endsWith(".jar") }?.forEach { jar ->
+      val serverJar = serverLibsDir.resolve(jar.name)
+      if (serverJar.isFile &&
+        serverJar.length() == jar.length() &&
+        Files.mismatch(serverJar.toPath(), jar.toPath()) == -1L
+      ) {
+        prunedBytes += jar.length()
+        prunedFiles++
+        jar.delete()
+      }
+    }
+  }
+  logger.lifecycle(
+    "Pruned $prunedFiles plugin jars ($prunedBytes bytes) already provided by ${serverLibsDir.path}"
+  )
+}
+
 tasks {
   val projectDir = layout.projectDirectory
   val outputDir = projectDir.dir("distribution")
@@ -1430,6 +1467,8 @@ tasks {
           """.trimIndent() + "\n"
         )
       }
+
+      pruneJarsDuplicatedInPackageLibs(distributionPackageDir.asFile)
 
       // Copy the all directory distribution/package to distribution/package-all
       copy {
