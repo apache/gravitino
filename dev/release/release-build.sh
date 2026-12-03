@@ -147,6 +147,19 @@ if [[ "$1" == "finalize" ]]; then
     --no-auth-cache "$RELEASE_STAGING_LOCATION/$RELEASE_TAG" "$RELEASE_LOCATION/$RELEASE_VERSION"
   echo "Gravitino binaries moved"
 
+  # The RC Python package was staged for voting only. The final Python package is
+  # published to PyPI above, so remove the RC-versioned one from the release directory.
+  rc_py_files=$(svn ls "$RELEASE_LOCATION/$RELEASE_VERSION" | grep '^apache_gravitino-.*rc[0-9]*\.tar\.gz' || true)
+  if [[ -n "$rc_py_files" ]]; then
+    echo "Removing RC Python package from the release directory"
+    rc_py_urls=()
+    for f in $rc_py_files; do
+      rc_py_urls+=("$RELEASE_LOCATION/$RELEASE_VERSION/$f")
+    done
+    svn rm --username "$ASF_USERNAME" --password "$ASF_PASSWORD" --no-auth-cache \
+      -m"Remove RC Python package from Apache Gravitino $RELEASE_VERSION" "${rc_py_urls[@]}"
+  fi
+
   # Update the KEYS file.
   echo "Sync'ing KEYS"
   svn co --depth=files "$RELEASE_LOCATION" svn-gravitino
@@ -268,22 +281,16 @@ if [[ "$1" == "package" ]]; then
   rm -rf gravitino-$GRAVITINO_VERSION-bin/
 
   if ! is_dry_run; then
-    if [[ -z "$PYPI_API_TOKEN" ]]; then
-      error 'The environment variable PYPI_API_TOKEN is not set. Exiting.'
-    fi
-
-    echo "Uploading Gravitino Python package $RC_PYGRAVITINO_VERSION to PyPi"
-    twine upload -u __token__  -p $PYPI_API_TOKEN \
-      --repository-url https://upload.pypi.org/legacy/ \
-      --skip-existing \
-      "apache_gravitino-$RC_PYGRAVITINO_VERSION.tar.gz"
-
+    # The RC Python package is staged with the other release candidate artifacts in the
+    # ASF dev dist directory. It must not be uploaded to PyPI: only the final release is
+    # published to PyPI, in the finalize step.
     svn co --depth=empty $RELEASE_STAGING_LOCATION svn-gravitino
     rm -rf "svn-gravitino/${DEST_DIR_NAME}"
     mkdir -p "svn-gravitino/${DEST_DIR_NAME}"
 
     echo "Copying release tarballs"
     cp gravitino-* "svn-gravitino/${DEST_DIR_NAME}/"
+    cp apache_gravitino-$RC_PYGRAVITINO_VERSION.tar.gz* "svn-gravitino/${DEST_DIR_NAME}/"
     svn add "svn-gravitino/${DEST_DIR_NAME}"
 
     cd svn-gravitino

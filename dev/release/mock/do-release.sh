@@ -89,7 +89,8 @@ fi
 . "$REAL_SCRIPTS_DIR/release-util.sh"
 
 # Validate PYPI_API_TOKEN — same check as the real script.
-if ! is_dry_run; then
+# Only the finalize step uploads to PyPI; release candidates are staged in the ASF dev dist only.
+if ! is_dry_run && [ "$RELEASE_STEP" = "finalize" ]; then
   if [[ -z "${PYPI_API_TOKEN:-}" ]]; then
     echo 'The environment variable PYPI_API_TOKEN is not set. Exiting.'
     exit 1
@@ -160,7 +161,7 @@ function mock_stage {
       ;;
     build)
       echo "= Would: clone from $RELEASE_TAG, build source+binary tarballs, sign, checksum,"
-      echo "=        upload Python RC to PyPI, upload artifacts to ASF SVN staging"
+      echo "=        upload artifacts (incl. Python RC sdist) to ASF SVN staging"
       ;;
     docs)
       echo "= Would: build Javadoc and Python Sphinx docs locally"
