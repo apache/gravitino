@@ -50,6 +50,7 @@ import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
@@ -1042,7 +1043,11 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     Map<String, String> properties;
     try {
       properties =
-          icebergGlueCatalog.loadTable(TableIdentifier.of(dbName, ident.name())).properties();
+          icebergGlueCatalog
+              .loadStaticTable(
+                  TableIdentifier.of(dbName, ident.name()),
+                  raw.parameters().get(GlueConstants.METADATA_LOCATION))
+              .properties();
     } catch (RuntimeException e) {
       throw GlueExceptionConverter.toIcebergException(e, "altering table " + ident.name());
     }
@@ -1050,12 +1055,20 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       return;
     }
     LOG.info("Clearing the comment Glue keeps for Iceberg table {}.{}", dbName, ident.name());
-    executeUpdateTable(
-        ident,
-        UpdateTableRequest.builder()
-            .databaseName(dbName)
-            .tableInput(tableInputFrom(raw).description(null).build())
-            .versionId(raw.versionId()));
+    try {
+      executeUpdateTable(
+          ident,
+          UpdateTableRequest.builder()
+              .databaseName(dbName)
+              .tableInput(tableInputFrom(raw).description(null).build())
+              .versionId(raw.versionId()));
+    } catch (OptimisticLockException e) {
+      throw new OptimisticLockException(
+          e,
+          "altering table %s: the alter was committed, but clearing the comment Glue kept failed;"
+              + " retry the comment removal only",
+          ident.name());
+    }
   }
 
   /**

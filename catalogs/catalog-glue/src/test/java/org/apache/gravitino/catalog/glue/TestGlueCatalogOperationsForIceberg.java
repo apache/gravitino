@@ -330,8 +330,7 @@ class TestGlueCatalogOperationsForIceberg {
     stubCommentRemovalInGlue();
     Table table = stubIcebergTable(OTHER_PROPERTIES);
     stubPropertyTransaction(table);
-    when(mockIcebergCatalog.loadTable(any(TableIdentifier.class)))
-        .thenReturn(table)
+    when(mockIcebergCatalog.loadStaticTable(any(TableIdentifier.class), any()))
         .thenThrow(new org.apache.iceberg.exceptions.NoSuchTableException("gone"));
     NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
 
@@ -363,7 +362,7 @@ class TestGlueCatalogOperationsForIceberg {
     // order is read off what the mocks recorded.
     int commit = events.indexOf("iceberg.commit");
     assertEquals(
-        List.of("iceberg.commit", "glue.getTable", "iceberg.loadTable", "glue.updateTable"),
+        List.of("iceberg.commit", "glue.getTable", "glue.updateTable", "glue.getTable"),
         events.subList(commit, commit + 4));
     UpdateTableRequest clear = singleGlueWrite();
     assertNull(clear.tableInput().description());
@@ -446,9 +445,12 @@ class TestGlueCatalogOperationsForIceberg {
     NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
 
     // The first request removed the property, then its Glue write was refused.
-    assertThrows(
-        OptimisticLockException.class,
-        () -> ops.alterTable(ident, TableChange.updateComment(null)));
+    OptimisticLockException e =
+        assertThrows(
+            OptimisticLockException.class,
+            () -> ops.alterTable(ident, TableChange.updateComment(null)));
+    assertTrue(e.getMessage().contains("the alter was committed"), e.getMessage());
+    assertTrue(e.getMessage().contains("retry the comment removal only"), e.getMessage());
     // Repeating the request clears the description.
     ops.alterTable(ident, TableChange.updateComment(null));
 
