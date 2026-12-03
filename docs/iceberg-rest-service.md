@@ -116,31 +116,16 @@ The server-level `gravitino.fetchFile.blockUnsafeRemoteUri` configuration contro
 These settings apply only to `gravitino.conf`.
 Do not add them to the standalone server configuration.
 
-Binary packages omit the experimental Iceberg service by default. To include the service and
-its matching runtime dependencies when building a Gravitino package, enable the build flag:
+Binary packages omit the experimental Iceberg service by default. To use it, build Gravitino
+from source with `-PincludeExperimentalIceberg=true`. See [Build Gravitino](./how-to-build.md)
+for prerequisites and build instructions:
 
 ```shell
 ./gradlew compileDistribution -PincludeExperimentalIceberg=true -x test
 ```
 
-For installations that already contain Gravitino's experimental service JAR and its non-Datastrato
-dependencies, download the matching runtime ZIP from
-[Datastrato Iceberg Releases](https://github.com/datastrato/iceberg/releases/tag/experimental-1.13.1).
-The ZIP contains the 10 required Datastrato runtime JARs and their LICENSE and NOTICE files.
-Set `GRAVITINO_HOME` to the installation directory:
-
-```shell
-experimental_iceberg_version=experimental-1.13.1
-experimental_iceberg_bundle="datastrato-iceberg-${experimental_iceberg_version}"
-experimental_lib_dir="${GRAVITINO_HOME}/iceberg-rest-server-experiment/libs"
-mkdir -p "${experimental_lib_dir}"
-
-curl --fail --location --retry 3 \
-  --output "${experimental_iceberg_bundle}.zip" \
-  "https://github.com/datastrato/iceberg/releases/download/${experimental_iceberg_version}/${experimental_iceberg_bundle}.zip"
-unzip -j "${experimental_iceberg_bundle}.zip" \
-  "${experimental_iceberg_bundle}/libs/*.jar" -d "${experimental_lib_dir}"
-```
+The resulting `distribution/package/iceberg-rest-server-experiment` directory contains the
+experimental service and its matching runtime dependencies.
 
 The Gravitino Docker image enables `includeExperimentalIceberg` automatically. Packages built
 with this flag include the experimental runtime and its licensing and attribution in LICENSE and
