@@ -515,6 +515,34 @@ stable; portable renames belong in target-version adapters. Do not implement an 
 pre-release mapping and call it released 0.3 support. Explicit off-version conversion tooling, if
 needed later, is a separate operation that cannot silently mutate the model or change export defaults.
 
+### Historical development versions
+
+Documents produced before Ossie #817 can declare version: 0.3.0.dev0 while using dialects.
+Do not route a development label to the released 0.3 adapter based on its version prefix.
+Select a supported version/profile before applying the expression alias rules below. A development
+profile is supported only with an explicitly registered historical shape and verified fixtures;
+there is no blanket acceptance of 0.3.0.dev* or inference from the dialect member alone.
+
+For unsupported development versions/shapes, document import and conversion fail before persistence
+with the declared version, the failing metadata path where applicable, and guidance to re-export
+using a supported legacy format or the finalized release format once available. An example diagnostic
+is: "Unsupported pre-release Ossie version '0.3.0.dev0'; re-export using a supported Ossie version."
+Do not relabel the document or drop unsupported members to make it pass validation.
+
+Loading existing native models and retained revisions does not select an import adapter or run
+new document-version validators. Preserve their stored ossie-version, definitions, revisions, and
+AI context, including models previously imported with development labels. An unsupported export
+profile fails with actionable version guidance without preventing native load or changing storage.
+Export for any explicitly supported development profile uses its registered historical mapping,
+not the released 0.3 mapping. Moving to a released version is an explicit validated update under
+the candidate-version/content and expectedRevision rules above.
+
+Add regression fixtures for pre-#817 0.3.0.dev0 documents with dialects, rejection of unknown
+development versions/shapes without writes, and native load/history after upgrade for models already
+stored with development labels. Verify supported historical export or its explicit diagnostic,
+unchanged stored versions/revisions/AI context, and explicit migration to a supported release.
+Do not claim support for the reporting user's full shape until a reproducible fixture is verified.
+
 ### Transitional input aliases for expression dialects
 
 To allow producers and Gravitino to upgrade independently, accept either portable input spelling,
