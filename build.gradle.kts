@@ -44,6 +44,7 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.util.Locale
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
@@ -604,14 +605,22 @@ subprojects {
     return@subprojects
   }
 
-  val isHiveMetastoreLib = project.path in setOf(
+  // Modules that only assemble third-party jars for the binary package and are never published.
+  val isPackagingOnlyLib = project.path in setOf(
+    ":catalogs:hadoop3-client-libs",
     ":catalogs:hive-metastore2-libs",
     ":catalogs:hive-metastore3-libs"
   )
 
   apply(plugin = "jacoco")
   apply(plugin = "java")
-  if (!isHiveMetastoreLib) {
+  // Declares the shared library groups of the binary package that a catalog or authorization
+  // plugin joins (see sharedLibGroups). It is not part of any classpath or published POM.
+  configurations.create("sharedLibGroup") {
+    isCanBeConsumed = false
+    isCanBeResolved = false
+  }
+  if (!isPackagingOnlyLib) {
     apply(plugin = "maven-publish")
   }
 
@@ -1027,7 +1036,7 @@ subprojects {
     }
   }
 
-  if (!isHiveMetastoreLib) {
+  if (!isPackagingOnlyLib) {
     apply(plugin = "signing")
     publishing {
       publications {
@@ -1289,6 +1298,7 @@ fun Project.contributesRuntimeJarsToPackageLibs(): Boolean {
     !name.startsWith("hive-metastore") &&
     !name.startsWith("trino-connector") &&
     name != "hadoop-common" &&
+    name != "hadoop3-client-libs" &&
     name != "integration-test" &&
     parentName != "bundles" &&
     parentName != "maintenance" &&
@@ -1319,6 +1329,130 @@ fun Project.packageLibsRuntimeJars(): FileCollection {
 
 extra["packageLibsJarNames"] =
   provider { packageLibsRuntimeJars().files.mapTo(sortedSetOf()) { it.name } }
+
+// Catalogs and authorization plugins are loaded by IsolatedClassLoader, whose parent is the
+// server class loader, so a class found in package/libs always wins over the copy in the plugin's
+// own libs directory. A jar that is byte-identical to one in package/libs is therefore never used
+// and only inflates the binary package. Auxiliary services (iceberg-rest-server,
+// lance-rest-server) keep all their jars, because they can also be started standalone from this
+// package with only their own libs on the classpath.
+// Only the top-level jars of each plugin's libs directory are pruned: nested directories such
+// as catalogs/hive/libs/hive-metastore{2,3}-libs are loaded by HiveClientClassLoader, which
+// does not delegate to the server class loader, and must keep their own copies.
+fun pruneJarsDuplicatedInPackageLibs(packageDir: File) {
+  val serverLibsDir = packageDir.resolve("libs")
+  var prunedFiles = 0
+  var prunedBytes = 0L
+  catalogAndAuthorizationLibsDirs(packageDir).forEach { libsDir ->
+    libsDir.listFiles { f -> f.isFile && f.name.endsWith(".jar") }?.forEach { jar ->
+      val serverJar = serverLibsDir.resolve(jar.name)
+      if (serverJar.isFile &&
+        serverJar.length() == jar.length() &&
+        Files.mismatch(serverJar.toPath(), jar.toPath()) == -1L
+      ) {
+        prunedBytes += jar.length()
+        prunedFiles++
+        jar.delete()
+      }
+    }
+  }
+  logger.lifecycle(
+    "Pruned $prunedFiles plugin jars ($prunedBytes bytes) already provided by ${serverLibsDir.path}"
+  )
+}
+
+// The top-level libs directories of the catalogs and authorization plugins in the binary package.
+// They are only loaded by IsolatedClassLoader.
+fun catalogAndAuthorizationLibsDirs(packageDir: File): List<File> =
+  listOf("catalogs", "authorizations").flatMap { parent ->
+    packageDir.resolve(parent).listFiles()?.map { it.resolve("libs") } ?: emptyList()
+  }.filter { it.isDirectory }
+
+// Shared library groups of the binary package, by the packaging-only project that holds the jars of
+// the group in its sharedJars configuration. The group's copyLibs task puts its jars, once, in
+// package/shared-libs/<group>. A catalog or authorization plugin joins a group with
+// "sharedLibGroup"(project("<group project>")), next to its usual dependencies on the same jars:
+// its packaged libs leave the group's jars out and list the group in libs/shared-libs.txt
+// (IsolatedClassLoader.SHARED_LIBS_MANIFEST) instead, and IsolatedClassLoader adds the group's
+// jars to the plugin's class loader. The sharedLibGroup configuration is not part of any
+// classpath or published POM. Embedded mode (build/libs) is not affected. Auxiliary services
+// keep their own copies, because they can also be started standalone from the package.
+val sharedLibGroups = mapOf(":catalogs:hadoop3-client-libs" to "hadoop3-client")
+
+// The artifact names (without version) of the jars of a shared library group, read from the
+// dependencies its project declares, so a plugin jar of another version is matched as well.
+fun sharedLibGroupArtifactNames(groupPath: String): Set<String> =
+  project(groupPath).configurations.getByName("sharedJars").dependencies.map { it.name }.toSet()
+
+// Whether a jar file name is a version of one of the given artifacts, e.g. hadoop-client-api-3.4.3.jar.
+fun isJarOfArtifacts(jarName: String, artifactNames: Set<String>): Boolean =
+  artifactNames.any {
+    jarName.startsWith("$it-") && jarName.endsWith(".jar") &&
+      jarName.removePrefix("$it-").firstOrNull()?.isDigit() == true
+  }
+
+subprojects {
+  afterEvaluate {
+    val groupPaths = configurations.findByName("sharedLibGroup")?.dependencies
+      ?.filterIsInstance<ProjectDependency>()
+      ?.map { it.dependencyProject.path }
+      ?.onEach {
+        if (it !in sharedLibGroups) {
+          throw GradleException("$path: $it is not a shared library group project")
+        }
+      }
+      ?.distinct()
+      ?: emptyList()
+    if (groupPaths.isEmpty()) {
+      return@afterEvaluate
+    }
+
+    val groupNames = groupPaths.map { sharedLibGroups.getValue(it) }.sorted()
+    tasks.withType<Copy>()
+      .matching { it.name == "copyCatalogLibs" || it.name == "copyAuthorizationLibs" }
+      .configureEach {
+        exclude { details ->
+          groupPaths.any { isJarOfArtifacts(details.name, sharedLibGroupArtifactNames(it)) }
+        }
+        doLast {
+          destinationDir.resolve("shared-libs.txt")
+            .writeText(groupNames.joinToString("\n", postfix = "\n"))
+        }
+      }
+  }
+}
+
+// Fails the build if a catalog or authorization plugin in the binary package carries a jar of a
+// shared library group (of any version), if a group misses one of its jars, or if a plugin lists a
+// group that the package does not have.
+fun checkSharedLibGroups(packageDir: File) {
+  val sharedLibsDir = packageDir.resolve("shared-libs")
+  val problems = mutableListOf<String>()
+  val groupArtifacts = sharedLibGroups.entries.associate { (groupPath, group) ->
+    val artifactNames = sharedLibGroupArtifactNames(groupPath)
+    val groupJars = sharedLibsDir.resolve(group).listFiles()?.map { it.name } ?: emptyList()
+    artifactNames.filter { name -> groupJars.none { isJarOfArtifacts(it, setOf(name)) } }.forEach {
+      problems.add("shared library group $group has no $it jar in ${sharedLibsDir.resolve(group)}")
+    }
+    group to artifactNames
+  }
+  catalogAndAuthorizationLibsDirs(packageDir).forEach { libsDir ->
+    groupArtifacts.forEach { (group, artifactNames) ->
+      libsDir.listFiles { f -> isJarOfArtifacts(f.name, artifactNames) }?.forEach {
+        problems.add("${it.path} is a jar of the shared library group $group")
+      }
+    }
+    val manifest = libsDir.resolve("shared-libs.txt")
+    if (manifest.isFile) {
+      manifest.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        .filter { it !in groupArtifacts }
+        .forEach { problems.add("${manifest.path} lists unknown shared library group $it") }
+    }
+  }
+  if (problems.isNotEmpty()) {
+    throw GradleException("Invalid shared libraries in the binary package:\n" + problems.joinToString("\n"))
+  }
+}
 
 tasks {
   val projectDir = layout.projectDirectory
@@ -1430,6 +1564,9 @@ tasks {
           """.trimIndent() + "\n"
         )
       }
+
+      pruneJarsDuplicatedInPackageLibs(distributionPackageDir.asFile)
+      checkSharedLibGroups(distributionPackageDir.asFile)
 
       // Copy the all directory distribution/package to distribution/package-all
       copy {
@@ -1716,6 +1853,7 @@ tasks {
         it.name != "docs" &&
         it.name != "hadoop-auth" &&
         it.name != "hadoop-common" &&
+        it.name != "hadoop3-client-libs" &&
         it.name != "web" &&
         it.name != "web-v2" &&
         it.parent?.name != "bundles" &&
@@ -1748,6 +1886,7 @@ tasks {
       ":catalogs:catalog-lakehouse-iceberg:copyLibAndConfig",
       ":catalogs:catalog-lakehouse-paimon:copyLibAndConfig",
       ":catalogs:catalog-model:copyLibAndConfig",
+      ":catalogs:hadoop3-client-libs:copyLibs",
       ":catalogs:hive-metastore2-libs:copyLibs",
       ":catalogs:hive-metastore3-libs:copyLibs",
       ":catalogs:catalog-lakehouse-generic:copyLibAndConfig",
