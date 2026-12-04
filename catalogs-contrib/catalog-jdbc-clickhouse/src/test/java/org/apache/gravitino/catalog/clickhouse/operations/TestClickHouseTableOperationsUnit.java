@@ -487,6 +487,29 @@ public class TestClickHouseTableOperationsUnit {
   }
 
   @Test
+  void testGetIndexesStripsParenthesesFromSingleColumnPrimaryKey() throws Exception {
+    // ClickHouse 25.x+ reports PRIMARY KEY (`id`) as "(id)" in system.tables.primary_key.
+    ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
+    ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
+    Mockito.when(primaryKeyResultSet.next()).thenReturn(true, false);
+    Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY");
+    Mockito.when(primaryKeyResultSet.getString("COLUMN_NAME")).thenReturn("(`id`)");
+    Mockito.when(primaryKeyResultSet.getInt("KEY_SEQ")).thenReturn(1);
+    Mockito.when(secondaryIndexResultSet.next()).thenReturn(false);
+
+    List<Index> indexes =
+        newOps()
+            .callGetIndexes(
+                mockGetIndexesConnection(primaryKeyResultSet, secondaryIndexResultSet),
+                "db",
+                "tbl");
+
+    Assertions.assertEquals(1, indexes.size());
+    Assertions.assertEquals(Index.IndexType.PRIMARY_KEY, indexes.get(0).type());
+    Assertions.assertArrayEquals(new String[][] {{"id"}}, indexes.get(0).fieldNames());
+  }
+
+  @Test
   void testGetIndexesAggregatesCompositePrimaryKeyInSequenceOrder() throws Exception {
     ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
     ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
@@ -1980,6 +2003,51 @@ public class TestClickHouseTableOperationsUnit {
     Assertions.assertEquals(Map.of("tokenizer", "tokens"), indexes.get(2).properties());
     Assertions.assertEquals(
         Map.of("tokenizer", "ngrams", "ngram_size", "4"), indexes.get(3).properties());
+  }
+
+  @Test
+  void testGetIndexesOmitsFixedTextIndexGranularity() throws Exception {
+    // ClickHouse 25.12+ stores every text index with GRANULARITY 100000000, ignoring the DDL.
+    ExposedClickHouseTableOperations ops = newOps();
+
+    PreparedStatement primaryKeyStmt = Mockito.mock(PreparedStatement.class);
+    ResultSet primaryKeyRs = Mockito.mock(ResultSet.class);
+    PreparedStatement secondaryStmt = Mockito.mock(PreparedStatement.class);
+    ResultSet secondaryRs = Mockito.mock(ResultSet.class);
+
+    Mockito.when(primaryKeyRs.next()).thenReturn(false);
+    Mockito.when(primaryKeyStmt.executeQuery()).thenReturn(primaryKeyRs);
+    Mockito.when(secondaryRs.next()).thenReturn(true, true, true, true, false);
+    Mockito.when(secondaryStmt.executeQuery()).thenReturn(secondaryRs);
+    Mockito.when(secondaryRs.getString("name"))
+        .thenReturn("idx_tokens", "idx_ngrams", "idx_tokens_legacy", "idx_minmax");
+    Mockito.when(secondaryRs.getString("type")).thenReturn("text", "text", "text", "minmax");
+    Mockito.when(secondaryRs.getString("type_full"))
+        .thenReturn(
+            "text(tokenizer = 'splitByNonAlpha')",
+            "text(tokenizer = ngrams(3))",
+            "text(tokenizer = 'default')",
+            "minmax");
+    Mockito.when(secondaryRs.getString("expr")).thenReturn("body", "title", "note", "id");
+    Mockito.when(secondaryRs.getLong("granularity"))
+        .thenReturn(100_000_000L, 100_000_000L, 4L, 100_000_000L);
+
+    Connection connection = Mockito.mock(Connection.class);
+    Mockito.when(connection.prepareStatement(Mockito.anyString()))
+        .thenReturn(primaryKeyStmt)
+        .thenReturn(secondaryStmt);
+
+    List<Index> indexes = ops.callGetIndexes(connection, "db", "tbl");
+
+    Assertions.assertEquals(4, indexes.size());
+    Assertions.assertEquals(Map.of("tokenizer", "tokens"), indexes.get(0).properties());
+    Assertions.assertEquals(
+        Map.of("tokenizer", "ngrams", "ngram_size", "3"), indexes.get(1).properties());
+    // Before 25.12 a text index keeps the granularity from its DDL.
+    Assertions.assertEquals(
+        Map.of("tokenizer", "tokens", GRANULARITY, "4"), indexes.get(2).properties());
+    // Other index types still report a non-default granularity.
+    Assertions.assertEquals(Map.of(GRANULARITY, "100000000"), indexes.get(3).properties());
   }
 
   @Test

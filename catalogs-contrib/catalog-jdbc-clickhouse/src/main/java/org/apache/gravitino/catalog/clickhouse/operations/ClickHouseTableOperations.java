@@ -92,6 +92,7 @@ import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.ClusterConstants;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.DistributedTableConstants;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.TableConstants;
+import org.apache.gravitino.catalog.clickhouse.ClickHouseExpressionUtils;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata.ENGINE;
 import org.apache.gravitino.catalog.clickhouse.converter.ClickHouseColumnDefaultValueConverter;
@@ -133,6 +134,9 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
   private static final long DEFAULT_INDEX_GRANULARITY = 1;
 
   private static final int DEFAULT_VECTOR_SIMILARITY_GRANULARITY = 100_000_000;
+  /** GRANULARITY that ClickHouse 25.12+ stores for every text index, ignoring the DDL value. */
+  private static final long FIXED_TEXT_INDEX_GRANULARITY = 100_000_000;
+
   private static final int DEFAULT_HNSW_MAX_CONNECTIONS_PER_LAYER = 32;
   private static final int DEFAULT_HNSW_CANDIDATE_LIST_SIZE_FOR_CONSTRUCTION = 128;
   private static final String DEFAULT_VECTOR_SIMILARITY_TYPE = "hnsw";
@@ -319,7 +323,11 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
         // ClickHouse exposes one primary-key expression without a constraint name; the query
         // synthesizes PRIMARY to match Gravitino's default primary-key name.
         String indexName = resultSet.getString("PK_NAME");
-        String columnName = resultSet.getString("COLUMN_NAME");
+        // Since 25.x ClickHouse reports PRIMARY KEY (`id`) as "(id)", keeping the parentheses.
+        String columnName =
+            ClickHouseTableSqlUtils.normalizeIdentifier(
+                ClickHouseExpressionUtils.stripEnclosingParentheses(
+                    resultSet.getString("COLUMN_NAME")));
         int keySequence = resultSet.getInt("KEY_SEQ");
         Preconditions.checkArgument(
             !resultSet.wasNull() && keySequence > 0,
@@ -1895,15 +1903,14 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
     if (StringUtils.isBlank(orderClause)) {
       return SortOrders.NONE;
     }
-    String trimmed = orderClause.trim();
-    if (trimmed.startsWith("(") && trimmed.endsWith(")")) {
-      trimmed = trimmed.substring(1, trimmed.length() - 1);
-    }
+    // Only remove parentheses that enclose the whole key: "(a) + (b)" must stay intact.
+    String trimmed = ClickHouseExpressionUtils.stripEnclosingParentheses(orderClause);
 
     List<String> expressions = splitExpressions(trimmed);
     List<SortOrder> sortOrders = new ArrayList<>();
     for (String expression : expressions) {
-      Expression sortExpr = toSortExpression(expression);
+      Expression sortExpr =
+          toSortExpression(ClickHouseExpressionUtils.stripEnclosingParentheses(expression));
       sortOrders.add(SortOrders.of(sortExpr, SortDirection.ASCENDING));
     }
     return sortOrders.toArray(new SortOrder[0]);
@@ -2176,7 +2183,13 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
               indexType == Index.IndexType.DATA_SKIPPING_VECTOR_SIMILARITY
                   ? DEFAULT_VECTOR_SIMILARITY_GRANULARITY
                   : DEFAULT_INDEX_GRANULARITY;
-          if (granularity != defaultGranularity || isLegacyAnnUsearchIndex(indexType)) {
+          // Since 25.12 ClickHouse stores every text index with GRANULARITY 100000000, whatever
+          // the DDL says, so that value carries no information about the index.
+          boolean isFixedTextIndexGranularity =
+              indexType == Index.IndexType.DATA_SKIPPING_TEXT
+                  && granularity == FIXED_TEXT_INDEX_GRANULARITY;
+          if ((granularity != defaultGranularity && !isFixedTextIndexGranularity)
+              || isLegacyAnnUsearchIndex(indexType)) {
             properties.put(GRANULARITY, String.valueOf(granularity));
           }
           if (!includesTypeFull

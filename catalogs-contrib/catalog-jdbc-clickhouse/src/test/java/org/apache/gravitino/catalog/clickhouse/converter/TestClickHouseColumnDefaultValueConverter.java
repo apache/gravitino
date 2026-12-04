@@ -50,6 +50,36 @@ public class TestClickHouseColumnDefaultValueConverter {
   }
 
   @Test
+  void testParenthesizedDefaultsReportedByNewerClickHouse() {
+    // ClickHouse 25.x+ keeps the parentheses from DEFAULT (...) in system.columns.
+    JdbcTypeConverter.JdbcTypeBean float64Type = new JdbcTypeConverter.JdbcTypeBean("Float64");
+    JdbcTypeConverter.JdbcTypeBean int32Type = new JdbcTypeConverter.JdbcTypeBean("Int32");
+    JdbcTypeConverter.JdbcTypeBean stringType = new JdbcTypeConverter.JdbcTypeBean("String");
+    JdbcTypeConverter.JdbcTypeBean dateTimeType = new JdbcTypeConverter.JdbcTypeBean("DateTime");
+
+    Assertions.assertEquals(
+        UnparsedExpression.of("rand()"),
+        CONVERTER.toGravitino(float64Type, "(rand())", true, false));
+    Assertions.assertEquals(
+        UnparsedExpression.of("now()"),
+        CONVERTER.toGravitino(dateTimeType, "(now())", true, false));
+    Assertions.assertEquals(
+        Literals.integerLiteral(-1), CONVERTER.toGravitino(int32Type, "(-1)", false, false));
+    Assertions.assertEquals(
+        Literals.stringLiteral("x"), CONVERTER.toGravitino(stringType, "('x')", false, false));
+    // A tuple keeps its parentheses.
+    Assertions.assertEquals(
+        UnparsedExpression.of("(1, 2)"),
+        CONVERTER.toGravitino(
+            new JdbcTypeConverter.JdbcTypeBean("Tuple(Int32, Int32)"), "(1, 2)", true, false));
+    // The same values without parentheses, as ClickHouse 24.8 reports them, are unchanged.
+    Assertions.assertEquals(
+        UnparsedExpression.of("rand()"), CONVERTER.toGravitino(float64Type, "rand()", true, false));
+    Assertions.assertEquals(
+        Literals.integerLiteral(-1), CONVERTER.toGravitino(int32Type, "-1", false, false));
+  }
+
+  @Test
   void testStringDefaultUnescape() {
     JdbcTypeConverter.JdbcTypeBean stringType = new JdbcTypeConverter.JdbcTypeBean("String");
     Assertions.assertEquals(

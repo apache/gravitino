@@ -37,6 +37,17 @@ public class TestClickHouseTableOperationsIndexParsing {
   }
 
   @Test
+  public void testParseParenthesizedIndexExpressions() {
+    // ClickHouse 25.x+ reports INDEX idx (`a`) as "(a)" in system.data_skipping_indices.
+    Assertions.assertArrayEquals(new String[][] {{"a"}}, operations.parseIndexFields("(a)"));
+    Assertions.assertArrayEquals(new String[][] {{"a"}}, operations.parseIndexFields("((`a`))"));
+    Assertions.assertArrayEquals(
+        new String[][] {{"a"}, {"b"}}, operations.parseIndexFields("(a, b)"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> operations.parseIndexFields("(lower(name))"));
+  }
+
+  @Test
   public void testRejectFunctionWrappedExpression() {
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> operations.parseIndexFields("lower(name)"));
