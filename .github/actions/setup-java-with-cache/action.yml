@@ -39,6 +39,7 @@ runs:
       with:
         distribution: temurin
         java-version: ${{ inputs.java-version }}
+        # Skip the overlapping setup-java archive on a verified hit. Gradle regenerates transforms locally.
         cache: ${{ steps.warm.outputs.cache-hit != 'true' && inputs.cache || '' }}
 
     - name: Restore verified Gradle dependencies

@@ -23,7 +23,7 @@ const test = require('node:test');
 
 const warm = path.resolve(__dirname, '../../../dev/ci/gradle-cache/warm.sh');
 
-function runWarmup(t, omit = '', offline = false) {
+function runWarmup(t, { omit = '', offline = false, arch = 'X64' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'warm-gradle-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo');
@@ -34,6 +34,11 @@ set -eu
 [[ "$1" != --stop ]] || exit 0
 args=" $* "
 [[ "$args" == *" --no-build-cache "* && "$args" == *" -PskipWeb=true "* ]]
+expected_toolchains="JAVA_HOME_24_$RUNNER_ARCH,JAVA_HOME_25_$RUNNER_ARCH"
+[[ "$args" == *" -Porg.gradle.java.installations.fromEnv=$expected_toolchains "* ]] || {
+  echo "Expected Gradle to use $expected_toolchains, got:$args" >&2
+  exit 1
+}
 if [[ "$args" == *" compileDistribution "* ]]; then
   [[ "$args" == *" warmGradleDependencies "* && "$args" == *" -x test "* ]]
   task=distribution
@@ -71,28 +76,32 @@ fi
   }
   return spawnSync('bash', offline ? [warm, '--offline'] : [warm], {
     cwd: repo, encoding: 'utf8',
-    env: { ...process.env, RUNNER_TEMP: dir, GRADLE_USER_HOME: gradleHome, OMIT: omit },
+    env: {
+      ...process.env, RUNNER_ARCH: arch, RUNNER_TEMP: dir, GRADLE_USER_HOME: gradleHome, OMIT: omit,
+    },
   });
 }
 
-test('rebuilds both CI variants offline using only the archive paths', (t) => {
-  const result = runWarmup(t);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /distribution offline\nspark offline/);
-});
+for (const arch of ['X64', 'ARM64']) {
+  test(`rebuilds both CI variants offline using only the archive paths on ${arch}`, (t) => {
+    const result = runWarmup(t, { arch });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /distribution offline\nspark offline/);
+  });
+}
 
 for (const variant of ['distribution', 'spark']) {
   test(`rejects a cache missing a dependency of the ${variant} build`, (t) => {
-    assert.equal(runWarmup(t, variant).status, 19);
+    assert.equal(runWarmup(t, { omit: variant }).status, 19);
   });
 }
 
 test('a fresh runner can verify a restored cache without warming it', (t) => {
-  const result = runWarmup(t, '', true);
+  const result = runWarmup(t, { offline: true });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /distribution offline\nspark offline/);
 });
 
 test('a fresh runner fails when its restored archive is incomplete', (t) => {
-  assert.equal(runWarmup(t, 'spark', true).status, 19);
+  assert.equal(runWarmup(t, { omit: 'spark', offline: true }).status, 19);
 });

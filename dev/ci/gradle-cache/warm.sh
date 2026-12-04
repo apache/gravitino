@@ -21,7 +21,7 @@ set -euo pipefail
 build() {
   local args=(
     --no-build-cache --max-workers=2 -PskipWeb=true
-    "-Porg.gradle.java.installations.fromEnv=JAVA_HOME_24_X64,JAVA_HOME_25_X64"
+    "-Porg.gradle.java.installations.fromEnv=JAVA_HOME_24_${RUNNER_ARCH},JAVA_HOME_25_${RUNNER_ARCH}"
     -Porg.gradle.java.installations.auto-download=false
     --init-script dev/ci/gradle-cache/dependencies.init.gradle.kts
   )
