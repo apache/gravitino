@@ -30,24 +30,30 @@ build() {
     :spark-connector:spark-3.5:warmGradleDependencies :spark-connector:spark-3.5:testClasses
 }
 
+build_offline() {
+  # gradlew otherwise downloads its launcher from GitHub before Gradle parses --offline.
+  local gradle_home=${GRADLE_USER_HOME:-${HOME}/.gradle}
+  cp "${gradle_home}/wrapper/gradle-wrapper.jar" gradle/wrapper/
+  build --offline "-Dmaven.repo.local=$1"
+}
+
 if [[ "${1:-}" == --offline ]]; then
-  build --offline "-Dmaven.repo.local=${RUNNER_TEMP}/empty-maven-repository"
+  build_offline "${RUNNER_TEMP}/empty-maven-repository"
   exit 0
 fi
 
 source_gradle_home=${GRADLE_USER_HOME:-${HOME}/.gradle}
 build
 ./gradlew --stop
+cp gradle/wrapper/gradle-wrapper.jar "${source_gradle_home}/wrapper/"
 
 # Verify using only the Gradle directories that the workflow archives.
 verify_dir=$(mktemp -d "${RUNNER_TEMP}/verify-gradle-XXXXXX")
 git worktree add --detach "${verify_dir}/checkout" HEAD
-# The repository bootstraps its wrapper JAR from GitHub before Gradle parses --offline.
-cp gradle/wrapper/gradle-wrapper.jar "${verify_dir}/checkout/gradle/wrapper/"
 export GRADLE_USER_HOME="${verify_dir}/gradle"
 mkdir -p "${GRADLE_USER_HOME}/caches"
 ln -s "${source_gradle_home}/caches/modules-2" "${GRADLE_USER_HOME}/caches/modules-2"
 ln -s "${source_gradle_home}/wrapper" "${GRADLE_USER_HOME}/wrapper"
 cd "${verify_dir}/checkout"
-build --offline "-Dmaven.repo.local=${verify_dir}/maven"
+build_offline "${verify_dir}/maven"
 ./gradlew --stop

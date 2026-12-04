@@ -100,7 +100,7 @@ fi
     fs.mkdirSync(path.join(gradleHome, 'caches/modules-2'), { recursive: true });
     fs.mkdirSync(path.join(gradleHome, 'wrapper'), { recursive: true });
     fs.writeFileSync(path.join(gradleHome, 'wrapper/distribution'), '');
-    fs.writeFileSync(path.join(repo, 'gradle/wrapper/gradle-wrapper.jar'), '');
+    if (omit !== 'wrapper') fs.writeFileSync(path.join(gradleHome, 'wrapper/gradle-wrapper.jar'), '');
     for (const task of ['distribution', 'spark'].filter(task => task !== omit)) {
       fs.writeFileSync(path.join(gradleHome, 'caches/modules-2', task), '');
     }
@@ -135,4 +135,11 @@ test('a fresh runner can verify a restored cache without warming it', (t) => {
 
 test('a fresh runner fails when its restored archive is incomplete', (t) => {
   assert.equal(runWarmup(t, { omit: 'spark', offline: true }).status, 19);
+});
+
+test('an archive missing the wrapper JAR fails before starting Gradle offline', (t) => {
+  const result = runWarmup(t, { omit: 'wrapper', offline: true });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /gradle-wrapper\.jar/);
+  assert.doesNotMatch(result.stdout, /distribution offline/);
 });
