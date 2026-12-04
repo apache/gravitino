@@ -146,3 +146,15 @@ policy to rename it to an identifier Spark accepts.
   or removals.
 - A catalog registered by Spark is loaded lazily, so `SHOW CATALOGS` may not display it until it has
   been referenced.
+
+## Spark identity for explicitly configured Lance catalogs
+
+With the regular `GravitinoSparkPlugin` enabled, set
+`spark.sql.catalog.<name>.gravitino.lance.useSparkUser=true` on an explicitly
+configured `org.lance.spark.LanceNamespaceSparkCatalog` with `impl=rest`.
+In Simple authentication mode, the driver derives the Authorization header from
+the Spark user unless an explicit header is present. The default is disabled.
+
+Configure the catalog URI, parent, and any required session extensions separately.
+The authentication setup does not list catalogs or contact Lance REST during
+driver initialization. Spark initializes the catalog when it is first used.
