@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.connector.TableOperations;
 import org.apache.gravitino.exceptions.NoSuchPartitionException;
@@ -99,11 +100,7 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
     String nextToken = null;
     try {
       do {
-        GetPartitionsRequest.Builder req =
-            GetPartitionsRequest.builder().databaseName(dbName).tableName(tableName);
-        GlueCatalogOperations.applyCatalogId(catalogId, req::catalogId);
-        if (nextToken != null) req.nextToken(nextToken);
-        GetPartitionsResponse resp = glueClient.getPartitions(req.build());
+        GetPartitionsResponse resp = glueClient.getPartitions(partitionsRequest(nextToken));
         for (software.amazon.awssdk.services.glue.model.Partition p : resp.partitions()) {
           names.add(buildPartitionName(p.values()));
         }
@@ -122,11 +119,7 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
     String nextToken = null;
     try {
       do {
-        GetPartitionsRequest.Builder req =
-            GetPartitionsRequest.builder().databaseName(dbName).tableName(tableName);
-        GlueCatalogOperations.applyCatalogId(catalogId, req::catalogId);
-        if (nextToken != null) req.nextToken(nextToken);
-        GetPartitionsResponse resp = glueClient.getPartitions(req.build());
+        GetPartitionsResponse resp = glueClient.getPartitions(partitionsRequest(nextToken));
         for (software.amazon.awssdk.services.glue.model.Partition p : resp.partitions()) {
           partitions.add(toGravitinoPartition(p));
         }
@@ -137,6 +130,24 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
           e, "listing partitions of table " + tableName, glueClient);
     }
     return partitions.toArray(new Partition[0]);
+  }
+
+  /**
+   * The request for one page of the table's partitions. The column schema is left out of the
+   * answer: Glue sends it along with every partition by default, and the listing reads only the
+   * values and the parameters, which come without it.
+   */
+  private GetPartitionsRequest partitionsRequest(@Nullable String nextToken) {
+    GetPartitionsRequest.Builder req =
+        GetPartitionsRequest.builder()
+            .databaseName(dbName)
+            .tableName(tableName)
+            .excludeColumnSchema(true);
+    GlueCatalogOperations.applyCatalogId(catalogId, req::catalogId);
+    if (nextToken != null) {
+      req.nextToken(nextToken);
+    }
+    return req.build();
   }
 
   @Override
