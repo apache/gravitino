@@ -51,6 +51,8 @@ jobs:
 
       - id: warm
         uses: ./.github/actions/lookup-warm-gradle-cache
+        with:
+          allow-prefix: 'false'
 
       - uses: actions/setup-java@v4
         if: steps.warm.outputs.cache-hit != 'true'
@@ -62,15 +64,9 @@ jobs:
             25
             17
 
-      - name: Seed from a previous verified cache
-        if: steps.warm.outputs.cache-hit != 'true' && steps.warm.outputs.matched-key != ''
-        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          key: ${{ steps.warm.outputs.matched-key }}
-          path: ${{ steps.warm.outputs.paths }}
-
-      - name: Seed the first verified build from a default-branch setup-java cache
-        if: steps.warm.outputs.matched-key == ''
+      # Restoring a verified prefix would carry obsolete dependencies into every subsequent archive.
+      - name: Seed from the default-branch setup-java cache
+        if: steps.warm.outputs.cache-hit != 'true'
         uses: ./.github/actions/restore-default-gradle-cache
 
       # The legacy cache lookup uses Node, which util_free_space.sh removes.

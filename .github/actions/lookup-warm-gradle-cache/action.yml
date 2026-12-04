@@ -18,6 +18,9 @@
 name: Look up the verified Gradle dependency cache
 description: Find a distribution-tested archive for this build or the latest compatible runner
 inputs:
+  allow-prefix:
+    description: Look up an older verified key when the exact key is missing
+    default: 'true'
   paths:
     description: Gradle directories included in the verified archive
     default: |
@@ -49,7 +52,7 @@ runs:
         key: verified-gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml', '**/versions.properties', 'buildSrc/**', 'dev/ci/gradle-cache/**', '.github/workflows/warm-gradle-cache.yml') }}
 
     - id: fallback
-      if: steps.exact.outputs.cache-hit != 'true'
+      if: steps.exact.outputs.cache-hit != 'true' && inputs.allow-prefix == 'true'
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         lookup-only: true

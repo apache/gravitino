@@ -33,6 +33,18 @@ test('looks up the exact verified key across branches before accepting a prefix 
   assert.match(fallback, /restore-keys: \|\s+verified-gradle-/);
 });
 
+test('the producer only seeds a new key from the default-branch setup-java cache', () => {
+  const workflow = fs.readFileSync(path.resolve(__dirname, '../../workflows/warm-gradle-cache.yml'), 'utf8');
+  const producer = workflow.split(/^  restore-and-build:/m)[0];
+  const steps = producer.split(/^      - /m);
+  const seed = steps.find(step => step.includes('uses: ./.github/actions/restore-default-gradle-cache'));
+  assert.ok(seed, 'new archives should reuse the setup-java cache when available');
+  assert.match(seed, /if: steps\.warm\.outputs\.cache-hit != 'true'/);
+  assert.doesNotMatch(producer, /uses: actions\/cache\/restore@/, 'old verified archives must not be restored and republished');
+  assert.match(steps.find(step => step.includes('uses: ./.github/actions/lookup-warm-gradle-cache')), /allow-prefix: 'false'/);
+  assert.match(lookup, /if: [^\n]*inputs\.allow-prefix == 'true'/);
+});
+
 test('includes gradle.properties in the verified cache key', () => {
   assert.match(lookup, /hashFiles\([^)]*'\*\*\/gradle\.properties'/);
 });
