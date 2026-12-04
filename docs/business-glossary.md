@@ -43,7 +43,7 @@ unique across the metalake, including terms in different domains.
 | `definition` and `status`          | The meaning of the term and its lifecycle status (`DRAFT`, `APPROVED`, or `DEPRECATED`).                                                 |
 | `domains`                          | The governing domain controls discovery and access. New terms default to `General`.                                                      |
 | `broader`, `narrower`, `related`   | Set broader terms to build a hierarchy. Gravitino derives narrower terms. Related terms have a symmetric link.                           |
-| `contains` and `replacedBy`        | A revision can show the parts of a term and its successor. These are fields on a historical read.                                        |
+| `contains` and `replacedBy`        | Direct parts of a whole and the successor assigned to a deprecated term. Historical revisions record both relationships.                 |
 | `links`, `properties`, `sourceRef` | Reference links, string properties, and an optional unique identifier from an external system.                                           |
 | `publication` and `revisionToken`  | Publication identifies the returned, published, and candidate revisions. Pass the token as `expectedRevision` for a conditional edit.    |
 | `IMPLEMENTED_BY` and `USED_BY`     | A metadata object such as a table column implements a term. A semantic model metric uses it. Query bindings from the term or the object. |
@@ -58,6 +58,9 @@ narrower term of `Sales measure`. A term can have several broader terms. The hie
 to 20 links along a path and rejects cycles. A `related` link is symmetric and connects terms
 outside the same ancestor chain. A hierarchy read follows visible terms with the requested status
 and stops when a term is hidden or filtered out.
+
+For requests that add or remove parts, assign an approved successor, and look up either direction,
+see [Edit and read directional relationships](./manage-glossary-terms-in-gravitino.md#edit-and-read-directional-relationships).
 
 ## Publication and access
 

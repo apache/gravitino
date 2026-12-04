@@ -464,5 +464,3 @@ license: "This software is licensed under the Apache License version 2."
 ## Web UI
 
 - A graphical interface accessible through a web browser.
-
-

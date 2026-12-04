@@ -253,6 +253,30 @@ legacy fields can fetch the term after writing to see the published definition, 
 Use `revisionToken` for conditional edits. While a rename awaits approval, edit a published
 term by its live name. For a term awaiting first publication, use its current candidate name.
 
+### Edit and read directional relationships
+
+Use `PUT /metalakes/{metalake}/terms/{term}` with the usual `updates` array. For example,
+`{"updates":[{"@type":"addContains","contained":"Net revenue"}]}` makes the named term
+a direct part of the root. Use `removeContains` with the same field to remove that edge.
+Use `setReplacement` with the `replacement` field on a deprecated root to designate an
+approved successor. A new assignment replaces the previous successor atomically.
+Use `clearReplacement` with the expected successor name to remove that assignment.
+Existing asset and metric bindings stay on their original term. When editing a pending
+version, send its revision token in the usual `expectedRevision` field.
+
+A reviewer must be able to read the other term in each relationship the candidate adds or removes.
+This includes removing a broader term or a related term. If the reviewer cannot read that term,
+the candidate stays submitted and the live relationship is preserved. Another authorized reviewer
+who can read both terms can publish the same candidate. An edit that leaves a relationship
+unchanged can be published without read access to the other term.
+
+Read direct neighbors with `GET /metalakes/{metalake}/terms/{term}/relations?direction=CONTAINS`.
+Use `CONTAINED_BY` for the reverse lookup, and `REPLACED_BY` or `REPLACES` for successors or
+predecessors. The optional `status` filter applies to the root and the visible neighbors.
+Java applications can call this REST endpoint directly. Implementing
+`GlossaryOperations.listTermRelations` in the Java client is tracked in
+[the Java glossary client issue](https://github.com/apache/gravitino/issues/15549).
+
 ## Bind the definition to data
 
 A column that stores the order amount **implements** the term. A metric that aggregates that
