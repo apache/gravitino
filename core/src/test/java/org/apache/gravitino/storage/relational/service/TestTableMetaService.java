@@ -929,6 +929,50 @@ public class TestTableMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testUpdateTableAddsAndKeepsProperties() throws IOException {
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, catalogName);
+    createAndInsertSchema(metalakeName, catalogName, schemaName);
+    TableEntity table =
+        TableEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("table_with_internal_property")
+            .withNamespace(NamespaceUtil.ofTable(metalakeName, catalogName, schemaName))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    TableMetaService.getInstance().insertTable(table, false);
+    NameIdentifier ident = table.nameIdentifier();
+    Assertions.assertTrue(
+        TableMetaService.getInstance().getTableByIdentifier(ident).properties().isEmpty());
+
+    // A property added by an update, with nothing else changed, is persisted.
+    updateTableUnchecked(
+        ident,
+        current ->
+            TableEntity.builder()
+                .withId(current.id())
+                .withName(current.name())
+                .withNamespace(current.namespace())
+                .withColumns(current.columns())
+                .withProperties(ImmutableMap.of("gravitino.internal.source-identity", "oid-1"))
+                .withAuditInfo(current.auditInfo())
+                .build());
+    Assertions.assertEquals(
+        "oid-1",
+        TableMetaService.getInstance()
+            .getTableByIdentifier(ident)
+            .properties()
+            .get("gravitino.internal.source-identity"));
+
+    // A later update that copies the properties keeps it.
+    updateTableUnchecked(ident, current -> copyTableWithComment(current, "updated comment"));
+    TableEntity reloaded = TableMetaService.getInstance().getTableByIdentifier(ident);
+    Assertions.assertEquals("updated comment", reloaded.comment());
+    Assertions.assertEquals(
+        "oid-1", reloaded.properties().get("gravitino.internal.source-identity"));
+  }
+
+  @TestTemplate
   public void testBatchGetTableByIdentifierIncludesVersionInfoFields() throws IOException {
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, catalogName);
