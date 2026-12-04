@@ -38,6 +38,7 @@ import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.JavaVersion;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.SystemUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -157,11 +158,19 @@ public class IsolatedClassLoader implements Closeable {
     }
   }
 
+  /**
+   * Builds an isolated class loader from the jars and resources in the given paths. The shared
+   * library groups listed in their {@link #SHARED_LIBS_MANIFEST} are resolved under {@code
+   * $GRAVITINO_HOME/shared-libs}.
+   *
+   * @param libAndResourcesPaths The paths of the libraries and resources.
+   * @return The isolated class loader.
+   */
   public static IsolatedClassLoader buildClassLoader(List<String> libAndResourcesPaths) {
     String gravitinoHome = System.getenv("GRAVITINO_HOME");
     return buildClassLoader(
         libAndResourcesPaths,
-        gravitinoHome == null ? null : new File(gravitinoHome, SHARED_LIBS_DIR));
+        StringUtils.isBlank(gravitinoHome) ? null : new File(gravitinoHome, SHARED_LIBS_DIR));
   }
 
   /**
@@ -257,6 +266,9 @@ public class IsolatedClassLoader implements Closeable {
         // resources through the JVM-wide JarFile cache and closes those cached JarFiles in close(),
         // so closing one catalog's loader could break a resource read of another one. Read the
         // resource without the cache; the JarFile is then closed together with the stream.
+        // Trade-offs: each call opens the jar again, and a stream that the caller never closes
+        // keeps its file open until it is garbage collected instead of being closed with this
+        // loader. Class loading itself does not go through this method.
         URLConnection connection = url.openConnection();
         connection.setUseCaches(false);
         return connection.getInputStream();

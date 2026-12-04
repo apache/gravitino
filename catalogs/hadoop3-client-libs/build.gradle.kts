@@ -17,17 +17,15 @@
  * under the License.
  */
 
-import org.gradle.api.publish.maven.tasks.PublishToMavenLocal
-import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
-
 plugins {
-  `java-library`
+  id("java")
 }
 
-// The shaded Hadoop client jars, packaged once in the binary package as the shared library group
-// "hadoop3-client" (shared-libs/hadoop3-client). A catalog or authorization plugin that depends on
-// this project gets the jars on its compile and test classpaths as usual, but its packaged libs
-// directory lists the group in libs/shared-libs.txt instead of carrying its own copy of the jars.
+// Packaging-only module: the shaded Hadoop client jars, packaged once in the binary package as the
+// shared library group "hadoop3-client" (shared-libs/hadoop3-client). A catalog or authorization
+// plugin that depends on these jars joins the group with
+// "sharedLibGroup"(project(":catalogs:hadoop3-client-libs")): its packaged libs directory then
+// lists the group in libs/shared-libs.txt instead of carrying its own copy of the jars.
 val sharedJars: Configuration by configurations.creating {
   isCanBeConsumed = false
   isCanBeResolved = true
@@ -35,10 +33,8 @@ val sharedJars: Configuration by configurations.creating {
 }
 
 dependencies {
-  listOf(libs.hadoop3.client.api, libs.hadoop3.client.runtime).forEach {
-    api(it)
-    sharedJars(it)
-  }
+  sharedJars(libs.hadoop3.client.api)
+  sharedJars(libs.hadoop3.client.runtime)
 }
 
 tasks {
@@ -47,6 +43,3 @@ tasks {
     into("$rootDir/distribution/package/shared-libs/hadoop3-client")
   }
 }
-
-tasks.withType<PublishToMavenLocal>().configureEach { enabled = false }
-tasks.withType<PublishToMavenRepository>().configureEach { enabled = false }

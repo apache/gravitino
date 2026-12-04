@@ -44,7 +44,6 @@ dependencies {
   implementation(project(":authorizations:authorization-common")) {
     exclude(group = "*")
   }
-  implementation(project(":catalogs:hadoop3-client-libs"))
   implementation(libs.bundles.log4j)
   implementation(libs.commons.lang3)
   implementation(libs.guava)
@@ -90,6 +89,8 @@ dependencies {
   // Gravitino server classpath at runtime, so it is not shipped in the plugin libs.
   compileOnly(libs.jackson.annotations)
   compileOnly(libs.jackson.databind)
+  implementation(libs.hadoop3.client.api)
+  implementation(libs.hadoop3.client.runtime)
 
   implementation(libs.rome)
   compileOnly(libs.lombok)
@@ -133,6 +134,8 @@ dependencies {
   testImplementation(libs.hadoop3.hdfs.client)
   testImplementation("org.apache.iceberg:iceberg-spark-runtime-${sparkMajorVersion}_$scalaVersion:$icebergVersion")
   testImplementation("org.apache.paimon:paimon-spark-$sparkMajorVersion:$paimonVersion")
+
+  "sharedLibGroup"(project(":catalogs:hadoop3-client-libs"))
 }
 
 tasks {

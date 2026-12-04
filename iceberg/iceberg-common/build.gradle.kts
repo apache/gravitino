@@ -24,9 +24,6 @@ plugins {
   id("idea")
 }
 
-// Keeps the Jackson artifacts brought in by Iceberg on the Jackson version of the catalog. The BOM
-// sits in a dedicated configuration so that it only applies to this module and is not exported to
-// the modules that depend on it.
 // hadoop-hdfs is a 6 MB jar of HDFS server classes. The HDFS client classes are in
 // hadoop-client-api, so only its hdfs-default.xml (the defaults HdfsConfiguration loads) is packaged,
 // inside this module's jar.
@@ -36,6 +33,9 @@ val hdfsDefaults: Configuration by configurations.creating {
   isTransitive = false
 }
 
+// Keeps the Jackson artifacts brought in by Iceberg on the Jackson version of the catalog. The BOM
+// sits in a dedicated configuration so that it only applies to this module and is not exported to
+// the modules that depend on it.
 val jacksonBom: Configuration by configurations.creating {
   isCanBeConsumed = false
   isCanBeResolved = false
