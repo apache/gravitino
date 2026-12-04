@@ -45,8 +45,12 @@ import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.Expression;
+import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
+import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.iceberg.PartitionSpec;
@@ -199,6 +203,64 @@ class TestGlueCatalogOperationsForIceberg {
         Indexes.EMPTY_INDEXES);
 
     verify(mockIcebergCatalog).buildTable(any(TableIdentifier.class), any(Schema.class));
+    verify(mockBuilder).create();
+  }
+
+  @Test
+  void testCreateTable_takesPartitionFunctionsToIceberg() {
+    software.amazon.awssdk.services.glue.model.Table created =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .parameters(
+                Map.of(
+                    "table_type",
+                    "ICEBERG",
+                    "metadata_location",
+                    LOCATION + "/metadata/00000.metadata.json"))
+            .storageDescriptor(StorageDescriptor.builder().build())
+            .build();
+
+    Catalog.TableBuilder mockBuilder = mock(Catalog.TableBuilder.class, Mockito.RETURNS_SELF);
+    when(mockIcebergCatalog.buildTable(any(TableIdentifier.class), any(Schema.class)))
+        .thenReturn(mockBuilder);
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(created).build());
+    stubIcebergTable();
+
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+    GlueColumn[] cols = {
+      GlueColumn.builder().withName("id").withType(Types.LongType.get()).withNullable(true).build(),
+      GlueColumn.builder()
+          .withName("ts")
+          .withType(Types.TimestampType.withoutTimeZone())
+          .withNullable(true)
+          .build()
+    };
+
+    ops.createTable(
+        ident,
+        cols,
+        "iceberg table",
+        Map.of(GlueConstants.TABLE_FORMAT, "iceberg", GlueConstants.LOCATION, LOCATION),
+        new Transform[] {
+          Transforms.apply("year", new Expression[] {NamedReference.field("ts")}),
+          Transforms.apply(
+              "bucket", new Expression[] {Literals.integerLiteral(4), NamedReference.field("id")})
+        },
+        Distributions.NONE,
+        null,
+        Indexes.EMPTY_INDEXES);
+
+    ArgumentCaptor<PartitionSpec> spec = ArgumentCaptor.forClass(PartitionSpec.class);
+    verify(mockBuilder).withPartitionSpec(spec.capture());
+    PartitionSpec partitioning = spec.getValue();
+    assertEquals(2, partitioning.fields().size());
+    assertEquals("year", partitioning.fields().get(0).transform().toString());
+    assertEquals(
+        "ts", partitioning.schema().findField(partitioning.fields().get(0).sourceId()).name());
+    assertEquals("bucket[4]", partitioning.fields().get(1).transform().toString());
+    assertEquals(
+        "id", partitioning.schema().findField(partitioning.fields().get(1).sourceId()).name());
     verify(mockBuilder).create();
   }
 
