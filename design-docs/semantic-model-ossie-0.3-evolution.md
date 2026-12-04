@@ -25,6 +25,10 @@ This proposal supplements the [Semantic Model design](gravitino-semantic-model-d
 addresses [#15473](https://github.com/apache/gravitino/issues/15473). It describes metadata behavior;
 it does not implement the APIs or claim expression execution support.
 
+**Implementation is on hold, including P1, until Ossie 0.3.0-incubating is formally released.**
+After the release, pin its artifacts and re-review the whole design, including upgrade and rollout,
+before agreeing to implementation. Specification finalization alone does not lift this hold.
+
 The objective is governed, reusable SQL-defined business metrics whose scope and expressions survive
 the native lifecycle and JSON/YAML interchange. Aligning with Ossie serves that objective.
 
@@ -117,10 +121,17 @@ document's expression.dialects member to nonportable_dialects. Source-related
 [#698](https://github.com/apache/ossie/pull/698) were open at this review and must not be treated as
 settled source contracts.
 
-Settle the Gravitino-side compatibility, discovery API, single extension model, and optional-field
-storage design now. Hold release-dependent expression-member mappings, source mappings, export
-shape, and final schema fixtures until specification finalization; verify them again against the
-actual release. This does not authorize starting implementation before this design is agreed.
+Continue reviewing the Gravitino-side compatibility, discovery API, single extension model, and
+optional-field storage design in this document. All implementation, including native/backend P1,
+waits for the formal 0.3.0-incubating release and a whole-design re-review against that release.
+P1 also depends on the final specification: native sql and dataset metrics follow its expression and
+metric shape. Finalization or agreement on individual sections is not permission to start coding.
+
+The December 4 review identifies ongoing changes in Ossie
+[#868](https://github.com/apache/ossie/pull/868) (sql and dialect semantics) and
+[#778](https://github.com/apache/ossie/pull/778) (dataset-metric column naming). The intended mapping
+below follows that review, remains subject to the released specification, and must be reconciled
+with the release before implementation.
 
 Before enabling the feature, replace the historical schema inventory with one generated from the
 release, record every intentional profile restriction, validate all fixtures, and identify the first
@@ -143,7 +154,7 @@ requires removing unrelated design boundaries. No additional restrictions may be
 | Field | name, expression, dimension, label, description, datatype, ai_context, nonportable_extensions | Full existing mapping plus sql; dimension.is_time omitted/true/false and empty dimension fixtures |
 | Metric in either scope | name, expression, description, datatype, ai_context, nonportable_extensions | Same Metric value; preserve placement, no flattening |
 | Relationship | name, from, to, from_columns, to_columns, ai_context, nonportable_extensions | Retain compound-key order and existing reference checks |
-| Expression | sql only, dialect variants only, both; dialect/expression per entry | Native dialects remains compatible; portable nonportable_dialects mapping is release-dependent; preserve sql precedence |
+| Expression | sql only, dialect variants only, both; dialect/expression per entry | Native dialects remains compatible; portable nonportable_dialects mapping is release-dependent; preserve both as-is, with no precedence |
 | AIContext | String or object with instructions, synonyms, examples, arbitrary additional properties | Preserve deep JSON values and exact numbers on all supported objects |
 | Extensions | vendor_name plus object data | Adapt to existing CustomExtension JSON-text payload, section 6 |
 | DataType | String, Integer, Decimal, Float, Boolean, Date, Time, DateTime, DateTimeTz, Opaque | Preserve every enum and omission; no invented types |
@@ -183,10 +194,12 @@ getters, and absent/empty distinctions where applicable. Reuse Metric for both s
 
 The proposed native expression contains nonblank sql, nonempty dialects, or both. The native
 dialects member remains backward compatible; its portable document spelling is determined by the
-release schema (already renamed to nonportable_dialects on the development line). Preserve both representations; sql
-is authoritative if an OSSIE_SQL_2026 dialect entry also exists. Do not rewrite or silently discard
-the secondary representation. An edited dialect must not be presented as effective portable SQL if
-sql is still authoritative.
+release schema (already renamed to nonportable_dialects on the development line). Preserve both
+representations as-is, with no precedence rule. Under the #868 direction described in review,
+top-level sql is the only portable representation; entries in nonportable_dialects remain opaque,
+including an entry named OSSIE_SQL_2026. Do not interpret that name as portable SQL, compare the
+representations for equivalence, or rewrite/discard either when both are present. Recheck these
+semantics against the formal release before implementing the native mapping.
 
 Dataset fields and metrics share a local namespace; enforce collisions under reviewed name rules.
 Model metrics and different datasets may have same-named metrics because scope disambiguates them.
@@ -292,8 +305,10 @@ Construct a response copy; never mutate or save the stored snapshot. For older c
 1. Remove dataset metrics from each dataset response.
 2. At every returned field/model-metric expression containing sql, remove the sql member and insert
    an OSSIE_SQL_2026 dialect entry containing exactly its text. If that dialect already exists,
-   replace its expression with the authoritative sql rather than append a duplicate or keep a stale
-   lower-precedence value. Preserve other dialect entries and order under a documented stable rule.
+   replace its expression in this response copy rather than append a duplicate. This is a lossy
+   legacy response encoding of top-level sql, not a precedence rule between the stored representations.
+   The original opaque entry remains unchanged in storage and in complete modern responses.
+   Preserve other dialect entries and order under a documented stable rule.
 3. Keep the existing native dialects spelling, customExtensions, identity, revision, properties,
    publication metadata, and other supported members. Do not change the model's actual ossie-version
    property to pretend a stored migration occurred.
@@ -508,9 +523,9 @@ documents. Reject multi-model input rather than selecting its first model. Route
 version through a registry of known released or explicitly supported legacy shapes; a nonblank
 version alone is insufficient. Do not claim every historical document sharing a dev label is supported.
 
-Source mapping and exact release export structure remain pending finalization/release
-reconciliation. Transitional expression input alias rules below are agreed independently, while the
-canonical modern output spelling is checked against the finalized release. Keep native dialects and CustomExtension APIs
+Source mapping and exact release export structure remain pending formal release and whole-design
+re-review. Each document version accepts only its own schema members; there are no transitional
+expression input aliases. Keep native dialects and CustomExtension APIs
 stable; portable renames belong in target-version adapters. Do not implement an intermediate
 pre-release mapping and call it released 0.3 support. Explicit off-version conversion tooling, if
 needed later, is a separate operation that cannot silently mutate the model or change export defaults.
@@ -519,36 +534,43 @@ needed later, is a separate operation that cannot silently mutate the model or c
 
 Documents produced before Ossie #817 can declare version: 0.3.0.dev0 while using dialects.
 Do not route a development label to the released 0.3 adapter based on its version prefix.
-Select a supported version/profile before applying the expression alias rules below. A development
-profile is supported only with an explicitly registered historical shape and verified fixtures;
-there is no blanket acceptance of 0.3.0.dev* or inference from the dialect member alone.
+For new imports and document conversion, select a supported released version/profile; there is no
+blanket acceptance of 0.3.0.dev* or inference from the dialect member alone. Unsupported development
+versions fail before persistence with the declared version, the failing metadata path where applicable,
+and guidance to re-export using a supported legacy format or the finalized release format once
+available. An example diagnostic is: "Unsupported pre-release Ossie version '0.3.0.dev0'; re-export
+using a supported Ossie version." Do not relabel the document or drop members to make it pass.
+This rejection of new imports is a behavior change from Gravitino 2.0.0 and must be called out in
+release notes, together with supported-version and re-export guidance.
 
-For unsupported development versions/shapes, document import and conversion fail before persistence
-with the declared version, the failing metadata path where applicable, and guidance to re-export
-using a supported legacy format or the finalized release format once available. An example diagnostic
-is: "Unsupported pre-release Ossie version '0.3.0.dev0'; re-export using a supported Ossie version."
-Do not relabel the document or drop unsupported members to make it pass validation.
+Already-stored models require a separate compatibility path. Gravitino 2.0.0 accepts a nonempty
+version label while validating the content against the 0.2 shape, so an existing model can carry
+0.3.0.dev0 without containing 0.3 data. Loading existing native models and retained revisions must
+not select an import adapter or run new document-version validators. Preserve their stored
+ossie-version, definitions, revisions, publication metadata, and AI context.
 
-Loading existing native models and retained revisions does not select an import adapter or run
-new document-version validators. Preserve their stored ossie-version, definitions, revisions, and
-AI context, including models previously imported with development labels. An unsupported export
-profile fails with actionable version guidance without preventing native load or changing storage.
-Export for any explicitly supported development profile uses its registered historical mapping,
-not the released 0.3 mapping. Moving to a released version is an explicit validated update under
-the candidate-version/content and expectedRevision rules above.
+For models and revisions already stored under the 2.0.0 contract with development labels and
+0.2-shaped content, continue exporting through the existing 0.2 mapping, as 2.0.0 does, retaining the
+stored label. This is historical export compatibility, not released 0.3 support or permission to
+accept the same label on a new import. Do not migrate stored data, rewrite its version, or require
+re-export guidance instead of a previously working export. This path does not accept arbitrary
+modern content under a development label; genuinely unrepresentable/corrupt content receives a
+path-specific error without changing storage. An explicit migration to a released version still
+uses candidate-version/content validation and expectedRevision.
 
-Add regression fixtures for pre-#817 0.3.0.dev0 documents with dialects, rejection of unknown
-development versions/shapes without writes, and native load/history after upgrade for models already
-stored with development labels. Verify supported historical export or its explicit diagnostic,
-unchanged stored versions/revisions/AI context, and explicit migration to a supported release.
-The user-provided fixture below records the reported case; its inclusion does not establish a
-verified historical adapter or runtime compatibility.
+Add upgrade fixtures persisted using actual 2.0.0 artifacts, including the pre-#817 0.3.0.dev0 example.
+Verify that native load, history, and 0.2-mapped JSON/YAML export keep working with unchanged labels,
+expressions, AI context, revisions, and publication metadata. Separately verify that new imports of
+unsupported development versions fail without writes, including re-import of the historical export
+until the producer explicitly converts it to a supported version. Test explicit migration too.
+The supplied fixture records reported behavior; it does not replace the released-artifact tests.
 
 ### User-provided pre-#817 regression example
 
 [MehulBatra supplied this minimal fixture](https://github.com/apache/gravitino/pull/15482#issuecomment-7375758166),
 produced with the Ossie Python SDK at d700cde. The reporter states that it imports on Gravitino main
-at 19e44f9 as revision 1 with PUBLISHED status, and accepts the clear-error-plus-re-export policy.
+at 19e44f9 as revision 1 with PUBLISHED status, and accepted clear-error/re-export guidance for
+new imports. Historical exports follow the separate compatibility policy above.
 This is reported behavior, not an independently reproduced import or ClickHouse execution test.
 
 ```yaml
@@ -581,59 +603,36 @@ metrics:
     description: Revenue in US dollars, excluding refunded orders.
 ```
 
-Use this example for import/conversion diagnostics and upgrade regression tests. Without an
-explicitly verified historical adapter, new import must return the actionable pre-release error
+Use this example for import/conversion diagnostics and upgrade regression tests. New import of this
+unsupported development version must return the actionable pre-release error
 above without persisting a model or revision. For a native snapshot previously imported from this
 example, load and history must retain its stored version, field and metric expressions, AI context,
-and existing revision/publication metadata. Export must either use a verified historical mapping
-or return the explicit unsupported-profile diagnostic without changing the stored model.
+and existing revision/publication metadata. Export of the already-stored 2.0.0-shaped snapshot must
+continue using the 0.2 mapping and
+retain the development label without changing storage; rejection applies to a new import, not this
+historical export.
 After an explicit migration to a supported version, verify that the revenue predicate and arithmetic
 and the AI instructions survive export/re-import. Metadata preservation does not verify FINAL
 behavior or execute the ClickHouse expressions.
 
-### Transitional input aliases for expression dialects
+### Version-specific expression members
 
-To allow producers and Gravitino to upgrade independently, accept either portable input spelling,
-expression.dialects or expression.nonportable_dialects, during the migration period. Apply this rule
-to JSON and YAML document import/conversion at every expression-bearing location: fields and both
-metric scopes. Select the document-version adapter, detect conflicts in the raw expression, and
-normalize the accepted alias to that adapter's canonical portable spelling for schema/profile
-validation. Conversion then maps it into the existing native Expression.dialects representation.
-This is a document-adapter compatibility rule;
-it does not add a second native field or relax unknown-property rejection in native REST DTOs.
+Accept only the expression members defined by the selected document version. A supported legacy
+0.2 document uses dialects; a released 0.3 document uses nonportable_dialects if confirmed by the
+release schema. Reject dialects in a 0.3 document rather than normalizing it into a schema-valid
+member. Do not accept both spellings as aliases, even when their values are equal. Native
+Expression.dialects and strict native REST DTO behavior remain unchanged.
 
-If both names are present in the same expression, reject the document with the exact expression path,
-even if the two values appear equal or one is empty/null. Do not merge, pick the first, or silently
-prefer either name. Preserve existing nonempty-array, dialect-entry, duplicate-dialect, sql precedence,
-and version/content checks after normalization. Other unsupported properties and unsupported document
-versions remain errors. In particular, the alias must not allow sql/dataset metrics in a legacy-version
-model or bypass expectedRevision/client-version guards on replacement.
+Export emits the selected version's canonical members. The historical export path above preserves
+the 2.0.0 mapping for already-stored development-labeled models; it does not introduce an input alias.
+Any demonstrated need for transitional aliases after the release requires a separate review.
 
-Export uses the model's stored ossie-version and the corresponding finalized release adapter. Emit
-only that version's canonical member: dialects for the supported legacy target, nonportable_dialects
-for the new target if retained by the finalized schema. Never emit both names, copy the input alias
-back into output, or change ossie-version merely because an alias was used. The exact modern spelling
-is rechecked when pinning the release; transitional input compatibility does not require an extra
-export option or override the release stabilization gate.
-
-Accepting the legacy spelling in a modern-version document is a **Gravitino migration extension**,
-not evidence that the original document conforms to that version's Ossie Schema. Document the
-normalization explicitly: strict conformance of the original input and successful compatibility
-import are different claims. Validate canonical output and normalized input against their selected
-schema/profile; do not present normalization as unchanged-input validation. No new native model,
-database representation, or additional negotiation endpoint is required.
-
-Keep the alias available in the first supporting Gravitino release so mixed producer versions can
-migrate without a coordinated cutover. Any later removal requires a separately reviewed compatibility
-change, release notice, and supported-version evidence; do not silently remove it when flipping the
-new-model default version. Keep old stored definitions and historical export behavior unchanged.
-
-Implementation fixtures cover JSON/YAML with each spelling, canonical version-directed export,
-field/model/dataset metric locations, both-name rejection (including equal/empty/null variants),
-malformed arrays and duplicate dialects, sql coexistence/precedence, unchanged native DTO strictness,
-legacy-version content rejection, replacement guards, and storage/revision/ai_context round trips.
-Include the user-provided pre-#817 ClickHouse example above in the regression fixtures. Its reported
-import result still requires independent reproduction; metadata tests do not cover ClickHouse execution.
+Fixtures cover version-specific member acceptance and wrong-version/both-name rejection in JSON/YAML
+for fields and both metric scopes, canonical export, malformed arrays and duplicate dialects,
+and storage/revision/AI-context preservation. For modern expressions, store top-level sql and opaque
+nonportable_dialects entries as-is, including OSSIE_SQL_2026, with no precedence or equivalence rule.
+Exercise editing either representation without modifying the other. Include the pre-#817 fixture in
+upgrade and new-import rejection tests; metadata tests do not cover ClickHouse execution.
 
 After the release is pinned, regenerate the complete member/variant inventory and JSON/YAML golden
 fixtures, validate against its schema and existing profile restrictions, and test semantic round trips.
@@ -666,7 +665,8 @@ identifier discovery and old defaults unchanged. MCP passes complete dictionarie
 its existing client version behavior and the
 server's missing-header convention, not a new capability assertion.
 
-Update registered-tool descriptions for dataset versus model metrics, sql precedence, revision and
+Update registered-tool descriptions for dataset versus model metrics, portable sql versus opaque
+dialect entries, revision and
 client-version replacement rules, metadata-only behavior, and source restrictions. Failures are errors, not
 empty or partial success. Existing native tools are in scope; do not claim interchange tools exist
 if not registered. Tests must exercise registered tools and REST helpers, not only dictionary copying.
@@ -677,7 +677,8 @@ Extend existing authoring, details, metadata editing, revision, import, and expo
 
 - Show dataset metrics inside dataset details and distinguish them from model-level metrics.
 - Include dataset identity in metadata-edit targets; same-named metrics must not overwrite each other.
-- Accept sql-only expressions and display/edit sql separately from dialects, with precedence visible.
+- Accept sql-only expressions and display/edit portable sql separately from opaque dialect entries,
+  with no precedence rule.
 - Validate dataset metrics and field/metric collisions; preserve unedited definition members.
 - Display extension JSON through existing native string values, with object-conversion diagnostics for
   modern export. Do not replace native data with a mutable object or silently reformat untouched text.
@@ -694,6 +695,9 @@ modern model writes for their users. Browser tests must verify create/load/edit/
 not only utility functions that retain extra fields.
 
 ## 10. Upgrade and recovery
+
+This proposed rollout remains subject to whole-design re-review after the formal Ossie release;
+it is not an approved implementation or deployment plan.
 
 1. Freeze legacy API/document/database fixtures and define the first supporting release.
 2. Deploy new servers with optional-field readers and compatibility guards, modern writes disabled.
@@ -732,9 +736,12 @@ rollback. A model-version change is explicit and must be representable; exported
 Minimum regression cases include: a matching revision with an old client still fails modern replacement;
 modern intentional removal succeeds; a stale revision changes nothing; unknown modern members are
 rejected by old nested server DTOs; legacy revisions remain readable; dataset/model same-named metrics
-are distinct; default discovery is unchanged; legacy sql projection replaces conflicting portable dialects without changing storage;
+are distinct; default discovery is unchanged; legacy sql projection is response-only and preserves
+the original opaque dialect entries in storage;
 extensions preserve exact JSON numbers; unsupported 0.3 source forms have documented diagnostics;
-the transitional expression aliases and canonical output follow section 8, with both-name rejection;
+version-specific expression members and canonical output follow section 8, with no input aliases;
+already-stored development-labeled 0.2-shaped models remain exportable while new imports are rejected;
+modern sql and opaque dialect entries coexist unchanged with no precedence;
 and the two business fixtures retain all aggregation references and predicates end to end.
 Also cover missing/blank/old/current client versions, publication without replacement guards, model
 version downgrade/removal, combined version+definition updates, explicit upgrade of legacy extension
@@ -746,20 +753,24 @@ integration. No such future implementation checks are claimed complete by this d
 
 ## 12. Implementation plan
 
-Use #15473 as the umbrella. After this design is agreed, open exactly three implementation sub-issues,
+Use #15473 as the umbrella. After Ossie 0.3.0-incubating is formally released and the whole design
+is re-reviewed and agreed against the pinned release, open exactly three implementation sub-issues,
 one per planned implementation PR, and link each PR to its own sub-issue and the umbrella. Do not
-create the implementation issues/PRs or begin code implementation before design agreement.
+create the implementation issues/PRs or begin code implementation before the formal release and
+subsequent design agreement.
 
 | Implementation PR | Scope | Depends on | Exit condition |
 |---|---|---|---|
-| P1: native/backend compatibility | Dataset metrics and sql values/DTOs, optional-field storage readers, client-version replacement guard/read projection, lifecycle and Java/Python SDK support; no database DDL | Agreed design and its sub-issue | Old/new client matrix; three-backend history/publication; failure atomicity; modern writes still disabled |
-| P2: discovery and interchange | Existing metric-info type with nullable dataset and scope; release-pinned full-profile JSON/YAML with transitional input aliases and canonical output; single extension-model conversion | P1 and its own sub-issue | Default compatibility, scoped discovery/auth, member manifest, exact-value round trips and restriction diagnostics |
+| P1: native/backend compatibility | Dataset metrics and sql values/DTOs, optional-field storage readers, client-version replacement guard/read projection, lifecycle and Java/Python SDK support; no database DDL | Formal Ossie release, whole-design re-review/agreement and its sub-issue | Old/new client matrix; three-backend history/publication; failure atomicity; modern writes still disabled |
+| P2: discovery and interchange | Existing metric-info type with nullable dataset and scope; release-pinned full-profile JSON/YAML with version-specific members and canonical output; single extension-model conversion | P1 and its own sub-issue | Default compatibility, scoped discovery/auth, member manifest, exact-value round trips and restriction diagnostics |
 | P3: UI/MCP and upgrade delivery | Existing UI flows and registered tools, existing version conventions, browser/tool tests, release/upgrade/recovery documentation and enablement checks | P1, P2 and its own sub-issue | User-facing no-loss paths verified; version combinations covered; all readers compatible before modern writes |
 
 Gravitino-side compatibility/discovery/extension/storage decisions can be reviewed while Ossie
-stabilizes. The implementation sub-issues and PRs still wait for design agreement; expression/source
-mapping and export implementation additionally wait for spec finalization and verification against
-the pinned release. These dependencies do not add a fourth implementation PR.
+stabilizes. Implementation is paused for all three PRs, including P1; do not open implementation
+sub-issues or PRs before the formal release and subsequent whole-design agreement. After release,
+reconcile native sql/dataset-metric members, source and interchange mappings, fixtures, and upgrade
+and rollout (section 10) against the pinned release. Specification finalization alone does not lift
+the hold. These dependencies do not add a fourth implementation PR.
 
 Keep tests and fixtures with their implementation, not in separate cleanup PRs. Each PR builds and
 is reviewable against main; internal commits/subtasks do not create more public PRs. Feature enablement
@@ -779,3 +790,4 @@ repository tags and flags. Avoid dependency changes that force unrelated connect
 - [Historical development JSON Schema](https://github.com/apache/ossie/blob/4366ddaeb96f95908c19254aef1eaa9a73ebdc46/core-spec/ossie-schema.json).
 
 - [Release timing and version compatibility review](https://github.com/apache/gravitino/pull/15482#pullrequestreview-6133582442).
+- [Implementation hold and follow-up design review](https://github.com/apache/gravitino/pull/15482#issuecomment-7397681944).
