@@ -720,6 +720,7 @@ components:
 
     TagsAssociateRequest:
       type: object
+      description: Adding a tag name to an object that already has valued assignments for that tag succeeds without changing its values, including when the tag requires values. This case does not raise a duplicate-assignment conflict. Duplicate valueless assignments keep the v1 conflict behavior.
       properties:
         tagsToAdd:
           type: array
@@ -736,11 +737,21 @@ components:
 
     TagValuesAssociateRequest:
       type: object
+      description: Adding a tag without a value to an existing valued assignment is a successful no-op that preserves its values, including when the tag requires values. New assignment values are validated strictly; removal values match the exact stored value and can include legacy values.
       properties:
         tagsToAdd:
           type: array
           items:
-            $ref: "#/components/requests/TagValue"
+            allOf:
+              - $ref: "#/components/requests/TagValue"
+              - type: object
+                properties:
+                  value:
+                    type: string
+                    nullable: true
+                    minLength: 1
+                    maxLength: 256
+                    description: New values contain 1 to 256 UTF-16 code units with no leading or trailing whitespace.
           description: The tag values to add
           nullable: true
         tagsToRemove:
@@ -760,9 +771,8 @@ components:
           description: The tag name
         value:
           type: string
-          description: The optional assignment value
+          description: The optional exact assignment value. Legacy values are preserved for removal requests; strict limits apply to newly added values.
           nullable: true
-          maxLength: 256
 
   responses:
     PolicyForTagAssociationListResponse:

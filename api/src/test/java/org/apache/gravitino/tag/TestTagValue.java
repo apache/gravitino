@@ -30,7 +30,8 @@ public class TestTagValue {
   void testSharedValueValidation() {
     for (String invalid :
         new String[] {" value", "value ", "\tvalue", "value\n", "x".repeat(257)}) {
-      Assertions.assertThrows(IllegalArgumentException.class, () -> TagValue.of("tag", invalid));
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> TagValue.validateValue(invalid));
       Assertions.assertThrows(
           IllegalArgumentException.class, () -> TagChange.addAllowedValues(invalid));
     }
@@ -51,7 +52,8 @@ public class TestTagValue {
       String whitespace = new String(Character.toChars(codePoint));
       for (String value :
           new String[] {whitespace, whitespace + "finance", "finance" + whitespace}) {
-        Assertions.assertThrows(IllegalArgumentException.class, () -> TagValue.of("tag", value));
+        Assertions.assertThrows(
+            IllegalArgumentException.class, () -> TagValue.validateValue(value));
         Assertions.assertThrows(
             IllegalArgumentException.class, () -> TagChange.addAllowedValues(value));
       }
@@ -71,6 +73,14 @@ public class TestTagValue {
     Assertions.assertArrayEquals(new String[] {"finance"}, change.getValues());
     Assertions.assertEquals(TagChange.addAllowedValues("finance"), change);
     Assertions.assertThrows(IllegalArgumentException.class, () -> TagChange.addAllowedValues());
+  }
+
+  @Test
+  void testLegacyValuesCanBeRepresentedForReadsAndRemovals() {
+    for (String value : new String[] {" finance", "risk ", "\u00A0audit", "x".repeat(257)}) {
+      Assertions.assertEquals(value, TagValue.of("tag", value).value().orElseThrow());
+      Assertions.assertThrows(IllegalArgumentException.class, () -> TagValue.validateValue(value));
+    }
   }
 
   @Test

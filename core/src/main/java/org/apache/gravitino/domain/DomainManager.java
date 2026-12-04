@@ -676,7 +676,11 @@ public class DomainManager implements DomainDispatcher {
   private static void checkBinding(
       DomainEntity domain, Optional<String> value, LockedDomainState state) {
     TagEntity tag = lockedBackingTag(state);
-    value.ifPresent(v -> tag.validateAllowedValue(TagValue.of(tag.name(), v)));
+    value.ifPresent(
+        v -> {
+          TagValue.validateValue(v);
+          tag.validateAllowedValue(TagValue.of(tag.name(), v));
+        });
 
     for (DomainEntity bound : state.backingTagBindings()) {
       if (Objects.equals(bound.id(), domain.id())) {

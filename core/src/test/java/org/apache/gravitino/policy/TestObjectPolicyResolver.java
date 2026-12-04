@@ -111,6 +111,28 @@ public class TestObjectPolicyResolver {
     Assertions.assertEquals(List.of(OBJECT, CATALOG), matches[0].sources());
   }
 
+  /** Resolves policy bindings saved before strict value validation without normalizing values. */
+  @Test
+  public void testResolveLegacyStoredSelector() throws Exception {
+    TagEntity tag = tag(1L, "domain", TagAssignment.ofValues("finance "));
+    PolicyEntity selected = policy(10L, "selected", true);
+    when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT))
+        .thenReturn(new ResolvedTag[] {new ResolvedTag(tag, OBJECT)});
+    when(relationOperations.batchListEntitiesByRelation(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            List.of(tag.nameIdentifier()),
+            Entity.EntityType.TAG))
+        .thenReturn(
+            List.of(
+                new RelationalEntity<>(
+                    SupportsRelationOperations.Type.POLICY_TAG_REL,
+                    tag.nameIdentifier(),
+                    Entity.EntityType.TAG,
+                    selected,
+                    "{\"type\":\"TAG_VALUE\",\"value\":\"finance \"}")));
+    Assertions.assertArrayEquals(new PolicyEntity[] {selected}, resolver.resolve(METALAKE, OBJECT));
+  }
+
   @Test
   void testRequestResolutionCachesOnlyMatchedAccessPolicies() throws Exception {
     AuthorizationRequestContext context = new AuthorizationRequestContext();

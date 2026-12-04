@@ -81,6 +81,7 @@ import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.CatalogMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.po.CatalogPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.TagPO;
@@ -100,6 +101,56 @@ public class TestTagMetaService extends TestJDBCBackend {
   private static final String METALAKE_NAME = "metalake_for_tag_meta_service_test";
 
   private final Map<String, String> props = ImmutableMap.of("k1", "v1");
+
+  /** Reads and removes a legacy stored assignment while rejecting the same value in new adds. */
+  @TestTemplate
+  public void testLegacyTagAssignmentCanBeRemoved() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "legacy_assignment");
+    TagEntity tag =
+        TagEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("legacy_stage")
+            .withNamespace(NamespaceUtil.ofTag(METALAKE_NAME))
+            .withProperties(props)
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    TagMetaService.getInstance().insertTag(tag, false);
+    SessionUtils.doWithCommit(
+        TagMetadataObjectRelMapper.class,
+        mapper ->
+            mapper.batchInsertTagMetadataObjectRels(
+                List.of(
+                    POConverters.initializeTagMetadataObjectRelPOWithVersion(
+                        tag.id(), catalog.id(), catalog.type().toString(), "risk ", AUDIT_INFO))));
+    assertAssignmentValues(
+        TagMetaService.getInstance()
+            .getTagForMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+        "risk ");
+
+    RelationEdgeTarget legacy =
+        RelationEdgeTarget.of(tag.nameIdentifier(), Entity.EntityType.TAG, "risk ");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            backend.updateEntityRelations(
+                RelationUpdate.of(
+                    SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+                    catalog.nameIdentifier(),
+                    catalog.type(),
+                    new RelationEdgeTarget[] {legacy},
+                    new RelationEdgeTarget[0])));
+    Assertions.assertEquals(1, countActiveTagRel(tag.id()));
+    backend.updateEntityRelations(
+        RelationUpdate.of(
+            SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+            catalog.nameIdentifier(),
+            catalog.type(),
+            new RelationEdgeTarget[0],
+            new RelationEdgeTarget[] {legacy}));
+    Assertions.assertEquals(0, countActiveTagRel(tag.id()));
+  }
 
   /** Verifies membership lookups against live stored tags and object lifecycles. */
   @TestTemplate

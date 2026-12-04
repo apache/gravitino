@@ -23,7 +23,7 @@ from gravitino.utils.precondition import Precondition
 
 @dataclass(frozen=True)
 class TagValue:
-    """A tag name and optional exact value. None matches any assignment."""
+    """A tag name and optional exact value, preserving legacy values for reads and removals."""
 
     # Unicode White_Space plus U+001C through U+001F. Keep in sync with Java TagValue.
     _VALUE_WHITESPACE = (
@@ -41,7 +41,10 @@ class TagValue:
             "Tag name must not be blank",
         )
         if self._value is not None:
-            self.validate_value(self._value)
+            Precondition.check_argument(
+                isinstance(self._value, str) and bool(self._value.strip()),
+                "Tag value must not be blank",
+            )
 
     @staticmethod
     def validate_value(value: str) -> None:
@@ -66,5 +69,5 @@ class TagValue:
         return self._name
 
     def value(self) -> Optional[str]:
-        """Return the exact value, or None to match any assignment."""
+        """Return the exact value, or None for an assignment without a value."""
         return self._value

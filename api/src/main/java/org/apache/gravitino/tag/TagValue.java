@@ -42,13 +42,16 @@ public final class TagValue {
   /**
    * Creates a valued tag assignment value.
    *
+   * <p>Preserves legacy values for reads and removals. Operations that add values must call {@link
+   * #validateValue(String)} on newly supplied values.
+   *
    * @param name The tag name.
    * @param value The assignment value.
    * @return The tag value.
    */
   public static TagValue of(String name, String value) {
     Preconditions.checkArgument(StringUtils.isNotBlank(name), "Tag name must not be blank");
-    validateValue(value);
+    Preconditions.checkArgument(StringUtils.isNotBlank(value), "Tag value must not be blank");
     return new TagValue(name, value);
   }
 

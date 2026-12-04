@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from gravitino.api.tag.tag_value import TagValue
+from gravitino.utils.precondition import Precondition
 
 
 class PolicyAssociationSelector(ABC):
@@ -66,7 +66,10 @@ class TagValueSelector(PolicyAssociationSelector):
     TYPE = "TAG_VALUE"
 
     def __init__(self, value: str):
-        TagValue.validate_value(value)
+        Precondition.check_argument(
+            isinstance(value, str) and bool(value.strip()),
+            "tag value cannot be blank",
+        )
         self._value = value
 
     @staticmethod

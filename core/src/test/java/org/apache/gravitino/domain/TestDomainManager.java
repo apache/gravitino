@@ -1079,6 +1079,14 @@ public class TestDomainManager {
     Assertions.assertEquals(TagValue.of("region", "emea"), updated.backingTag().orElse(null));
     Assertions.assertNotNull(updated.auditInfo().lastModifier());
     Assertions.assertEquals(updated, domainManager.getDomain(METALAKE, "Finance"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> domainManager.updateBackingTag(METALAKE, "Finance", TagValue.of("region", " emea")));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            domainManager.createDomain(
+                METALAKE, "InvalidLegacyValue", null, null, TagValue.of("region", " emea"), false));
     // Setting the current backing tag changes nothing.
     Assertions.assertEquals(
         updated,

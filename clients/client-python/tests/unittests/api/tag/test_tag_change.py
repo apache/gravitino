@@ -49,7 +49,7 @@ class TestTagChange(unittest.TestCase):
         self.assertNotEqual(TagValue("tag", "Value"), TagValue("tag", "value"))
         for value in [" value", "value ", "\tvalue", "value\n", "x" * 257]:
             with self.assertRaises(ValueError):
-                TagValue("tag", value)
+                TagValue.validate_value(value)
             with self.assertRaises(ValueError):
                 TagValuePairRequest("tag", value).validate()
 

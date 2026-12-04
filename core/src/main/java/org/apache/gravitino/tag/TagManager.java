@@ -532,6 +532,7 @@ public class TagManager implements TagDispatcher {
     for (TagValue tagValue : tagValues) {
       Preconditions.checkNotNull(tagValue, "Tag value to add must not be null");
       boolean valued = tagValue.value().isPresent();
+      tagValue.value().ifPresent(TagValue::validateValue);
       Boolean previous = valuedByTagName.putIfAbsent(tagValue.name(), valued);
       Preconditions.checkArgument(
           previous == null || previous == valued,

@@ -740,11 +740,20 @@ class PolicyAssociationSelectorDTO(DataClassJsonMixin):
                 f"{AllValuesSelector.TYPE} selector must not carry a value",
             )
         elif self._type == TagValueSelector.TYPE:
-            TagValue.validate_value(self._value)
+            Precondition.check_argument(
+                isinstance(self._value, str) and bool(self._value.strip()),
+                "tag value cannot be blank",
+            )
         else:
             raise IllegalArgumentException(
                 f"Unknown policy association selector type: {self._type}"
             )
+
+    def validate_for_write(self) -> None:
+        """Validate a newly supplied selector without restricting legacy response values."""
+        self.validate()
+        if self._type == TagValueSelector.TYPE:
+            TagValue.validate_value(self._value)
 
 
 @dataclass

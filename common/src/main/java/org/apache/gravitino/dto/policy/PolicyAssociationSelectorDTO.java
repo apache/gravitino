@@ -37,8 +37,6 @@ import org.apache.gravitino.tag.TagValue;
 @EqualsAndHashCode
 public class PolicyAssociationSelectorDTO {
 
-  private static final int MAX_VALUE_LENGTH = 256;
-
   @JsonProperty("type")
   private String type;
 
@@ -78,7 +76,7 @@ public class PolicyAssociationSelectorDTO {
     throw new IllegalArgumentException("Unsupported selector type: " + selector.type());
   }
 
-  /** Validates this selector DTO. */
+  /** Validates the selector structure while preserving legacy values in responses. */
   public void validate() {
     Preconditions.checkArgument(StringUtils.isNotBlank(type), "Selector type cannot be blank");
     if (AllValuesSelector.TYPE.equals(type)) {
@@ -88,11 +86,14 @@ public class PolicyAssociationSelectorDTO {
     Preconditions.checkArgument(
         TagValueSelector.TYPE.equals(type), "Unsupported selector type: %s", type);
     Preconditions.checkArgument(StringUtils.isNotBlank(value), "Selector value cannot be blank");
-    Preconditions.checkArgument(
-        value.length() <= MAX_VALUE_LENGTH,
-        "Selector value must not exceed %s characters",
-        MAX_VALUE_LENGTH);
-    TagValue.validateValue(value);
+  }
+
+  /** Validates a newly supplied selector for an association request. */
+  public void validateForWrite() {
+    validate();
+    if (TagValueSelector.TYPE.equals(type)) {
+      TagValue.validateValue(value);
+    }
   }
 
   /**

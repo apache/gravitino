@@ -658,6 +658,7 @@ public class TagMetaService {
         if (!value.isPresent() && activeValues.stream().anyMatch(Optional::isPresent)) {
           continue;
         }
+        value.ifPresent(TagValue::validateValue);
         validateAllowedValue(tagPO, tagValueToAdd);
         if (activeValues.contains(value)) {
           if (failOnDuplicateValuelessAssignment && !value.isPresent()) {
