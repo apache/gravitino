@@ -1008,7 +1008,7 @@ COMMENT ON TABLE glossary_term_rel IS 'glossary directed broader and canonical r
 COMMENT ON COLUMN glossary_term_rel.metalake_id IS 'owning metalake id';
 COMMENT ON COLUMN glossary_term_rel.from_term_id IS 'child id for BROADER, smaller endpoint id for RELATED';
 COMMENT ON COLUMN glossary_term_rel.to_term_id IS 'parent id for BROADER, larger endpoint id for RELATED';
-COMMENT ON COLUMN glossary_term_rel.rel_type IS 'BROADER or RELATED, e.g. A BROADER B means A is a kind of B';
+COMMENT ON COLUMN glossary_term_rel.rel_type IS 'BROADER, RELATED, CONTAINS or REPLACED_BY (only RELATED is symmetric)';
 COMMENT ON COLUMN glossary_term_rel.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
 
 CREATE TABLE IF NOT EXISTS glossary_hierarchy_lock (
