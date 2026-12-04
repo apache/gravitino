@@ -1370,43 +1370,73 @@ fun pluginLibsDirs(packageDir: File): List<File> =
       .map { packageDir.resolve("$it/libs") }
       .filter { it.isDirectory }
 
-// Keeps a single copy of the jars in package/shared-libs/<name>: every catalog or authorization
-// plugin libs directory that carries a byte-identical copy drops it and lists the shared jar in its
-// shared libs manifest (IsolatedClassLoader.SHARED_LIBS_MANIFEST), which IsolatedClassLoader adds
-// to the classpath. Each class loader still loads its own classes from the shared jar. Auxiliary
-// services keep their own copies, because they can also be started standalone from the package.
-fun shareJarsWithPlugins(packageDir: File, sharedDir: File) {
-  val sharedJars = sharedDir.listFiles { f -> f.isFile && f.name.endsWith(".jar") }
-    ?.sortedBy { it.name } ?: emptyList()
-  var removedFiles = 0
-  var removedBytes = 0L
-  catalogAndAuthorizationLibsDirs(packageDir).forEach { libsDir ->
-    val entries = mutableListOf<String>()
-    sharedJars.forEach { sharedJar ->
-      val jar = libsDir.resolve(sharedJar.name)
-      if (jar.isFile) {
-        if (jar.length() == sharedJar.length() &&
-          Files.mismatch(jar.toPath(), sharedJar.toPath()) == -1L
-        ) {
-          removedBytes += jar.length()
-          removedFiles++
-          jar.delete()
-          entries.add(libsDir.toPath().relativize(sharedJar.toPath()).toString().replace('\\', '/'))
-        } else {
-          logger.warn("Keeping ${jar.path}: it differs from the shared copy ${sharedJar.path}")
+// Shared library groups of the binary package, by the project that holds the jars of the group. The
+// group's copyLibs task puts its jars, once, in package/shared-libs/<group>. The packaged libs of a
+// catalog or authorization plugin that depends on the project leave those jars out and list the
+// group in libs/shared-libs.txt (IsolatedClassLoader.SHARED_LIBS_MANIFEST) instead, and
+// IsolatedClassLoader adds the group's jars to the plugin's class loader. Embedded mode (build/libs)
+// is not affected. Auxiliary services keep their own copies, because they can also be started
+// standalone from the package.
+val sharedLibGroups = mapOf(":catalogs:hadoop3-client-libs" to "hadoop3-client")
+
+subprojects {
+  afterEvaluate {
+    val groupPaths = sharedLibGroups.keys.filter { groupPath ->
+      configurations.findByName("implementation")?.dependencies?.any {
+        it is ProjectDependency && it.dependencyProject.path == groupPath
+      } == true
+    }
+    if (groupPaths.isEmpty()) {
+      return@afterEvaluate
+    }
+
+    tasks.withType<Copy>()
+      .matching { it.name == "copyCatalogLibs" || it.name == "copyAuthorizationLibs" }
+      .configureEach {
+        groupPaths.forEach { groupPath ->
+          // The group project's own (empty) jar and the jars of the group.
+          val groupJar = project(groupPath).tasks.named<Jar>("jar").flatMap { it.archiveFileName }
+          val groupDir = rootProject.file("distribution/package/shared-libs/${sharedLibGroups[groupPath]}")
+          dependsOn("$groupPath:copyLibs")
+          exclude { it.name == groupJar.get() || groupDir.resolve(it.name).isFile }
+        }
+        doLast {
+          destinationDir.resolve("shared-libs.txt").writeText(
+            groupPaths.map { sharedLibGroups.getValue(it) }.sorted().joinToString("\n", postfix = "\n")
+          )
         }
       }
+  }
+}
+
+// Fails the build if a catalog or authorization plugin in the binary package carries a jar of a
+// shared library group, or lists a group that the package does not have.
+fun checkSharedLibGroups(packageDir: File) {
+  val sharedLibsDir = packageDir.resolve("shared-libs")
+  val groupJars = sharedLibGroups.values.associateWith { group ->
+    sharedLibsDir.resolve(group).listFiles { f -> f.isFile && f.name.endsWith(".jar") }
+      ?.map { it.name }?.toSet() ?: emptySet()
+  }
+  val problems = mutableListOf<String>()
+  groupJars.filterValues { it.isEmpty() }.keys.forEach {
+    problems.add("shared library group $it has no jars in ${sharedLibsDir.resolve(it)}")
+  }
+  catalogAndAuthorizationLibsDirs(packageDir).forEach { libsDir ->
+    groupJars.forEach { (group, jars) ->
+      libsDir.listFiles { f -> f.name in jars }?.forEach {
+        problems.add("${it.path} is a jar of the shared library group $group")
+      }
     }
-    if (entries.isNotEmpty()) {
-      val manifest = libsDir.resolve("shared-libs.txt")
-      val existing = if (manifest.isFile) manifest.readLines() else emptyList()
-      manifest.writeText((existing + entries).joinToString("\n", postfix = "\n"))
+    val manifest = libsDir.resolve("shared-libs.txt")
+    if (manifest.isFile) {
+      manifest.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        .filter { it !in groupJars }
+        .forEach { problems.add("${manifest.path} lists unknown shared library group $it") }
     }
   }
-  logger.lifecycle(
-    "Shared ${sharedJars.size} jars in ${sharedDir.path}, removed $removedFiles plugin copies " +
-      "($removedBytes bytes)"
-  )
+  if (problems.isNotEmpty()) {
+    throw GradleException("Invalid shared libraries in the binary package:\n" + problems.joinToString("\n"))
+  }
 }
 
 tasks {
@@ -1521,10 +1551,7 @@ tasks {
       }
 
       pruneJarsDuplicatedInPackageLibs(distributionPackageDir.asFile)
-      shareJarsWithPlugins(
-        distributionPackageDir.asFile,
-        distributionPackageDir.asFile.resolve("shared-libs/hadoop3-client")
-      )
+      checkSharedLibGroups(distributionPackageDir.asFile)
 
       // Copy the all directory distribution/package to distribution/package-all
       copy {

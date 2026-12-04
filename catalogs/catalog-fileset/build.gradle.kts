@@ -43,12 +43,11 @@ dependencies {
     exclude(group = "*")
   }
 
+  implementation(project(":catalogs:hadoop3-client-libs"))
   implementation(libs.caffeine)
   implementation(libs.cglib)
   implementation(libs.commons.io)
   implementation(libs.commons.lang3)
-  implementation(libs.hadoop3.client.api)
-  implementation(libs.hadoop3.client.runtime)
   implementation(libs.metrics.caffeine)
   implementation(libs.metrics.core)
   implementation(libs.slf4j.api)

@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.utils;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
@@ -303,28 +304,31 @@ public class TestIsolatedClassLoader {
   }
 
   @Test
-  public void testBuildClassLoaderAddsSharedJarsOnce() throws Exception {
+  public void testBuildClassLoaderAddsSharedLibGroupOnce() throws Exception {
     Path root = Files.createTempDirectory(tempDir, "shared-libs");
-    Path shared = Files.createDirectories(root.resolve("shared-libs/fixture"));
-    Path sharedJar = shared.resolve("classloader-fixture.jar");
+    Path sharedLibsDir = root.resolve(IsolatedClassLoader.SHARED_LIBS_DIR);
+    Path sharedJar =
+        Files.createDirectories(sharedLibsDir.resolve("fixture"))
+            .resolve("classloader-fixture.jar");
     Files.copy(Paths.get(fixtureJar.toURI()), sharedJar);
     Path catalogLibs = Files.createDirectories(root.resolve("catalogs/fileset/libs"));
     Path authorizationLibs = Files.createDirectories(root.resolve("authorizations/ranger/libs"));
     Files.write(
         catalogLibs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
-        Arrays.asList("# shared jars", "", "../../../shared-libs/fixture/classloader-fixture.jar"),
+        Arrays.asList("# shared library groups", "", "fixture"),
         StandardCharsets.UTF_8);
     Files.write(
         authorizationLibs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
-        Collections.singletonList("../../../shared-libs/fixture/classloader-fixture.jar"),
+        Collections.singletonList(" fixture "),
         StandardCharsets.UTF_8);
 
     try (IsolatedClassLoader loader =
         IsolatedClassLoader.buildClassLoader(
-            Arrays.asList(catalogLibs.toString(), authorizationLibs.toString()))) {
+            Arrays.asList(catalogLibs.toString(), authorizationLibs.toString()),
+            sharedLibsDir.toFile())) {
       Assertions.assertEquals("loaded", loadValue(loader));
       URL[] urls = loader.getInternalClassLoader().getURLs();
-      URL expected = sharedJar.toFile().getAbsoluteFile().toURI().toURL();
+      URL expected = sharedJar.toFile().toURI().toURL();
       Assertions.assertEquals(
           1,
           Arrays.stream(urls).filter(url -> url.equals(expected)).count(),
@@ -333,18 +337,64 @@ public class TestIsolatedClassLoader {
   }
 
   @Test
-  public void testBuildClassLoaderRejectsMissingSharedJar() throws Exception {
-    Path libs = Files.createTempDirectory(tempDir, "missing-shared-jar");
+  public void testBuildClassLoaderRejectsMissingSharedLibGroup() throws Exception {
+    Path root = Files.createTempDirectory(tempDir, "missing-shared-group");
+    Path libs = Files.createDirectories(root.resolve("libs"));
+    Files.createDirectories(root.resolve("shared-libs/empty-group"));
+    File sharedLibsDir = root.resolve("shared-libs").toFile();
+
+    for (String group : Arrays.asList("no-such-group", "empty-group")) {
+      Files.write(
+          libs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+          Collections.singletonList(group),
+          StandardCharsets.UTF_8);
+      IllegalArgumentException exception =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  IsolatedClassLoader.buildClassLoader(
+                      Collections.singletonList(libs.toString()), sharedLibsDir));
+      Assertions.assertTrue(exception.getMessage().contains(group), exception.getMessage());
+    }
+  }
+
+  @Test
+  public void testBuildClassLoaderRejectsInvalidSharedLibGroup() throws Exception {
+    Path root = Files.createTempDirectory(tempDir, "invalid-shared-group");
+    Path libs = Files.createDirectories(root.resolve("libs"));
+    Path outside = Files.createDirectories(root.resolve("outside"));
+    Files.copy(Paths.get(fixtureJar.toURI()), outside.resolve("classloader-fixture.jar"));
     Files.write(
         libs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
-        Collections.singletonList("../no-such.jar"),
+        Collections.singletonList("../outside"),
         StandardCharsets.UTF_8);
 
     IllegalArgumentException exception =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> IsolatedClassLoader.buildClassLoader(Collections.singletonList(libs.toString())));
-    Assertions.assertTrue(exception.getMessage().contains("no-such.jar"), exception.getMessage());
+            () ->
+                IsolatedClassLoader.buildClassLoader(
+                    Collections.singletonList(libs.toString()),
+                    root.resolve("shared-libs").toFile()));
+    Assertions.assertTrue(exception.getMessage().contains("../outside"), exception.getMessage());
+  }
+
+  @Test
+  public void testBuildClassLoaderRequiresSharedLibsDirForManifest() throws Exception {
+    Path libs = Files.createTempDirectory(tempDir, "no-shared-libs-dir");
+    Files.write(
+        libs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+        Collections.singletonList("fixture"),
+        StandardCharsets.UTF_8);
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                IsolatedClassLoader.buildClassLoader(
+                    Collections.singletonList(libs.toString()), null));
+    Assertions.assertTrue(
+        exception.getMessage().contains("GRAVITINO_HOME"), exception.getMessage());
   }
 
   /** Closing one loader must not close a jar that another loader is still reading from. */

@@ -44,6 +44,7 @@ dependencies {
   implementation(project(":authorizations:authorization-common")) {
     exclude(group = "*")
   }
+  implementation(project(":catalogs:hadoop3-client-libs"))
   implementation(libs.bundles.log4j)
   implementation(libs.commons.lang3)
   implementation(libs.guava)
@@ -89,8 +90,6 @@ dependencies {
   // Gravitino server classpath at runtime, so it is not shipped in the plugin libs.
   compileOnly(libs.jackson.annotations)
   compileOnly(libs.jackson.databind)
-  implementation(libs.hadoop3.client.api)
-  implementation(libs.hadoop3.client.runtime)
 
   implementation(libs.rome)
   compileOnly(libs.lombok)

@@ -54,6 +54,7 @@ dependencies {
   compileOnly(libs.lombok)
 
   implementation(project(":catalogs:catalog-common"))
+  implementation(project(":catalogs:hadoop3-client-libs"))
   implementation(project(":iceberg:iceberg-common")) {
     exclude(module = "api")
     exclude(module = "core")
@@ -98,8 +99,6 @@ dependencies {
   testImplementation(libs.awaitility)
   // Add Hadoop 3.3+ dependencies since Spark's Hadoop is excluded
   // Required for Iceberg 1.10+ which uses newer Hadoop APIs like FileSystem.openFile()
-  testImplementation(libs.hadoop3.client.api)
-  testImplementation(libs.hadoop3.client.runtime)
   testImplementation(libs.junit.jupiter.api)
   testImplementation(libs.junit.jupiter.params)
   testImplementation(libs.mockito.core)

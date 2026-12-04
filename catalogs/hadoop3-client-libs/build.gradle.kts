@@ -21,13 +21,13 @@ import org.gradle.api.publish.maven.tasks.PublishToMavenLocal
 import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
 
 plugins {
-  id("java")
+  `java-library`
 }
 
-// Packaging-only module: the shaded Hadoop client jars that several plugins (the fileset and
-// Iceberg catalogs and the Ranger authorization plugin) need. The binary package keeps a single
-// copy of them under shared-libs/hadoop3-client, and each plugin's libs directory lists them in its
-// shared libs manifest instead of carrying its own copy.
+// The shaded Hadoop client jars, packaged once in the binary package as the shared library group
+// "hadoop3-client" (shared-libs/hadoop3-client). A catalog or authorization plugin that depends on
+// this project gets the jars on its compile and test classpaths as usual, but its packaged libs
+// directory lists the group in libs/shared-libs.txt instead of carrying its own copy of the jars.
 val sharedJars: Configuration by configurations.creating {
   isCanBeConsumed = false
   isCanBeResolved = true
@@ -35,8 +35,10 @@ val sharedJars: Configuration by configurations.creating {
 }
 
 dependencies {
-  sharedJars(libs.hadoop3.client.api)
-  sharedJars(libs.hadoop3.client.runtime)
+  listOf(libs.hadoop3.client.api, libs.hadoop3.client.runtime).forEach {
+    api(it)
+    sharedJars(it)
+  }
 }
 
 tasks {
