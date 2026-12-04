@@ -260,6 +260,61 @@ class TestGlossaryAuthorization extends TestJDBCBackend {
     }
   }
 
+  @TestTemplate
+  void testCreateWithContainsChecksEveryTargetBeforePublishing() throws Exception {
+    as("admin", () -> manager.createTerm(LAKE, TermSpec.builder("Visible").build()));
+    as(
+        "writer",
+        () ->
+            manager.createTerm(
+                LAKE, TermSpec.builder("Hidden").withStatus(GlossaryTerm.Status.DRAFT).build()));
+
+    for (String invalid : List.of("Missing", "Hidden")) {
+      assertThrows(
+          NoSuchTermException.class,
+          () ->
+              as(
+                  "writer2",
+                  () ->
+                      manager.createTerm(
+                          LAKE,
+                          TermSpec.builder("Whole").withContains("Visible", invalid).build())));
+      assertThrows(
+          NoSuchTermException.class, () -> as("admin", () -> manager.getTerm(LAKE, "Whole")));
+      assertTrue(
+          as(
+                  "admin",
+                  () ->
+                      manager.listRelations(
+                          LAKE, "Visible", GlossaryManager.Direction.CONTAINED_BY, false, null))
+              .isEmpty());
+    }
+
+    as(
+        "writer2",
+        () -> manager.createTerm(LAKE, TermSpec.builder("Whole").withContains("Visible").build()));
+    assertEquals(
+        List.of("Visible"),
+        as(
+                "writer2",
+                () ->
+                    manager.listRelations(
+                        LAKE, "Whole", GlossaryManager.Direction.CONTAINS, false, null))
+            .stream()
+            .map(GlossaryTermEntity::name)
+            .toList());
+    assertEquals(
+        List.of("Whole"),
+        as(
+                "writer2",
+                () ->
+                    manager.listRelations(
+                        LAKE, "Visible", GlossaryManager.Direction.CONTAINED_BY, false, null))
+            .stream()
+            .map(GlossaryTermEntity::name)
+            .toList());
+  }
+
   /** Covers T6.6 and T6.7. */
   @TestTemplate
   void testHiddenParentAndDuplicateName() throws Exception {
