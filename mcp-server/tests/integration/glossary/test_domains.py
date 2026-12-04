@@ -19,6 +19,7 @@
 
 import doctest
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -467,17 +468,44 @@ def test_term_move_and_hidden_membership_survives_ordinary_edit(lake):
     assert term["domains"] == [] and term["definition"] == "two"
 
 
-def test_business_glossary_guide(lake, monkeypatch):
-    """Run the published REST walkthrough in order against the fixture metalake."""
+@pytest.mark.parametrize("language", ["pycon", "shell"])
+def test_business_glossary_guide(lake, monkeypatch, language):
+    """Run each tab of the published walkthrough against its own fixture metalake."""
     monkeypatch.setenv("METALAKE", lake.name)
     monkeypatch.setenv("GRAVITINO_USER", "admin")
-    guide = Path(__file__).resolve().parents[4] / "docs" / "business-glossary.md"
+    guide = (
+        Path(__file__).resolve().parents[4] / "docs" / "business-glossary.md"
+    )
     sessions = re.findall(
-        r"^```pycon\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.M | re.S
+        rf"^```{language}\n(.*?)^```$",
+        guide.read_text(encoding="utf-8"),
+        re.M | re.S,
     )
-    assert sessions, "The glossary guide must contain a runnable walkthrough"
-    examples = doctest.DocTestParser().get_doctest(
-        "\n\n".join(sessions), {}, "Business glossary", str(guide), 0
-    )
-    result = doctest.DocTestRunner().run(examples)
-    assert result.attempted and result.failed == 0
+    assert sessions, f"The glossary guide must contain {language} examples"
+    script = "\n\n".join(sessions)
+    if language == "shell":
+        shell = subprocess.run(
+            ["bash", "-eo", "pipefail"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert shell.returncode == 0, shell.stderr
+        assert re.search(r"^HTTP/\S+ 409\b", shell.stdout, re.M)
+        assert "TermVersionConflictException" in shell.stdout
+        lines = shell.stdout.splitlines()
+        assert (
+            "Value of an order before discounts, in the order currency."
+            in lines
+        )
+        assert '["dw.s.metrics","volume"]' in lines
+        assert "Order amount\tSYNONYM" in lines
+        assert "amount" in lines
+        assert lines[-2:] == ["true", "true"]
+    else:
+        examples = doctest.DocTestParser().get_doctest(
+            script, {}, "Business glossary", str(guide), 0
+        )
+        result = doctest.DocTestRunner().run(examples)
+        assert result.attempted and result.failed == 0

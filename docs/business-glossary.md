@@ -25,48 +25,62 @@ license: "This software is licensed under the Apache License version 2."
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-## Business glossary
-
-A glossary term gives a business concept a shared definition within one metalake. For example,
-**Order amount** can mean the value of an order before discounts, expressed in the order currency.
-A field can implement that definition, and a metric can use it. Readers and AI tools can follow
-those bindings in either direction, or pair a term with longer explanations in
-[Knowledge Base Articles](./knowledge-base-articles.md).
+A glossary term defines a business concept within a metalake. For example, **Order amount** is
+the value of an order before discounts, expressed in the order currency. In this walkthrough you
+publish that definition, bind it to the column that stores the amount and the metric that uses it,
+and look up the definition from either object.
 
 ## Glossary term model
 
-A glossary term belongs to one metalake and one governing [Domain](./domains.md). Its snapshot
-exposes these core components:
+Each new term belongs to one metalake and one governing [domain](./domains.md).
 
-| Component                             | Purpose                                                                                                                                                     |
-|---------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `name` and `synonyms`                 | Unique case-insensitive term name (after trimming and collapsing whitespace) plus optional synonyms that may be shared across terms.                        |
-| `definition` and `status`             | Business description and lifecycle status (`DRAFT`, `APPROVED`, or `DEPRECATED`).                                                                           |
-| `domains`                             | Governing domain membership used for discovery and domain-scoped authorization (defaults to `General`).                                                     |
-| `broader`, `narrower`, and `related`  | Acyclic hierarchy (`broader` with derived inverse `narrower`, up to 20 links deep) and symmetric `related` links between terms outside the same chain.      |
-| `contains` and `replacedBy`           | Optional directional whole-to-part (`contains`) and predecessor-to-successor (`replacedBy`) relationships preserved in term snapshots.                      |
-| `links`, `properties`, `sourceRef`    | External reference links, string properties, and an optional unique external system identifier.                                                             |
-| `publication` and `revisionToken`     | Business revision metadata (`revisionId`, `publishedRevisionId`, `candidateRevisionId`) and an optimistic-concurrency token for conditional updates.        |
-| `IMPLEMENTED_BY` and `USED_BY`        | Bindings connecting a term to metadata assets (catalogs, schemas, tables, views, columns, filesets, topics, models) and semantic model metrics.             |
+| Component                          | How it is used                                                                                                                           |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `name` and `synonyms`              | A name is unique within the metalake after whitespace and case normalization. Several terms can share a synonym.                         |
+| `definition` and `status`          | The meaning of the term and its lifecycle status (`DRAFT`, `APPROVED`, or `DEPRECATED`).                                                 |
+| `domains`                          | The governing domain controls discovery and access. New terms default to `General`.                                                      |
+| `broader`, `narrower`, `related`   | Set broader terms to build a hierarchy. Gravitino derives narrower terms. Related terms have a symmetric link.                           |
+| `contains` and `replacedBy`        | A revision can show the parts of a term and its successor. These are fields on a historical read.                                        |
+| `links`, `properties`, `sourceRef` | Reference links, string properties, and an optional unique identifier from an external system.                                           |
+| `publication` and `revisionToken`  | Publication identifies the returned, published, and candidate revisions. Pass the token as `expectedRevision` for a conditional edit.    |
+| `IMPLEMENTED_BY` and `USED_BY`     | A metadata object such as a table column implements a term. A semantic model metric uses it. Query bindings from the term or the object. |
 
-## Create and publish a term
+## Before you begin
 
-The examples call the REST API using `curl` or Python (`httpx`) under the default
-immediate-publication policy. Set `GRAVITINO_URI` to the server address, `METALAKE` to an existing
-test metalake, and `GRAVITINO_USER` to its owner for this simple-auth example. Use a metalake where
-the example term names are available. The walkthrough uses a published `Retail` subdomain of
-`Sales`, table column `dw.s.orders.amount`, and metric `volume` in semantic model `dw.s.metrics`.
-Substitute your own domain and objects when running it. See
-[managing domains](./manage-domains-in-gravitino.md).
+Use a test metalake with simple authentication and the default immediate publication policy.
+Run the examples as its owner. The walkthrough creates `Sales measure` and `Order amount` and
+looks up the synonym `order value`. Choose a metalake where these names and the synonym are unused.
+
+For the domain example, use a published `Retail` subdomain of `Sales`. To use the built-in
+`General` domain instead, replace `Retail` when creating the draft and `Sales` when searching.
+The binding examples also use table column `dw.s.orders.amount` and metric `volume` in semantic
+model `dw.s.metrics`. Substitute objects from your test metalake.
+See [Create a subdomain](./manage-domains-in-gravitino.md#create-a-subdomain).
+
+Set the following variables in your shell, replacing the values with your server, metalake, and user.
+
+```bash
+export GRAVITINO_URI=http://localhost:8090
+export METALAKE=test
+export GRAVITINO_USER=admin
+```
+
+Choose one tab and run its examples in order in the same session. The REST examples use `curl`
+and `jq`. For Python, install `httpx` in your Python environment and start Python from that shell.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
 
 ```shell
-export GRAVITINO_URI="http://localhost:8090"
-export METALAKE="test"
-export GRAVITINO_USER="admin"
-export API="${GRAVITINO_URI%/}/api/metalakes/${METALAKE}"
+lake=$(jq -rn --arg name "$METALAKE" '$name | @uri')
+api="${GRAVITINO_URI%/}/api/metalakes/$lake"
+term_url="$api/terms/Order%20amount"
+
+request() {
+  curl --silent --show-error --fail-with-body \
+    --user "${GRAVITINO_USER}:dummy" \
+    --header 'Content-Type: application/json' "$@"
+}
 ```
 
 </TabItem>
@@ -88,6 +102,8 @@ export API="${GRAVITINO_URI%/}/api/metalakes/${METALAKE}"
 </TabItem>
 </Tabs>
 
+## Create and publish a term
+
 Create a broader term, then save a draft with a definition, synonym, and domain. A term can have
 several broader terms. The server derives the inverse `narrower` relation. Use `related` for a
 symmetric association between terms outside the same ancestor chain. The server rejects cycles
@@ -98,15 +114,11 @@ the requested status. A hidden or filtered term stops traversal along that path.
 <TabItem value="shell" label="REST">
 
 ```shell
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  -H "Content-Type: application/json" \
+request -X POST \
   -d '{"name":"Sales measure"}' \
-  "${API}/terms"
+  "$api/terms" | jq '.term.name'
 
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  -H "Content-Type: application/json" \
+draft=$(request -X POST \
   -d '{
     "name": "Order amount",
     "definition": "Value of an order before discounts, in the order currency.",
@@ -115,7 +127,9 @@ curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
     "broader": ["Sales measure"],
     "domains": ["Retail"]
   }' \
-  "${API}/terms"
+  "$api/terms")
+draft_token=$(printf '%s' "$draft" | jq -er '.term.revisionToken')
+printf '%s' "$draft" | jq '.term | {name, status, domains}'
 ```
 
 </TabItem>
@@ -138,18 +152,7 @@ curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
 </TabItem>
 </Tabs>
 
-Names are unique in the metalake after trimming, collapsing whitespace and ignoring case. A name
-cannot also be a synonym. Several terms can share a synonym, so a lookup can return multiple
-definitions. A term can also carry links, string properties, and an optional unique `sourceRef` for
-its identity in an external system.
-
-Create and edit responses include `term.publication`. Its `revisionId` identifies the returned
-business revision, and `publishedRevisionId` and `candidateRevisionId` identify the current
-published and pending revisions. Under an approval policy, a saved draft has state `DRAFT` and a
-submitted candidate has state `SUBMITTED`. Both have term status `DRAFT`. Clients that only read the
-legacy fields can fetch the term after writing to see the published definition, if one exists.
-Use `revisionToken` for conditional edits. While a rename awaits approval, edit a published
-term by its live name. For a term awaiting first publication, use its current candidate name.
+A term name cannot also be a synonym. When several terms share a synonym, check all matches.
 
 With the default policy, omitting `status` creates an `APPROVED` term immediately. Use `DRAFT`
 while writing and `DEPRECATED` to keep a retired definition available to human readers. Glossary
@@ -161,19 +164,11 @@ compare the changes, and apply the edit to the new revision if it still makes se
 <TabItem value="shell" label="REST">
 
 ```shell
-# Replace <DRAFT_REVISION_TOKEN> with term.revisionToken from the create response
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X PUT \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "expectedRevision": "<DRAFT_REVISION_TOKEN>",
-    "updates": [{"@type": "setStatus", "status": "APPROVED"}]
-  }' \
-  "${API}/terms/Order%20amount"
-
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  "${API}/terms/Order%20amount/hierarchy?direction=BROADER"
+publish=$(jq -n --arg token "$draft_token" '{
+  expectedRevision: $token, updates: [{"@type": "setStatus", status: "APPROVED"}]
+}')
+request -X PUT -d "$publish" "$term_url" | jq '.term | {name, status}'
+request "$term_url/hierarchy?direction=BROADER" | jq '[.terms[].name]'
 ```
 
 </TabItem>
@@ -195,6 +190,8 @@ curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
 </TabItem>
 </Tabs>
 
+### Read a previous revision
+
 To read the term as it was first saved, list its business revisions by its current name and
 fetch the revision you need. The list is newest first. Pass the last returned ID as
 `beforeRevisionId` to continue. Both requests apply the caller's current permissions.
@@ -209,13 +206,9 @@ current name of a surviving endpoint and omit deleted endpoints.
 <TabItem value="shell" label="REST">
 
 ```shell
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  "${API}/terms/Order%20amount/revisions?limit=2"
+request "$term_url/revisions?limit=2" | jq '.revisions'
 
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  "${API}/terms/Order%20amount/revisions/1"
+request "$term_url/revisions/1" | jq '.term.status'
 ```
 
 </TabItem>
@@ -232,25 +225,22 @@ curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
 </TabItem>
 </Tabs>
 
-Here the old draft token is already stale. The rejected edit leaves the published definition intact.
+### Handle a stale edit
+
+The draft token became stale when you published the term. Reusing it returns HTTP 409 with
+`TermVersionConflictException`. The final read shows that the published definition is intact.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
 
 ```shell
-# Reusing the stale draft revisionToken returns HTTP 409 TermVersionConflictException
-curl -i -u "${GRAVITINO_USER}:dummy" -X PUT \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "expectedRevision": "<DRAFT_REVISION_TOKEN>",
-    "updates": [{"@type": "updateDefinition", "newDefinition": "Includes discounts."}]
-  }' \
-  "${API}/terms/Order%20amount"
-
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  "${API}/terms/Order%20amount"
+edit=$(jq -n --arg token "$draft_token" '{
+  expectedRevision: $token,
+  updates: [{"@type": "updateDefinition", newDefinition: "Includes discounts."}]
+}')
+curl --silent --show-error --include --write-out '\n' --user "${GRAVITINO_USER}:dummy" \
+  --header 'Content-Type: application/json' -X PUT -d "$edit" "$term_url"
+request "$term_url" | jq -r '.term.definition'
 ```
 
 </TabItem>
@@ -272,6 +262,16 @@ curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
 </TabItem>
 </Tabs>
 
+### Publication under an approval policy
+
+Create and edit responses include `term.publication`. Its `revisionId` identifies the returned
+business revision, and `publishedRevisionId` and `candidateRevisionId` identify the current
+published and pending revisions. Under an approval policy, a saved draft has state `DRAFT` and a
+submitted candidate has state `SUBMITTED`. Both have term status `DRAFT`. Clients that only read the
+legacy fields can fetch the term after writing to see the published definition, if one exists.
+Use `revisionToken` for conditional edits. While a rename awaits approval, edit a published
+term by its live name. For a term awaiting first publication, use its current candidate name.
+
 ## Bind the definition to data
 
 A column that stores the order amount **implements** the term. A metric that aggregates that
@@ -282,21 +282,15 @@ unbind it. A request containing both additions and removals takes effect atomica
 <TabItem value="shell" label="REST">
 
 ```shell
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  -H "Content-Type: application/json" \
+request -X POST \
   -d '{"termsToAdd":["Order amount"]}' \
-  "${API}/objects/column/dw.s.orders.amount/terms"
+  "$api/objects/column/dw.s.orders.amount/terms" > /dev/null
 
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  -H "Content-Type: application/json" \
+request -X POST \
   -d '{"termsToAdd":["Order amount"]}' \
-  "${API}/objects/semantic_model/dw.s.metrics/metrics/volume/terms"
+  "$api/objects/semantic_model/dw.s.metrics/metrics/volume/terms" > /dev/null
 
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  "${API}/terms/Order%20amount/objects?kind=USED_BY&types=SEMANTIC_MODEL"
+request "$term_url/objects?kind=USED_BY&types=SEMANTIC_MODEL" | jq -c '.bindings[] | [.object.fullName, .metric]'
 ```
 
 </TabItem>
@@ -331,14 +325,13 @@ response identifies which input matched and how.
 <TabItem value="shell" label="REST">
 
 ```shell
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" --get \
-  -H "Accept: application/vnd.gravitino.v1+json" \
+request --get \
   --data-urlencode "details=true" \
   --data-urlencode "match=order value" \
   --data-urlencode "domain=Sales" \
   --data-urlencode "status=APPROVED" \
   --data-urlencode "bindings=true" \
-  "${API}/terms"
+  "$api/terms" | jq -r '.terms[] | [.name, .matchedBy[0].field] | @tsv'
 ```
 
 </TabItem>
@@ -364,9 +357,8 @@ column. The same option on a semantic model includes its metrics.
 <TabItem value="shell" label="REST">
 
 ```shell
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  "${API}/objects/table/dw.s.orders/terms?children=true&status=APPROVED"
+request "$api/objects/table/dw.s.orders/terms?children=true&status=APPROVED" | \
+  jq -r '.children[] | select(any(.terms[]; .name == "Order amount")) | .name'
 ```
 
 </TabItem>
@@ -396,8 +388,9 @@ and the [Glossary REST specification](./open-api/terms.yaml).
 ## Access and ownership
 
 With authorization enabled, grant definition privileges on the metalake or on a domain. A term
-inherits grants from its governing domain and that domain's current parent. An explicit deny on any of these
-scopes or on the metalake overrides an allow for that privilege. The metalake owner can access all terms.
+inherits grants from its governing domain and that domain's current parent. An explicit deny on
+any of these scopes or on the metalake overrides an allow for that privilege. The metalake owner
+can access all terms.
 
 `VIEW_DEFINITION` reads approved and deprecated terms. `CREATE_DEFINITION` includes view, permits
 creation, and lets owners edit their own terms and read their drafts. Members of an owning group
@@ -425,18 +418,20 @@ destination approves or rejects the proposal. Its published domain applies until
 If the destination is deleted before approval, publication fails. A steward with effective
 `MANAGE_DEFINITIONS` on the published term can still reject the proposal.
 
+A caller who can edit the term can bind it to a readable target. A caller with administrative
+authority on a target can bind a readable approved term. For a column, Gravitino checks the table.
+For a metric, it checks the semantic model. An empty binding list means the caller has no visible
+matches. Binding a term to another domain's assets preserves the term's governing domain and
+permissions.
+
+### Upgrade existing definitions
+
 Before upgrading a development database, rename any user-created domain called `General` so its
 grants stay with the original domain. Choose one governing domain for each term or article
 that has several and remove the other memberships. The 1.3.0-to-2.0.0 upgrade creates a
-`General` domain in each existing metalake and assigns definitions without a membership to it. Until a legacy definition has one governing domain, reads retain its stored
-memberships and their deny rules. Binding a term to another domain's assets
-does not change its governing domain or grant privileges on the term.
-
-For bindings, a caller who can
-edit the term can associate it with a readable target. A caller with administrative authority on
-the target can associate a readable approved term. For a column, the target check applies to its
-table, and for a metric it applies to its semantic model. An empty binding list means the caller
-has no visible matches.
+`General` domain in each existing metalake and assigns definitions without a membership to it.
+Until a legacy definition has one governing domain, reads retain its stored memberships and their
+deny rules.
 
 ## What happens when bound metadata changes?
 
@@ -455,20 +450,16 @@ identity. Verify the current identities on both sides before retrying DDL or rea
 ## Remove the example terms
 
 To retire a term while retaining its definition and bindings, change its status to `DEPRECATED`.
-To clean up this walkthrough, delete the two terms you created. Deleting a term removes its
-memberships, relationships and bindings.
+If you plan to follow the [Knowledge Base Articles walkthrough](./knowledge-base-articles.md),
+keep `Order amount` until you finish that example. Then delete the two terms you created. Deleting
+a term removes its memberships, relationships and bindings.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
 
 ```shell
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X DELETE \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  "${API}/terms/Order%20amount"
-
-curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X DELETE \
-  -H "Accept: application/vnd.gravitino.v1+json" \
-  "${API}/terms/Sales%20measure"
+request -X DELETE "$term_url" | jq '.dropped'
+request -X DELETE "$api/terms/Sales%20measure" | jq '.dropped'
 ```
 
 </TabItem>
