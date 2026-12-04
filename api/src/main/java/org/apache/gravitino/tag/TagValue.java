@@ -42,6 +42,9 @@ public final class TagValue {
   /**
    * Creates a valued tag assignment value.
    *
+   * <p>Preserves legacy values for reads and removals. Operations that add values must call {@link
+   * #validateValue(String)} on newly supplied values.
+   *
    * @param name The tag name.
    * @param value The assignment value.
    * @return The tag value.
@@ -50,6 +53,25 @@ public final class TagValue {
     Preconditions.checkArgument(StringUtils.isNotBlank(name), "Tag name must not be blank");
     Preconditions.checkArgument(StringUtils.isNotBlank(value), "Tag value must not be blank");
     return new TagValue(name, value);
+  }
+
+  /**
+   * Validates a case-sensitive assignment, allowed, or selector value without normalizing it.
+   *
+   * <p>Whitespace is Unicode White_Space plus the control separators U+001C through U+001F,
+   * matching the Python validator.
+   *
+   * @param value The value to validate.
+   * @throws IllegalArgumentException If the value is blank, exceeds 256 UTF-16 code units, or has
+   *     leading or trailing whitespace.
+   */
+  public static void validateValue(String value) {
+    Preconditions.checkArgument(StringUtils.isNotBlank(value), "Tag value must not be blank");
+    Preconditions.checkArgument(value.length() <= 256, "Tag value must not exceed 256 characters");
+    Preconditions.checkArgument(
+        !isValueWhitespace(value.codePointAt(0))
+            && !isValueWhitespace(value.codePointBefore(value.length())),
+        "Tag value must not contain leading or trailing whitespace");
   }
 
   /**
@@ -110,5 +132,20 @@ public final class TagValue {
   @Override
   public String toString() {
     return "TagValue{" + "name=" + name + ", value=" + value + "}";
+  }
+
+  private static boolean isValueWhitespace(int codePoint) {
+    // Keep this set in sync with TagValue._VALUE_WHITESPACE in the Python client.
+    return (codePoint >= 0x0009 && codePoint <= 0x000D)
+        || (codePoint >= 0x001C && codePoint <= 0x0020)
+        || codePoint == 0x0085
+        || codePoint == 0x00A0
+        || codePoint == 0x1680
+        || (codePoint >= 0x2000 && codePoint <= 0x200A)
+        || codePoint == 0x2028
+        || codePoint == 0x2029
+        || codePoint == 0x202F
+        || codePoint == 0x205F
+        || codePoint == 0x3000;
   }
 }
