@@ -74,6 +74,13 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
        "owner":{"type":"group","name":"sales:team"},"terms":[%s],"termsHasMore":true,
        "audit_info":{"creator":"alice","createTime":"2026-01-01T00:00:00Z"}}"""
           .formatted(TERM);
+  private static final String REVISION_ARTICLE =
+      """
+      {"name":"销售-guide","title":"Saved","status":"PUBLISHED","domains":["Finance"],
+       "synonyms":[],"properties":{},"objects":[%s],"objectsHasMore":false,"owner":null,
+       "terms":[%s],"termsHasMore":false,"audit_info":{"creator":"alice","createTime":"2026-01-01T00:00:00Z"}}
+      """
+          .formatted(OBJECT, TERM);
 
   @Test
   void listsSummariesWithOrderedLiteralAssetComponents() {
@@ -142,17 +149,52 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
     respond(
         request(path + "/7").withMethod("GET"),
         """
-        {"code":0,"revision":7,"body":{"format":"MARKDOWN","content":"# Saved"},"article":{
-          "name":"销售-guide","title":"Saved","status":"PUBLISHED","domains":["Finance"],
-          "synonyms":[],"properties":{},"objects":[%s],"objectsHasMore":false,"owner":null,
-          "terms":[%s],"termsHasMore":false,"audit_info":{"creator":"alice","createTime":"2026-01-01T00:00:00Z"}}}
+        {"code":0,"revision":7,"body":{"format":"MARKDOWN","content":"# Saved"},"article":%s}
         """
-            .formatted(OBJECT, TERM));
+            .formatted(REVISION_ARTICLE));
     var revision = articles().getArticleRevision(NAME, saved.revision());
     assertEquals(7, revision.revision());
     assertEquals("# Saved", revision.body().content());
     assertEquals(column(), revision.article().objects()[0]);
     assertEquals("Finance", revision.article().domains()[0]);
+  }
+
+  @Test
+  void rejectsInvalidRevisionSnapshots() {
+    var ops = articles();
+    var get = request(ITEM + "/revisions/7").withMethod("GET");
+    var body = """
+        {"format":"MARKDOWN","content":"# Saved"}""";
+    for (long revision : List.of(0L, -1L)) {
+      respond(
+          get,
+          """
+          {"code":0,"revision":%d,"article":%s,"body":%s}
+          """
+              .formatted(revision, REVISION_ARTICLE, body));
+      assertThrows(IllegalArgumentException.class, () -> ops.getArticleRevision(NAME, 7));
+    }
+    respond(get, """
+        {"code":0,"revision":7,"body":%s}""".formatted(body));
+    assertThrows(IllegalArgumentException.class, () -> ops.getArticleRevision(NAME, 7));
+    respond(get, """
+        {"code":0,"revision":7,"article":%s}""".formatted(REVISION_ARTICLE));
+    assertThrows(IllegalArgumentException.class, () -> ops.getArticleRevision(NAME, 7));
+  }
+
+  @Test
+  void distinguishesMissingRevisionsFromAnEmptyPage() {
+    var ops = articles();
+    var list = request(ITEM + "/revisions").withMethod("GET");
+    for (String json : List.of("{\"code\":0}", "{\"code\":0,\"revisions\":null}")) {
+      respond(list, json);
+      assertThrows(IllegalArgumentException.class, () -> ops.listArticleRevisions(NAME, 1, 1));
+    }
+    respond(list, """
+        {"code":0,"revisions":[],"hasMore":false}""");
+    var page = ops.listArticleRevisions(NAME, 1, 1);
+    assertTrue(page.revisions().isEmpty());
+    assertFalse(page.hasMore());
   }
 
   @Test

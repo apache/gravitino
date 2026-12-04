@@ -21,6 +21,7 @@ package org.apache.gravitino.dto.responses;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.util.List;
 import lombok.Getter;
@@ -43,9 +44,17 @@ public class ArticleRevisionListResponse extends BaseResponse {
       @JsonProperty("revisions") List<ArticleRevisionSummaryDTO> revisions,
       @JsonProperty("hasMore") boolean hasMore) {
     super(0);
-    this.revisions = ImmutableList.copyOf(revisions);
+    this.revisions = revisions == null ? null : ImmutableList.copyOf(revisions);
     this.hasMore = hasMore;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  public void validate() {
+    super.validate();
+    Preconditions.checkArgument(revisions != null, "revisions is required");
+  }
+
   /**
    * @return the visible revision summaries and continuation flag
    */

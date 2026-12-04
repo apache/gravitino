@@ -269,6 +269,8 @@ public class ArticleOperations {
    */
   @GET
   @Path("{article}/revisions")
+  @Timed(name = "list-article-revisions." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-article-revisions", absolute = true)
   @AuthorizationExpression(expression = "")
   public Response listArticleRevisions(
       @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
@@ -307,6 +309,8 @@ public class ArticleOperations {
    */
   @GET
   @Path("{article}/revisions/{revision}")
+  @Timed(name = "get-article-revision." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "get-article-revision", absolute = true)
   @AuthorizationExpression(expression = "")
   public Response getArticleRevision(
       @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,

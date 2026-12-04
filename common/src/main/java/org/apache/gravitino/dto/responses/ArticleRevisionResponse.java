@@ -22,6 +22,7 @@ package org.apache.gravitino.dto.responses;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.google.common.base.Preconditions;
 import lombok.Getter;
 import org.apache.gravitino.dto.kb.ArticleBodyDTO;
 import org.apache.gravitino.dto.kb.ArticleDTO;
@@ -55,6 +56,16 @@ public class ArticleRevisionResponse extends BaseResponse implements ArticleRevi
     this.article = article;
     this.body = body;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  public void validate() {
+    super.validate();
+    Preconditions.checkArgument(revision > 0, "revision must be positive");
+    Preconditions.checkArgument(article != null, "article is required");
+    Preconditions.checkArgument(body != null, "body is required");
+  }
+
   /** {@inheritDoc} */
   @Override
   public long revision() {
