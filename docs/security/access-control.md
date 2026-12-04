@@ -331,7 +331,7 @@ and draft moves require effective `CREATE_DEFINITION` at the final destination, 
 `General` when removing the current domain. A proposal to move an approved term requires a reviewer with
 effective `MANAGE_DEFINITIONS` at that destination. Source permissions govern the published term
 until approval. A caller selecting a domain other than `General` must also be able to see it.
-A content edit preserves membership. See [Glossary](../glossary.md#access-and-ownership) for the upgrade procedure.
+A content edit preserves membership. See [Business Glossary](../business-glossary.md#access-and-ownership) for the upgrade procedure.
 
 For example, grant a role access to published terms in Finance and its subdomains:
 

@@ -471,7 +471,7 @@ def test_business_glossary_guide(lake, monkeypatch):
     """Run the published REST walkthrough in order against the fixture metalake."""
     monkeypatch.setenv("METALAKE", lake.name)
     monkeypatch.setenv("GRAVITINO_USER", "admin")
-    guide = Path(__file__).resolve().parents[4] / "docs" / "glossary.md"
+    guide = Path(__file__).resolve().parents[4] / "docs" / "business-glossary.md"
     sessions = re.findall(
         r"^```pycon\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.M | re.S
     )

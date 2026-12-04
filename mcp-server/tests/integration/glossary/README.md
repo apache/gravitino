@@ -35,7 +35,7 @@ uv run pytest -q -rs tests/integration/glossary
   use both Gravitino servers against one relational store. They check domain
   access, reverse bindings, multi-parent traversal, batch boundaries at 499,
   500 and 501 entries, and consistency during concurrent writes. They also run the
-  [business glossary walkthrough](../../../../docs/glossary.md#business-glossary) against the live REST API.
+  [business glossary walkthrough](../../../../docs/business-glossary.md) against the live REST API.
 - `test_mcp.py` uses the same two-server fixture and an HTTP MCP server connected
   to the primary. It resolves business terms and follows their bindings.
 
