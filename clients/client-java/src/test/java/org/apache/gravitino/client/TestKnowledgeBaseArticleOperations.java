@@ -123,6 +123,39 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
   }
 
   @Test
+  void readsNumberedRevisionWithVisiblePreviews() {
+    var path = ITEM + "/revisions";
+    respond(
+        request(path)
+            .withMethod("GET")
+            .withQueryStringParameter("limit", "2")
+            .withQueryStringParameter("offset", "0"),
+        """
+        {"code":0,"revisions":[{"revision":7,"title":"Saved","status":"PUBLISHED",
+          "audit_info":{"creator":"alice","createTime":"2026-01-01T00:00:00Z"}}],"hasMore":false}
+        """);
+    var page = articles().listArticleRevisions(NAME, 2, 0);
+    assertFalse(page.hasMore());
+    var saved = page.revisions().get(0);
+    assertEquals(7, saved.revision());
+    assertEquals(ArticleStatus.PUBLISHED, saved.status());
+    respond(
+        request(path + "/7").withMethod("GET"),
+        """
+        {"code":0,"revision":7,"body":{"format":"MARKDOWN","content":"# Saved"},"article":{
+          "name":"销售-guide","title":"Saved","status":"PUBLISHED","domains":["Finance"],
+          "synonyms":[],"properties":{},"objects":[%s],"objectsHasMore":false,"owner":null,
+          "terms":[%s],"termsHasMore":false,"audit_info":{"creator":"alice","createTime":"2026-01-01T00:00:00Z"}}}
+        """
+            .formatted(OBJECT, TERM));
+    var revision = articles().getArticleRevision(NAME, saved.revision());
+    assertEquals(7, revision.revision());
+    assertEquals("# Saved", revision.body().content());
+    assertEquals(column(), revision.article().objects()[0]);
+    assertEquals("Finance", revision.article().domains()[0]);
+  }
+
+  @Test
   void loadsBindingPreviewsAndDetachesAnEncodedDomain() {
     var ops = articles();
     var window =
