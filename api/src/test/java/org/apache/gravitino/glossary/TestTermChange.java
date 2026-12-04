@@ -28,6 +28,19 @@ import org.junit.jupiter.api.Test;
 public class TestTermChange {
 
   @Test
+  public void testDirectionalLinkValues() {
+    Assertions.assertEquals(
+        "Part", ((TermChange.AddContains) TermChange.addContains("Part")).getContained());
+    Assertions.assertEquals(TermChange.removeContains("Part"), TermChange.removeContains("Part"));
+    Assertions.assertNotEquals(
+        TermChange.setReplacement("Next"), TermChange.clearReplacement("Next"));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> TermChange.addContains(" "));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> TermChange.removeContains(null));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> TermChange.setReplacement(""));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> TermChange.clearReplacement(" "));
+  }
+
+  @Test
   public void testSingleValueChanges() {
     assertChange(TermChange.rename("Client"), TermChange.rename("Buyer"), "RENAMETERM Client");
     Assertions.assertEquals(
