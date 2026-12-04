@@ -358,10 +358,10 @@ list uses the backing tag to identify assets.
 A binding links a term to the data behind it. A term page shows two kinds of bindings. An object
 page shows the terms linked to the object.
 
-| Kind               | Meaning                                        | Targets                                                                     | Example                                                                                        |
-| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| **Implemented by** | The object stores or computes the term         | `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`, `MODEL` | `Customer` is implemented by table `sales.public.customers` and column `customers.customer_id` |
-| **Used by**        | A semantic-model metric is built from the term | `METRIC`, identified by its existing `metric_id`                            | metric `net_revenue` uses `Net revenue` and `Order`                                            |
+| Kind               | Meaning                                        | Targets                                                                                       | Example                                                                                        |
+| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **Implemented by** | The object stores or computes the term         | `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`, `MODEL`, `SEMANTIC_MODEL` | `Customer` is implemented by table `sales.public.customers` and column `customers.customer_id` |
+| **Used by**        | A semantic-model metric is built from the term | `METRIC`, identified by its existing `metric_id`                                              | metric `net_revenue` uses `Net revenue` and `Order`                                            |
 
 **Column scope in Step 1**: `COLUMN` means a table column. Resolve its identity as
 `catalog.schema.table.column`, using the table and column IDs, and authorize through that table.
@@ -864,8 +864,7 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
   link list. On create, omitting `status` delegates publication to the server policy.
 - **Terms of an object**: `children=true` works on `table` and `semantic_model` after target-read
   authorization. It adds one entry to `children` for each table column or metric with terms
-  passing the authorization and optional status filter. A semantic model itself has no terms;
-  only its metrics do. A view supports its own terms, without `children=true`.
+  passing the authorization and optional status filter. A semantic model can have direct terms as well as terms on individual metrics. A view supports its own terms, without `children=true`.
 - **Binding list**: `GET /terms/{term}/objects` returns all matching bindings visible to the
   caller in one response. Check root visibility, status and target access in the same read
   snapshot. An empty list means no visible bindings matched.

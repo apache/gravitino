@@ -72,6 +72,8 @@ public final class GlossaryTermBindingService {
     TOPIC,
     /** A model implementing a term. */
     MODEL,
+    /** A semantic model implementing a term. */
+    SEMANTIC_MODEL,
     /** A semantic-model metric using a term. */
     METRIC;
 
@@ -87,6 +89,7 @@ public final class GlossaryTermBindingService {
         case FILESET -> FILESET;
         case TOPIC -> TOPIC;
         case MODEL -> MODEL;
+        case SEMANTIC_MODEL -> SEMANTIC_MODEL;
         default -> throw new IllegalArgumentException(
             "Glossary terms cannot be bound to metadata object type: " + type);
       };
@@ -394,8 +397,8 @@ public final class GlossaryTermBindingService {
   }
 
   /**
-   * Collects live bindings for all live metrics of a semantic model without acquiring glossary term
-   * locks, so callers can soft-delete metric and source rows before acquiring term locks.
+   * Collects live bindings for a semantic model and its live metrics without acquiring glossary
+   * term locks, so callers can soft-delete metric and source rows before acquiring term locks.
    */
   public List<GlossaryTermBindingPO> collectSemanticModelBindings(
       long metalakeId, long semanticModelId, String triggeringOperation) {
@@ -409,7 +412,10 @@ public final class GlossaryTermBindingService {
     }
   }
 
-  /** Builds {@link LostBinding} metadata keyed by target type and ID for semantic-model metrics. */
+  /**
+   * Builds {@link LostBinding} metadata keyed by target type and ID for a semantic model and its
+   * metrics.
+   */
   public Map<String, LostBinding> semanticModelBindingMetadata(
       long semanticModelId,
       @Nullable String semanticModelName,
@@ -418,8 +424,11 @@ public final class GlossaryTermBindingService {
     for (GlossaryTermBindingPO row : bindings) {
       metadata.putIfAbsent(
           bindingKey(row.getTargetType(), row.getTargetId()),
-          new LostBinding(
-              TargetType.METRIC, row.getTargetId(), null, semanticModelId, semanticModelName));
+          TargetType.SEMANTIC_MODEL.name().equals(row.getTargetType())
+              ? new LostBinding(
+                  TargetType.SEMANTIC_MODEL, semanticModelId, semanticModelName, null, null)
+              : new LostBinding(
+                  TargetType.METRIC, row.getTargetId(), null, semanticModelId, semanticModelName));
     }
     return metadata;
   }

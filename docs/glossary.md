@@ -136,8 +136,8 @@ unbind it. A request containing both additions and removals takes effect atomica
 [('dw.s.metrics', 'volume')]
 ```
 
-`IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table columns, filesets, topics and
-models. Bind a view at the view level. For `USED_BY`, address the metric through its semantic
+`IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table columns, filesets, topics,
+models and semantic models. Bind a view at the view level. For `USED_BY`, address the metric through its semantic
 model and use `SEMANTIC_MODEL` as the type filter. A binding grants no access to its target.
 
 ### Find a term or start from an object

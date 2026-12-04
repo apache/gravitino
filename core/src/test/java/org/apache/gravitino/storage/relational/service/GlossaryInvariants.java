@@ -141,6 +141,7 @@ public final class GlossaryInvariants {
                   + "   WHEN 'FILESET' THEN (SELECT f.fileset_id FROM fileset_meta f WHERE f.fileset_id=b.target_id AND f.metalake_id=b.metalake_id AND f.deleted_at=0)"
                   + "   WHEN 'TOPIC' THEN (SELECT tp.topic_id FROM topic_meta tp WHERE tp.topic_id=b.target_id AND tp.metalake_id=b.metalake_id AND tp.deleted_at=0)"
                   + "   WHEN 'MODEL' THEN (SELECT m.model_id FROM model_meta m WHERE m.model_id=b.target_id AND m.metalake_id=b.metalake_id AND m.deleted_at=0)"
+                  + "   WHEN 'SEMANTIC_MODEL' THEN (SELECT m.semantic_model_id FROM semantic_model_meta m WHERE m.semantic_model_id=b.target_id AND m.metalake_id=b.metalake_id AND m.deleted_at=0)"
                   + "   WHEN 'METRIC' THEN (SELECT sm.metric_id FROM semantic_model_metric_meta sm"
                   + "     JOIN semantic_model_meta model ON model.semantic_model_id=sm.semantic_model_id AND model.deleted_at=0"
                   + "     WHERE sm.metric_id=b.target_id AND sm.metalake_id=b.metalake_id AND sm.deleted_at=0)"
