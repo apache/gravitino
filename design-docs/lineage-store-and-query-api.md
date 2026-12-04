@@ -21,221 +21,114 @@
 
 ## Background
 
-Gravitino receives OpenLineage `RunEvent`s at `POST /api/lineage`, validates and authorizes every
-input and output dataset, runs the event through a `LineageProcessor`, and hands it to one or more
-`LineageSink`s on isolated asynchronous queues.
+Gravitino validates and authorizes OpenLineage events received at `POST /api/lineage`.
+`LineageService` passes accepted events through the configured processor and dispatches them to
+asynchronous sinks. The default processor passes events through, and the built-in sinks log or
+forward them over HTTP. An accepted request does not acknowledge durable storage.
 
-```
-Spark + Gravitino OpenLineage plugin
-        |  RunEvent (job.namespace = metalake, dataset name = catalog.schema.table)
-        v
-POST /api/lineage -> LineageEventValidator -> LineageAuthorizationExecutor
-        v
-LineageService -> LineageProcessor -> LineageSinkManager -> [ log sink | http sink ]
-```
+The engine plugins can send lineage over their own transports. For example, the
+[Flink plugin](https://github.com/apache/gravitino/blob/main/docs/lineage/gravitino-flink-lineage.md) can publish directly to Kafka, bypassing
+Gravitino's HTTP endpoint. Building a graph from HTTP requests alone would miss those events and
+could silently understate downstream impact. Checkpoint traffic can also scale independently of
+Gravitino's metadata workload.
 
-The two sinks that ship are a log file and an HTTP forwarder. Nothing keeps an event, so nothing
-can be asked of Gravitino afterwards:
+This design lets users ask which datasets read or write a table, view, fileset, topic or model
+through the Gravitino API. An external backend owns event ingestion, graph storage and retention.
+Gravitino resolves graph nodes against its metadata, applies access checks and handles metadata
+renames and drops in the query view.
 
-| Question | Today |
-|----------|-------|
-| Which jobs and tables read `sales.orders`? | Not answerable |
-| Which columns derive from `orders.amount`? | Not answerable |
-| What is affected if I drop or retype this column? | Not answerable |
-| Where did this PII-tagged column flow? | Not answerable |
+Related discussions: [#12835](https://github.com/apache/gravitino/discussions/12835) and
+[#10850](https://github.com/apache/gravitino/discussions/10850).
 
-The expensive part is already done and then discarded. The Gravitino Spark plugin extracts
-column-level lineage and names datasets with Gravitino identifiers across Hive, Iceberg, Paimon,
-JDBC, fileset and model catalogs. Operators who want to use that information must run a second
-system such as Marquez behind the HTTP sink, and that system, not Gravitino, then owns the graph.
-It has no knowledge of Gravitino privileges, tags, owners or renames.
+## Goals and scope
 
-Related discussions: [#12835](https://github.com/apache/gravitino/discussions/12835) (this
-proposal) and [#10850](https://github.com/apache/gravitino/discussions/10850) (OpenLineage dataset
-identifier mapping).
-
----
-
-## Goals
-
-1. **Opt-in persistence**: With `gravitino.lineage.sinks` containing `store`, dataset-level and
-   column-level edges from accepted `RunEvent`s are persisted in the relational backend. With the
-   default configuration no table is written and behavior is unchanged.
-2. **Traversal API**: A REST endpoint returns the upstream and/or downstream graph of a table,
-   view, fileset, topic or model to a bounded depth, at dataset or column granularity.
-3. **Authorization-preserving reads**: A caller never receives the name of a dataset they are not
-   allowed to load. Such nodes are returned masked so the graph shape stays correct.
-4. **Idempotent, multi-node-safe ingestion**: Replaying the same event, or ingesting it on two
-   servers, produces the same stored state.
-5. **Bounded growth**: Storage grows with the number of distinct job-to-dataset relationships, not
-   with the number of runs, and edges not observed within a retention window are removed.
-6. **Lifecycle consistency**: A rename or drop performed through Gravitino is reflected in the
-   stored graph without waiting for new lineage events.
-7. **Client coverage**: The read API is available from the Java client, the Python client and the
-   MCP server.
-
----
-
-## Non-Goals
-
-1. **Server-side lineage inference**: Gravitino will not parse SQL or derive lineage from metadata
-   access events. Engine-side OpenLineage integrations remain the only producer, as argued in
-   #10850.
-2. **Identifier mapping for foreign producers**: Mapping datasets emitted by non-Gravitino
-   OpenLineage integrations (for example `s3://bucket/path`) onto Gravitino objects belongs to
-   #10850 and to `LineageProcessor`. This design stores such datasets as unresolved nodes.
-3. **Raw event archive**: The full `RunEvent` JSON is not stored. The log and HTTP sinks already
-   cover archival and forwarding.
-4. **Per-run history**: Which run read or wrote which dataset is deferred to a later phase. It is
-   the part whose volume grows with run count and needs its own retention design.
-5. **Change blocking**: Rejecting a drop or alter because of downstream lineage is out of scope.
-   Observed lineage is evidence, not a declared contract. Declared dependencies are handled by the
-   Semantic Model source associations (#13334).
-6. **Web UI graph**: A visual graph is useful only once the API semantics are settled. It is listed
-   as a later phase.
-
----
-
-## Solution Investigations
-
-### Where lineage is stored
-
-| Approach | Pros | Cons | Decision |
-|----------|------|------|----------|
-| A. Append raw `RunEvent` JSON, build the graph at query time | Trivial write path, lossless | Every traversal scans events; volume grows with run count; no index on columns | Rejected |
-| B. Aggregated edge tables in the relational backend, behind a `LineageStore` SPI | Indexed traversal; volume bounded by distinct relationships; no new infrastructure; upserts are naturally idempotent | Loses per-run detail; deep traversals cost one query per level | **Chosen** |
-| C. Lineage edges as first-class `Entity` in `EntityStore` | Reuses existing CRUD plumbing | Pulls append-heavy data into the entity cache and lock machinery that #13730 and #13621 are reworking; edges have no name, owner or namespace | Rejected |
-| D. Require an external graph store or Marquez | Purpose-built traversal | A second system to deploy; cannot apply Gravitino privileges; is the status quo | Rejected as default. The SPI leaves room for it. |
-
-### How the store is wired into the framework
-
-| Approach | Pros | Cons | Decision |
-|----------|------|------|----------|
-| A new `LineageSink` named `store` | No change to `LineageService`; inherits the async queue, high-watermark back-pressure and per-sink isolation; opt-in through the existing `sinks` key | Persistence is asynchronous, so a `201` does not mean the edge is queryable yet | **Chosen** |
-| A synchronous store step in `LineageService.dispatchLineageEvent` | Read-your-writes | Puts a database transaction on the ingestion request path; a slow database stalls every producer | Rejected |
-
-### How traversal is executed
-
-| Approach | Pros | Cons | Decision |
-|----------|------|------|----------|
-| Recursive CTE in SQL | One round trip | Different syntax and limits on H2, MySQL and PostgreSQL; cycle handling and node caps are awkward; authorization cannot be applied per level | Rejected |
-| Breadth-first search in the server, one batched query per level | Portable; visited-set handles cycles; node cap and depth cap are simple | `depth` round trips | **Chosen** |
-
-### How a dataset is identified
-
-| Approach | Pros | Cons | Decision |
-|----------|------|------|----------|
-| Gravitino entity ID | Survives renames for free | Unresolved and external datasets have no ID; #13476 shows IDs of non-managed entities are not stable | Rejected |
-| `(metalake, namespace, name, type)` as emitted, with renames and drops applied from Gravitino events | Works for resolved and unresolved datasets alike; matches what `LineageAuthorizationExecutor` already resolves | Changes made directly in the underlying catalog are not followed | **Chosen** |
-
----
+- Serve bounded upstream and downstream dataset lineage through an opt-in read adapter.
+- Apply Gravitino authorization to every dataset in the graph and support renames and drops made
+  through Gravitino, even when the backend cannot change its dataset keys.
+- Report coverage explicitly so callers can distinguish a covered empty result, a result with
+  incomplete or unknown coverage, and an unavailable backend.
+- Leave `POST /api/lineage`, the existing sinks and their default configuration unchanged.
+  Backend storage and lifecycle state use their own deployment and resources. The core
+  `schema-2.0.0` and upgrade scripts, `EntityStore` and its connection pool are outside this design.
+- Start with dataset-level lineage and the REST API. Column and run history, native write support,
+  client and MCP bindings, and a graph UI are follow-ups. Server-side lineage inference and
+  blocking metadata changes based on observed lineage are out of scope.
 
 ## Proposal
 
-### Configuration
+### Backend and SPI
 
-The store is a sink, so it uses the existing per-sink prefix `gravitino.lineage.${sinkName}.`.
+Configure a read adapter independently of `gravitino.lineage.sinks`. The proposed server settings
+are `gravitino.lineage.query.storeClass` (unset by default), backend-specific settings under
+`gravitino.lineage.query.store.*`, and `gravitino.lineage.query.maxDepth` and
+`gravitino.lineage.query.maxNodes` (defaults 10 and 1,000). Each metalake is bound to an explicit
+backend scope and producer inventory. The adapter uses a service identity with access to that
+scope.
 
-| Configuration item | Description | Default |
-|--------------------|-------------|---------|
-| `gravitino.lineage.sinks` | Add `store` to enable persistence, for example `log,store`. | `log` |
-| `gravitino.lineage.store.sinkClass` | `org.apache.gravitino.lineage.store.LineageStoreSink` | none |
-| `gravitino.lineage.store.impl` | `LineageStore` implementation class. | `JdbcLineageStore` |
-| `gravitino.lineage.store.retentionDays` | Edges whose `last_seen` is older than this are deleted. `0` disables cleanup. | `90` |
-| `gravitino.lineage.store.maxDepth` | Upper bound accepted for the `depth` query parameter. | `10` |
-| `gravitino.lineage.store.maxNodes` | Maximum nodes returned by one traversal. | `1000` |
+An adapter can read from an external OpenLineage system, such as Marquez, while the system
+continues receiving events through its existing ingestion path. The first implementation should
+validate one adapter against the following contract, including how it signals unknown coverage.
 
-### Data model
+| Interface | Operations | Responsibility |
+|-----------|------------|----------------|
+| `LineageStore` | `neighbors(metalake, frontier, direction, limit, cursor)` | Read one dataset hop per frontier member, with an optional job on each relationship. Return a bounded page, a continuation cursor when applicable, and coverage for that lookup, including empty and final pages. |
+| `LineageWriter` (optional follow-up) | `record(metalake, event)` | Acknowledge durable processing of an OpenLineage event under the streaming policy below. Deployments with their own ingestion path have no writer in Gravitino. |
 
-Four tables, added through the usual `scripts/{h2,mysql,postgresql}` schema and upgrade scripts for
-2.0.0. POs and mappers follow the existing per-backend SQL provider pattern in
-`core/.../storage/relational`.
+A one-hop relationship has an input and output dataset. A backend that provides job information
+must associate both sides with evidence of the same run or an equivalent recorded dependency.
+Combining unrelated inputs and outputs from separate runs of a job can create false edges. Job
+information is optional so adapters can also read backends that store direct dataset relationships.
+The adapter must provide stable keys for paging and deduplication within a query. It owns graph
+storage, indexes and retention. Retention and replay are backend operations outside the read SPI.
 
-```
-lineage_job_meta      (job_id PK, metalake_id, job_namespace, job_name,
-                       last_run_id, last_seen,
-                       UNIQUE (metalake_id, job_namespace, job_name))
+The backend performs adjacency lookups. The lineage module issues bounded breadth-first queries
+only to assemble the API response and apply Gravitino policy. It keeps visited sets (per direction
+for `both`), checks the depth, node and work limits, and applies a request deadline. A separate
+frontier for each direction prevents an upstream hop followed by a downstream hop from being
+returned as downstream of the root. Backend cursors are internal to the request.
 
-lineage_dataset_meta  (dataset_id PK, metalake_id, dataset_namespace, dataset_name,
-                       dataset_type,            -- TABLE | VIEW | FILESET | TOPIC | MODEL
-                       dropped_at,              -- 0 while live
-                       first_seen, last_seen,
-                       UNIQUE (metalake_id, dataset_namespace, dataset_name, dataset_type))
+### Dataset identity and lifecycle
 
-lineage_edge          (job_id, dataset_id, direction,   -- INPUT | OUTPUT
-                       first_seen, last_seen,
-                       PRIMARY KEY (job_id, dataset_id, direction),
-                       INDEX (dataset_id, direction))
+Scope each dataset by metalake. Producers that emit Gravitino identifiers use the dataset
+namespace for the metalake and the name for the qualified object path. The adapter maps those
+identifiers to the Gravitino object type and name using the existing dataset conventions. Mapping
+foreign producer identifiers is a separate concern tracked in #10850. Preserve unmapped keys
+internally so they can connect graph paths. The adapter must distinguish an out-of-scope record
+from an in-scope record that cannot be mapped to a Gravitino object.
 
-lineage_column_edge   (job_id, output_dataset_id, output_column,
-                       input_dataset_id, input_column,
-                       transformation_type,     -- DIRECT | INDIRECT, from the OpenLineage facet
-                       transformation_subtype,
-                       first_seen, last_seen,
-                       UNIQUE (job_id, output_dataset_id, output_column,
-                               input_dataset_id, input_column),
-                       INDEX (input_dataset_id, input_column),
-                       INDEX (output_dataset_id, output_column))
-```
+Gravitino owns a lifecycle resolver above the reader. It uses successful metadata operations to
+maintain aliases from backend keys to the current object and tombstones for dropped objects. The
+resolver queries old and current keys after a rename and coalesces their results under the
+current object. Renames and drops of a catalog or schema apply to its descendants. Dropping a
+metalake removes its query binding and retires its aliases, without deleting another system's
+event history.
 
-- The metalake of an event is `job.namespace`, the same rule `LineageAuthorizationExecutor` uses.
-- `dataset_type` comes from the `datasetType` facet and defaults to `TABLE`, again matching the
-  executor.
-- A dataset whose namespace equals the metalake name and whose name parses as a Gravitino
-  identifier is *resolved*. Anything else is *unresolved* and is stored exactly as emitted.
-- All timestamps are the OpenLineage `eventTime`, not server time, so replay is deterministic.
-- There are no counters. `last_seen = max(last_seen, eventTime)` makes every write idempotent.
+Aliases and tombstones must be durable and shared by Gravitino instances. Their persistence
+belongs to the configured lineage integration outside the core schema, and is separate from event
+ingestion. The reader requires no rename or delete operation on the external graph. The lifecycle
+implementation must make updates idempotent and recover from missed notifications, using an
+authoritative history or a durable change feed. In-memory event listener delivery alone cannot
+provide that guarantee. A deployment that cannot verify lifecycle state for the queried scope
+must fail closed with `503` until the state is reconciled.
 
-### SPI
-
-```java
-/** Stores lineage relationships and serves bounded traversals over them. */
-public interface LineageStore extends Closeable {
-
-  void initialize(Map<String, String> configs);
-
-  /** Upserts the jobs, datasets and edges described by one event. Must be idempotent. */
-  void record(String metalake, OpenLineage.RunEvent event);
-
-  /** Returns the jobs and datasets directly connected to the given datasets. */
-  List<LineageEdge> neighbors(
-      String metalake, Collection<LineageDataset> frontier, LineageDirection direction);
-
-  /** Returns the column edges directly connected to the given columns. */
-  List<LineageColumnEdge> columnNeighbors(
-      String metalake, Collection<LineageColumn> frontier, LineageDirection direction);
-
-  /** Applies a rename, merging into the target dataset if one already exists. */
-  void renameDataset(String metalake, LineageDataset from, LineageDataset to);
-
-  /** Marks a dataset as dropped. Edges stay until retention removes them. */
-  void markDropped(String metalake, LineageDataset dataset, long droppedAt);
-
-  /** Deletes edges, and then orphaned jobs and datasets, last seen before the cutoff. */
-  int expire(long cutoffMillis);
-}
-```
-
-The store exposes one-hop lookups only. Traversal, caps and authorization live in one place above
-it, so an alternative store does not have to reimplement them.
+Reusing a name starts a new object generation. Bind an edge to the old or new generation only
+when its backend identity or provenance establishes which generation it belongs to. An ambiguous
+relationship is omitted and the result is marked `PARTIAL`. This prevents lineage for a dropped
+object from being attached to its replacement. Direct changes in an underlying catalog are
+outside the lifecycle guarantee unless the catalog integration can reconcile them.
 
 ### REST API
 
-The read API hangs off the existing metadata-object path, next to tags and statistics.
-
 #### GET /api/metalakes/{metalake}/objects/{type}/{fullName}/lineage
 
-**Request:**
+| Parameter | Location | Description |
+|-----------|----------|-------------|
+| `type` | path | `table`, `view`, `fileset`, `topic` or `model` |
+| `fullName` | path | Object name within the metalake, for example `sales.public.orders` |
+| `direction` | query | `upstream`, `downstream` or `both`. Default `both`. |
+| `depth` | query | Number of dataset hops. Default 3, range 1 through the configured maximum. A dataset-to-job-to-dataset relationship counts as one hop. |
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `type` | path | yes | `table`, `view`, `fileset`, `topic` or `model` |
-| `fullName` | path | yes | `catalog.schema.name` |
-| `direction` | query | no | `upstream`, `downstream` or `both`. Default `both`. |
-| `depth` | query | no | Number of dataset hops. Default `3`, range `1..maxDepth`. |
-| `column` | query | no | When set, traversal follows column edges starting at this column. |
-
-**Response:** `200 OK`
+Example `200 OK` response:
 
 ```json
 {
@@ -243,197 +136,115 @@ The read API hangs off the existing metadata-object path, next to tags and stati
   "lineage": {
     "root": "n1",
     "nodes": [
-      {"id": "n1", "kind": "DATASET", "type": "TABLE", "name": "lake.sales.orders",
-       "resolved": true, "dropped": false, "lastSeen": "2026-11-10T08:00:00Z"},
-      {"id": "n2", "kind": "JOB", "namespace": "prod", "name": "daily_revenue",
-       "lastSeen": "2026-11-10T08:00:00Z"},
+      {"id": "n1", "kind": "DATASET", "type": "TABLE", "name": "sales.public.orders"},
+      {"id": "n2", "kind": "JOB", "masked": true},
       {"id": "n3", "kind": "DATASET", "masked": true}
     ],
     "edges": [
-      {"from": "n1", "to": "n2", "lastSeen": "2026-11-10T08:00:00Z"},
-      {"from": "n2", "to": "n3", "lastSeen": "2026-11-10T08:00:00Z"}
+      {"from": "n1", "to": "n2"},
+      {"from": "n2", "to": "n3"}
     ],
-    "columnEdges": [],
+    "coverage": "PARTIAL",
     "truncated": false
   }
 }
 ```
 
-With `column` set, `columnEdges` is populated:
+If the backend has no job for an observed relationship, return a direct dataset edge. When a job
+is present, use a job node scoped to the relationship so rendering the graph cannot combine
+unrelated input and output pairs that share the same job name.
 
-```json
-{"from": {"node": "n1", "column": "amount"},
- "to": {"node": "n3", "column": "revenue"},
- "job": "n2", "transformation": "DIRECT", "subtype": "AGGREGATION",
- "lastSeen": "2026-11-10T08:00:00Z"}
-```
+| Coverage | Meaning |
+|----------|---------|
+| `COMPLETE` | The backend can attest that all expected producer paths for the queried scope are covered, caught up and within its retained history, and Gravitino did not omit ambiguous relationships. |
+| `PARTIAL` | A known gap affects the queried scope, such as a missing Kafka route, ingestion lag, or an ambiguous dataset generation. |
+| `UNKNOWN` | The adapter cannot establish coverage, for example when it can read the graph but has no reliable inventory or ingestion watermarks. |
 
-**Behavior:**
+Coverage describes observed lineage for the configured scope and retained history. It cannot
+establish whether an engine emitted every real dependency. The adapter reports coverage per
+lookup. Gravitino reports `PARTIAL` if any lookup has a known gap, otherwise `UNKNOWN` if any
+lookup lacks evidence, and `COMPLETE` only when every lookup can attest coverage. A root-only
+response with `COMPLETE` means no dependencies were observed in that scope. With `PARTIAL` or
+`UNKNOWN`, the same graph does not establish that the dataset has no dependencies.
+`truncated` separately indicates that a traversal limit prevented exploring all requested hops.
+Depth itself defines the requested scope.
 
-- The caller must be allowed to load the root object. Otherwise the standard `403` is returned.
-  A root with no stored lineage returns `200` with only the root node.
-- `400` for an unsupported `type`, a `depth` outside the range, or a `column` that does not exist
-  on the root.
-- `501` when the `store` sink is not enabled.
-- `truncated` is `true` when `maxNodes` stopped the traversal. Nodes nearer the root are kept.
-- Results reflect events already drained from the sink queue. Ingestion is asynchronous.
-- Pre, success and failure events are emitted through the existing listener framework.
-
-`POST /api/lineage` is unchanged.
+Return `400` for invalid query parameters or an unsupported object type, the standard `403` for
+an unauthorized root, `501` if no reader is configured for the metalake, and `503` if the backend
+cannot serve the request or lifecycle state cannot be verified. Backend errors must never produce
+an empty successful response.
 
 ### Authorization on read
 
-Lineage reveals the existence and names of datasets, so every node is checked, not only the root.
+Check the root with the existing load authorization for its object type before querying the
+backend. Apply the same load check to every resolved dataset against its current identity.
+Unresolved or dropped datasets can be named only for the metalake owner. Continue through masked
+datasets within the same bounds so callers can see downstream objects they are authorized to
+load. This exposes the existence of intermediate dependencies, a deliberate trade-off for
+impact analysis.
 
-| Node | Rule |
-|------|------|
-| Resolved dataset | Named only if the caller passes the existing load expression for that object type. Otherwise `{"kind": "DATASET", "masked": true}`. |
-| Unresolved dataset | Named only for the metalake owner. There is no Gravitino object to authorize against. |
-| Dropped dataset | Same rule as unresolved. |
-| Job | Named if at least one dataset adjacent to it is named for the caller. |
+Masked nodes carry only a response-local ID, kind and `masked` flag. Edges carry only
+response-local endpoints. A job can be named only if it has at least one adjacent dataset in
+the response and every adjacent dataset shown for that job is visible to the caller. This
+avoids using a job name as a substitute for the name of a masked dataset. An adapter unable
+to attest that the job label is safe to expose should omit it. Coverage signals contain no
+producer names or dataset identifiers.
 
-Traversal continues through masked nodes. Stopping at them would make impact analysis silently
-incomplete, and the alternative of dropping them would join unrelated nodes. Masked nodes carry no
-name, type, timestamp or column names, and column edges touching them omit the column. Checks are
-batched per BFS level through the same metadata filtering used by list endpoints.
+### Ingestion and streaming policy
 
-### Client and MCP API
+Operators route every producer they intend to cover to the backend, including Flink jobs using
+Kafka and jobs using HTTP. A backend can consume directly from a durable transport or an
+equivalent durable receiver. The existing Gravitino HTTP forwarder can still be used where
+best-effort delivery is acceptable. A forwarder with no end-to-end acknowledgement or gap
+tracking cannot claim complete coverage on its own.
 
-| Surface | Addition |
-|---------|----------|
-| Java API | `SupportsLineage#getLineage(LineageQuery query)` returning `LineageGraph`, reached through `supportsLineage()` on tables, views, filesets, topics and models, the same way `supportsStatistics()` and `supportsTags()` are |
-| Python client | The matching `supports_lineage().get_lineage(direction, depth, column)` |
-| MCP server | Tool `get_lineage(metalake, object_type, full_name, direction, depth, column)` in `mcp_server/tools/lineage.py` |
+If a follow-up supplies an optional writer, it must apply this policy:
 
-No existing signature changes.
+1. **Record relationships from `START` when the event contains both inputs and outputs.** This
+   makes a long-running Flink job visible when `openlineage.flink.disableCheckpointTracking=true`.
+   Treat these as reported dependencies, with no implication that the job completed or committed
+   output. If `START` lacks relationship data, wait for an event carrying that evidence.
+2. **Use `RUNNING` and terminal events to add newly reported relationships.** `COMPLETE` can
+   provide edges omitted at startup. Failure and abort do not certify output, erase earlier
+   observations or imply a successfully completed data flow. Keep run state separate from graph
+   presence if the writer tracks it.
+3. **Deduplicate checkpoint traffic.** Key relationships by metalake, job namespace and name, run
+   ID, and the normalized input and output dataset keys. Persist new relationships promptly.
+   Repeated `RUNNING` observations of the same relationship may advance freshness at most once
+   per configured refresh interval, using the maximum event timestamp. An unchanged replay
+   cannot advance freshness. Serialize or atomically compare and update deduplication state and
+   graph changes so concurrent consumers and retries converge. Choose a refresh interval below
+   the retention window. Retain deduplication state for the replay horizon. Keep relationships
+   for active runs exempt from age-based expiration until a terminal event or an authoritative
+   engine status confirms the run has ended. If the backend cannot verify the status of a run
+   beyond its configured retention window, coverage is unknown for the affected scope unless
+   it can establish a known gap.
+4. **Acknowledge after durable processing.** Consume from a replayable source and commit its
+   offset only after the graph and deduplication changes are durable. Retry transient failures.
+   Unrecoverable events need a replayable quarantine and a coverage signal. An in-memory queue
+   followed by logging and dropping failed writes cannot provide that contract.
 
-### User process
+These write rules belong to an optional writer or the corresponding external ingestion
+integration. The read adapter reports the coverage it can verify from the deployed pipeline.
 
-1. The operator adds `store` to `gravitino.lineage.sinks`, sets `gravitino.lineage.store.sinkClass`
-   and restarts the server. Schema scripts for 2.0.0 have created the four tables.
-2. Spark jobs run with the Gravitino OpenLineage plugin, as documented today. No job changes.
-3. Before altering `lake.sales.orders.amount`, a data engineer calls
-   `GET /api/metalakes/lake/objects/table/lake.sales.orders/lineage?direction=downstream&column=amount`
-   and receives the jobs and columns that consume it.
-4. An agent answers "where does this PII column flow" by calling the MCP `get_lineage` tool and
-   sees only the datasets its identity may load.
-5. A table is renamed through Gravitino. The next lineage query returns it under its new name with
-   its edges intact.
+## Task breakdown
 
-### Implementation process
+### Phase 1: Dataset-level query
 
-**Write path**
+- [ ] Define the read SPI with coverage and bounded paging, and validate it against one external
+      backend with an independent ingestion path.
+- [ ] Implement bounded traversal, read authorization and masking in the lineage module. Cover
+      cycles, both directions, masked intermediates, covered empty results, incomplete coverage,
+      truncation and backend failure.
+- [ ] Implement the lifecycle resolver and validate recovery from missed notifications, parent
+      renames and drops, and drop followed by recreation under the same name.
+- [ ] Add the REST endpoint and OpenAPI documentation. Verify a Kafka-fed Flink `START` can be
+      queried through the chosen backend with checkpoints disabled when the event has both
+      sides of the relationship. Verify that a missing route does not look like covered emptiness.
 
-```
-LineageSinkManager queue -> LineageStoreSink.sink(event)
-   1. skip unless eventType is COMPLETE or RUNNING
-   2. metalake = job.namespace
-   3. LineageStore.record(metalake, event), one transaction:
-        upsert lineage_job_meta
-        upsert lineage_dataset_meta for inputs and outputs
-        upsert lineage_edge (INPUT per input, OUTPUT per output)
-        upsert lineage_column_edge from each output's columnLineage facet
-```
+### Follow-ups
 
-- `START`, `FAIL` and `ABORT` events are skipped: a run that did not finish did not establish a
-  data flow. `RUNNING` is kept so streaming jobs, which never complete, are recorded.
-- Upserts use the per-backend SQL providers (`ON DUPLICATE KEY UPDATE`, `ON CONFLICT`, `MERGE`).
-  Two servers recording the same event converge on the same rows.
-- A failed transaction is logged and dropped, matching the other sinks. The next run of the job
-  re-establishes the edge.
-
-**Read path**
-
-```
-LineageQueryOperations (REST) -> authorize root
-  -> LineageGraphService
-       frontier = {root}
-       repeat depth times, while nodes < maxNodes:
-         edges    = store.neighbors(frontier, direction)   // dataset -> job -> dataset
-         frontier = newly discovered datasets not yet visited
-       mask nodes per the authorization rules
-  -> LineageGraphDTO
-```
-
-One dataset hop is two `lineage_edge` lookups, dataset to job and job to dataset, both served by
-indexes. Column traversal uses `lineage_column_edge` directly and never needs the job hop.
-
-**Lifecycle**
-
-A `LineageLifecycleListener` registered on the existing event bus, only when the store is enabled:
-
-| Gravitino event | Store action |
-|-----------------|--------------|
-| Table, view, fileset, topic or model renamed | `renameDataset` |
-| Schema or catalog renamed | `renameDataset` for every stored dataset under the old prefix |
-| Object dropped | `markDropped` |
-| Metalake dropped | delete all rows for the metalake |
-
-Changes made directly in an underlying catalog are not seen. The stale node keeps its old name and
-ages out through retention, and the new name appears with the next run.
-
-**Retention**
-
-A scheduled task inside `JdbcLineageStore`, modeled on `RelationalGarbageCollector`, calls
-`expire(now - retentionDays)` once a day. The delete is idempotent, so every server in a multi-node
-deployment may run it. The job framework is deliberately not used: it would make lineage cleanup
-depend on a configured job executor.
-
-**Sizing**
-
-Rows scale with distinct `(job, dataset)` and `(job, output column, input column)` pairs. The
-OpenLineage Spark integration derives job names from the application name and plan node, so ad hoc
-queries create many short-lived jobs. Retention is what bounds those, which is why it ships in the
-first phase.
-
-### Backward compatibility
-
-- Default configuration is untouched: no new sink, no writes, read endpoint returns `501`.
-- New tables only. No existing table or column changes.
-- No change to `LineageSink`, `LineageProcessor`, `LineageSource` or `POST /api/lineage`.
-
-### Open questions
-
-1. **Unresolved and dropped nodes**: Is "metalake owner only" the right visibility, or should it
-   follow an existing privilege?
-2. **Traversing masked nodes**: This design continues through them. A stricter alternative stops
-   and sets a `partial` flag.
-3. **Module placement**: POs and mappers are proposed for `core` beside the other relational
-   tables, with the sink, service and REST resource in `lineage`. The alternative keeps everything
-   in `lineage` with its own mapper provider.
-4. **External changes**: Should the reconciliation work in #13313 also mark lineage datasets whose
-   source object has disappeared?
-
----
-
-## Task Breakdown
-
-### Phase 1: Store and dataset-level traversal
-
-- [ ] Add `lineage_*` tables to `scripts/{h2,mysql,postgresql}` schema and upgrade scripts
-- [ ] Add POs, mappers and per-backend SQL providers in `core`
-- [ ] Define `LineageStore` SPI and model classes in `lineage`
-- [ ] Implement `JdbcLineageStore` write path (`record`) with idempotency and concurrency tests
-- [ ] Implement `LineageStoreSink` and its configuration
-- [ ] Implement `neighbors` and `LineageGraphService` with depth cap, node cap and cycle handling
-- [ ] Add `GET /api/metalakes/{metalake}/objects/{type}/{fullName}/lineage` with node masking
-- [ ] Implement `expire` and the scheduled retention task
-- [ ] Implement `LineageLifecycleListener` for rename and drop (parallel)
-- [ ] Update `docs/open-api/*.yaml` and validate with `./gradlew :docs:build` (parallel)
-- [ ] Integration test: Spark job with the OpenLineage plugin, then query lineage on H2, MySQL and
-      PostgreSQL
-
-### Phase 2: Column lineage and clients
-
-- [ ] Record `columnLineage` facets into `lineage_column_edge`
-- [ ] Implement `columnNeighbors` and the `column` query parameter
-- [ ] Add Java client support in `clients/client-java/` (parallel)
-- [ ] Add Python client support in `clients/client-python/` (parallel)
-- [ ] Add MCP tool `get_lineage` in `mcp-server/` (parallel)
-- [ ] Update `docs/lineage/` with configuration, API and authorization behavior
-
-### Phase 3: Follow-ups, each needing its own design
-
-- [ ] Per-run history with its own retention
-- [ ] Lineage graph in `web-v2`
-- [ ] Tag and classification propagation along column edges
+- [ ] Evaluate a writable integration only after validating durable delivery, replay, repeated
+      checkpoints, late relationship data and retention for long-running jobs.
+- [ ] Design column-level lineage, including transformation semantics and column rename/drop.
+- [ ] Add Java, Python and MCP bindings once the REST contract is stable.
