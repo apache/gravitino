@@ -29,7 +29,7 @@ class TestTagValue(unittest.TestCase):
     def test_value_validation_across_apis(self) -> None:
         validators = {
             "value": lambda value: TagValue("tag", value),
-            "allowed_values": lambda value: TagChange.add_allowed_values(value),
+            "allowed_values": TagChange.add_allowed_values,
             "create_request": lambda value: TagCreateRequest(
                 _name="tag", _allowed_values=[value]
             ).validate(),

@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 
 from dataclasses_json import config
 
+from gravitino.api.tag.tag_value import TagValue
+
 
 class TagChange(ABC):
     """Interface for supporting tag changes.
@@ -40,8 +42,6 @@ class TagChange(ABC):
         values: tuple[str, ...]
 
         def __post_init__(self) -> None:
-            from gravitino.api.tag.tag_value import TagValue
-
             if not self.values:
                 raise ValueError("Allowed values must not be empty")
             for value in self.values:
