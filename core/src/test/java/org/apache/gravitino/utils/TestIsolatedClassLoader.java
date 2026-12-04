@@ -20,12 +20,15 @@
 package org.apache.gravitino.utils;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
 import java.util.jar.JarEntry;
@@ -296,6 +299,74 @@ public class TestIsolatedClassLoader {
       } finally {
         pool.release(second);
       }
+    }
+  }
+
+  @Test
+  public void testBuildClassLoaderAddsSharedJarsOnce() throws Exception {
+    Path root = Files.createTempDirectory(tempDir, "shared-libs");
+    Path shared = Files.createDirectories(root.resolve("shared-libs/fixture"));
+    Path sharedJar = shared.resolve("classloader-fixture.jar");
+    Files.copy(Paths.get(fixtureJar.toURI()), sharedJar);
+    Path catalogLibs = Files.createDirectories(root.resolve("catalogs/fileset/libs"));
+    Path authorizationLibs = Files.createDirectories(root.resolve("authorizations/ranger/libs"));
+    Files.write(
+        catalogLibs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+        Arrays.asList("# shared jars", "", "../../../shared-libs/fixture/classloader-fixture.jar"),
+        StandardCharsets.UTF_8);
+    Files.write(
+        authorizationLibs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+        Collections.singletonList("../../../shared-libs/fixture/classloader-fixture.jar"),
+        StandardCharsets.UTF_8);
+
+    try (IsolatedClassLoader loader =
+        IsolatedClassLoader.buildClassLoader(
+            Arrays.asList(catalogLibs.toString(), authorizationLibs.toString()))) {
+      Assertions.assertEquals("loaded", loadValue(loader));
+      URL[] urls = loader.getInternalClassLoader().getURLs();
+      URL expected = sharedJar.toFile().getAbsoluteFile().toURI().toURL();
+      Assertions.assertEquals(
+          1,
+          Arrays.stream(urls).filter(url -> url.equals(expected)).count(),
+          Arrays.toString(urls));
+    }
+  }
+
+  @Test
+  public void testBuildClassLoaderRejectsMissingSharedJar() throws Exception {
+    Path libs = Files.createTempDirectory(tempDir, "missing-shared-jar");
+    Files.write(
+        libs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+        Collections.singletonList("../no-such.jar"),
+        StandardCharsets.UTF_8);
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> IsolatedClassLoader.buildClassLoader(Collections.singletonList(libs.toString())));
+    Assertions.assertTrue(exception.getMessage().contains("no-such.jar"), exception.getMessage());
+  }
+
+  /** Closing one loader must not close a jar that another loader is still reading from. */
+  @Test
+  public void testResourceReadSurvivesCloseOfLoaderSharingJar() throws Exception {
+    String resource = PROVIDER.replace('.', '/') + ".class";
+    IsolatedClassLoader first = newFixtureLoader();
+    IsolatedClassLoader second = newFixtureLoader();
+    try {
+      try (InputStream firstStream =
+          first.withClassLoader(cl -> cl.getResourceAsStream(resource))) {
+        Assertions.assertNotNull(firstStream);
+      }
+      try (InputStream secondStream =
+          second.withClassLoader(cl -> cl.getResourceAsStream(resource))) {
+        Assertions.assertNotNull(secondStream);
+        first.close();
+        Assertions.assertTrue(secondStream.readAllBytes().length > 0);
+      }
+    } finally {
+      first.close();
+      second.close();
     }
   }
 

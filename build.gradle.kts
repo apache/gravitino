@@ -605,7 +605,9 @@ subprojects {
     return@subprojects
   }
 
+  // Modules that only assemble third-party jars for the binary package and are never published.
   val isHiveMetastoreLib = project.path in setOf(
+    ":catalogs:hadoop3-client-libs",
     ":catalogs:hive-metastore2-libs",
     ":catalogs:hive-metastore3-libs"
   )
@@ -1290,6 +1292,7 @@ fun Project.contributesRuntimeJarsToPackageLibs(): Boolean {
     !name.startsWith("hive-metastore") &&
     !name.startsWith("trino-connector") &&
     name != "hadoop-common" &&
+    name != "hadoop3-client-libs" &&
     name != "integration-test" &&
     parentName != "bundles" &&
     parentName != "maintenance" &&
@@ -1332,14 +1335,9 @@ extra["packageLibsJarNames"] =
 // does not delegate to the server class loader, and must keep their own copies.
 fun pruneJarsDuplicatedInPackageLibs(packageDir: File) {
   val serverLibsDir = packageDir.resolve("libs")
-  val pluginLibsDirs =
-    listOf("catalogs", "authorizations").flatMap { parent ->
-      packageDir.resolve(parent).listFiles()?.map { it.resolve("libs") } ?: emptyList()
-    } + listOf("iceberg-rest-server", "lance-rest-server").map { packageDir.resolve("$it/libs") }
-
   var prunedFiles = 0
   var prunedBytes = 0L
-  pluginLibsDirs.filter { it.isDirectory }.forEach { libsDir ->
+  pluginLibsDirs(packageDir).forEach { libsDir ->
     libsDir.listFiles { f -> f.isFile && f.name.endsWith(".jar") }?.forEach { jar ->
       val serverJar = serverLibsDir.resolve(jar.name)
       if (serverJar.isFile &&
@@ -1354,6 +1352,60 @@ fun pruneJarsDuplicatedInPackageLibs(packageDir: File) {
   }
   logger.lifecycle(
     "Pruned $prunedFiles plugin jars ($prunedBytes bytes) already provided by ${serverLibsDir.path}"
+  )
+}
+
+// The top-level libs directories of the catalogs and authorization plugins in the binary package.
+// They are only loaded by IsolatedClassLoader.
+fun catalogAndAuthorizationLibsDirs(packageDir: File): List<File> =
+  listOf("catalogs", "authorizations").flatMap { parent ->
+    packageDir.resolve(parent).listFiles()?.map { it.resolve("libs") } ?: emptyList()
+  }.filter { it.isDirectory }
+
+// The top-level libs directories of the plugins (catalogs, authorization plugins and auxiliary
+// services) in the binary package.
+fun pluginLibsDirs(packageDir: File): List<File> =
+  catalogAndAuthorizationLibsDirs(packageDir) +
+    listOf("iceberg-rest-server", "lance-rest-server")
+      .map { packageDir.resolve("$it/libs") }
+      .filter { it.isDirectory }
+
+// Keeps a single copy of the jars in package/shared-libs/<name>: every catalog or authorization
+// plugin libs directory that carries a byte-identical copy drops it and lists the shared jar in its
+// shared libs manifest (IsolatedClassLoader.SHARED_LIBS_MANIFEST), which IsolatedClassLoader adds
+// to the classpath. Each class loader still loads its own classes from the shared jar. Auxiliary
+// services keep their own copies, because they can also be started standalone from the package.
+fun shareJarsWithPlugins(packageDir: File, sharedDir: File) {
+  val sharedJars = sharedDir.listFiles { f -> f.isFile && f.name.endsWith(".jar") }
+    ?.sortedBy { it.name } ?: emptyList()
+  var removedFiles = 0
+  var removedBytes = 0L
+  catalogAndAuthorizationLibsDirs(packageDir).forEach { libsDir ->
+    val entries = mutableListOf<String>()
+    sharedJars.forEach { sharedJar ->
+      val jar = libsDir.resolve(sharedJar.name)
+      if (jar.isFile) {
+        if (jar.length() == sharedJar.length() &&
+          Files.mismatch(jar.toPath(), sharedJar.toPath()) == -1L
+        ) {
+          removedBytes += jar.length()
+          removedFiles++
+          jar.delete()
+          entries.add(libsDir.toPath().relativize(sharedJar.toPath()).toString().replace('\\', '/'))
+        } else {
+          logger.warn("Keeping ${jar.path}: it differs from the shared copy ${sharedJar.path}")
+        }
+      }
+    }
+    if (entries.isNotEmpty()) {
+      val manifest = libsDir.resolve("shared-libs.txt")
+      val existing = if (manifest.isFile) manifest.readLines() else emptyList()
+      manifest.writeText((existing + entries).joinToString("\n", postfix = "\n"))
+    }
+  }
+  logger.lifecycle(
+    "Shared ${sharedJars.size} jars in ${sharedDir.path}, removed $removedFiles plugin copies " +
+      "($removedBytes bytes)"
   )
 }
 
@@ -1469,6 +1521,10 @@ tasks {
       }
 
       pruneJarsDuplicatedInPackageLibs(distributionPackageDir.asFile)
+      shareJarsWithPlugins(
+        distributionPackageDir.asFile,
+        distributionPackageDir.asFile.resolve("shared-libs/hadoop3-client")
+      )
 
       // Copy the all directory distribution/package to distribution/package-all
       copy {
@@ -1755,6 +1811,7 @@ tasks {
         it.name != "docs" &&
         it.name != "hadoop-auth" &&
         it.name != "hadoop-common" &&
+        it.name != "hadoop3-client-libs" &&
         it.name != "web" &&
         it.name != "web-v2" &&
         it.parent?.name != "bundles" &&
@@ -1787,6 +1844,7 @@ tasks {
       ":catalogs:catalog-lakehouse-iceberg:copyLibAndConfig",
       ":catalogs:catalog-lakehouse-paimon:copyLibAndConfig",
       ":catalogs:catalog-model:copyLibAndConfig",
+      ":catalogs:hadoop3-client-libs:copyLibs",
       ":catalogs:hive-metastore2-libs:copyLibs",
       ":catalogs:hive-metastore3-libs:copyLibs",
       ":catalogs:catalog-lakehouse-generic:copyLibAndConfig",

@@ -21,13 +21,19 @@ package org.apache.gravitino.utils;
 import com.google.common.collect.Lists;
 import java.io.Closeable;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URLConnection;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.JavaVersion;
@@ -43,6 +49,15 @@ public class IsolatedClassLoader implements Closeable {
 
   public static final Class<?> CUSTOM_CLASS_LOADER_CLASS =
       IsolatedClassLoader.CustomURLClassLoader.class;
+
+  /**
+   * Name of the optional manifest in a library directory that lists jars stored outside that
+   * directory, one path per line relative to the directory. The binary package keeps a single copy
+   * of jars needed by several plugins (for example the shaded Hadoop client) in a shared directory,
+   * and each plugin's libs directory lists the ones it uses in this file. Blank lines and lines
+   * starting with {@code #} are ignored.
+   */
+  public static final String SHARED_LIBS_MANIFEST = "shared-libs.txt";
 
   private static final Logger LOG = LoggerFactory.getLogger(IsolatedClassLoader.class);
 
@@ -141,6 +156,9 @@ public class IsolatedClassLoader implements Closeable {
   public static IsolatedClassLoader buildClassLoader(List<String> libAndResourcesPaths) {
     // Listing all the classPath under the package path and build the isolated class loader.
     List<URL> classPathContents = Lists.newArrayList();
+    // Several paths of one class loader (e.g. a catalog and its authorization plugin) may list the
+    // same shared jar, add it only once.
+    Set<String> sharedJars = new HashSet<>();
     for (String path : libAndResourcesPaths) {
       File folder = new File(path);
       if (!folder.exists() || !folder.isDirectory() || !folder.canRead() || !folder.canExecute()) {
@@ -159,6 +177,9 @@ public class IsolatedClassLoader implements Closeable {
                   LOG.warn("Failed to read jar file: {}", f.getAbsolutePath(), e);
                 }
               });
+
+      // Add the jars listed in the shared libs manifest, if any.
+      addSharedJars(folder, sharedJars, classPathContents);
 
       // Add itself to the classpath.
       try {
@@ -201,6 +222,26 @@ public class IsolatedClassLoader implements Closeable {
     public CustomURLClassLoader(URL[] urls, ClassLoader parent, ClassLoader baseClassLoader) {
       super(urls, parent);
       this.baseClassLoader = baseClassLoader;
+    }
+
+    @Override
+    public InputStream getResourceAsStream(String name) {
+      URL url = getResource(name);
+      if (url == null) {
+        return null;
+      }
+
+      try {
+        // Jars in a shared directory are opened by several class loaders. URLClassLoader reads
+        // resources through the JVM-wide JarFile cache and closes those cached JarFiles in close(),
+        // so closing one catalog's loader could break a resource read of another one. Read the
+        // resource without the cache; the JarFile is then closed together with the stream.
+        URLConnection connection = url.openConnection();
+        connection.setUseCaches(false);
+        return connection.getInputStream();
+      } catch (IOException e) {
+        return null;
+      }
     }
 
     @Override
@@ -343,5 +384,45 @@ public class IsolatedClassLoader implements Closeable {
 
   private String classToPath(String name) {
     return name.replaceAll("\\.", "/") + ".class";
+  }
+
+  private static void addSharedJars(
+      File folder, Set<String> addedSharedJars, List<URL> classPathContents) {
+    File manifest = new File(folder, SHARED_LIBS_MANIFEST);
+    if (!manifest.isFile()) {
+      return;
+    }
+
+    List<String> lines;
+    try {
+      lines = Files.readAllLines(manifest.toPath(), StandardCharsets.UTF_8);
+    } catch (IOException e) {
+      throw new IllegalArgumentException(
+          String.format("Failed to read shared libs manifest: %s", manifest.getAbsolutePath()), e);
+    }
+
+    for (String line : lines) {
+      String entry = line.trim();
+      if (entry.isEmpty() || entry.startsWith("#")) {
+        continue;
+      }
+
+      File jar = folder.toPath().resolve(entry).normalize().toFile();
+      if (!jar.isFile() || !jar.canRead()) {
+        throw new IllegalArgumentException(
+            String.format(
+                "Shared jar %s listed in %s does not exist or is not readable",
+                jar.getAbsolutePath(), manifest.getAbsolutePath()));
+      }
+
+      if (addedSharedJars.add(jar.getAbsolutePath())) {
+        try {
+          classPathContents.add(jar.toURI().toURL());
+        } catch (MalformedURLException e) {
+          throw new IllegalArgumentException(
+              String.format("Invalid shared jar path: %s", jar.getAbsolutePath()), e);
+        }
+      }
+    }
   }
 }
