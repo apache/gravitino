@@ -1778,10 +1778,10 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
 
   /**
    * Invokes a Glue SDK call and converts the failures that do not depend on the object (credential,
-   * region, throttling, invalid input, access denied, timeout and transport failures) through
-   * {@link GlueExceptionConverter#toClientException}. Any other {@link SdkException} is rethrown
-   * unchanged so each call site's own catch block still applies its not-found/already-exists
-   * semantics.
+   * region, throttling, transient failures of the Glue service, invalid input, access denied,
+   * timeout and transport failures) through {@link GlueExceptionConverter#toClientException}. Any
+   * other {@link SdkException} is rethrown unchanged so each call site's own catch block still
+   * applies its not-found/already-exists semantics.
    */
   private <T> T callGlue(Supplier<T> call, String context) {
     try {
