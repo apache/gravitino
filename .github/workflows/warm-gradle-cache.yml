@@ -62,10 +62,6 @@ jobs:
             25
             17
 
-      - name: Free up disk space
-        if: steps.warm.outputs.cache-hit != 'true'
-        run: dev/ci/util_free_space.sh
-
       - name: Seed from a previous verified cache
         if: steps.warm.outputs.cache-hit != 'true' && steps.warm.outputs.matched-key != ''
         uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
@@ -76,6 +72,11 @@ jobs:
       - name: Seed the first verified build from a default-branch setup-java cache
         if: steps.warm.outputs.matched-key == ''
         uses: ./.github/actions/restore-default-gradle-cache
+
+      # The legacy cache lookup uses Node, which util_free_space.sh removes.
+      - name: Free up disk space
+        if: steps.warm.outputs.cache-hit != 'true'
+        run: dev/ci/util_free_space.sh
 
       - name: Warm and verify dependencies against the CI builds
         if: steps.warm.outputs.cache-hit != 'true'
