@@ -191,6 +191,8 @@ class TestArticleModels(unittest.TestCase):
             {"terms": "abc"},
             {"objects": [None]},
             {"properties": {"a": None}},
+            {"properties": {"": "value"}},
+            {"properties": {"   ": "value"}},
         ):
             with self.subTest(fields=fields), self.assertRaises(
                 IllegalArgumentException

@@ -241,10 +241,10 @@ class ArticleCreate:  # pylint: disable=too-many-instance-attributes
         Precondition.check_argument(
             isinstance(self.properties, Mapping)
             and all(
-                isinstance(key, str) and isinstance(value, str)
+                isinstance(key, str) and bool(key.strip()) and isinstance(value, str)
                 for key, value in self.properties.items()
             ),
-            "Article properties must be a string-to-string mapping",
+            "Article properties must be a string-to-string mapping with nonblank keys",
         )
         object.__setattr__(self, "properties", MappingProxyType(dict(self.properties)))
 
