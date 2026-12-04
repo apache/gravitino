@@ -297,6 +297,24 @@ public class TestSemanticModelOperationDispatcher {
   }
 
   @Test
+  public void testMoveToMissingSchemaIsRejectedBeforePersistence() {
+    SemanticModel created =
+        dispatcher.createSemanticModel(
+            MODEL_IDENT, "Original", validDefinition(), Map.of(), sources(validDefinition()));
+
+    NoSuchSchemaException exception =
+        assertThrows(
+            NoSuchSchemaException.class,
+            () ->
+                dispatcher.alterSemanticModel(
+                    MODEL_IDENT,
+                    SemanticModelSourceUpdate.preserve(),
+                    SemanticModelChange.rename("moved_model", "missing_schema")));
+    assertTrue(exception.getMessage().contains("missing_schema"));
+    assertEquals(created, dispatcher.loadSemanticModel(MODEL_IDENT));
+  }
+
+  @Test
   public void testRejectedDefinitionReplacementDoesNotPersistOtherChanges() {
     SemanticModel original =
         dispatcher.createSemanticModel(

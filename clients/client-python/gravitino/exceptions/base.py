@@ -364,7 +364,7 @@ class BackingTagAlreadyBoundException(AlreadyExistsException):
 
 
 class NonEmptyDomainException(NotEmptyException):
-    """A domain with subdomains cannot be deleted."""
+    """A domain with subdomains, glossary terms, or Knowledge Base Articles cannot be deleted."""
 
 
 class IllegalOntologyException(IllegalArgumentException):

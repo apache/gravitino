@@ -42,6 +42,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
@@ -126,6 +127,7 @@ import org.apache.gravitino.server.web.ServerHealth;
 import org.apache.gravitino.server.web.Utils;
 import org.apache.gravitino.server.web.filter.authorization.AuthorizationExecutor;
 import org.apache.gravitino.server.web.filter.authorization.AuthorizeExecutorFactory;
+import org.apache.gravitino.server.web.rest.ArticleOperations;
 import org.apache.gravitino.server.web.rest.CatalogOperations;
 import org.apache.gravitino.server.web.rest.DomainMembershipOperations;
 import org.apache.gravitino.server.web.rest.DomainOperations;
@@ -135,6 +137,7 @@ import org.apache.gravitino.server.web.rest.MetadataObjectDomainOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectPolicyOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectSemanticModelOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
+import org.apache.gravitino.server.web.rest.MetadataObjectTermOperations;
 import org.apache.gravitino.server.web.rest.OwnerOperations;
 import org.apache.gravitino.server.web.rest.PermissionOperations;
 import org.apache.gravitino.server.web.rest.PolicyOperations;
@@ -144,6 +147,7 @@ import org.apache.gravitino.server.web.rest.SemanticModelMetricOperations;
 import org.apache.gravitino.server.web.rest.SemanticModelOperations;
 import org.apache.gravitino.server.web.rest.TableOperations;
 import org.apache.gravitino.server.web.rest.TagOperations;
+import org.apache.gravitino.server.web.rest.TermOperations;
 import org.apache.gravitino.server.web.rest.ViewOperations;
 import org.apache.gravitino.tag.TagDispatcher;
 import org.apache.gravitino.tag.TagValue;
@@ -162,6 +166,8 @@ import org.glassfish.hk2.api.Descriptor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -479,9 +485,10 @@ public class TestGravitinoInterceptionService {
     }
   }
 
-  /** Verifies that every Domain endpoint rejects non-members before dispatch. */
+  /** Verifies that every domain and glossary endpoint rejects non-members before dispatch. */
   @Test
-  public void testDomainEndpointsValidateMetalakeMembershipBeforeDispatch() throws Throwable {
+  public void testDomainAndTermEndpointsValidateMetalakeMembershipBeforeDispatch()
+      throws Throwable {
     try (MockedStatic<PrincipalUtils> principals = mockStatic(PrincipalUtils.class);
         MockedStatic<AuthorizationUtils> authorization = mockStatic(AuthorizationUtils.class)) {
       principals.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
@@ -497,6 +504,9 @@ public class TestGravitinoInterceptionService {
       for (Class<?> resource :
           Arrays.asList(
               DomainOperations.class,
+              TermOperations.class,
+              MetadataObjectTermOperations.class,
+              ArticleOperations.class,
               DomainMembershipOperations.class,
               MetadataObjectDomainOperations.class)) {
         Descriptor descriptor = mock(Descriptor.class);
@@ -2380,6 +2390,33 @@ public class TestGravitinoInterceptionService {
       Assertions.assertFalse(
           RequestContext.isOperationFailureFired(),
           "operationFailureFired must stay false so HttpAuditFilter emits the HTTP-level event");
+    }
+  }
+
+  @Test
+  @ResourceLock(Resources.LOCALE)
+  public void testArticleOwnerGetUsesLocaleIndependentType() throws Throwable {
+    Method method =
+        OwnerOperations.class.getMethod(
+            "getOwnerForObject", String.class, String.class, String.class);
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    when(authorizer.canAccessArticle(any(), ArgumentMatchers.eq("metalake"), any(), any()))
+        .thenReturn(true);
+    Locale previous = Locale.getDefault();
+    try {
+      for (Locale locale : List.of(Locale.ROOT, Locale.forLanguageTag("tr-TR"))) {
+        Locale.setDefault(locale);
+        MethodInvocation invocation = mock(MethodInvocation.class);
+        when(invocation.getMethod()).thenReturn(method);
+        when(invocation.getArguments())
+            .thenReturn(new Object[] {"metalake", "knowledge_base_article", "guide"});
+        when(invocation.proceed()).thenReturn(Response.ok().build());
+        assertEquals(
+            200, invokeWithAuthorizer(authorizer, mock(EventBus.class), invocation).getStatus());
+        verify(invocation).proceed();
+      }
+    } finally {
+      Locale.setDefault(previous);
     }
   }
 

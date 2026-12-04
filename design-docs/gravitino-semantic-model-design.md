@@ -341,6 +341,9 @@ not transfer every model body. Callers use `loadSemanticModel` to retrieve selec
 Supported `SemanticModelChange` operations are:
 
 - `rename`: Changes the entity name and therefore the Ossie name produced by future serialization.
+  An optional target schema moves the model to another schema in the same catalog. A move keeps the
+  stable ID, so revisions, metrics, ontology mappings, and governance relations follow the model;
+  it also requires `CREATE_SEMANTIC_MODEL` authorization on the target schema.
 - `updateComment`: Replaces the model comment.
 - `setProperty` and `removeProperty`: Update Gravitino-specific properties.
 - `replaceDefinition`: Atomically replaces AI context, datasets, relationships, metrics, and custom

@@ -85,7 +85,14 @@ public interface MetadataObject {
      */
     DOMAIN,
     /** A metalake-wide vocabulary of concepts and relationships. */
-    ONTOLOGY;
+    ONTOLOGY,
+    /**
+     * A glossary term defines a business word in a metalake, and can be bound to the metadata
+     * objects and metrics behind it.
+     */
+    GLOSSARY_TERM,
+    /** A metalake-scoped Knowledge Base Article. */
+    KNOWLEDGE_BASE_ARTICLE;
   }
 
   /**

@@ -170,8 +170,10 @@ Gravitino supports different catalogs to manage the metadata in different source
 
 Gravitino provides governance features to manage metadata in a unified way. See:
 
+* [Business glossary](./glossary.md#business-glossary): define business terms and connect them to data and metrics.
 * [Domains](./domains.md): business groupings, membership and hierarchy.
 * [Manage domains in Gravitino](./manage-domains-in-gravitino.md): Java/Python examples, REST lifecycle and backing tags.
+* [Knowledge Base Articles](./knowledge-base-articles.md): publish explanations and find them from a term or data asset.
 * [Manage tags in Gravitino](./manage-tags-in-gravitino.md): a complete guide to using Gravitino
   to manage tags.
 * [Manage policies in Gravitino](./manage-policies-in-gravitino.md): a complete guide to using Gravitino
@@ -233,6 +235,7 @@ Gravitino provides security configurations for Gravitino, including HTTPS, authe
 * [Authentication](./security/how-to-authenticate.md): provides authentication configurations including simple, basic, OAuth, and Kerberos.
 * [Local users and groups](./security/local-users-and-groups.md): operator guide for the local user store behind HTTP Basic authentication, including service admin setup and `/api/idp` management APIs.
 * [Access Control](./security/access-control.md): provides access control configurations.
+* [Secret Manager](./security/secret-manager.md): stores connection secrets as URNs and returns plaintext through the secrets API.
 * [CORS](./security/how-to-use-cors.md): provides CORS configurations.
 
 ### Gravitino MCP Server

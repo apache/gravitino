@@ -178,8 +178,11 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
     def test_lifecycle_and_snapshots(self):
         name = "Finance_US_East"
         draft = self._domain(name)
-        self.assertEqual([name], self.lake.list_domains())
-        self.assertEqual(name, self.lake.list_domains_info()[0].name())
+        expected_names = ["General", name]
+        self.assertCountEqual(expected_names, self.lake.list_domains())
+        self.assertCountEqual(
+            expected_names, [domain.name() for domain in self.lake.list_domains_info()]
+        )
         self.assertEqual(name, self.lake.get_domain(name).name())
 
         # Mutations return new snapshots; the original draft retains its loaded state.
@@ -252,8 +255,12 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         self.assertIsNone(child.detach_from_parent().parent())
         self.assertEqual(parent.name(), child.parent())
 
-        # A tag with allowed values can back a domain, and backs at most one domain.
-        self.lake.create_tag("new tag", None, {}, ["finance", "risk"])
+        # A tag with allowed values cannot back a domain; a tag that accepts an
+        # assignment without a value can, and backs at most one domain.
+        self.lake.create_tag("valued tag", None, {}, ["finance", "risk"])
+        with self.assertRaises(IllegalArgumentException):
+            child.update_backing_tag("valued tag")
+        self.lake.create_tag("new tag", None, {})
         self.assertEqual("new tag", child.update_backing_tag("new tag").backing_tag())
         with self.assertRaises(BackingTagAlreadyBoundException):
             self.lake.create_domain("conflict", None, None, "new tag", False)
@@ -297,7 +304,7 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
 
     def test_members_relations_and_filters(self):
         catalog, table, hidden, view, semantic, fileset, model = self._catalogs()
-        self.lake.create_tag("department", None, {}, ["finance", "risk"])
+        self.lake.create_tag("department", None, {})
         self.lake.create_tag("risk", None, {})
         finance = self.lake.create_domain(
             "Finance_US_East", None, {}, "department", False
@@ -307,17 +314,15 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
             "Trading_US_with_spaces", None, {}, "trading", True
         )
 
-        # The schema grants Finance membership whatever its value; different tags accumulate,
-        # so the hidden table is in both Finance and Risk.
+        # The schema grants Finance membership; different tags accumulate, so the hidden
+        # table is in both Finance and Risk.
         catalog.as_schemas().load_schema("schema").supports_tags().assign_tags(
-            [{"name": "department", "value": "risk"}]
+            ["department"]
         )
         table.supports_tags().assign_tags(["trading"])
         hidden.supports_tags().assign_tags(["risk"])
-        fileset.supports_tags().assign_tags(
-            [{"name": "department", "value": "finance"}]
-        )
-        model.supports_tags().assign_tags([{"name": "department", "value": "risk"}])
+        fileset.supports_tags().assign_tags(["department"])
+        model.supports_tags().assign_tags(["department"])
 
         # The same table has both inherited and subdomain relations, with no precedence.
         members = {
@@ -763,10 +768,20 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
                 )
                 self.assertIsNone(relation.source().parent())
 
-    def test_membership_ignores_assignment_values(self):
+    def test_membership_matches_only_assignments_without_value(self):
         catalog, table = self._relational_table()
-        # An existing tag with an allowed-values list backs a domain without a value.
-        self.lake.create_tag("department", None, {}, ["finance", "risk"])
+        # An existing tag with an allowed-values list cannot back a domain.
+        self.lake.create_tag("allowed-values-tag", None, {}, ["finance", "risk"])
+        with self.assertRaises(IllegalArgumentException):
+            self.lake.create_domain("Finance", None, {}, "allowed-values-tag", False)
+        parent = self._domain("Parent")
+        with self.assertRaises(IllegalArgumentException):
+            parent.create_subdomain("Valued", None, {}, "allowed-values-tag", False)
+        with self.assertRaises(NoSuchDomainException):
+            self.lake.get_domain("Valued")
+
+        # An existing tag that accepts an assignment without a value can.
+        self.lake.create_tag("department", None, {})
         finance = self.lake.create_domain("Finance", None, {}, "department", False)
         self.assertEqual(
             "department", self.lake.get_domain(finance.name()).backing_tag()
@@ -786,20 +801,30 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         )
         direct = (DomainRelation.Type.DIRECT, None, None)
 
-        # Any value on an inherited or direct assignment matches.
+        # An assignment with a value does not make the object a member.
         catalog.supports_tags().assign_tags([{"name": "department", "value": "risk"}])
+        self._assert_table_relations(finance, table, set())
+
+        # An inherited assignment without a value does.
+        catalog.supports_tags().assign_tags(
+            ["department"], [{"name": "department", "value": "risk"}]
+        )
         self._assert_table_relations(finance, table, {inherited_catalog})
+
+        # A nearer assignment with a value overrides it.
         table.supports_tags().assign_tags([{"name": "department", "value": "finance"}])
+        self._assert_table_relations(finance, table, set())
+
+        # A direct assignment without a value matches.
+        table.supports_tags().assign_tags(
+            ["department"], [{"name": "department", "value": "finance"}]
+        )
         self._assert_table_relations(finance, table, {direct})
 
         # Removing the direct assignment reveals the inherited one, then no membership.
-        table.supports_tags().assign_tags(
-            tags_to_remove=[{"name": "department", "value": "finance"}]
-        )
+        table.supports_tags().assign_tags(tags_to_remove=["department"])
         self._assert_table_relations(finance, table, {inherited_catalog})
-        catalog.supports_tags().assign_tags(
-            tags_to_remove=[{"name": "department", "value": "risk"}]
-        )
+        catalog.supports_tags().assign_tags(tags_to_remove=["department"])
         self._assert_table_relations(finance, table, set())
 
     def test_multiple_subdomain_relations_and_backing_tag_identity(self):
@@ -912,16 +937,16 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         other = self._domain("Other")
         child = parent.create_subdomain("Child", None, {}, "child-tag", True)
 
-        self.lake.create_tag("existing-valued-tag", None, {}, ["finance"])
+        self.lake.create_tag("existing-valueless-tag", None, {}, [])
         bound = parent.create_subdomain(
             "Bound",
             "existing tag",
             {"key": "value"},
-            "existing-valued-tag",
+            "existing-valueless-tag",
             False,
         )
         self.assertEqual(parent.name(), bound.parent())
-        self.assertEqual("existing-valued-tag", bound.backing_tag())
+        self.assertEqual("existing-valueless-tag", bound.backing_tag())
         self.assertEqual({"key": "value"}, bound.properties())
         with self.assertRaises(DomainAlreadyExistsException):
             self.lake.alter_domain(other.name(), DomainChange.rename(parent.name()))

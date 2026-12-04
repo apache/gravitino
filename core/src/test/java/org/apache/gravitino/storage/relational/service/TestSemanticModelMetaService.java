@@ -32,6 +32,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,6 +56,7 @@ import org.apache.gravitino.semantic.Dataset;
 import org.apache.gravitino.semantic.DialectExpression;
 import org.apache.gravitino.semantic.Expression;
 import org.apache.gravitino.semantic.Metric;
+import org.apache.gravitino.semantic.SemanticModel;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.storage.RandomIdGenerator;
@@ -283,6 +285,131 @@ public class TestSemanticModelMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testRenameMovesModelAcrossSchemas() throws IOException {
+    SemanticModelMetaService service = SemanticModelMetaService.getInstance();
+    String oldName = GravitinoITUtils.genRandomName("move_model_old");
+    String newName = GravitinoITUtils.genRandomName("move_model_new");
+    SemanticModelEntity original =
+        semanticModelEntity(
+            RandomIdGenerator.INSTANCE.nextId(), oldName, "orders_v1", "v1 comment", "v1");
+    service.insertSemanticModel(original, false);
+    service.updateSemanticModel(
+        original.nameIdentifier(),
+        ignored -> semanticModelEntity(original.id(), oldName, "orders_v2", "v2 comment", "v2"));
+    SemanticModelEntity latest = service.getSemanticModelByIdentifier(original.nameIdentifier());
+
+    String targetSchemaName = GravitinoITUtils.genRandomName("target_semantic_schema");
+    long targetSchemaId = createAndInsertSchema(metalakeName, catalogName, targetSchemaName).id();
+    Namespace targetNamespace =
+        NamespaceUtil.ofSemanticModel(metalakeName, catalogName, targetSchemaName);
+    long lastChangeId = maxEntityChangeId();
+
+    SemanticModelEntity moved =
+        service.updateSemanticModel(
+            original.nameIdentifier(),
+            null,
+            true,
+            current -> withIdentity((SemanticModelEntity) current, targetNamespace, newName));
+
+    assertEquals(targetNamespace, moved.namespace());
+    assertEquals(newName, moved.name());
+    assertEquals(2, moved.revision());
+    assertEquals(latest.definition(), moved.definition());
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> service.getSemanticModelByIdentifier(original.nameIdentifier()));
+    assertTrue(service.listSemanticModelsByNamespace(namespace).isEmpty());
+    assertEquals(
+        List.of(moved.nameIdentifier()),
+        service.listSemanticModelsByNamespace(targetNamespace).stream()
+            .map(SemanticModelEntity::nameIdentifier)
+            .toList());
+    assertEquals(
+        original.id(), service.getSemanticModelIdBySchemaIdAndName(targetSchemaId, newName));
+    assertEquals(
+        "v1 comment",
+        service
+            .getSemanticModelByIdentifier(
+                moved.nameIdentifier(), SemanticModelRevisionSelector.numbered(1))
+            .comment());
+    assertEquals(2L, semanticModelIdentityVersions(original.id())[0]);
+    assertEquals(2, listSemanticModelVersions(original.id()).size());
+    assertEquals(
+        List.of(targetSchemaId),
+        liveSchemaIds("semantic_model_version_info", original.id()).stream().distinct().toList());
+    assertEquals(
+        List.of(targetSchemaId),
+        liveSchemaIds("semantic_model_metric_meta", original.id()).stream().distinct().toList());
+    assertEntityChange(lastChangeId, oldName, OperateType.ALTER);
+
+    // Cascading the source schema must not touch the moved model or its dependents.
+    assertTrue(
+        SchemaMetaService.getInstance()
+            .deleteSchema(NameIdentifier.of(metalakeName, catalogName, schemaName), true));
+    SemanticModelEntity afterCascade = service.getSemanticModelByIdentifier(moved.nameIdentifier());
+    assertEquals(moved.definition(), afterCascade.definition());
+    assertEquals(2, liveSchemaIds("semantic_model_version_info", original.id()).size());
+    assertEquals(1, liveSchemaIds("semantic_model_metric_meta", original.id()).size());
+
+    // Cascading the target schema removes it with the schema.
+    assertTrue(
+        SchemaMetaService.getInstance()
+            .deleteSchema(NameIdentifier.of(metalakeName, catalogName, targetSchemaName), true));
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> service.getSemanticModelByIdentifier(moved.nameIdentifier()));
+    assertTrue(liveSchemaIds("semantic_model_version_info", original.id()).isEmpty());
+    assertTrue(liveSchemaIds("semantic_model_metric_meta", original.id()).isEmpty());
+  }
+
+  @TestTemplate
+  public void testMoveRejectsTargetNameConflictAndMissingSchema() throws IOException {
+    SemanticModelMetaService service = SemanticModelMetaService.getInstance();
+    String name = GravitinoITUtils.genRandomName("move_conflict_model");
+    SemanticModelEntity original =
+        semanticModelEntity(RandomIdGenerator.INSTANCE.nextId(), name, "orders", "comment", "v1");
+    service.insertSemanticModel(original, false);
+
+    String targetSchemaName = GravitinoITUtils.genRandomName("target_semantic_schema");
+    createAndInsertSchema(metalakeName, catalogName, targetSchemaName);
+    Namespace targetNamespace =
+        NamespaceUtil.ofSemanticModel(metalakeName, catalogName, targetSchemaName);
+    SemanticModelEntity occupant =
+        SemanticModelEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName(name)
+            .withNamespace(targetNamespace)
+            .withDefinition(original.definition())
+            .withProperties(Map.of())
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    service.insertSemanticModel(occupant, false);
+
+    assertThrows(
+        EntityAlreadyExistsException.class,
+        () ->
+            service.updateSemanticModel(
+                original.nameIdentifier(),
+                null,
+                true,
+                current -> withIdentity((SemanticModelEntity) current, targetNamespace, name)));
+    Namespace missingNamespace =
+        NamespaceUtil.ofSemanticModel(metalakeName, catalogName, "missing_schema");
+    assertThrows(
+        NoSuchEntityException.class,
+        () ->
+            service.updateSemanticModel(
+                original.nameIdentifier(),
+                null,
+                true,
+                current -> withIdentity((SemanticModelEntity) current, missingNamespace, name)));
+    assertEquals(original, service.getSemanticModelByIdentifier(original.nameIdentifier()));
+    assertEquals(
+        List.of(schemaId),
+        liveSchemaIds("semantic_model_version_info", original.id()).stream().distinct().toList());
+  }
+
+  @TestTemplate
   public void testInsertWaitsForConcurrentSchemaCascadeDelete() throws Exception {
     String semanticModelName = GravitinoITUtils.genRandomName("concurrent_create_model");
     SemanticModelEntity semanticModel =
@@ -484,6 +611,127 @@ public class TestSemanticModelMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testPublishThroughStalePathIsRejectedAfterRenameOrMove() throws IOException {
+    String name = GravitinoITUtils.genRandomName("stale_publish");
+    SemanticModelEntity published =
+        semanticModelEntity(RandomIdGenerator.INSTANCE.nextId(), name, "orders", "original", "v1");
+    SemanticModelEntity draft =
+        SemanticModelEntity.builder()
+            .withId(published.id())
+            .withName(name)
+            .withNamespace(namespace)
+            .withComment(published.comment())
+            .withDefinition(published.definition())
+            .withProperties(published.properties())
+            .withAuditInfo(published.auditInfo())
+            .withRevision(1, SemanticModel.Status.DRAFT, null, null)
+            .build();
+    SemanticModelMetaService service = SemanticModelMetaService.getInstance();
+    service.insertSemanticModel(draft, false);
+    SemanticModelPO observed = service.getSemanticModelPOByIdentifier(draft.nameIdentifier());
+
+    String targetSchemaName = GravitinoITUtils.genRandomName("publish_target_schema");
+    createAndInsertSchema(metalakeName, catalogName, targetSchemaName);
+    Namespace targetNamespace =
+        NamespaceUtil.ofSemanticModel(metalakeName, catalogName, targetSchemaName);
+    String renamed = name + "_renamed";
+    service.updateSemanticModel(
+        draft.nameIdentifier(),
+        null,
+        true,
+        current -> withIdentity((SemanticModelEntity) current, targetNamespace, renamed));
+
+    // The path resolved before the move is stale, so publishing through it must not succeed.
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> service.publishObservedRevision(draft.nameIdentifier(), observed, 1, "publisher"));
+    NameIdentifier moved = NameIdentifier.of(targetNamespace, renamed);
+    assertEquals(
+        SemanticModel.Status.DRAFT,
+        service
+            .getSemanticModelByIdentifier(moved, SemanticModelRevisionSelector.numbered(1))
+            .status());
+
+    // A fresh read of the new path publishes normally.
+    service.publishRevision(moved, 1, "publisher");
+    assertEquals(
+        SemanticModel.Status.PUBLISHED,
+        service
+            .getSemanticModelByIdentifier(moved, SemanticModelRevisionSelector.numbered(1))
+            .status());
+  }
+
+  @TestTemplate
+  public void testAlterRenameAndDropGuardTheObservedSchema() throws IOException {
+    String name = GravitinoITUtils.genRandomName("observed_schema");
+    SemanticModelEntity original =
+        semanticModelEntity(RandomIdGenerator.INSTANCE.nextId(), name, "orders", "original", "v1");
+    SemanticModelMetaService service = SemanticModelMetaService.getInstance();
+    service.insertSemanticModel(original, false);
+    SemanticModelPO observed = service.getSemanticModelPOByIdentifier(original.nameIdentifier());
+    String targetSchemaName = GravitinoITUtils.genRandomName("target_semantic_schema");
+    createAndInsertSchema(metalakeName, catalogName, targetSchemaName);
+    Namespace targetNamespace =
+        NamespaceUtil.ofSemanticModel(metalakeName, catalogName, targetSchemaName);
+    // A concurrent move keeps the name, so only the schema guard detects the stale identifier.
+    Runnable moveKeepingName =
+        () -> {
+          try {
+            service.updateSemanticModel(
+                original.nameIdentifier(),
+                null,
+                true,
+                current -> withIdentity((SemanticModelEntity) current, targetNamespace, name));
+          } catch (IOException e) {
+            throw new AssertionError(e);
+          }
+        };
+
+    assertThrows(
+        NoSuchEntityException.class,
+        () ->
+            service.updateSemanticModel(
+                original.nameIdentifier(),
+                ignored -> {
+                  moveKeepingName.run();
+                  return semanticModelEntity(original.id(), name, "orders", "changed", "v1");
+                }));
+    NameIdentifier moved = NameIdentifier.of(targetNamespace, name);
+    assertEquals("original", service.getSemanticModelByIdentifier(moved).comment());
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> service.deleteObservedSemanticModel(original.nameIdentifier(), observed));
+    assertEquals(1, listSemanticModelVersions(original.id()).size());
+
+    // A stale rename through the old path fails after the model moves again.
+    SemanticModelPO movedObserved = service.getSemanticModelPOByIdentifier(moved);
+    assertThrows(
+        NoSuchEntityException.class,
+        () ->
+            service.updateSemanticModel(
+                moved,
+                null,
+                true,
+                current -> {
+                  try {
+                    service.updateSemanticModel(
+                        moved,
+                        null,
+                        true,
+                        model -> withIdentity((SemanticModelEntity) model, namespace, name));
+                  } catch (IOException e) {
+                    throw new AssertionError(e);
+                  }
+                  return withIdentity((SemanticModelEntity) current, targetNamespace, "other");
+                }));
+    assertEquals(
+        original.id(), service.getSemanticModelByIdentifier(original.nameIdentifier()).id());
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> service.deleteObservedSemanticModel(moved, movedObserved));
+  }
+
+  @TestTemplate
   public void testStaleDropReportsAlreadyDeleted() throws IOException {
     String semanticModelName = GravitinoITUtils.genRandomName("already_deleted_model");
     SemanticModelEntity original =
@@ -607,6 +855,41 @@ public class TestSemanticModelMetaService extends TestJDBCBackend {
         .withProperties(ImmutableMap.of("dataset", datasetName))
         .withAuditInfo(AUDIT_INFO)
         .build();
+  }
+
+  private static SemanticModelEntity withIdentity(
+      SemanticModelEntity current, Namespace newNamespace, String newName) {
+    return SemanticModelEntity.builder()
+        .withId(current.id())
+        .withName(newName)
+        .withNamespace(newNamespace)
+        .withComment(current.comment())
+        .withDefinition(current.definition())
+        .withProperties(current.properties())
+        .withAuditInfo(current.auditInfo())
+        .withRevision(
+            current.revision(), current.status(), current.publishedBy(), current.publishedAt())
+        .build();
+  }
+
+  private List<Long> liveSchemaIds(String table, Long semanticModelId) {
+    List<Long> schemaIds = new ArrayList<>();
+    try (SqlSession sqlSession =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        Connection connection = sqlSession.getConnection();
+        Statement statement = connection.createStatement();
+        ResultSet resultSet =
+            statement.executeQuery(
+                String.format(
+                    "SELECT schema_id FROM %s WHERE semantic_model_id = %d AND deleted_at = 0",
+                    table, semanticModelId))) {
+      while (resultSet.next()) {
+        schemaIds.add(resultSet.getLong("schema_id"));
+      }
+      return schemaIds;
+    } catch (SQLException e) {
+      throw new RuntimeException("SQL execution failed", e);
+    }
   }
 
   private SchemaPO getObservedSchemaPO() {

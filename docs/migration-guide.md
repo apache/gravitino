@@ -171,6 +171,25 @@ and shutdown steps in [Upgrade Gravitino](./how-to-upgrade.md) before applying t
   `org.apache.kafka.disallowed.login.modules` JVM property to re-enable it: the override replaces
   the default blocklist for every Kafka catalog in the Gravitino JVM, and everyone who can supply
   Kafka JAAS settings could then select the module.
+
+### Python client GVFS dependencies are optional
+
+`pip install apache-gravitino` now installs only the metadata client. The GVFS (fsspec) and
+storage backend dependencies moved to optional extras, so code that uses
+`gravitino.filesystem.gvfs` fails to import them after the upgrade unless an extra is installed.
+Install the extra that matches your storage:
+
+- `apache-gravitino[gvfs]`: shared GVFS dependencies only, for local `file://` filesets.
+- `apache-gravitino[hdfs]`, `[s3]`, `[gcs]`, `[oss]`, or `[azure]`: GVFS plus one storage backend.
+- `apache-gravitino[storage]`: GVFS plus all storage backends, matching what the 1.3 client
+  installed by default.
+
+```shell
+pip install "apache-gravitino[storage]"
+```
+
+See [Python Client](./how-to-use-python-client.md#python-client-api) for details.
+
 ### Policies are selected through tags
 
 - Direct policy associations with metadata objects are no longer read or written at runtime.

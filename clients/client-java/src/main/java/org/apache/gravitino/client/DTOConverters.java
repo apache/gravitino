@@ -688,8 +688,10 @@ class DTOConverters {
     }
 
     if (change instanceof SemanticModelChange.RenameSemanticModel) {
+      SemanticModelChange.RenameSemanticModel rename =
+          (SemanticModelChange.RenameSemanticModel) change;
       return new SemanticModelUpdateRequest.RenameSemanticModelRequest(
-          ((SemanticModelChange.RenameSemanticModel) change).getNewName());
+          rename.getNewName(), rename.getNewSchemaName().orElse(null));
 
     } else if (change instanceof SemanticModelChange.UpdateComment) {
       return new SemanticModelUpdateRequest.UpdateSemanticModelCommentRequest(

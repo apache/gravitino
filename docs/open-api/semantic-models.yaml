@@ -282,7 +282,11 @@ paths:
         enabled, source lookups also require the caller's permission to access the source metadata.
         Metadata-only updates do not revalidate sources. expectedRevision is required for a
         definition replacement and otherwise optional. If provided, it must match the latest
-        saved revision. A rename must be the only update and does not create a new revision.
+        saved revision. A rename must be the only update and does not create a new revision. A
+        rename with newSchemaName also moves the model to that schema in the same catalog; the move
+        additionally requires the privilege to create a Semantic Model in the target schema. Tags
+        and policies attached directly to the model are kept; those inherited, and draft
+        visibility, follow the model to the target schema.
       operationId: alterSemanticModel
       requestBody:
         required: true
@@ -1273,7 +1277,10 @@ components:
 
     RenameSemanticModelRequest:
       type: object
-      description: Renames the Semantic Model
+      description: >-
+        Renames the Semantic Model and optionally moves it to another schema in the same catalog.
+        The model keeps its revisions, publication state, metrics, ontology mappings, ownership,
+        tags, and policies.
       required:
         - "@type"
         - newName
@@ -1286,9 +1293,17 @@ components:
           type: string
           minLength: 1
           description: The new non-blank Semantic Model name
+        newSchemaName:
+          type: string
+          minLength: 1
+          description: >-
+            The target schema in the same catalog. Omit it to keep the current schema. The target
+            schema must exist. Requires a server that supports moving Semantic Models; older
+            servers ignore this field and only rename the model.
       example: {
         "@type": "rename",
-        "newName": "sales_model_v2"
+        "newName": "sales_model_v2",
+        "newSchemaName": "curated"
       }
 
     UpdateSemanticModelCommentRequest:

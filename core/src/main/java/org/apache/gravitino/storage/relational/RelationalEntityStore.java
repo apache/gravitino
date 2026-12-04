@@ -67,6 +67,7 @@ import org.apache.gravitino.cache.Coherence;
 import org.apache.gravitino.cache.EntityCache;
 import org.apache.gravitino.cache.EntityCacheKey;
 import org.apache.gravitino.cache.NoOpsCache;
+import org.apache.gravitino.domain.DefinitionMemberPage;
 import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
@@ -354,6 +355,9 @@ public class RelationalEntityStore
 
   @Override
   public boolean exists(NameIdentifier ident, Entity.EntityType entityType) throws IOException {
+    if (requiresUncachedRead(entityType)) {
+      return backend.exists(ident, entityType);
+    }
     // Same-key lock as get/publish so a mid-publication put cannot land between the blocked check
     // and contains.
     boolean cached =
@@ -512,7 +516,7 @@ public class RelationalEntityStore
       throws NoSuchEntityException, IOException {
     // Ontology mutations use the versioned service directly. Governance reads resolve its
     // identity from the same store without retaining a pre-rename or pre-drop snapshot.
-    if (entityType == Entity.EntityType.ONTOLOGY) {
+    if (requiresUncachedRead(entityType) || entityType == Entity.EntityType.ONTOLOGY) {
       return backend.get(ident, entityType);
     }
     Optional<E> cached =
@@ -563,6 +567,9 @@ public class RelationalEntityStore
   @Override
   public <E extends Entity & HasIdentifier> List<E> batchGet(
       List<NameIdentifier> idents, Entity.EntityType entityType, Class<E> clazz) {
+    if (requiresUncachedRead(entityType)) {
+      return backend.batchGet(idents, entityType);
+    }
     List<E> allEntities = new ArrayList<>();
     List<NameIdentifier> noCacheIdents =
         idents.stream()
@@ -824,6 +831,13 @@ public class RelationalEntityStore
   }
 
   @Override
+  public DefinitionMemberPage listDefinitionMembers(
+      NameIdentifier domain, int limit, int offset, Consumer<DomainEntity> authorize)
+      throws IOException {
+    return backend.listDefinitionMembers(domain, limit, offset, authorize);
+  }
+
+  @Override
   public List<DomainEntity> listSubDomains(NameIdentifier parentIdent) throws IOException {
     return backend.listSubDomains(parentIdent);
   }
@@ -1023,6 +1037,14 @@ public class RelationalEntityStore
     }
   }
 
+  // Definitions always require a store read. A transaction can see an older snapshot or its
+  // own uncommitted changes, so its reads must neither consume nor populate the shared cache.
+  private static boolean requiresUncachedRead(Entity.EntityType type) {
+    return type == Entity.EntityType.GLOSSARY_TERM
+        || type == Entity.EntityType.KNOWLEDGE_BASE_ARTICLE
+        || SqlSessions.hasActiveSession();
+  }
+
   /** Describes a batch write by its size and its first entity, for a conflict message. */
   private static String describeBatch(
       int size, @Nullable Entity.EntityType firstType, @Nullable NameIdentifier first) {
@@ -1084,6 +1106,10 @@ public class RelationalEntityStore
   }
 
   private <E extends Entity & HasIdentifier> void cacheIfEpochUnchanged(E entity, long epoch) {
+    if (entity.type() == Entity.EntityType.GLOSSARY_TERM
+        || entity.type() == Entity.EntityType.KNOWLEDGE_BASE_ARTICLE) {
+      return;
+    }
     if (cache instanceof BaseEntityCache && !BaseEntityCache.isCacheable(entity.type())) {
       // Uncached entities still invoke the cache's related-invalidation hook. There is no stale
       // value to publish, and taking this entity's key lock can nest locks inside that hook.

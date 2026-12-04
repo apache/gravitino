@@ -113,6 +113,7 @@ import org.apache.gravitino.dto.secret.SecretBindingDTO;
 import org.apache.gravitino.dto.secret.SecretReferenceDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogInUseException;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.GroupAlreadyExistsException;
 import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
 import org.apache.gravitino.exceptions.IllegalPrivilegeException;
@@ -139,6 +140,7 @@ import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.job.JobTemplateChange;
 import org.apache.gravitino.job.SupportsJobs;
+import org.apache.gravitino.kb.KnowledgeBaseArticleOperations;
 import org.apache.gravitino.ontology.Ontology;
 import org.apache.gravitino.ontology.OntologyChange;
 import org.apache.gravitino.ontology.OntologyDefinition;
@@ -189,6 +191,7 @@ public class GravitinoMetalake extends MetalakeDTO
 
   private final RESTClient restClient;
   private final SupportsOntologies ontologyOperations;
+  private final KnowledgeBaseArticleOperations articleOperations;
   private final MetadataObjectRoleOperations metadataObjectRoleOperations;
   private final MetadataObjectSecretOperations metadataObjectSecretOperations;
 
@@ -202,6 +205,7 @@ public class GravitinoMetalake extends MetalakeDTO
     super(name, comment, properties, auditDTO, owner);
     this.restClient = restClient;
     this.ontologyOperations = new OntologyClientOperations(restClient, name);
+    this.articleOperations = new ArticleOperations(name, restClient);
     MetadataObject metalakeObject = MetadataObjects.of(null, name, MetadataObject.Type.METALAKE);
     this.metadataObjectRoleOperations =
         new MetadataObjectRoleOperations(name, metalakeObject, restClient);
@@ -259,6 +263,12 @@ public class GravitinoMetalake extends MetalakeDTO
   @Override
   public NameIdentifier[] listOntologyMappings(String name) {
     return ontologyOperations.listOntologyMappings(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public KnowledgeBaseArticleOperations articleOperations() {
+    return articleOperations;
   }
 
   /**
@@ -554,8 +564,51 @@ public class GravitinoMetalake extends MetalakeDTO
       String comment,
       Map<String, String> properties)
       throws Exception {
+    testConnection(
+        catalogName,
+        type,
+        provider,
+        comment,
+        properties,
+        Collections.emptyMap(),
+        Collections.emptyMap());
+  }
+
+  /**
+   * Test whether a catalog can be created successfully with the specified parameters, without
+   * actually creating it. Secrets are resolved the same way as in {@link #createCatalog(String,
+   * Catalog.Type, String, String, Map, Map, Map)}.
+   *
+   * @param catalogName the name of the catalog.
+   * @param type the type of the catalog.
+   * @param provider the provider of the catalog.
+   * @param comment the comment of the catalog.
+   * @param properties the properties of the catalog.
+   * @param secretBindings optional property key → binding ({@code provider} + {@code plaintext}).
+   *     The plaintext is used only for this test and is never persisted.
+   * @param secretReferences optional property key → secret locator ({@code provider} plus
+   *     provider-specific attributes).
+   * @throws Exception if the test failed.
+   */
+  @Override
+  public void testConnection(
+      String catalogName,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
     CatalogCreateRequest req =
-        new CatalogCreateRequest(catalogName, type, provider, comment, properties);
+        new CatalogCreateRequest(
+            catalogName,
+            type,
+            provider,
+            comment,
+            properties,
+            SecretBindingDTO.fromSecretBindings(secretBindings),
+            SecretReferenceDTO.fromSecretReferences(secretReferences));
     req.validate();
 
     // The response maybe a `BaseResponse` (test successfully)  or an `ErrorResponse` (test failed),
@@ -1806,7 +1859,10 @@ public class GravitinoMetalake extends MetalakeDTO
    * @param object The metadata object
    * @return The owner of the metadata object. If the metadata object doesn't set the owner, it will
    *     return Optional.empty().
-   * @throws NoSuchMetadataObjectException If the metadata object is not found.
+   * @throws ForbiddenException If the caller cannot view the owner. The default authorizer also
+   *     returns this error when a glossary term or Knowledge Base Article is missing or hidden from
+   *     the caller.
+   * @throws NoSuchMetadataObjectException If the server reports the metadata object as missing.
    */
   public Optional<Owner> getOwner(MetadataObject object) throws NoSuchMetadataObjectException {
     OwnerResponse resp =
@@ -1831,6 +1887,7 @@ public class GravitinoMetalake extends MetalakeDTO
    * @param object The metadata object.
    * @param ownerName The name of the owner
    * @param ownerType The type of the owner, The owner can be a user or a group.
+   * @throws ForbiddenException If the caller lacks permission to transfer ownership.
    * @throws NotFoundException If the metadata object isn't found or the owner doesn't exist.
    */
   public void setOwner(MetadataObject object, String ownerName, Owner.Type ownerType)
