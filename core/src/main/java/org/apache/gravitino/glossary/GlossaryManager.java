@@ -1510,6 +1510,7 @@ public final class GlossaryManager {
     TermRelations relations =
         new TermRelations(lake, term.id(), head.getPublishedRevision() == null);
     relations.replace(previous);
+    Long uncheckedReplacement = previous.replacedBy();
     List<TermDomains.Edit> domainEdits = new ArrayList<>();
     Map<RelationType, Map<String, Long>> resolvedReferences = new EnumMap<>(RelationType.class);
     State state = State.SUBMITTED;
@@ -1517,7 +1518,13 @@ public final class GlossaryManager {
       TermRelations.Edit edge = TermRelations.Edit.from(change);
       TermDomains.Edit domain = TermDomains.Edit.from(change);
       if (edge != null) {
-        checkPreviousReplacement(lake, term, relations, edge, access);
+        // Later assignments in this request displace an endpoint already checked by name.
+        if (edge.setsReplacement() && uncheckedReplacement != null) {
+          if (uncheckedReplacement.equals(relations.replacement())) {
+            checkRetainedReference(lake, term, uncheckedReplacement, access);
+          }
+          uncheckedReplacement = null;
+        }
         Map<String, Long> resolved =
             resolvedReferences.computeIfAbsent(edge.type(), ignored -> new HashMap<>());
         String targetKey = GlossaryTermNames.key(edge.target());
@@ -1528,11 +1535,7 @@ public final class GlossaryManager {
                   previous.referenceNames(), relations.targets(edge.type()), edge.target());
         }
         if (!edge.add() && removedId != null) {
-          for (GlossaryTermEntity target :
-              terms.listTermsByIds(term.namespace(), lake, Set.of(removedId))) {
-            if (!access.canRead(target) || !readable.test(target))
-              throw new NoSuchTermException("Referenced term does not exist");
-          }
+          checkRetainedReference(lake, term, removedId, access);
           resolved.put(targetKey, removedId);
           relations.edit(edge, removedId);
         } else if (head.getPublishedRevision() == null
@@ -2776,18 +2779,14 @@ public final class GlossaryManager {
     return MetalakeMetaService.getInstance().getMetalakeIdByName(ident.namespace().level(0));
   }
 
-  private void checkPreviousReplacement(
-      long lake,
-      GlossaryTermEntity root,
-      TermRelations plan,
-      TermRelations.Edit edit,
-      GlossaryAccess access) {
-    if (edit.type() == RelationType.REPLACED_BY && edit.add() && plan.replacement() != null) {
-      for (GlossaryTermEntity endpoint :
-          terms.listTermsByIds(root.namespace(), lake, Set.of(plan.replacement()))) {
-        if (!access.canRead(endpoint) || !readable.test(endpoint)) {
-          throw new NoSuchTermException("Referenced term does not exist");
-        }
+  // A retained ID can be removed from the candidate after deletion. A surviving term must be
+  // readable.
+  private void checkRetainedReference(
+      long lake, GlossaryTermEntity root, long target, GlossaryAccess access) {
+    for (GlossaryTermEntity endpoint :
+        terms.listTermsByIds(root.namespace(), lake, Set.of(target))) {
+      if (!access.canRead(endpoint) || !readable.test(endpoint)) {
+        throw new NoSuchTermException("Referenced term does not exist");
       }
     }
   }
@@ -2810,13 +2809,13 @@ public final class GlossaryManager {
     }
     keys.remove(rootKey);
     Map<String, Long> targets = terms.getIdsByKeys(lake, keys);
-    Set<Long> endpoints = Set.copyOf(targets.values());
+    Set<Long> endpoints = new HashSet<>(targets.values());
+    if (!creating && edits.stream().anyMatch(TermRelations.Edit::setsReplacement)) {
+      endpoints.addAll(edges.neighbors(lake, root.id(), RelationType.REPLACED_BY, false));
+    }
     Set<Long> locks = new HashSet<>(endpoints);
     if (!creating) {
       locks.add(root.id());
-      if (edits.stream().anyMatch(edit -> edit.type() == RelationType.REPLACED_BY)) {
-        locks.addAll(edges.neighbors(lake, root.id(), RelationType.REPLACED_BY, false));
-      }
     }
     return edges.withHierarchyLock(
         lake,
@@ -2824,13 +2823,7 @@ public final class GlossaryManager {
         () -> {
           GlossaryTermEntity locked = creating ? root : terms.get(root.nameIdentifier());
           checkRoot.accept(locked);
-          Set<Long> visibleIds = new HashSet<>();
-          for (GlossaryTermEntity endpoint :
-              terms.listTermsByIds(root.namespace(), lake, endpoints)) {
-            if (access.canRead(endpoint) && readable.test(endpoint)) {
-              visibleIds.add(endpoint.id());
-            }
-          }
+          Set<Long> visibleIds = visibleEndpoints(lake, locked, endpoints, access);
           TermRelations plan = new TermRelations(lake, root.id(), creating);
           for (TermRelations.Edit edit : edits) {
             String key = GlossaryTermNames.key(edit.target());
@@ -2838,7 +2831,11 @@ public final class GlossaryManager {
             if (id == null || (!id.equals(root.id()) && !visibleIds.contains(id))) {
               throw new NoSuchTermException("Term %s does not exist", edit.target());
             }
-            checkPreviousReplacement(lake, root, plan, edit, access);
+            if (edit.setsReplacement()
+                && plan.replacement() != null
+                && !visibleIds.contains(plan.replacement())) {
+              throw new NoSuchTermException("Referenced term does not exist");
+            }
             plan.edit(edit, id);
           }
           plan.validate(depthLimit);

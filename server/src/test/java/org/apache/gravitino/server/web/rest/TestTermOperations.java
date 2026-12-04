@@ -658,7 +658,9 @@ public class TestTermOperations extends BaseOperationsTest {
             .request()
             .get()) {
       assertEquals(200, r.getStatus());
-      assertEquals("Whole", r.readEntity(TermListResponse.class).getTerms()[0].getName());
+      TermDTO[] neighbors = r.readEntity(TermListResponse.class).getTerms();
+      assertEquals(1, neighbors.length);
+      assertEquals("Whole", neighbors[0].getName());
     }
     try (Response r = target(BASE + "/Part/relations").request().get()) {
       assertEquals(400, r.getStatus());
@@ -666,6 +668,9 @@ public class TestTermOperations extends BaseOperationsTest {
     try (Response r =
         target(BASE + "/Part/relations").queryParam("direction", "unknown").request().get()) {
       assertEquals(400, r.getStatus());
+      String message = r.readEntity(ErrorResponse.class).getMessage();
+      assertTrue(message.contains("unknown"), message);
+      assertTrue(message.contains(Arrays.toString(RelationDirection.values())), message);
     }
   }
 

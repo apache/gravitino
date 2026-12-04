@@ -37,6 +37,10 @@ import org.apache.gravitino.storage.relational.service.GlossaryTermRevisions.Sna
 /** The net changes to one term's edges, calculated under the hierarchy mutex. */
 final class TermRelations {
   record Edit(RelationType type, String target, boolean add) {
+    boolean setsReplacement() {
+      return type == RelationType.REPLACED_BY && add;
+    }
+
     @Nullable
     static Edit from(TermChange change) {
       if (change instanceof TermChange.AddBroader c) {
@@ -132,11 +136,8 @@ final class TermRelations {
   Set<Long> changedEndpointsToAuthorize() {
     Set<Long> ids = new HashSet<>();
     for (RelationType type : RelationType.values()) {
-      ids.addAll(Sets.difference(proposed.get(type), original.get(type)));
+      ids.addAll(Sets.symmetricDifference(original.get(type), proposed.get(type)));
     }
-    ids.addAll(
-        Sets.difference(
-            original.get(RelationType.REPLACED_BY), proposed.get(RelationType.REPLACED_BY)));
     return ids;
   }
 

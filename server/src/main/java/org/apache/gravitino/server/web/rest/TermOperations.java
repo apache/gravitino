@@ -21,6 +21,7 @@ package org.apache.gravitino.server.web.rest;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import com.google.common.base.Preconditions;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
@@ -348,16 +349,14 @@ public class TermOperations {
   public Response listTermRelations(
       @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
       @PathParam("term") String term,
-      @QueryParam("direction") String direction,
+      @QueryParam("direction") @Nullable String direction,
       @QueryParam("status") @Nullable String status) {
     return execute(
         OperationType.LIST,
         metalake,
         term,
         () -> {
-          Preconditions.checkArgument(direction != null, "direction is required");
-          RelationDirection relation =
-              RelationDirection.valueOf(direction.toUpperCase(Locale.ROOT));
+          RelationDirection relation = parseRelationDirection(direction);
           return Response.ok(
                   new TermListResponse(
                       views.listTermRelations(metalake, term, relation, parseStatus(status))))
@@ -569,6 +568,19 @@ public class TermOperations {
     long version = Long.parseLong(value);
     Preconditions.checkArgument(version > 0, "version must be positive");
     return version;
+  }
+
+  private static RelationDirection parseRelationDirection(@Nullable String value) {
+    Preconditions.checkArgument(value != null, "direction is required");
+    for (RelationDirection direction : RelationDirection.values()) {
+      if (direction.name().equalsIgnoreCase(value)) {
+        return direction;
+      }
+    }
+    throw new IllegalArgumentException(
+        String.format(
+            "Invalid relation direction '%s', expected one of %s",
+            value, Arrays.toString(RelationDirection.values())));
   }
 
   private static GlossaryManager.Direction parseDirection(@Nullable String direction) {

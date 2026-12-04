@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -49,6 +50,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.apache.gravitino.domain.Domain;
+import org.apache.gravitino.dto.glossary.TermDTO;
 import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
 import org.apache.gravitino.exceptions.TermVersionConflictException;
@@ -370,11 +372,12 @@ class TestGlossaryRelations extends TestJDBCBackend {
     edit("Part", TermChange.rename("Piece"));
     GlossaryTermViews views = new GlossaryTermViews(manager);
     assertEquals(
-        "Piece",
-        views
-            .listTermRelations(LAKE, "Whole", GlossaryOperations.RelationDirection.CONTAINS, null)[
-            0]
-            .getName());
+        List.of("Piece"),
+        Arrays.stream(
+                views.listTermRelations(
+                    LAKE, "Whole", GlossaryOperations.RelationDirection.CONTAINS, null))
+            .map(TermDTO::getName)
+            .toList());
     assertEquals(
         List.of("Whole"),
         names(
@@ -400,6 +403,12 @@ class TestGlossaryRelations extends TestJDBCBackend {
         () -> edit("Old", TermChange.setReplacement("Draft successor")));
     assertEquals("Piece", views.getTerm(LAKE, "Old", null).getReplacedBy());
     assertNull(restricted.getTerm(LAKE, "Old", null).getReplacedBy());
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            restricted.alterTerm(
+                LAKE, "Old", null, new TermChange[] {TermChange.setReplacement("Next")}));
+    assertEquals("Piece", views.getTerm(LAKE, "Old", null).getReplacedBy());
 
     assertEquals(
         List.of("Old"),

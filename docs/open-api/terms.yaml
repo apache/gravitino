@@ -149,8 +149,8 @@ paths:
       tags:
         - glossary
       summary: Get a glossary term
-      description: Returns the definition and its visible direct broader, narrower and
-        related terms.
+      description: Returns the definition with its visible direct broader, narrower, related
+        and contained terms, and its visible designated successor.
       parameters:
         - in: query
           name: status

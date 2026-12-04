@@ -32,6 +32,7 @@ import java.util.TreeSet;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermRelMapper;
@@ -328,6 +329,10 @@ public final class GlossaryTermRelService {
   /**
    * Checks a candidate's outgoing edge before saving it. Publication rechecks the current endpoint
    * statuses while holding both endpoint locks.
+   *
+   * @throws NoSuchTermException if the proposed successor no longer exists
+   * @throws IllegalArgumentException if the replacement statuses are invalid or the edge forms a
+   *     cycle
    */
   public void validateProposedEdge(
       long lake, long from, long to, RelationType type, GlossaryTerm.Status proposedStatus) {
@@ -336,8 +341,10 @@ public final class GlossaryTermRelService {
           SessionUtils.getWithoutCommit(
               GlossaryTermMetaMapper.class,
               mapper -> mapper.listLookupEndpoints(lake, List.of(to)));
-      validateReplacementStatus(
-          proposedStatus.name(), targets.isEmpty() ? null : targets.get(0).getStatus());
+      if (targets.isEmpty()) {
+        throw new NoSuchTermException("Referenced term is no longer visible");
+      }
+      validateReplacementStatus(proposedStatus.name(), targets.get(0).getStatus());
     }
     checkDirectedCycle(lake, from, to, type);
   }
@@ -357,7 +364,7 @@ public final class GlossaryTermRelService {
     checkDirectedCycle(lake, from, to, type);
   }
 
-  private static void validateReplacementStatus(String source, @Nullable String successor) {
+  private static void validateReplacementStatus(String source, String successor) {
     Preconditions.checkArgument(
         GlossaryTerm.Status.DEPRECATED.name().equals(source)
             && GlossaryTerm.Status.APPROVED.name().equals(successor),
