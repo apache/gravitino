@@ -22,6 +22,20 @@ const path = require('node:path');
 const test = require('node:test');
 
 const warm = path.resolve(__dirname, '../../../dev/ci/gradle-cache/warm.sh');
+const lookup = fs.readFileSync(path.resolve(__dirname, '../../actions/lookup-warm-gradle-cache/action.yml'), 'utf8');
+
+test('looks up the exact verified key across branches before accepting a prefix match', () => {
+  const [exact, fallback] = lookup.split(/^    - /m).slice(1);
+  assert.doesNotMatch(exact, /restore-keys:/, 'a branch prefix can hide a default-branch exact hit');
+  assert.match(exact, /lookup-only: true/);
+  assert.match(fallback, /if: steps\.exact\.outputs\.cache-hit != 'true'/);
+  assert.match(fallback, /key: \$\{\{ steps\.exact\.outputs\.cache-primary-key \}\}/);
+  assert.match(fallback, /restore-keys: \|\s+verified-gradle-/);
+});
+
+test('includes gradle.properties in the verified cache key', () => {
+  assert.match(lookup, /hashFiles\([^)]*'\*\*\/gradle\.properties'/);
+});
 
 function runWarmup(t, { omit = '', offline = false, arch = 'X64' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'warm-gradle-'));
