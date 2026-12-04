@@ -208,6 +208,19 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void revisionReadsRequireCurrentArticleVisibilityEvenForAnEmptyPage() throws Exception {
+    as("writer", () -> manager.createArticle(LAKE, article("draft", ArticleStatus.DRAFT)));
+    assertThrows(
+        NoSuchKnowledgeBaseArticleException.class,
+        () -> as("viewer", () -> manager.listArticleRevisions(LAKE, "draft", 1, 1)));
+    assertThrows(
+        NoSuchKnowledgeBaseArticleException.class,
+        () -> as("viewer", () -> manager.getArticleRevision(LAKE, "draft", 1)));
+    assertEquals(
+        1L, as("writer", () -> manager.getArticleRevision(LAKE, "draft", 1)).article().revision());
+  }
+
+  @TestTemplate
   void summaryPagesApplyDraftVisibilityAndTypedOwnershipBeforeOffset() throws Exception {
     var publicArticle =
         as("writer", () -> manager.createArticle(LAKE, article("a", ArticleStatus.PUBLISHED)));

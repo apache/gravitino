@@ -56,6 +56,7 @@ import org.apache.gravitino.listener.api.event.OperationType;
 import org.apache.gravitino.listener.api.event.article.ArticleEvent;
 import org.apache.gravitino.listener.api.event.article.ArticleListEvent;
 import org.apache.gravitino.listener.api.event.article.ArticleMutationEvent;
+import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper;
 import org.apache.gravitino.storage.relational.po.KnowledgeBaseArticlePO;
@@ -294,6 +295,64 @@ public final class ArticleManager {
                   lake, withOwner(assets.preview(lake, withTerms, limit, offset)));
             });
     return Result.from(state);
+  }
+
+  /** A revision summary read from an authorized Article snapshot. */
+  public record RevisionSummary(
+      long revision, String title, ArticleStatus status, AuditInfo auditInfo)
+      implements ArticleRevisionSummary {}
+
+  /** Metadata and body read from one committed revision. */
+  public record Revision(KnowledgeBaseArticleEntity article, ArticleBody body) {}
+
+  /**
+   * Lists visible effective revisions in descending order.
+   *
+   * @param metalake the metalake name
+   * @param name the Article name
+   * @param limit the maximum number of entries
+   * @param offset the number of visible entries to skip
+   * @return the requested page
+   */
+  public ArticleRevisionPage listArticleRevisions(
+      String metalake, String name, int limit, int offset) {
+    ArticleTerms.checkPage(limit, offset);
+    NameIdentifier id = ident(metalake, name);
+    return readArticle(
+        id,
+        () -> articles.getForPreview(id),
+        (access, state) -> access.requireRead(id, state.article().id(), state.article().status()),
+        state -> {
+          var row = state.article();
+          return ArticleRevisionPage.of(
+              offset == 0
+                  ? List.of(
+                      new RevisionSummary(
+                          row.revision(), row.title(), row.status(), row.auditInfo()))
+                  : List.of(),
+              false);
+        });
+  }
+
+  /**
+   * Loads metadata, visible relations and stored source in one database snapshot.
+   *
+   * @param metalake the metalake name
+   * @param name the Article name
+   * @param revision the positive revision number
+   * @return the committed snapshot
+   */
+  public Revision getArticleRevision(String metalake, String name, long revision) {
+    Preconditions.checkArgument(revision > 0, "revision must be positive");
+    return SqlSessions.readSnapshotOrJoin(
+        () -> {
+          var row = loadArticle(metalake, name).article();
+          if (row.revision() != revision) {
+            throw new NoSuchKnowledgeBaseArticleException(
+                "Article %s has no visible revision %s", name, revision);
+          }
+          return new Revision(row, articles.getContent(ident(metalake, name)).body());
+        });
   }
 
   /** Reads the stored body and its token from the same row. */

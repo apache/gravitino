@@ -38,6 +38,38 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 public interface KnowledgeBaseArticleOperations {
 
   /**
+   * Lists readable committed revisions, newest first, using the Article page limits.
+   *
+   * <p>The open-source server lists only the current revision. An offset of zero returns that
+   * revision, a positive offset returns an empty page, and {@link ArticleRevisionPage#hasMore()} is
+   * always false.
+   *
+   * @param name the Article name
+   * @param limit the maximum number of summaries
+   * @param offset the number of visible revisions to skip
+   * @return the requested page
+   */
+  default ArticleRevisionPage listArticleRevisions(String name, int limit, int offset) {
+    throw new UnsupportedOperationException("Article revisions are not supported");
+  }
+
+  /**
+   * Loads the visible snapshot for a positive committed revision number.
+   *
+   * <p>The open-source server retains only the current revision. Once the Article advances to a new
+   * revision, the previous revision can no longer be loaded.
+   *
+   * @param name the Article name
+   * @param revision the committed revision number
+   * @return the selected snapshot
+   * @throws NoSuchKnowledgeBaseArticleException if the Article or revision does not exist or is
+   *     invisible to the caller
+   */
+  default ArticleRevision getArticleRevision(String name, long revision) {
+    throw new UnsupportedOperationException("Article revisions are not supported");
+  }
+
+  /**
    * Lists visible summaries matching the filter. Set {@link ArticlePage#hasMore()} when an
    * additional readable match follows the requested page.
    *

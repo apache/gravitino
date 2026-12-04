@@ -70,6 +70,7 @@ import org.apache.gravitino.kb.ArticleListFilter;
 import org.apache.gravitino.kb.ArticleManager;
 import org.apache.gravitino.kb.ArticleObjectIdentifier;
 import org.apache.gravitino.kb.ArticlePage;
+import org.apache.gravitino.kb.ArticleRevisionPage;
 import org.apache.gravitino.kb.ArticleStatus;
 import org.apache.gravitino.kb.ArticleSummary;
 import org.apache.gravitino.kb.ArticleTermBinding;
@@ -291,6 +292,40 @@ class TestArticleOperations extends BaseOperationsTest {
         articles.queryParam("objectType", "CATALOG").queryParam("name", "absent").request().get(),
         404,
         "NoSuchMetadataObjectException");
+  }
+
+  @Test
+  void readsCommittedRevisionAndSummary() throws IOException {
+    var row =
+        KnowledgeBaseArticleEntity.builder()
+            .withId(7L)
+            .withNamespace(Namespace.of("test"))
+            .withName("guide")
+            .withTitle("Guide")
+            .withRevision(3L)
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+    var body = ArticleBody.of(ArticleBody.Format.MARKDOWN, "# Guide");
+    var summary = new ArticleManager.RevisionSummary(3, row.title(), row.status(), row.auditInfo());
+    when(manager.listArticleRevisions("test", "guide", 20, 0))
+        .thenReturn(ArticleRevisionPage.of(List.of(summary), false));
+    when(manager.getArticleRevision("test", "guide", 3))
+        .thenReturn(new ArticleManager.Revision(row, body));
+    var revisions = target(BASE + "/guide/revisions");
+    try (Response response = revisions.request().get()) {
+      var page = success(response);
+      assertFalse(page.get("hasMore").asBoolean());
+      assertEquals("Guide", page.at("/revisions/0/title").asText());
+      assertEquals(3, page.at("/revisions/0/revision").asLong());
+      assertFalse(page.at("/revisions/0").has("isCurrent"));
+    }
+    try (Response response = revisions.path("3").request().get()) {
+      var snapshot = success(response);
+      assertEquals(3, snapshot.get("revision").asLong());
+      assertEquals("# Guide", snapshot.at("/body/content").asText());
+      assertFalse(snapshot.get("article").has("revisionToken"));
+    }
+    assertError(revisions.path("latest").request().get(), 400, "NumberFormatException");
   }
 
   @Test
