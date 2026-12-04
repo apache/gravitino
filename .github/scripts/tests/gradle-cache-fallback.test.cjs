@@ -21,7 +21,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const finder = path.resolve(__dirname, '../../actions/setup-java-with-cache/find-default-cache.sh');
+const finder = path.resolve(__dirname, '../../actions/restore-default-gradle-cache/find-default-cache.sh');
 const prefix = `setup-java-Linux-${process.arch}-gradle-`;
 const key = prefix + 'a'.repeat(64);
 
