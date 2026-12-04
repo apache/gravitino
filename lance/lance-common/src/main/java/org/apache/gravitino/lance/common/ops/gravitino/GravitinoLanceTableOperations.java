@@ -36,12 +36,16 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.authorization.TableLocationAuthorizationContext;
 import org.apache.gravitino.exceptions.NoSuchTableException;
+import org.apache.gravitino.lance.common.ops.LanceTableLocationAuthorizer;
 import org.apache.gravitino.lance.common.ops.LanceTableOperations;
 import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceTableAlterHandler.AlterColumnsGravitinoLance;
 import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceTableAlterHandler.DropColumns;
@@ -172,8 +176,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     // Reject unsupported record batches before any metadata or storage mutation.
     List<Column> columns = Lists.newArrayList();
     if (arrowStreamBody != null) {
-      org.apache.arrow.vector.types.pojo.Schema schema =
-          ArrowUtils.parseSchemaOnlyIpcStream(arrowStreamBody);
+      Schema schema = ArrowUtils.parseSchemaOnlyIpcStream(arrowStreamBody);
       columns = extractColumns(schema);
     }
 
@@ -194,12 +197,17 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     // Pass creation mode as property to delegate handling to LanceTableOperations
     createTableProperties.put(LANCE_CREATION_MODE, normalizeCreateMode(mode, tableId));
 
+    String schemaName = nsId.levelAtListPos(1);
+    Column[] columnArray = columns.toArray(new Column[0]);
     // Single call - mode is handled server-side
     Table t =
-        namespaceWrapper
-            .asTableCatalog(catalog)
-            .createTable(
-                tableIdentifier, columns.toArray(new Column[0]), null, createTableProperties);
+        runWithTableLocationAuthorization(
+            catalog,
+            schemaName,
+            () ->
+                namespaceWrapper
+                    .asTableCatalog(catalog)
+                    .createTable(tableIdentifier, columnArray, null, createTableProperties));
     Map<String, String> properties = t.properties();
     Map<String, String> effectiveStorageOptions =
         LancePropertiesUtils.resolveLanceStorageOptions(
@@ -253,16 +261,35 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     // Pass creation mode as property to delegate handling to LanceTableOperations
     copiedTableProperties.put(LANCE_CREATION_MODE, normalizeRegisterMode(mode, tableId));
 
+    String schemaName = nsId.levelAtListPos(1);
     // Single call - mode is handled server-side
     Table t =
-        namespaceWrapper
-            .asTableCatalog(catalog)
-            .createTable(tableIdentifier, new Column[] {}, null, copiedTableProperties);
+        runWithTableLocationAuthorization(
+            catalog,
+            schemaName,
+            () ->
+                namespaceWrapper
+                    .asTableCatalog(catalog)
+                    .createTable(tableIdentifier, new Column[] {}, null, copiedTableProperties));
 
     RegisterTableResponse response = new RegisterTableResponse();
     response.setProperties(t.properties());
     response.setLocation(t.properties().get(LANCE_LOCATION));
     return response;
+  }
+
+  private Table runWithTableLocationAuthorization(
+      Catalog catalog, String schemaName, Supplier<Table> createAction) {
+    LanceTableLocationAuthorizer authorizer = namespaceWrapper.tableLocationAuthorizer();
+    if (authorizer == null || authorizer == LanceTableLocationAuthorizer.NOOP) {
+      return createAction.get();
+    }
+    String catalogName = catalog.name();
+    return TableLocationAuthorizationContext.runWithAuthorizer(
+        (catalogLocation, tableLocation) ->
+            authorizer.authorizeTableLocation(
+                catalogName, schemaName, catalogLocation, tableLocation),
+        createAction);
   }
 
   @Override
@@ -408,7 +435,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     return table;
   }
 
-  private List<Column> extractColumns(org.apache.arrow.vector.types.pojo.Schema arrowSchema) {
+  private List<Column> extractColumns(Schema arrowSchema) {
     List<Column> columns = new ArrayList<>();
 
     for (org.apache.arrow.vector.types.pojo.Field field : arrowSchema.getFields()) {
@@ -430,8 +457,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
             .map(col -> CONVERTER.toArrowField(col.name(), col.dataType(), col.nullable()))
             .collect(Collectors.toList());
 
-    return JsonArrowSchemaConverter.convertToJsonArrowSchema(
-        new org.apache.arrow.vector.types.pojo.Schema(fields));
+    return JsonArrowSchemaConverter.convertToJsonArrowSchema(new Schema(fields));
   }
 
   private static String normalizeCreateMode(String mode, String tableId) {

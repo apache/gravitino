@@ -35,12 +35,14 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Catalog;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.SchemaChange;
+import org.apache.gravitino.authorization.TableLocationAuthorizationContext;
 import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.ManagedTableOperations;
 import org.apache.gravitino.catalog.lakehouse.lance.LanceTableOperations;
@@ -568,24 +570,57 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
   private String provisionTableLocation(
       NameIdentifier ident, Map<String, String> properties, Schema schema) {
     TableLocationProvider provider = tableLocationProvider;
-    String location =
-        provider.provisionTableLocation(
-            TableLocationContext.builder()
-                .withTableIdentifier(ident)
-                .withTableProperties(properties)
-                .withSchema(schema)
-                .withCatalogProperties(catalogProperties)
-                .build());
+    TableLocationContext context =
+        TableLocationContext.builder()
+            .withTableIdentifier(ident)
+            .withTableProperties(properties)
+            .withSchema(schema)
+            .withCatalogProperties(catalogProperties)
+            .build();
+    String catalogLocation = context.catalogProperties().get(Catalog.PROPERTY_LOCATION);
+    TableLocationAuthorizationContext.checkLocation(
+        catalogLocation, context.tableProperties().get(Table.PROPERTY_LOCATION));
+    String location = provider.provisionTableLocation(context);
 
-    // Only blankness is checked. The shape of the path belongs to the provider: nothing downstream
-    // appends to the location, and the value is stored verbatim so that a provider unprovisioning
-    // it later sees exactly the string it returned.
     Preconditions.checkArgument(
         StringUtils.isNotBlank(location),
         "Table location provider '%s' returned a null or blank location for table %s",
         provider.name(),
         ident);
 
+    try {
+      TableLocationAuthorizationContext.checkLocation(catalogLocation, location);
+    } catch (RuntimeException e) {
+      unprovisionRejectedLocation(provider, ident, properties, schema, location);
+      throw e;
+    }
     return location;
+  }
+
+  private void unprovisionRejectedLocation(
+      TableLocationProvider provider,
+      NameIdentifier ident,
+      Map<String, String> properties,
+      Schema schema,
+      String rejectedLocation) {
+    Map<String, String> unprovisionProperties = Maps.newHashMap(properties);
+    unprovisionProperties.put(Table.PROPERTY_LOCATION, rejectedLocation);
+    TableLocationContext unprovisionContext =
+        TableLocationContext.builder()
+            .withTableIdentifier(ident)
+            .withTableProperties(unprovisionProperties)
+            .withSchema(schema)
+            .withCatalogProperties(catalogProperties)
+            .build();
+    try {
+      provider.unprovisionTableLocation(unprovisionContext);
+    } catch (Exception unprovisionException) {
+      LOG.warn(
+          "Table location authorization rejected creation of table {}, and table location "
+              + "provider '{}' failed to unprovision the rejected location.",
+          ident,
+          provider.name(),
+          unprovisionException);
+    }
   }
 }
