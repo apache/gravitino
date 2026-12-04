@@ -59,6 +59,43 @@ import org.apache.gravitino.exceptions.TermVersionConflictException;
 @Evolving
 public interface GlossaryOperations {
 
+  /** Direction in which to read the direct relationships of a term. */
+  enum RelationDirection {
+    /** Immediate broader terms. */
+    BROADER,
+    /** Immediate narrower terms. */
+    NARROWER,
+    /** Peers linked in either direction. */
+    RELATED,
+    /** Terms contained by the requested term. */
+    CONTAINS,
+    /** Terms containing the requested term. */
+    CONTAINED_BY,
+    /** The designated successor. */
+    REPLACED_BY,
+    /** Predecessors naming the requested term as their successor. */
+    REPLACES
+  }
+
+  /**
+   * Lists the visible direct neighbors of a term in the requested direction.
+   *
+   * <p>The default implementation throws {@link UnsupportedOperationException}. Until the Java
+   * client implements this method, use {@code GET /metalakes/{metalake}/terms/{term}/relations}
+   * with the {@code direction} query parameter and optional {@code status}.
+   *
+   * @param name The root term name.
+   * @param direction The direction relative to the root.
+   * @param status Optional filter for both the root and its neighbors.
+   * @return Visible direct neighbors.
+   * @throws NoSuchTermException If the root is missing or excluded by visibility or status.
+   * @throws UnsupportedOperationException If direct relationship reads are not supported.
+   */
+  default GlossaryTerm[] listTermRelations(
+      String name, RelationDirection direction, @Nullable GlossaryTerm.Status status) {
+    throw new UnsupportedOperationException("Reading direct term relations is not supported");
+  }
+
   /**
    * Lists the names of the terms in the metalake that are visible to the caller.
    *
@@ -137,8 +174,7 @@ public interface GlossaryOperations {
    * @param name The name of the term.
    * @param changes The changes to apply.
    * @return The published term or candidate resulting from the request.
-   * @throws NoSuchTermException If the term, or a broader or related term in the changes, does not
-   *     exist or is not visible to the caller.
+   * @throws NoSuchTermException If the term or a referenced term is missing or hidden.
    * @throws TermAlreadyExistsException If the term is renamed to the name of another term, or its
    *     source reference is set to the one of another term.
    * @throws NotFoundException If a domain selected by name cannot be found or is a hidden draft. An

@@ -55,6 +55,16 @@ public class TestGlossaryContracts {
   }
 
   @Test
+  void testLegacyOperationsDoNotSupportDirectRelationReads() {
+    LegacyOperations operations = new LegacyOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            operations.listTermRelations(
+                "Customer", GlossaryOperations.RelationDirection.CONTAINS, null));
+  }
+
+  @Test
   void testUnsupportedRevisionHistory() {
     LegacyOperations operations = new LegacyOperations();
     Assertions.assertThrows(
