@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: warm-gradle-cache-${{ github.ref }}
@@ -64,16 +63,11 @@ jobs:
             25
             17
 
-      # Restoring a verified prefix would carry obsolete dependencies into every subsequent archive.
-      - name: Seed from the default-branch setup-java cache
-        if: steps.warm.outputs.cache-hit != 'true'
-        uses: ./.github/actions/restore-default-gradle-cache
-
-      # The legacy cache lookup uses Node, which util_free_space.sh removes.
       - name: Free up disk space
         if: steps.warm.outputs.cache-hit != 'true'
         run: dev/ci/util_free_space.sh
 
+      # Start new archives on a fresh runner. Even setup-java caches can contain an older verified fallback.
       - name: Warm and verify dependencies against the CI builds
         if: steps.warm.outputs.cache-hit != 'true'
         run: bash dev/ci/gradle-cache/warm.sh

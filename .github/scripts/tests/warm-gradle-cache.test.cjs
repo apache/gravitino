@@ -33,16 +33,21 @@ test('looks up the exact verified key across branches before accepting a prefix 
   assert.match(fallback, /restore-keys: \|\s+verified-gradle-/);
 });
 
-test('the producer only seeds a new key from the default-branch setup-java cache', () => {
+test('new verified archives start cold even when setup-java or older verified caches exist', () => {
   const workflow = fs.readFileSync(path.resolve(__dirname, '../../workflows/warm-gradle-cache.yml'), 'utf8');
   const producer = workflow.split(/^  restore-and-build:/m)[0];
   const steps = producer.split(/^      - /m);
-  const seed = steps.find(step => step.includes('uses: ./.github/actions/restore-default-gradle-cache'));
-  assert.ok(seed, 'new archives should reuse the setup-java cache when available');
-  assert.match(seed, /if: steps\.warm\.outputs\.cache-hit != 'true'/);
-  assert.doesNotMatch(producer, /uses: actions\/cache\/restore@/, 'old verified archives must not be restored and republished');
-  assert.match(steps.find(step => step.includes('uses: ./.github/actions/lookup-warm-gradle-cache')), /allow-prefix: 'false'/);
+  const lookupStep = steps.find(step => step.includes('uses: ./.github/actions/lookup-warm-gradle-cache'));
+  assert.match(lookupStep, /allow-prefix: 'false'/);
   assert.match(lookup, /if: [^\n]*inputs\.allow-prefix == 'true'/);
+  assert.doesNotMatch(producer, /uses: (actions\/cache(?:\/restore)?@|\.\/\.github\/actions\/(?:restore-default-gradle-cache|setup-java-with-cache))/);
+  const java = steps.find(step => step.includes('uses: actions/setup-java@'));
+  assert.ok(java);
+  assert.doesNotMatch(java, /\bcache:/);
+  for (const operation of ['bash dev/ci/gradle-cache/warm.sh', 'uses: actions/cache/save@']) {
+    const step = steps.find(step => step.includes(operation));
+    assert.match(step, /if: steps\.warm\.outputs\.cache-hit != 'true'/);
+  }
 });
 
 test('includes gradle.properties in the verified cache key', () => {
