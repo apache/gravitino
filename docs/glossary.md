@@ -22,6 +22,9 @@ license: "This software is licensed under the Apache License version 2."
   limitations under the License.
 -->
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 ## Business glossary
 
 A glossary term gives a business concept a shared definition within one metalake. For example,
@@ -48,12 +51,26 @@ exposes these core components:
 
 ## Create and publish a term
 
-The examples use Python with `httpx` to call the REST API under the default immediate-publication
-policy. Set `GRAVITINO_URI` to the server address, `METALAKE` to an existing test metalake, and
-`GRAVITINO_USER` to its owner for this simple-auth example. Use a metalake where the example term
-names are available. The walkthrough uses a published `Retail` subdomain of `Sales`, table column
-`dw.s.orders.amount`, and metric `volume` in semantic model `dw.s.metrics`. Substitute your own
-domain and objects when running it. See [managing domains](./manage-domains-in-gravitino.md).
+The examples call the REST API using `curl` or Python (`httpx`) under the default
+immediate-publication policy. Set `GRAVITINO_URI` to the server address, `METALAKE` to an existing
+test metalake, and `GRAVITINO_USER` to its owner for this simple-auth example. Use a metalake where
+the example term names are available. The walkthrough uses a published `Retail` subdomain of
+`Sales`, table column `dw.s.orders.amount`, and metric `volume` in semantic model `dw.s.metrics`.
+Substitute your own domain and objects when running it. See
+[managing domains](./manage-domains-in-gravitino.md).
+
+<Tabs groupId='language' queryString>
+<TabItem value="shell" label="REST">
+
+```shell
+export GRAVITINO_URI="http://localhost:8090"
+export METALAKE="test"
+export GRAVITINO_USER="admin"
+export API="${GRAVITINO_URI%/}/api/metalakes/${METALAKE}"
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
 
 ```pycon
 >>> import os
@@ -68,11 +85,41 @@ domain and objects when running it. See [managing domains](./manage-domains-in-g
 ...     return response.raise_for_status().json()
 ```
 
+</TabItem>
+</Tabs>
+
 Create a broader term, then save a draft with a definition, synonym, and domain. A term can have
 several broader terms. The server derives the inverse `narrower` relation. Use `related` for a
 symmetric association between terms outside the same ancestor chain. The server rejects cycles
 and hierarchy paths longer than 20 links. A hierarchy read follows only visible terms that match
 the requested status. A hidden or filtered term stops traversal along that path.
+
+<Tabs groupId='language' queryString>
+<TabItem value="shell" label="REST">
+
+```shell
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Sales measure"}' \
+  "${API}/terms"
+
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Order amount",
+    "definition": "Value of an order before discounts, in the order currency.",
+    "status": "DRAFT",
+    "synonyms": ["order value"],
+    "broader": ["Sales measure"],
+    "domains": ["Retail"]
+  }' \
+  "${API}/terms"
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
 
 ```pycon
 >>> parent = request("POST", "terms", json={"name": "Sales measure"})["term"]
@@ -87,6 +134,9 @@ the requested status. A hidden or filtered term stops traversal along that path.
 >>> draft["name"], draft["status"], draft["domains"]
 ('Order amount', 'DRAFT', ['Retail'])
 ```
+
+</TabItem>
+</Tabs>
 
 Names are unique in the metalake after trimming, collapsing whitespace and ignoring case. A name
 cannot also be a synonym. Several terms can share a synonym, so a lookup can return multiple
@@ -107,6 +157,28 @@ MCP tools expose only readable `APPROVED` terms. To publish this draft, send its
 `revisionToken` with the edit. If the term has changed, the server returns HTTP 409. Reload it,
 compare the changes, and apply the edit to the new revision if it still makes sense.
 
+<Tabs groupId='language' queryString>
+<TabItem value="shell" label="REST">
+
+```shell
+# Replace <DRAFT_REVISION_TOKEN> with term.revisionToken from the create response
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X PUT \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "expectedRevision": "<DRAFT_REVISION_TOKEN>",
+    "updates": [{"@type": "setStatus", "status": "APPROVED"}]
+  }' \
+  "${API}/terms/Order%20amount"
+
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  "${API}/terms/Order%20amount/hierarchy?direction=BROADER"
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
 ```pycon
 >>> path = "terms/" + quote(draft["name"], safe="")
 >>> approved = request("PUT", path, json={
@@ -120,6 +192,9 @@ compare the changes, and apply the edit to the new revision if it still makes se
 ['Sales measure']
 ```
 
+</TabItem>
+</Tabs>
+
 To read the term as it was first saved, list its business revisions by its current name and
 fetch the revision you need. The list is newest first. Pass the last returned ID as
 `beforeRevisionId` to continue. Both requests apply the caller's current permissions.
@@ -130,6 +205,22 @@ deleted endpoint's name does not restore that link. With authorization disabled 
 filter, saved names remain visible after deletion. Older revisions that lack saved names show the
 current name of a surviving endpoint and omit deleted endpoints.
 
+<Tabs groupId='language' queryString>
+<TabItem value="shell" label="REST">
+
+```shell
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  "${API}/terms/Order%20amount/revisions?limit=2"
+
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  "${API}/terms/Order%20amount/revisions/1"
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
 ```pycon
 >>> page = request("GET", path + "/revisions", params={"limit": 2})
 >>> page["revisions"]
@@ -138,7 +229,32 @@ current name of a surviving endpoint and omit deleted endpoints.
 'DRAFT'
 ```
 
+</TabItem>
+</Tabs>
+
 Here the old draft token is already stale. The rejected edit leaves the published definition intact.
+
+<Tabs groupId='language' queryString>
+<TabItem value="shell" label="REST">
+
+```shell
+# Reusing the stale draft revisionToken returns HTTP 409 TermVersionConflictException
+curl -i -u "${GRAVITINO_USER}:dummy" -X PUT \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "expectedRevision": "<DRAFT_REVISION_TOKEN>",
+    "updates": [{"@type": "updateDefinition", "newDefinition": "Includes discounts."}]
+  }' \
+  "${API}/terms/Order%20amount"
+
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  "${API}/terms/Order%20amount"
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
 
 ```pycon
 >>> try:
@@ -153,11 +269,38 @@ Here the old draft token is already stale. The rejected edit leaves the publishe
 'Value of an order before discounts, in the order currency.'
 ```
 
+</TabItem>
+</Tabs>
+
 ## Bind the definition to data
 
 A column that stores the order amount **implements** the term. A metric that aggregates that
 amount **uses** it. Attach the term from each target. Send `termsToRemove` on the same endpoint to
 unbind it. A request containing both additions and removals takes effect atomically.
+
+<Tabs groupId='language' queryString>
+<TabItem value="shell" label="REST">
+
+```shell
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{"termsToAdd":["Order amount"]}' \
+  "${API}/objects/column/dw.s.orders.amount/terms"
+
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X POST \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{"termsToAdd":["Order amount"]}' \
+  "${API}/objects/semantic_model/dw.s.metrics/metrics/volume/terms"
+
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  "${API}/terms/Order%20amount/objects?kind=USED_BY&types=SEMANTIC_MODEL"
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
 
 ```pycon
 >>> column = "objects/column/dw.s.orders.amount/terms"
@@ -171,6 +314,9 @@ unbind it. A request containing both additions and removals takes effect atomica
 [('dw.s.metrics', 'volume')]
 ```
 
+</TabItem>
+</Tabs>
+
 `IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table columns, filesets, topics and
 models. Bind a view at the view level. For `USED_BY`, address the metric through its semantic
 model and use `SEMANTIC_MODEL` as the type filter. A binding grants no access to its target.
@@ -181,6 +327,23 @@ Use `match` for an exact name or synonym, or `nameContains` to browse by a liter
 The `Sales` filter includes its visible subdomains, so it finds the term in `Retail`. The detailed
 response identifies which input matched and how.
 
+<Tabs groupId='language' queryString>
+<TabItem value="shell" label="REST">
+
+```shell
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" --get \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  --data-urlencode "details=true" \
+  --data-urlencode "match=order value" \
+  --data-urlencode "domain=Sales" \
+  --data-urlencode "status=APPROVED" \
+  --data-urlencode "bindings=true" \
+  "${API}/terms"
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
 ```pycon
 >>> matches = request("GET", "terms", params={
 ...     "details": "true", "match": "order value", "domain": "Sales",
@@ -190,9 +353,24 @@ response identifies which input matched and how.
 [('Order amount', 'SYNONYM', False)]
 ```
 
+</TabItem>
+</Tabs>
+
 To go the other way, start at a table and request `children=true` to include its columns.
 Check the top-level `terms` for direct bindings and each child's `terms` for bindings on that
 column. The same option on a semantic model includes its metrics.
+
+<Tabs groupId='language' queryString>
+<TabItem value="shell" label="REST">
+
+```shell
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  "${API}/objects/table/dw.s.orders/terms?children=true&status=APPROVED"
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
 
 ```pycon
 >>> reverse = request("GET", "objects/table/dw.s.orders/terms", params={
@@ -202,6 +380,9 @@ column. The same option on a semantic model includes its metrics.
 ...  if "Order amount" in [t["name"] for t in c["terms"]]]
 ['amount']
 ```
+
+</TabItem>
+</Tabs>
 
 The `bindings=true` option above previews up to 20 visible bindings per matching term. When
 `bindingsTruncated` is true, fetch `GET /terms/{term}/objects` for that term.
@@ -277,9 +458,28 @@ To retire a term while retaining its definition and bindings, change its status 
 To clean up this walkthrough, delete the two terms you created. Deleting a term removes its
 memberships, relationships and bindings.
 
+<Tabs groupId='language' queryString>
+<TabItem value="shell" label="REST">
+
+```shell
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X DELETE \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  "${API}/terms/Order%20amount"
+
+curl --fail-with-body -u "${GRAVITINO_USER}:dummy" -X DELETE \
+  -H "Accept: application/vnd.gravitino.v1+json" \
+  "${API}/terms/Sales%20measure"
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
 ```pycon
 >>> request("DELETE", path)["dropped"]
 True
 >>> request("DELETE", "terms/" + quote(parent["name"], safe=""))["dropped"]
 True
 ```
+
+</TabItem>
+</Tabs>
