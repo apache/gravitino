@@ -30,6 +30,11 @@ build() {
     :spark-connector:spark-3.5:warmGradleDependencies :spark-connector:spark-3.5:testClasses
 }
 
+if [[ "${1:-}" == --offline ]]; then
+  build --offline "-Dmaven.repo.local=${RUNNER_TEMP}/empty-maven-repository"
+  exit 0
+fi
+
 source_gradle_home=${GRADLE_USER_HOME:-${HOME}/.gradle}
 build
 ./gradlew --stop

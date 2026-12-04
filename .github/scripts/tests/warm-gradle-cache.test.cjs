@@ -23,7 +23,7 @@ const test = require('node:test');
 
 const warm = path.resolve(__dirname, '../../../dev/ci/gradle-cache/warm.sh');
 
-function runWarmup(t, omit = '') {
+function runWarmup(t, omit = '', offline = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'warm-gradle-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo');
@@ -59,9 +59,19 @@ fi
     const git = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
     assert.equal(git.status, 0, git.stderr);
   }
-  return spawnSync('bash', [warm], {
+  const gradleHome = path.join(dir, 'gradle');
+  if (offline) {
+    fs.mkdirSync(path.join(gradleHome, 'caches/modules-2'), { recursive: true });
+    fs.mkdirSync(path.join(gradleHome, 'wrapper'), { recursive: true });
+    fs.writeFileSync(path.join(gradleHome, 'wrapper/distribution'), '');
+    fs.writeFileSync(path.join(repo, 'gradle/wrapper/gradle-wrapper.jar'), '');
+    for (const task of ['distribution', 'spark'].filter(task => task !== omit)) {
+      fs.writeFileSync(path.join(gradleHome, 'caches/modules-2', task), '');
+    }
+  }
+  return spawnSync('bash', offline ? [warm, '--offline'] : [warm], {
     cwd: repo, encoding: 'utf8',
-    env: { ...process.env, RUNNER_TEMP: dir, GRADLE_USER_HOME: path.join(dir, 'gradle'), OMIT: omit },
+    env: { ...process.env, RUNNER_TEMP: dir, GRADLE_USER_HOME: gradleHome, OMIT: omit },
   });
 }
 
@@ -76,3 +86,13 @@ for (const variant of ['distribution', 'spark']) {
     assert.equal(runWarmup(t, variant).status, 19);
   });
 }
+
+test('a fresh runner can verify a restored cache without warming it', (t) => {
+  const result = runWarmup(t, '', true);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /distribution offline\nspark offline/);
+});
+
+test('a fresh runner fails when its restored archive is incomplete', (t) => {
+  assert.equal(runWarmup(t, 'spark', true).status, 19);
+});
