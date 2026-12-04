@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -49,6 +50,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.apache.gravitino.domain.Domain;
+import org.apache.gravitino.dto.glossary.TermDTO;
 import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
 import org.apache.gravitino.exceptions.TermVersionConflictException;
@@ -352,6 +354,85 @@ class TestGlossaryRelations extends TestJDBCBackend {
         new HashSet<>(losses.subList(2, losses.size())));
     assertEquals(List.of("C"), names(manager.listRelations(LAKE, "A", BROADER, false, null)));
     assertEquals(1, get("C").version());
+  }
+
+  @TestTemplate
+  void testPublicDirectionalChangesAndVisibility() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    create("Whole", "Part", "Leaf", "Next");
+    manager.createTerm(
+        LAKE, TermSpec.builder("Old").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    edit("Whole", TermChange.addContains("Part"));
+    edit("Part", TermChange.addContains("Leaf"));
+    long version = get("Whole").version();
+    edit("Whole", TermChange.addContains("Part"));
+    assertEquals(version, get("Whole").version());
+    assertThrows(
+        IllegalArgumentException.class, () -> edit("Part", TermChange.addContains("Whole")));
+    edit("Part", TermChange.rename("Piece"));
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    assertEquals(
+        List.of("Piece"),
+        Arrays.stream(
+                views.listTermRelations(
+                    LAKE, "Whole", GlossaryOperations.RelationDirection.CONTAINS, null))
+            .map(TermDTO::getName)
+            .toList());
+    assertEquals(
+        List.of("Whole"),
+        names(
+            manager.listRelations(
+                LAKE, "Piece", GlossaryManager.Direction.CONTAINED_BY, false, null)));
+    GlossaryTermViews restricted =
+        new GlossaryTermViews(manager.withTermVisibility(t -> !t.name().equals("Piece")));
+    assertEquals(
+        0,
+        restricted.listTermRelations(
+                LAKE, "Whole", GlossaryOperations.RelationDirection.CONTAINS, null)
+            .length);
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            restricted.listTermRelations(
+                LAKE, "Piece", GlossaryOperations.RelationDirection.CONTAINED_BY, null));
+    edit("Old", TermChange.setReplacement("Piece"));
+    manager.createTerm(
+        LAKE, TermSpec.builder("Draft successor").withStatus(GlossaryTerm.Status.DRAFT).build());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> edit("Old", TermChange.setReplacement("Draft successor")));
+    assertEquals("Piece", views.getTerm(LAKE, "Old", null).getReplacedBy());
+    assertNull(restricted.getTerm(LAKE, "Old", null).getReplacedBy());
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            restricted.alterTerm(
+                LAKE, "Old", null, new TermChange[] {TermChange.setReplacement("Next")}));
+    assertEquals("Piece", views.getTerm(LAKE, "Old", null).getReplacedBy());
+
+    assertEquals(
+        List.of("Old"),
+        names(
+            manager.listRelations(LAKE, "Piece", GlossaryManager.Direction.REPLACES, false, null)));
+    assertThrows(
+        IllegalArgumentException.class, () -> edit("Old", TermChange.setReplacement("Old")));
+    edit("Old", TermChange.setReplacement("Next"));
+    edit("Old", TermChange.clearReplacement("Piece"));
+    assertEquals(
+        List.of("Next"),
+        names(
+            manager.listRelations(
+                LAKE, "Old", GlossaryManager.Direction.REPLACED_BY, false, null)));
+    edit("Old", TermChange.clearReplacement("Next"));
+    assertTrue(
+        manager
+            .listRelations(LAKE, "Next", GlossaryManager.Direction.REPLACES, false, null)
+            .isEmpty());
+    edit("Whole", TermChange.removeContains("Piece"));
+    assertTrue(
+        manager
+            .listRelations(LAKE, "Whole", GlossaryManager.Direction.CONTAINS, false, null)
+            .isEmpty());
   }
 
   @TestTemplate
