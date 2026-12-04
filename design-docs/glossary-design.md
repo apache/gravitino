@@ -1836,8 +1836,8 @@ The users for these cases:
 
 **T19. User documentation**
 
-- T19.1 Every request and response example in `docs/glossary.md` comes from a run of the
-  integration tests, not from hand writing.
+- T19.1 The request and response examples in `docs/manage-glossary-terms-in-gravitino.md` come
+  from running the integration tests.
 - T19.2 `./gradlew :docs:build` passes.
 
 ### Critical user journeys
