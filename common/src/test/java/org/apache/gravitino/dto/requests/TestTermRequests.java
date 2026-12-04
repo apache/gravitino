@@ -152,6 +152,14 @@ class TestTermRequests {
             + ","
             + "{\"@type\":\"removeDomain\",\"domain\":\"a\"}"
             + ","
+            + "{\"@type\":\"addContains\",\"contained\":\"a\"}"
+            + ","
+            + "{\"@type\":\"removeContains\",\"contained\":\"a\"}"
+            + ","
+            + "{\"@type\":\"setReplacement\",\"replacement\":\"a\"}"
+            + ","
+            + "{\"@type\":\"clearReplacement\",\"replacement\":\"a\"}"
+            + ","
             + "{\"@type\":\"addBroader\",\"broader\":\"a\"}"
             + ","
             + "{\"@type\":\"removeBroader\",\"broader\":\"a\"}"
@@ -179,6 +187,10 @@ class TestTermRequests {
           TermChange.removeSynonym("a"),
           TermChange.addDomain("a"),
           TermChange.removeDomain("a"),
+          TermChange.addContains("a"),
+          TermChange.removeContains("a"),
+          TermChange.setReplacement("a"),
+          TermChange.clearReplacement("a"),
           TermChange.addBroader("a"),
           TermChange.removeBroader("a"),
           TermChange.addRelated("a"),

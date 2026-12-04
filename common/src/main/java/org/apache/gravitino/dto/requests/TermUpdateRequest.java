@@ -44,6 +44,10 @@ import org.apache.gravitino.json.JsonUtils.StrictStringDeserializer;
   @JsonSubTypes.Type(value = TermUpdateRequest.RemoveSynonym.class, name = "removeSynonym"),
   @JsonSubTypes.Type(value = TermUpdateRequest.AddDomain.class, name = "addDomain"),
   @JsonSubTypes.Type(value = TermUpdateRequest.RemoveDomain.class, name = "removeDomain"),
+  @JsonSubTypes.Type(value = TermUpdateRequest.AddContains.class, name = "addContains"),
+  @JsonSubTypes.Type(value = TermUpdateRequest.RemoveContains.class, name = "removeContains"),
+  @JsonSubTypes.Type(value = TermUpdateRequest.SetReplacement.class, name = "setReplacement"),
+  @JsonSubTypes.Type(value = TermUpdateRequest.ClearReplacement.class, name = "clearReplacement"),
   @JsonSubTypes.Type(value = TermUpdateRequest.AddBroader.class, name = "addBroader"),
   @JsonSubTypes.Type(value = TermUpdateRequest.RemoveBroader.class, name = "removeBroader"),
   @JsonSubTypes.Type(value = TermUpdateRequest.AddRelated.class, name = "addRelated"),
@@ -216,6 +220,96 @@ public interface TermUpdateRequest {
     @Override
     public TermChange toChange() {
       return TermChange.removeDomain(domain);
+    }
+  }
+
+  /** The addContains operation. */
+  class AddContains implements TermUpdateRequest {
+    @JsonProperty("contained")
+    @JsonDeserialize(using = StrictStringDeserializer.class)
+    private final String contained;
+
+    /**
+     * Creates the addContains update.
+     *
+     * @param contained The contained term name.
+     */
+    @JsonCreator
+    public AddContains(@JsonProperty(value = "contained", required = true) String contained) {
+      this.contained = contained;
+    }
+
+    @Override
+    public TermChange toChange() {
+      return TermChange.addContains(contained);
+    }
+  }
+
+  /** The removeContains operation. */
+  class RemoveContains implements TermUpdateRequest {
+    @JsonProperty("contained")
+    @JsonDeserialize(using = StrictStringDeserializer.class)
+    private final String contained;
+
+    /**
+     * Creates the removeContains update.
+     *
+     * @param contained The contained term name.
+     */
+    @JsonCreator
+    public RemoveContains(@JsonProperty(value = "contained", required = true) String contained) {
+      this.contained = contained;
+    }
+
+    @Override
+    public TermChange toChange() {
+      return TermChange.removeContains(contained);
+    }
+  }
+
+  /** The setReplacement operation. */
+  class SetReplacement implements TermUpdateRequest {
+    @JsonProperty("replacement")
+    @JsonDeserialize(using = StrictStringDeserializer.class)
+    private final String replacement;
+
+    /**
+     * Creates the setReplacement update.
+     *
+     * @param replacement The replacement term name.
+     */
+    @JsonCreator
+    public SetReplacement(
+        @JsonProperty(value = "replacement", required = true) String replacement) {
+      this.replacement = replacement;
+    }
+
+    @Override
+    public TermChange toChange() {
+      return TermChange.setReplacement(replacement);
+    }
+  }
+
+  /** The clearReplacement operation. */
+  class ClearReplacement implements TermUpdateRequest {
+    @JsonProperty("replacement")
+    @JsonDeserialize(using = StrictStringDeserializer.class)
+    private final String replacement;
+
+    /**
+     * Creates the clearReplacement update.
+     *
+     * @param replacement The replacement term name.
+     */
+    @JsonCreator
+    public ClearReplacement(
+        @JsonProperty(value = "replacement", required = true) String replacement) {
+      this.replacement = replacement;
+    }
+
+    @Override
+    public TermChange toChange() {
+      return TermChange.clearReplacement(replacement);
     }
   }
 
