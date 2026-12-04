@@ -64,23 +64,28 @@ function runWarmup(t, { omit = '', offline = false, arch = 'X64' } = {}) {
 set -eu
 [[ "$1" != --stop ]] || exit 0
 args=" $* "
-[[ "$args" == *" --no-build-cache "* && "$args" == *" -PskipWeb=true "* ]]
+[[ "$args" == *" --no-build-cache "* ]] || exit 1
+[[ "$args" == *" -PskipWeb=true "* ]] || exit 1
 expected_toolchains="JAVA_HOME_24_$RUNNER_ARCH,JAVA_HOME_25_$RUNNER_ARCH"
 [[ "$args" == *" -Porg.gradle.java.installations.fromEnv=$expected_toolchains "* ]] || {
   echo "Expected Gradle to use $expected_toolchains, got:$args" >&2
   exit 1
 }
 if [[ "$args" == *" compileDistribution "* ]]; then
-  [[ "$args" == *" warmGradleDependencies "* && "$args" == *" -x test "* ]]
+  [[ "$args" == *" warmGradleDependencies "* ]] || exit 1
+  [[ "$args" == *" -x test "* ]] || exit 1
   task=distribution
 else
-  [[ "$args" == *" -PscalaVersion=2.13 "* && "$args" == *" :spark-connector:spark-3.5:testClasses "* ]]
+  [[ "$args" == *" -PscalaVersion=2.13 "* ]] || exit 1
+  [[ "$args" == *" :spark-connector:spark-3.5:testClasses "* ]] || exit 1
   task=spark
 fi
 if [[ "$args" == *" --offline "* ]]; then
-  [[ ! -e build-output && ! -e "$GRADLE_USER_HOME/caches/build-cache-1" ]]
-  [[ -f gradle/wrapper/gradle-wrapper.jar && -f "$GRADLE_USER_HOME/wrapper/distribution" ]]
-  [[ "$args" == *" -Dmaven.repo.local=$RUNNER_TEMP/"* ]]
+  [[ ! -e build-output ]] || exit 1
+  [[ ! -e "$GRADLE_USER_HOME/caches/build-cache-1" ]] || exit 1
+  [[ -f gradle/wrapper/gradle-wrapper.jar ]] || exit 1
+  [[ -f "$GRADLE_USER_HOME/wrapper/distribution" ]] || exit 1
+  [[ "$args" == *" -Dmaven.repo.local=$RUNNER_TEMP/"* ]] || exit 1
   [[ -f "$GRADLE_USER_HOME/caches/modules-2/$task" ]] || exit 19
   echo "$task offline"
 else
@@ -105,12 +110,13 @@ fi
       fs.writeFileSync(path.join(gradleHome, 'caches/modules-2', task), '');
     }
   }
-  return spawnSync('bash', offline ? [warm, '--offline'] : [warm], {
+  const result = spawnSync('bash', offline ? [warm, '--offline'] : [warm], {
     cwd: repo, encoding: 'utf8',
     env: {
       ...process.env, RUNNER_ARCH: arch, RUNNER_TEMP: dir, GRADLE_USER_HOME: gradleHome, OMIT: omit,
     },
   });
+  return { ...result, dir, repo, gradleHome };
 }
 
 for (const arch of ['X64', 'ARM64']) {
@@ -118,6 +124,13 @@ for (const arch of ['X64', 'ARM64']) {
     const result = runWarmup(t, { arch });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /distribution offline\nspark offline/);
+    assert.deepEqual(fs.readdirSync(result.dir).filter(entry => entry.startsWith('verify-gradle-')), []);
+    assert.ok(fs.existsSync(path.join(result.gradleHome, 'caches/modules-2/distribution')));
+    assert.ok(fs.existsSync(path.join(result.gradleHome, 'caches/modules-2/spark')));
+    assert.ok(fs.existsSync(path.join(result.gradleHome, 'wrapper/gradle-wrapper.jar')));
+    const worktrees = spawnSync('git', ['worktree', 'list', '--porcelain'], { cwd: result.repo, encoding: 'utf8' });
+    assert.equal(worktrees.status, 0, worktrees.stderr);
+    assert.equal(worktrees.stdout.match(/^worktree /gm).length, 1);
   });
 }
 

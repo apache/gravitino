@@ -48,7 +48,13 @@ build
 cp gradle/wrapper/gradle-wrapper.jar "${source_gradle_home}/wrapper/"
 
 # Verify using only the Gradle directories that the workflow archives.
+repo_dir=$(pwd)
 verify_dir=$(mktemp -d "${RUNNER_TEMP}/verify-gradle-XXXXXX")
+cleanup() {
+  git -C "${repo_dir}" worktree remove --force "${verify_dir}/checkout" >/dev/null 2>&1 || true
+  rm -rf "${verify_dir}"
+}
+trap cleanup EXIT
 git worktree add --detach "${verify_dir}/checkout" HEAD
 export GRADLE_USER_HOME="${verify_dir}/gradle"
 mkdir -p "${GRADLE_USER_HOME}/caches"
