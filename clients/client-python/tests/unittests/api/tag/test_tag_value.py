@@ -49,6 +49,11 @@ class TestTagValue(unittest.TestCase):
                 "value ",
                 "\tvalue",
                 "value\n",
+                "\u00a0finance",
+                "finance\u00a0",
+                "\u0085finance",
+                "\u2007finance",
+                "finance\u202f",
                 "x" * 257,
                 "😀" * 129,
                 42,
@@ -80,3 +85,47 @@ class TestTagValue(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "leading or trailing whitespace"):
             TagValue.validate_value(" finance")
+
+    def test_unicode_whitespace_validation(self) -> None:
+        # The Java test uses the same code points, including nonbreaking space U+00A0.
+        for code_point in [
+            0x0009,
+            0x000A,
+            0x000B,
+            0x000C,
+            0x000D,
+            0x001C,
+            0x001D,
+            0x001E,
+            0x001F,
+            0x0020,
+            0x0085,
+            0x00A0,
+            0x1680,
+            0x2000,
+            0x2001,
+            0x2002,
+            0x2003,
+            0x2004,
+            0x2005,
+            0x2006,
+            0x2007,
+            0x2008,
+            0x2009,
+            0x200A,
+            0x2028,
+            0x2029,
+            0x202F,
+            0x205F,
+            0x3000,
+        ]:
+            whitespace = chr(code_point)
+            for value in [whitespace, whitespace + "finance", "finance" + whitespace]:
+                with (
+                    self.subTest(code_point=code_point, value=value),
+                    self.assertRaises(ValueError),
+                ):
+                    TagValue("tag", value)
+            internal = "left" + whitespace + "right"
+            self.assertEqual(internal, TagValue("tag", internal).value())
+        self.assertEqual("\u200bfinance", TagValue("tag", "\u200bfinance").value())

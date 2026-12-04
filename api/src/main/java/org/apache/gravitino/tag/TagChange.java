@@ -45,6 +45,7 @@ public interface TagChange {
 
     private AddAllowedValues(String[] values) {
       this.values = TagValueConstraint.ofAllowedValues(values).allowedValues();
+      Arrays.stream(this.values).forEach(TagValue::validateValue);
     }
 
     /**

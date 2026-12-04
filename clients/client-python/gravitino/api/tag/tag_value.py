@@ -25,6 +25,13 @@ from gravitino.utils.precondition import Precondition
 class TagValue:
     """A tag name and optional exact value. None matches any assignment."""
 
+    # Unicode White_Space plus U+001C through U+001F. Keep in sync with Java TagValue.
+    _VALUE_WHITESPACE = (
+        "\t\n\v\f\r\x1c\x1d\x1e\x1f \u0085\u00a0\u1680"
+        "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+        "\u2028\u2029\u202f\u205f\u3000"
+    )
+
     _name: str
     _value: Optional[str] = None
 
@@ -46,8 +53,9 @@ class TagValue:
         """
         Precondition.check_argument(
             isinstance(value, str)
-            and bool(value.strip())
-            and value == value.strip()
+            and bool(value)
+            and value[0] not in TagValue._VALUE_WHITESPACE
+            and value[-1] not in TagValue._VALUE_WHITESPACE
             # Java String.length() counts UTF-16 code units.
             and len(value.encode("utf-16-le", errors="surrogatepass")) // 2 <= 256,
             "Tag value must contain 1 to 256 UTF-16 code units with no leading or trailing whitespace",

@@ -126,6 +126,9 @@ public class TagManager implements TagDispatcher {
       Map<String, String> properties,
       TagValueConstraint valueConstraint)
       throws TagAlreadyExistsException {
+    if (valueConstraint != null) {
+      Arrays.stream(valueConstraint.allowedValues()).forEach(TagValue::validateValue);
+    }
     NameIdentifierUtil.checkMetadataObjectName(
         NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG);
     Map<String, String> tagProperties = properties == null ? Collections.emptyMap() : properties;

@@ -178,6 +178,9 @@ are ignored. Removing allowed values is not supported.
 The REST update is `{"@type":"addAllowedValues","values":["risk","ml"]}` in `updates`.
 Assignment values, allowed values, policy selector values, and object query value filters are
 case-sensitive strings of 1 to 256 UTF-16 code units with no leading or trailing whitespace.
+Both clients use Unicode White_Space plus control separators U+001C through U+001F as whitespace,
+including nonbreaking spaces. Existing definitions retain their original values when read or
+updated; strict validation applies to newly supplied values when creating a tag or appending values.
 
 Changes are applied as a list in one request.
 

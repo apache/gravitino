@@ -81,6 +81,9 @@ public final class TagValueConstraint {
   /**
    * Creates a constraint that only accepts values from the allowed value list.
    *
+   * <p>This representation preserves legacy values when reading stored definitions. Tag creation
+   * and append operations validate newly supplied values using {@link TagValue#validateValue}.
+   *
    * @param allowedValues The allowed assignment values.
    * @return The value constraint.
    */
@@ -91,7 +94,6 @@ public final class TagValueConstraint {
     for (String allowedValue : allowedValues) {
       Preconditions.checkArgument(
           StringUtils.isNotBlank(allowedValue), "Allowed values must not contain blank values");
-      TagValue.validateValue(allowedValue);
     }
 
     return new TagValueConstraint(Type.ALLOWED_VALUES, allowedValues);

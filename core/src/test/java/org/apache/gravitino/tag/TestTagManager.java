@@ -60,6 +60,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -98,6 +99,7 @@ import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.SupportsTableNameResolution;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
+import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.IllegalNamespaceException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
@@ -1426,6 +1428,67 @@ public class TestTagManager {
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> tagManager.alterTag(METALAKE, "valueless", TagChange.addAllowedValues("risk")));
+  }
+
+  /** Preserves definitions written before strict value validation while validating new inputs. */
+  @Test
+  public void testLegacyAllowedValuesCanBeReadAndAltered() throws IOException {
+    String name = "legacy_allowed_values";
+    String[] legacyValues = {" finance", "risk ", "\u00A0audit"};
+    TagEntity legacy =
+        TagEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(name)
+            .withNamespace(NameIdentifierUtil.ofTag(METALAKE, name).namespace())
+            .withComment("old comment")
+            .withProperties(ImmutableMap.of("source", "legacy"))
+            .withAllowedValues(legacyValues)
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("legacy").withCreateTime(Instant.now()).build())
+            .build();
+    // Seed persisted state directly, bypassing the current creation validator as an upgrade would.
+    entityStore.put(legacy, false);
+
+    Tag fetched = tagManager.getTag(METALAKE, name);
+    Assertions.assertArrayEquals(legacyValues, fetched.valueConstraint().allowedValues());
+    Assertions.assertArrayEquals(
+        legacyValues,
+        DTOConverters.toDTO(fetched, Optional.empty()).valueConstraint().allowedValues());
+
+    Tag changed =
+        tagManager.alterTag(
+            METALAKE,
+            name,
+            TagChange.updateComment("new comment"),
+            TagChange.setProperty("owner", "governance"));
+    Assertions.assertEquals("new comment", changed.comment());
+    Assertions.assertEquals("governance", changed.properties().get("owner"));
+    Assertions.assertArrayEquals(legacyValues, changed.valueConstraint().allowedValues());
+    Assertions.assertArrayEquals(
+        legacyValues,
+        DTOConverters.toDTO(tagManager.getTag(METALAKE, name), Optional.empty())
+            .valueConstraint()
+            .allowedValues());
+
+    Tag appended = tagManager.alterTag(METALAKE, name, TagChange.addAllowedValues("audit"));
+    Assertions.assertArrayEquals(
+        new String[] {" finance", "risk ", "\u00A0audit", "audit"},
+        appended.valueConstraint().allowedValues());
+
+    for (String invalid : new String[] {" finance", "risk ", "\u00A0audit", "x".repeat(257)}) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              tagManager.createTag(
+                  METALAKE,
+                  "invalid_new_value",
+                  null,
+                  null,
+                  TagValueConstraint.ofAllowedValues(invalid)));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> tagManager.alterTag(METALAKE, name, TagChange.addAllowedValues(invalid)));
+    }
   }
 
   @Test
