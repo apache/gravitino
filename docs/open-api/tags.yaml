@@ -488,7 +488,7 @@ components:
     tagValue:
       name: value
       in: query
-      description: Exact, case-sensitive assignment value used to filter objects associated with the tag. Must contain 1 to 256 UTF-16 code units with no leading or trailing whitespace.
+      description: Exact, case-sensitive assignment value used to filter objects associated with the tag. Must be nonblank and at most 256 UTF-16 code units. Leading and trailing whitespace is preserved to allow querying legacy values.
       required: false
       schema:
         type: string

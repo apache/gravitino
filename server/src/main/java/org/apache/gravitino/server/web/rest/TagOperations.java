@@ -40,6 +40,7 @@ import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.Response;
 import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.RelationalEntity;
@@ -77,7 +78,6 @@ import org.apache.gravitino.server.web.Utils;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagDispatcher;
-import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -86,6 +86,8 @@ import org.slf4j.LoggerFactory;
 public class TagOperations {
 
   private static final Logger LOG = LoggerFactory.getLogger(TagOperations.class);
+
+  private static final int MAX_TAG_VALUE_LENGTH = 256;
 
   private final TagDispatcher tagDispatcher;
 
@@ -477,7 +479,11 @@ public class TagOperations {
       return;
     }
 
-    TagValue.validateValue(value);
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(value), "Tag assignment value must not be null or blank");
+    Preconditions.checkArgument(
+        value.length() <= MAX_TAG_VALUE_LENGTH,
+        "Tag assignment value must not exceed " + MAX_TAG_VALUE_LENGTH + " UTF-16 code units");
   }
 
   /**

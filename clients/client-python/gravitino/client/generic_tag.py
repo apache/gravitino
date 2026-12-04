@@ -20,7 +20,6 @@ from typing import Optional
 
 from gravitino.api.metadata_object import MetadataObject
 from gravitino.api.tag.tag import Tag
-from gravitino.api.tag.tag_value import TagValue
 from gravitino.dto.audit_dto import AuditDTO
 from gravitino.dto.responses.metadata_object_list_response import (
     MetadataObjectListResponse,
@@ -31,6 +30,7 @@ from gravitino.exceptions.handlers.tag_error_handler import TAG_ERROR_HANDLER
 from gravitino.rest.rest_utils import encode_string
 from gravitino.utils import HTTPClient
 from gravitino.utils.http_client import Response
+from gravitino.utils.precondition import Precondition
 
 
 class GenericTag(Tag, Tag.AssociatedObjects):
@@ -148,7 +148,12 @@ class GenericTag(Tag, Tag.AssociatedObjects):
         if value is None:
             response = self.get_response(url, TAG_ERROR_HANDLER)
         else:
-            TagValue.validate_value(value)
+            Precondition.check_argument(
+                isinstance(value, str)
+                and bool(value.strip())
+                and len(value.encode("utf-16-le", errors="surrogatepass")) // 2 <= 256,
+                "Tag assignment value must be nonblank and at most 256 UTF-16 code units",
+            )
             response = self.get_response(url, TAG_ERROR_HANDLER, {"value": value})
         objects_resp = MetadataObjectListResponse.from_json(
             response.body, infer_missing=True

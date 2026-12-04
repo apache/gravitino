@@ -94,15 +94,42 @@ public class TestGenericTag extends TestBase {
   }
 
   /** Verifies invalid exact-value filters are rejected before sending a request. */
-  @ParameterizedTest
-  @ValueSource(strings = {" value", "value ", "\tvalue", "value\n", ""})
-  public void testInvalidValueFilter(String value) {
+  @Test
+  public void testInvalidValueFilter() {
     Tag tag = new GenericTag(tagDTO, null, metalakeName);
-    Assertions.assertThrows(
-        IllegalArgumentException.class, () -> tag.associatedObjects().objects(value));
-    Assertions.assertThrows(
-        IllegalArgumentException.class,
-        () -> tag.associatedObjects().objects("\uD83D\uDE00".repeat(129)));
+    for (String value :
+        new String[] {null, "", " ", "\t\n", "v".repeat(257), "\uD83D\uDE00".repeat(129)}) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> tag.associatedObjects().objects(value));
+    }
+  }
+
+  /**
+   * Verifies legacy whitespace is preserved in exact-value query parameters.
+   *
+   * @param value The legacy assignment value.
+   * @throws JsonProcessingException If the mock response cannot be serialized.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {" finance", "finance ", "\tfinance", "finance\n", " finance "})
+  public void testLegacyValueFilter(String value) throws JsonProcessingException {
+    Tag tag = new GenericTag(tagDTO, gravitinoClient.restClient(), metalakeName);
+    String path = "/api/metalakes/" + metalakeName + "/tags/" + tagDTO.name() + "/objects";
+    MetadataObjectDTO object =
+        MetadataObjectDTO.builder()
+            .withName("catalog1")
+            .withType(MetadataObject.Type.CATALOG)
+            .build();
+    buildMockResource(
+        Method.GET,
+        path,
+        ImmutableMap.of("value", value),
+        null,
+        new MetadataObjectListResponse(new MetadataObjectDTO[] {object}),
+        HttpStatus.SC_OK);
+
+    Assertions.assertArrayEquals(
+        new MetadataObject[] {object}, tag.associatedObjects().objects(value));
   }
 
   @Test
