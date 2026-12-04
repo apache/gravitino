@@ -1,0 +1,78 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const warm = path.resolve(__dirname, '../../../dev/ci/gradle-cache/warm.sh');
+
+function runWarmup(t, omit = '') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'warm-gradle-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(path.join(repo, 'gradle/wrapper'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'gradle/wrapper/.gitkeep'), '');
+  fs.writeFileSync(path.join(repo, 'gradlew'), `#!/usr/bin/env bash
+set -eu
+[[ "$1" != --stop ]] || exit 0
+args=" $* "
+[[ "$args" == *" --no-build-cache "* && "$args" == *" -PskipWeb=true "* ]]
+if [[ "$args" == *" compileDistribution "* ]]; then
+  [[ "$args" == *" warmGradleDependencies "* && "$args" == *" -x test "* ]]
+  task=distribution
+else
+  [[ "$args" == *" -PscalaVersion=2.13 "* && "$args" == *" :spark-connector:spark-3.5:testClasses "* ]]
+  task=spark
+fi
+if [[ "$args" == *" --offline "* ]]; then
+  [[ ! -e build-output && ! -e "$GRADLE_USER_HOME/caches/build-cache-1" ]]
+  [[ -f gradle/wrapper/gradle-wrapper.jar && -f "$GRADLE_USER_HOME/wrapper/distribution" ]]
+  [[ "$args" == *" -Dmaven.repo.local=$RUNNER_TEMP/"* ]]
+  [[ -f "$GRADLE_USER_HOME/caches/modules-2/$task" ]] || exit 19
+  echo "$task offline"
+else
+  mkdir -p "$GRADLE_USER_HOME"/{caches/modules-2,wrapper}
+  touch gradle/wrapper/gradle-wrapper.jar build-output "$GRADLE_USER_HOME/caches/build-cache-1"
+  touch "$GRADLE_USER_HOME/wrapper/distribution"
+  [[ "$OMIT" == "$task" ]] || touch "$GRADLE_USER_HOME/caches/modules-2/$task"
+fi
+`, { mode: 0o755 });
+  for (const args of [['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+    'user.email=test@example.org', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture']]) {
+    const git = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(git.status, 0, git.stderr);
+  }
+  return spawnSync('bash', [warm], {
+    cwd: repo, encoding: 'utf8',
+    env: { ...process.env, RUNNER_TEMP: dir, GRADLE_USER_HOME: path.join(dir, 'gradle'), OMIT: omit },
+  });
+}
+
+test('rebuilds both CI variants offline using only the archive paths', (t) => {
+  const result = runWarmup(t);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /distribution offline\nspark offline/);
+});
+
+for (const variant of ['distribution', 'spark']) {
+  test(`rejects a cache missing a dependency of the ${variant} build`, (t) => {
+    assert.equal(runWarmup(t, variant).status, 19);
+  });
+}

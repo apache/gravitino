@@ -101,18 +101,13 @@ Pull request tests run with GitHub Actions in your fork, not in `apache/gravitin
 
 ### Warming the Gradle cache in your fork
 
-**Warm Gradle cache** populates your fork's default-branch Gradle cache from upstream `main`. Fork CI first looks for an exact cache key for the build it is running. On a miss, it tries the most recently created Gradle cache key for the same runner OS and architecture on your fork's default branch. This also helps branches targeting releases such as `branch-2.0`. Gradle downloads any missing dependencies and resolves them normally when no cache is available.
+**Warm Gradle cache** builds the same distribution used by the integration tests and compiles the Spark 3.5 test sources for Scala 2.13. It also resolves external dependencies across the modules, excluding the historical Lance Spark bundles. Before publishing the cache, it repeats these tasks offline from a clean checkout with only the Gradle dependency and wrapper directories and an empty local Maven repository. Changes to Gradle build inputs or the warm-up recipe generate a new key.
 
-Before enabling daily warm-ups, check your fork's cache usage under **Actions → Caches**. A hosted run produced a 4.76 GB Gradle cache. If upstream Gradle changes create a new key, two entries of that size use about 9.52 GB of GitHub's default 10 GB per repository. When a new entry pushes the repository over its limit, GitHub evicts the least recently accessed entries first. These can include caches used by other PR branches. [Measured cache size](https://github.com/yuqi1129/gravitino/actions/runs/45794362869/job/139821766623) · [GitHub's cache limits and eviction policy](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy)
+Sync your fork's default branch, then open **Actions → Warm Gradle cache** in your fork. Enable the workflow if prompted. It checks daily. To warm immediately, select **Run workflow** on the default branch. An exact hit in the verified cache skips the build. Older setup-java caches cannot skip this check. [GitHub's workflow enablement guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
 
-Sync your fork's default branch to get the workflow. In your fork, open **Actions → Warm Gradle cache** and select **Enable workflow** if prompted. It checks daily and resolves Gradle dependencies across the repository only on a cache miss. To warm the cache immediately, select **Run workflow** on your fork's default branch. [GitHub's workflow enablement guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
+Fork CI prefers an exact verified cache. If none exists, it tries its normal exact setup-java cache, then the most recent verified cache for the runner OS and architecture, then a default-branch setup-java cache. The job log shows which archive was restored. Branches with different dependencies may still download them.
 
-The job log records exact hits under `actions/setup-java` and the selected fallback key under **Find a default-branch Gradle cache**. Check **Restore the fallback Gradle cache** to see whether the restore succeeded. Gradle may still download dependencies if the PR branch uses different versions.
-
-If an exact or fallback hit appears incomplete, look up the logged key on **both the PR branch and the default branch** under **Actions → Caches** in your fork. The fallback key comes from the default branch, but GitHub restores the PR branch's copy first when both branches have a matching entry. [GitHub's cache lookup order](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching)
-
-1. If the **PR branch** has a stale copy and the default branch has a complete one, delete only the PR branch's entry and rerun **Fork CI**.
-2. If the **default branch** has a partial entry, delete it and run **Warm Gradle cache** on that branch. The warm-up skips dependency resolution on an exact hit. Once it saves the cache, remove any stale PR-branch copy of the logged key and rerun **Fork CI**.
+Check **Actions → Caches** for storage usage. Verified and older entries may coexist until GitHub evicts the least recently accessed entries. [GitHub's cache limits and eviction policy](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy)
 
 ### Running Fork CI again
 

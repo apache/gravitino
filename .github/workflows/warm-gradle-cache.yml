@@ -33,7 +33,7 @@ jobs:
   warm:
     if: github.event.repository.fork && vars.DISABLE_FORK_CI != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - name: Verify default branch
         env:
@@ -52,36 +52,41 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - id: warm
+        uses: ./.github/actions/lookup-warm-gradle-cache
+
       - uses: actions/setup-java@v4
-        id: java
+        if: steps.warm.outputs.cache-hit != 'true'
         with:
           distribution: temurin
-          java-version: 17
-          cache: gradle
+          # Trino dependency resolution needs 24 and 25. Run Gradle on 17 as in Fork CI.
+          java-version: |
+            24
+            25
+            17
 
-      - name: Resolve Gradle dependencies across modules to populate the cache
-        if: steps.java.outputs.cache-hit != 'true'
-        run: |
-          cat <<'EOF' > "${RUNNER_TEMP}/warm-gradle-cache.init.gradle.kts"
-          allprojects {
-            tasks.register("warmGradleDependencies") {
-              doLast {
-                configurations
-                  .filter { it.isCanBeResolved && !it.name.startsWith("lanceSparkBundle_") }
-                  .forEach { cfg ->
-                    cfg.incoming.artifactView {
-                      componentFilter {
-                        it is org.gradle.api.artifacts.component.ModuleComponentIdentifier
-                      }
-                    }.files.files
-                  }
-              }
-            }
-          }
-          EOF
-          ./gradlew --init-script "${RUNNER_TEMP}/warm-gradle-cache.init.gradle.kts" \
-            warmGradleDependencies -PskipWeb=true --max-workers=2
-          ./gradlew --init-script "${RUNNER_TEMP}/warm-gradle-cache.init.gradle.kts" \
-            :spark-connector:spark-3.5:warmGradleDependencies \
-            -PscalaVersion=2.13 -PskipWeb=true --max-workers=2
-          ./gradlew --stop
+      - name: Seed from a previous verified cache
+        if: steps.warm.outputs.cache-hit != 'true' && steps.warm.outputs.matched-key != ''
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          key: ${{ steps.warm.outputs.matched-key }}
+          path: ${{ steps.warm.outputs.paths }}
+
+      - name: Seed the first verified build from a default-branch setup-java cache
+        if: steps.warm.outputs.matched-key == ''
+        uses: ./.github/actions/restore-default-gradle-cache
+
+      - name: Free up disk space
+        if: steps.warm.outputs.cache-hit != 'true'
+        run: dev/ci/util_free_space.sh
+
+      - name: Warm and verify dependencies against the CI builds
+        if: steps.warm.outputs.cache-hit != 'true'
+        run: bash dev/ci/gradle-cache/warm.sh
+
+      - name: Save the verified Gradle dependencies
+        if: steps.warm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          key: ${{ steps.warm.outputs.key }}
+          path: ${{ steps.warm.outputs.paths }}

@@ -28,29 +28,28 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Look up the verified Gradle cache
+      id: warm
+      continue-on-error: true
+      if: github.event.repository.fork && inputs.cache == 'gradle'
+      uses: ./.github/actions/lookup-warm-gradle-cache
+
     - uses: actions/setup-java@v4
       id: java
       with:
         distribution: temurin
         java-version: ${{ inputs.java-version }}
-        cache: ${{ inputs.cache }}
+        cache: ${{ steps.warm.outputs.cache-hit != 'true' && inputs.cache || '' }}
 
-    - name: Find a default-branch Gradle cache
-      id: fallback
-      if: github.event.repository.fork && inputs.cache == 'gradle' && steps.java.outputs.cache-hit == 'false'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        ACTION_PATH: ${{ github.action_path }}
-      run: bash "$ACTION_PATH/find-default-cache.sh"
-
-    - name: Restore the fallback Gradle cache
-      if: steps.fallback.outputs.key != ''
-      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+    - name: Restore verified Gradle dependencies
+      id: verified
       continue-on-error: true
+      if: steps.warm.outputs.matched-key != '' && (steps.warm.outputs.cache-hit == 'true' || steps.java.outputs.cache-hit == 'false')
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
-        key: ${{ steps.fallback.outputs.key }}
-        path: |
-          ${{ steps.fallback.outputs.gradle-home }}/caches
-          ${{ steps.fallback.outputs.gradle-home }}/wrapper
+        key: ${{ steps.warm.outputs.matched-key }}
+        path: ${{ steps.warm.outputs.paths }}
+
+    - name: Restore a default-branch setup-java cache
+      if: github.event.repository.fork && inputs.cache == 'gradle' && steps.java.outputs.cache-hit != 'true' && steps.verified.outputs.cache-hit != 'true'
+      uses: ./.github/actions/restore-default-gradle-cache
