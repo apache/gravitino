@@ -20,6 +20,9 @@
 package org.apache.gravitino.glossary;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Iterables;
+import com.google.common.collect.Sets;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -29,10 +32,15 @@ import javax.annotation.Nullable;
 import org.apache.gravitino.storage.relational.po.GlossaryTermRelPO;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
+import org.apache.gravitino.storage.relational.service.GlossaryTermRevisions.Snapshot;
 
 /** The net changes to one term's edges, calculated under the hierarchy mutex. */
 final class TermRelations {
   record Edit(RelationType type, String target, boolean add) {
+    boolean setsReplacement() {
+      return type == RelationType.REPLACED_BY && add;
+    }
+
     @Nullable
     static Edit from(TermChange change) {
       if (change instanceof TermChange.AddBroader c) {
@@ -47,6 +55,18 @@ final class TermRelations {
       if (change instanceof TermChange.RemoveRelated c) {
         return new Edit(RelationType.RELATED, c.getRelated(), false);
       }
+      if (change instanceof TermChange.AddContains c) {
+        return new Edit(RelationType.CONTAINS, c.getContained(), true);
+      }
+      if (change instanceof TermChange.RemoveContains c) {
+        return new Edit(RelationType.CONTAINS, c.getContained(), false);
+      }
+      if (change instanceof TermChange.SetReplacement c) {
+        return new Edit(RelationType.REPLACED_BY, c.getReplacement(), true);
+      }
+      if (change instanceof TermChange.ClearReplacement c) {
+        return new Edit(RelationType.REPLACED_BY, c.getReplacement(), false);
+      }
       return null;
     }
   }
@@ -54,50 +74,86 @@ final class TermRelations {
   private static final GlossaryTermRelService EDGES = GlossaryTermRelService.getInstance();
   private final long lake;
   private final long root;
-  private final Set<Long> oldParents;
-  private final Set<Long> oldRelated;
-  private final Set<Long> parents;
-  private final Set<Long> related;
+  private final Map<RelationType, Set<Long>> original = new EnumMap<>(RelationType.class);
+  private final Map<RelationType, Set<Long>> proposed = new EnumMap<>(RelationType.class);
 
   TermRelations(long lake, long root, boolean creating) {
     this.lake = lake;
     this.root = root;
-    oldParents = creating ? Set.of() : EDGES.listBroader(lake, root);
-    oldRelated = creating ? Set.of() : EDGES.listRelated(lake, root);
-    parents = new LinkedHashSet<>(oldParents);
-    related = new LinkedHashSet<>(oldRelated);
+    for (RelationType type : RelationType.values()) {
+      Set<Long> ids = creating ? Set.of() : EDGES.neighbors(lake, root, type, false);
+      original.put(type, ids);
+      proposed.put(type, new LinkedHashSet<>(ids));
+    }
   }
 
   void edit(Edit edit, long target) {
     Preconditions.checkArgument(root != target, "A term cannot reference itself");
-    Set<Long> targets = edit.type == RelationType.BROADER ? parents : related;
-    if (edit.add) {
+    Set<Long> targets = proposed.get(edit.type());
+    if (edit.add()) {
+      if (edit.type() == RelationType.REPLACED_BY) targets.clear();
       targets.add(target);
     } else {
       targets.remove(target);
     }
   }
 
+  Set<Long> targets(RelationType type) {
+    return Set.copyOf(proposed.get(type));
+  }
+
   Set<Long> broader() {
-    return Set.copyOf(parents);
+    return targets(RelationType.BROADER);
   }
 
   Set<Long> related() {
-    return Set.copyOf(related);
+    return targets(RelationType.RELATED);
   }
 
-  void replace(Set<Long> broader, Set<Long> relatedIds) {
-    parents.clear();
-    parents.addAll(broader);
-    related.clear();
-    related.addAll(relatedIds);
+  @Nullable
+  Long replacement() {
+    return Iterables.getOnlyElement(proposed.get(RelationType.REPLACED_BY), null);
+  }
+
+  void replace(Snapshot snapshot) {
+    replace(RelationType.BROADER, snapshot.broader());
+    replace(RelationType.RELATED, snapshot.related());
+    replace(RelationType.CONTAINS, snapshot.contains());
+    replace(
+        RelationType.REPLACED_BY,
+        snapshot.replacedBy() == null ? Set.of() : Set.of(snapshot.replacedBy()));
+  }
+
+  private void replace(RelationType type, Set<Long> targets) {
+    proposed.get(type).clear();
+    proposed.get(type).addAll(targets);
   }
 
   boolean changed() {
-    return !parents.equals(oldParents) || !related.equals(oldRelated);
+    return !original.equals(proposed);
+  }
+
+  Set<Long> changedEndpointsToAuthorize() {
+    Set<Long> ids = new HashSet<>();
+    for (RelationType type : RelationType.values()) {
+      ids.addAll(Sets.symmetricDifference(original.get(type), proposed.get(type)));
+    }
+    return ids;
+  }
+
+  void validateCandidateLinks(GlossaryTerm.Status status) {
+    for (RelationType type : new RelationType[] {RelationType.CONTAINS, RelationType.REPLACED_BY}) {
+      for (long target : Sets.difference(proposed.get(type), original.get(type))) {
+        EDGES.validateProposedEdge(lake, root, target, type, status);
+      }
+    }
   }
 
   void validate(int limit) {
+    Set<Long> oldParents = original.get(RelationType.BROADER);
+    Set<Long> oldRelated = original.get(RelationType.RELATED);
+    Set<Long> parents = broader();
+    Set<Long> related = related();
     if (oldParents.containsAll(parents) && oldRelated.containsAll(related)) {
       return;
     }
@@ -130,6 +186,7 @@ final class TermRelations {
   }
 
   private Map<Long, Set<Long>> graph(boolean upward) {
+    Set<Long> parents = broader();
     Map<Long, Set<Long>> graph = new HashMap<>();
     Set<Long> frontier = Set.of(root);
     while (!frontier.isEmpty()) {
@@ -179,8 +236,9 @@ final class TermRelations {
   }
 
   void persist() {
-    persist(RelationType.BROADER, oldParents, parents);
-    persist(RelationType.RELATED, oldRelated, related);
+    for (RelationType type : RelationType.values()) {
+      persist(type, original.get(type), proposed.get(type));
+    }
   }
 
   private void persist(RelationType type, Set<Long> before, Set<Long> after) {

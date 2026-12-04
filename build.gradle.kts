@@ -319,6 +319,8 @@ if (scalaVersion !in listOf("2.12", "2.13")) {
 }
 
 val skipWeb: Boolean = (project.findProperty("skipWeb") as? String)?.toBoolean() ?: false
+val includeExperimentalIceberg: Boolean =
+  (project.findProperty("includeExperimentalIceberg") as? String)?.toBoolean() ?: false
 val distributionPackageDir = layout.projectDirectory.dir("distribution/package")
 val distributionPackageAllDir = layout.projectDirectory.dir("distribution/package-all")
 val subprojectJarOutputDirs = subprojects.map { it.layout.buildDirectory.dir("libs") }
@@ -1337,13 +1339,15 @@ tasks {
         "copyJobsLib",
         ":authorizations:copyLibAndConfig",
         ":iceberg:iceberg-rest-server:copyLibAndConfigs",
-        ":iceberg:iceberg-rest-server-experiment:copyLibAndConfigs",
         ":lance:lance-rest-server:copyLibAndConfigs",
         ":maintenance:optimizer:copyLibAndConfigs",
         ":plugins:idp-basic:copyLibAndConfigs",
         ":plugins:maintenance:copyLibAndConfigs",
         ":plugins:k8s-job-executor:copyLibAndConfigs"
       )
+    if (includeExperimentalIceberg) {
+      dependencies.add(":iceberg:iceberg-rest-server-experiment:copyLibAndConfigs")
+    }
     if (!skipWeb) {
       dependencies.add(":web:web:build")
       dependencies.add(":web-v2:web:build")
@@ -1406,6 +1410,26 @@ tasks {
       // Create the directory 'data' for storage.
       val directory = File("distribution/package/data")
       directory.mkdirs()
+
+      if (includeExperimentalIceberg) {
+        val experimentalVersion = libs.versions.datastrato.iceberg.get()
+        projectDir.file("distribution/package/LICENSE").asFile.appendText(
+          "\n" + """
+            This package includes Datastrato Experimental Iceberg $experimentalVersion
+            (com.datastrato:iceberg-*:$experimentalVersion), licensed under the
+            Apache License, Version 2.0 above. Source: https://github.com/datastrato/iceberg
+            This fork includes Datastrato read restrictions and retains the org.apache.iceberg
+            Java packages. It is not an official Apache Iceberg release. Each artifact includes
+            its licensing and attribution details in META-INF/LICENSE and META-INF/NOTICE.
+          """.trimIndent() + "\n"
+        )
+        projectDir.file("distribution/package/NOTICE").asFile.appendText(
+          "\n" + """
+            Datastrato Experimental Iceberg (fork of Apache Iceberg)
+            This product includes modifications developed at Datastrato.
+          """.trimIndent() + "\n"
+        )
+      }
 
       // Copy the all directory distribution/package to distribution/package-all
       copy {
@@ -1702,7 +1726,7 @@ tasks {
         dependsOn("${it.name}:build")
         from("${it.name}/build/libs") {
           include("*.jar")
-          exclude("*-jcstress.jar", "*-jmh.jar", "error_prone_annotations-*.jar")
+          exclude("*-jcstress.jar", "*-jmh.jar", "*-tests.jar", "error_prone_annotations-*.jar")
         }
         into("distribution/package/libs")
         setDuplicatesStrategy(DuplicatesStrategy.INCLUDE)

@@ -44,24 +44,30 @@ import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper.Revision;
 import org.apache.gravitino.storage.relational.po.DomainPO;
 import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
+import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 
 /** Operations on immutable business versions within the glossary manager's term transaction. */
 public final class GlossaryTermRevisions {
   private GlossaryTermRevisions() {}
 
-  /** Definition, audit, direct broader/related edges and domain membership at write time. */
+  /**
+   * Definition, audit, outgoing relationships, symmetric peers and domain membership at write time.
+   */
   public record Snapshot(
       GlossaryTermPO definition,
       List<String> synonyms,
       Map<Long, String> domains,
       Set<Long> broader,
       Set<Long> related,
+      Set<Long> contains,
+      @Nullable Long replacedBy,
       Set<Long> baseRelated,
       Map<Long, String> referenceNames,
       @Nullable Long creatorUserId) {
-    /** Older snapshots may omit the display names of relation targets. */
+    /** Older snapshots may omit containment, replacement and saved endpoint names. */
     public Snapshot {
+      contains = contains == null ? Set.of() : Set.copyOf(contains);
       referenceNames = referenceNames == null ? Map.of() : Map.copyOf(referenceNames);
     }
 
@@ -70,6 +76,8 @@ public final class GlossaryTermRevisions {
         Map<Long, String> previousNames, Set<Long> originalRelated, @Nullable Long creatorId) {
       Set<Long> ids = new HashSet<>(broader);
       ids.addAll(related);
+      ids.addAll(contains);
+      if (replacedBy != null) ids.add(replacedBy);
       Map<Long, String> names = new HashMap<>(previousNames);
       names.keySet().retainAll(ids);
       for (List<Long> batch : Lists.partition(List.copyOf(ids), 500)) {
@@ -79,7 +87,16 @@ public final class GlossaryTermRevisions {
             .forEach(row -> names.put(row.getTermId(), row.getName()));
       }
       return new Snapshot(
-          definition, synonyms, domains, broader, related, originalRelated, names, creatorId);
+          definition,
+          synonyms,
+          domains,
+          broader,
+          related,
+          contains,
+          replacedBy,
+          originalRelated,
+          names,
+          creatorId);
     }
 
     /** Frozen domain identities used to revalidate membership on publication. */
@@ -111,7 +128,7 @@ public final class GlossaryTermRevisions {
     public Snapshot withCandidateReferenceNames(
         Map<Long, String> previousNames, Set<Long> originalRelated, @Nullable Long creatorId) {
       Snapshot snapshot = withReferenceNames(previousNames, originalRelated, creatorId);
-      for (Set<Long> members : List.of(broader, related)) {
+      for (Set<Long> members : List.of(broader, related, contains)) {
         Set<String> distinctNames = new HashSet<>();
         for (long id : members) {
           String name = snapshot.referenceNames().get(id);
@@ -128,12 +145,34 @@ public final class GlossaryTermRevisions {
   /** Freezes the proposed definition and its final relationships in one transaction. */
   public static Snapshot captureSnapshot(
       long lake, GlossaryTermEntity term, Set<Long> domains, Set<Long> broader, Set<Long> related) {
+    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
+    return captureSnapshot(
+        lake,
+        term,
+        domains,
+        broader,
+        related,
+        edges.neighbors(lake, term.id(), RelationType.CONTAINS, false),
+        edges.replacement(lake, term.id()));
+  }
+
+  /** Freezes the final outgoing links of a proposed or published definition. */
+  public static Snapshot captureSnapshot(
+      long lake,
+      GlossaryTermEntity term,
+      Set<Long> domains,
+      Set<Long> broader,
+      Set<Long> related,
+      Set<Long> contains,
+      @Nullable Long replacedBy) {
     return captureSnapshot(
         GlossaryTermMetaService.getInstance().toPO(term, lake),
         List.of(term.synonyms()),
         domains,
         broader,
-        related);
+        related,
+        contains,
+        replacedBy);
   }
 
   private static Snapshot captureSnapshot(
@@ -141,12 +180,24 @@ public final class GlossaryTermRevisions {
       List<String> synonyms,
       Set<Long> domains,
       Set<Long> broader,
-      Set<Long> related) {
+      Set<Long> related,
+      Set<Long> contains,
+      @Nullable Long replacedBy) {
     Map<Long, String> names = new HashMap<>();
     for (DomainPO domain : loadDomainsById(domains)) {
       names.put(domain.domainId(), domain.domainName());
     }
-    return new Snapshot(definition, synonyms, names, broader, related, Set.of(), Map.of(), null);
+    return new Snapshot(
+        definition,
+        synonyms,
+        names,
+        broader,
+        related,
+        contains,
+        replacedBy,
+        Set.of(),
+        Map.of(),
+        null);
   }
 
   /**
@@ -172,7 +223,9 @@ public final class GlossaryTermRevisions {
                         terms.synonyms(termId),
                         GlossaryTermDomainService.getInstance().domainIds(lake, termId),
                         relations.listBroader(lake, termId),
-                        relations.listRelated(lake, termId));
+                        relations.listRelated(lake, termId),
+                        relations.neighbors(lake, termId, RelationType.CONTAINS, false),
+                        relations.replacement(lake, termId));
                   });
           recordTermRevision(
               lake, baseline, baseline.definition().getCurrentVersion(), State.PUBLISHED, null);
@@ -207,6 +260,8 @@ public final class GlossaryTermRevisions {
               Map.of(general.domainId(), Domain.GENERAL),
               snapshot.broader(),
               snapshot.related(),
+              snapshot.contains(),
+              snapshot.replacedBy(),
               snapshot.baseRelated(),
               snapshot.referenceNames(),
               snapshot.creatorUserId());

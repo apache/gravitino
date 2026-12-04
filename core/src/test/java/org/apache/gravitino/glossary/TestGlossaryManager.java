@@ -106,6 +106,96 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testCandidateDirectionalChangesPublishTogether() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity original =
+        manager.createTerm(
+            LAKE, TermSpec.builder("Original").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    manager.createTerm(LAKE, TermSpec.builder("Part").build());
+    manager.createTerm(LAKE, TermSpec.builder("Next").build());
+    manager.createTerm(
+        LAKE, TermSpec.builder("Draft").withStatus(GlossaryTerm.Status.DRAFT).build());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> gated.alterTerm(LAKE, original.name(), TermChange.setReplacement("Draft")));
+    GlossaryTermEntity proposed =
+        gated.alterTerm(
+            LAKE,
+            original.name(),
+            TermChange.addContains("Part"),
+            TermChange.setReplacement("Next"));
+    GlossaryManager restricted =
+        gated.withTermVisibility(endpoint -> !endpoint.name().equals("Next"));
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () ->
+            restricted.alterTerm(
+                LAKE,
+                original.name(),
+                proposed.revisionToken(),
+                TermChange.clearReplacement("Part"),
+                TermChange.setReplacement("Part")));
+    GlossaryTermViews views = new GlossaryTermViews(gated);
+    Assertions.assertEquals(
+        "Next",
+        views
+            .getTermRevision(LAKE, original.name(), proposed.publication().revisionId())
+            .getReplacedBy());
+    Assertions.assertTrue(
+        manager
+            .listRelations(
+                LAKE, original.name(), GlossaryManager.Direction.REPLACED_BY, false, null)
+            .isEmpty());
+    GlossaryTermEntity edited =
+        gated.alterTerm(
+            LAKE, original.name(), proposed.revisionToken(), TermChange.updateDefinition("review"));
+    gated.publishCandidate(LAKE, original.id(), edited.publication().revisionId());
+    Assertions.assertArrayEquals(
+        new String[] {"Part"}, views.getTerm(LAKE, original.name(), null).getContains());
+    Assertions.assertEquals("Next", views.getTerm(LAKE, original.name(), null).getReplacedBy());
+  }
+
+  @TestTemplate
+  void testMissingCandidateSuccessorCanBeClearedBySavedIdentity() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity old =
+        manager.createTerm(
+            LAKE, TermSpec.builder("Old").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    manager.createTerm(LAKE, TermSpec.builder("Next").build());
+    GlossaryTermEntity pending = gated.alterTerm(LAKE, "Old", TermChange.setReplacement("Next"));
+    Assertions.assertTrue(manager.dropTerm(LAKE, "Next"));
+    manager.createTerm(LAKE, TermSpec.builder("Next").build());
+
+    NoSuchTermException missing =
+        Assertions.assertThrows(
+            NoSuchTermException.class,
+            () ->
+                gated.alterTerm(
+                    LAKE, "Old", pending.revisionToken(), TermChange.updateDefinition("edited")));
+    Assertions.assertEquals("Referenced term is no longer visible", missing.getMessage());
+    Assertions.assertEquals(
+        TermPublication.State.SUBMITTED,
+        gated
+            .getTermRevision(LAKE, old.id(), pending.publication().revisionId())
+            .term()
+            .publication()
+            .state());
+    GlossaryTermEntity repaired =
+        gated.alterTerm(
+            LAKE,
+            "Old",
+            pending.revisionToken(),
+            TermChange.clearReplacement("Next"),
+            TermChange.updateDefinition("edited"));
+    gated.publishCandidate(LAKE, old.id(), repaired.publication().revisionId());
+    TermDTO published = new GlossaryTermViews(gated).getTerm(LAKE, "Old", null);
+    Assertions.assertNull(published.getReplacedBy());
+    Assertions.assertEquals("edited", published.getDefinition());
+  }
+
+  @TestTemplate
   void testWriteVisibilityRejectsHiddenCreateAndRenameBeforePersistence() throws IOException {
     createAndInsertMakeLake(LAKE);
     AtomicLong writes = new AtomicLong();
@@ -380,6 +470,157 @@ class TestGlossaryManager extends TestJDBCBackend {
     Assertions.assertArrayEquals(root.getRelated(), noOp.getRelated());
     Assertions.assertArrayEquals(
         new String[] {"peer"}, views.getTerm(LAKE, "root", null).getRelated());
+  }
+
+  @TestTemplate
+  void testDirectedRelationsAndHistory() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryTermEntity part = manager.createTerm(LAKE, TermSpec.builder("Part").build());
+    GlossaryTermEntity whole =
+        manager.createTerm(
+            LAKE, TermSpec.builder("Whole").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    GlossaryTermEntity other = manager.createTerm(LAKE, TermSpec.builder("Other").build());
+    long lake = GlossaryManager.resolveMetalakeId(LAKE);
+    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
+    Assertions.assertTrue(edges.add(lake, whole.id(), part.id(), RelationType.CONTAINS));
+    Assertions.assertTrue(edges.add(lake, whole.id(), part.id(), RelationType.REPLACED_BY));
+    Assertions.assertFalse(edges.add(lake, whole.id(), part.id(), RelationType.REPLACED_BY));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> edges.add(lake, whole.id(), other.id(), RelationType.REPLACED_BY));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> edges.add(lake, part.id(), other.id(), RelationType.REPLACED_BY));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> edges.add(lake, part.id(), whole.id(), RelationType.CONTAINS));
+    Assertions.assertTrue(edges.listRelated(lake, whole.id()).isEmpty());
+    for (GlossaryManager.Direction reverse :
+        List.of(GlossaryManager.Direction.CONTAINED_BY, GlossaryManager.Direction.REPLACES)) {
+      Assertions.assertEquals(
+          List.of("Whole"),
+          manager.listRelations(LAKE, "Part", reverse, false, null).stream()
+              .map(GlossaryTermEntity::name)
+              .toList());
+      Assertions.assertTrue(
+          manager
+              .withTermVisibility(t -> !t.id().equals(whole.id()))
+              .listRelations(LAKE, "Part", reverse, false, null)
+              .isEmpty());
+    }
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    TermDTO saved =
+        views.alterTerm(
+            LAKE, "Whole", null, new TermChange[] {TermChange.updateDefinition("with edges")});
+    manager.alterTerm(LAKE, "Part", TermChange.rename("Renamed part"));
+    Assertions.assertArrayEquals(new String[] {"Part"}, saved.getContains());
+    Assertions.assertEquals("Part", saved.getReplacedBy());
+    Assertions.assertEquals(
+        "Renamed part",
+        manager
+            .listRelations(LAKE, "Whole", GlossaryManager.Direction.CONTAINS, false, null)
+            .get(0)
+            .name());
+    GlossaryManager restricted = manager.withTermVisibility(t -> !t.id().equals(part.id()));
+    Assertions.assertTrue(restricted.getTermRevision(LAKE, whole.id(), 2).contains().isEmpty());
+    Assertions.assertNull(restricted.getTermRevision(LAKE, whole.id(), 2).replacedBy());
+    TermDTO hidden = new GlossaryTermViews(restricted).getTermRevision(LAKE, "Whole", 2);
+    Assertions.assertArrayEquals(new String[0], hidden.getContains());
+    Assertions.assertNull(hidden.getReplacedBy());
+    TermDTO afterRename =
+        views.alterTerm(
+            LAKE, "Whole", null, new TermChange[] {TermChange.updateDefinition("after rename")});
+    Assertions.assertArrayEquals(new String[] {"Renamed part"}, afterRename.getContains());
+    Assertions.assertEquals("Renamed part", afterRename.getReplacedBy());
+    Assertions.assertTrue(manager.dropTerm(LAKE, "Renamed part"));
+    manager.createTerm(LAKE, TermSpec.builder("Part").build());
+    Assertions.assertTrue(
+        manager
+            .listRelations(LAKE, "Whole", GlossaryManager.Direction.REPLACED_BY, false, null)
+            .isEmpty());
+    Assertions.assertEquals(part.id(), manager.getTermRevision(LAKE, whole.id(), 2).replacedBy());
+    TermDTO history = views.getTermRevision(LAKE, "Whole", 2);
+    Assertions.assertArrayEquals(new String[] {"Part"}, history.getContains());
+    Assertions.assertEquals("Part", history.getReplacedBy());
+    Assertions.assertEquals(Set.of(), manager.getTermRevision(LAKE, whole.id(), 4).contains());
+    Assertions.assertEquals(List.of(4L, 3L, 2L, 1L), manager.listTermRevisions(LAKE, whole.id()));
+  }
+
+  @TestTemplate
+  void testReplacementAssignmentUsesPublishedStatuses() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryTermEntity predecessor =
+        manager.createTerm(LAKE, TermSpec.builder("Predecessor").build());
+    GlossaryTermEntity successor = manager.createTerm(LAKE, TermSpec.builder("Successor").build());
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity pendingSource =
+        gated.alterTerm(
+            LAKE, predecessor.name(), TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    GlossaryTermEntity pendingTarget =
+        gated.alterTerm(
+            LAKE, successor.name(), TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    long lake = GlossaryManager.resolveMetalakeId(LAKE);
+    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> edges.add(lake, predecessor.id(), successor.id(), RelationType.REPLACED_BY));
+    Assertions.assertNull(edges.replacement(lake, predecessor.id()));
+
+    gated.publishCandidate(LAKE, predecessor.id(), pendingSource.publication().revisionId());
+    Assertions.assertTrue(
+        edges.add(lake, predecessor.id(), successor.id(), RelationType.REPLACED_BY));
+    gated.publishCandidate(LAKE, successor.id(), pendingTarget.publication().revisionId());
+    Assertions.assertEquals(successor.id(), edges.replacement(lake, predecessor.id()));
+    GlossaryTermEntity other =
+        manager.createTerm(
+            LAKE, TermSpec.builder("Other").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> edges.add(lake, other.id(), successor.id(), RelationType.REPLACED_BY));
+    Assertions.assertNull(edges.replacement(lake, other.id()));
+  }
+
+  @TestTemplate
+  void testReplacementChainRejectsCycle() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryTermEntity first =
+        manager.createTerm(
+            LAKE, TermSpec.builder("First").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    GlossaryTermEntity second =
+        manager.createTerm(
+            LAKE, TermSpec.builder("Second").withStatus(GlossaryTerm.Status.DRAFT).build());
+    GlossaryTermEntity third = manager.createTerm(LAKE, TermSpec.builder("Third").build());
+    long lake = GlossaryManager.resolveMetalakeId(LAKE);
+    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> edges.add(lake, first.id(), second.id(), RelationType.REPLACED_BY));
+    manager.alterTerm(LAKE, "Second", TermChange.setStatus(GlossaryTerm.Status.APPROVED));
+    Assertions.assertTrue(edges.add(lake, first.id(), second.id(), RelationType.REPLACED_BY));
+    manager.alterTerm(LAKE, "Second", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    edges.add(lake, second.id(), third.id(), RelationType.REPLACED_BY);
+    manager.alterTerm(LAKE, "Third", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    manager.alterTerm(LAKE, "First", TermChange.setStatus(GlossaryTerm.Status.APPROVED));
+    Assertions.assertEquals(
+        List.of(second.id()),
+        manager
+            .listRelations(LAKE, "First", GlossaryManager.Direction.REPLACED_BY, false, null)
+            .stream()
+            .map(GlossaryTermEntity::id)
+            .toList());
+    Assertions.assertEquals(
+        List.of(first.id()),
+        manager
+            .listRelations(LAKE, "Second", GlossaryManager.Direction.REPLACES, false, null)
+            .stream()
+            .map(GlossaryTermEntity::id)
+            .toList());
+    Assertions.assertEquals(third.id(), edges.replacement(lake, second.id()));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> edges.add(lake, third.id(), first.id(), RelationType.REPLACED_BY));
+    Assertions.assertTrue(
+        edges.neighbors(lake, third.id(), RelationType.REPLACED_BY, false).isEmpty());
   }
 
   @TestTemplate

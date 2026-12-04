@@ -987,6 +987,28 @@ class TestGlossaryBindings extends TestJDBCBackend {
                     LAKE, renamedSmObj, "net_revenue", new String[] {"Revenue"}, null)));
   }
 
+  @TestTemplate
+  void testReplacementKeepsAssetAndMetricBindingsOnPredecessor() throws Exception {
+    GlossaryManager glossary = new GlossaryManager(ids::incrementAndGet, false);
+    GlossaryTermEntity old = glossary.createTerm(LAKE, TermSpec.builder("Old term").build());
+    GlossaryTermEntity successor = glossary.createTerm(LAKE, TermSpec.builder("Successor").build());
+    MetadataObject table = MetadataObjects.of(List.of(CAT, SCH, TBL), MetadataObject.Type.TABLE);
+    MetadataObject model =
+        MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL);
+    String[] names = {old.name()};
+    glossary.associateTerms(LAKE, table, names, null);
+    glossary.associateMetricTerms(LAKE, model, "net_revenue", names, null);
+    glossary.alterTerm(
+        LAKE,
+        old.name(),
+        TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+        TermChange.setReplacement(successor.name()));
+    assertEquals(
+        Set.of(TermBinding.implementedBy(table), TermBinding.usedBy(model, "net_revenue")),
+        Set.copyOf(glossary.listTermBindings(LAKE, old.name(), null, null, null)));
+    assertTrue(glossary.listTermBindings(LAKE, successor.name(), null, null, null).isEmpty());
+  }
+
   /**
    * Covers T11.7, T11.13 (guard): table, schema, catalog, and metalake drop cleanup with single
    * revision increment and audit record per surviving term; rollback on injected cleanup failure;

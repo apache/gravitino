@@ -55,6 +55,16 @@ public class TestGlossaryContracts {
   }
 
   @Test
+  void testLegacyOperationsDoNotSupportDirectRelationReads() {
+    LegacyOperations operations = new LegacyOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            operations.listTermRelations(
+                "Customer", GlossaryOperations.RelationDirection.CONTAINS, null));
+  }
+
+  @Test
   void testUnsupportedRevisionHistory() {
     LegacyOperations operations = new LegacyOperations();
     Assertions.assertThrows(
@@ -100,6 +110,14 @@ public class TestGlossaryContracts {
       Assertions.assertEquals(0, term.bindings().length);
       Assertions.assertFalse(term.bindingsTruncated());
     }
+  }
+
+  @Test
+  void testLegacyDirectionalRelationshipDefaults() {
+    GlossaryTerm legacy =
+        term((proxy, method, args) -> InvocationHandler.invokeDefault(proxy, method, args));
+    Assertions.assertEquals(0, legacy.contains().length);
+    Assertions.assertTrue(legacy.replacedBy().isEmpty());
   }
 
   @Test

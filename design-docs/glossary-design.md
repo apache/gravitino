@@ -134,7 +134,7 @@ CSV remains planned, with its scope tracked in S2.6.
 GlossaryTerm { id, name, definition, synonyms[], status: DRAFT | APPROVED | DEPRECATED,
                links[{label, url}], sourceRef?, properties, currentVersion, audit_info }
                // tags: the existing tag relation tables
-TermRelation { fromTermId, toTermId, type: BROADER | RELATED, audit_info }
+TermRelation { fromTermId, toTermId, type: BROADER | RELATED | CONTAINS | REPLACED_BY, audit_info }
 TermDomain   { metalakeId, termId, domainId, deletedAt }     // Option A in Domain membership
 TermBinding  { termId, targetId, targetType, audit_info }
 TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 business version
@@ -162,6 +162,28 @@ TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 busine
   in T4/T5. Reads return live endpoint IDs without authorization or status filtering. Each batch
   of up to 500 frontier IDs uses one statement snapshot. A stable walk requires a hierarchy-lock
   transaction. Manager reads must filter each frontier before expanding it.
+- **Directional relations (#15264)**: `CONTAINS` points from a whole to a part. Each term can
+  contain several parts and belong to several wholes, in any live status. `REPLACED_BY` points
+  from a deprecated term to one approved successor at assignment time. Assignment uses the
+  published definition of each endpoint. A proposed status change takes effect on approval.
+  Several deprecated terms can share a successor. Later status changes preserve the link in both
+  directions, including when the predecessor is reapproved. A successor can therefore be
+  deprecated and designate its own successor while remaining reachable from its predecessor.
+  Each type rejects self-links and cycles within its own graph. Both are direct links independent
+  of the broader hierarchy. Only `RELATED` canonicalizes the endpoint order.
+- **Identity and visibility**: both endpoints must belong to the same metalake. Forward and
+  reverse lookup (`CONTAINED_BY`, `REPLACES`) check the visibility and optional status of both
+  ends. Renaming either term preserves its links. Dropping either end retires the live edge;
+  reusing its name creates a new identity. A replacement leaves every asset and metric binding
+  on its original term. A binding change requires a separate authorized operation.
+- **Extension contract**: the source version freezes outgoing `contains` and `replacedBy` IDs.
+  Snapshots written before these fields existed have no such links. History projects visible
+  endpoint names; inverse links are derived from live rows. The relation store and manager
+  support typed reads in both directions. Extensions that edit these edges must check edit access,
+  lock the source and endpoints under the hierarchy mutex, and advance the source revision and
+  business version in the same transaction. Term updates support `addContains`, `removeContains`,
+  `setReplacement` and `clearReplacement`. The relations endpoint lists direct neighbors in
+  either direction. The hierarchy endpoint traverses broader or narrower links transitively.
 - **Relation cleanup**: term deletion retires touching edges under the hierarchy mutex, and metalake
   deletion retires its edges and removes its mutex row under the exclusive parent fence. Relation
   deletion timestamps advance beyond retained timestamps in that metalake, avoiding primary-key
@@ -531,7 +553,7 @@ pending-content rules are specified separately below.
   Documentation-link order is preserved. A mixed alter with effective changes increments
   once; repeated add/remove operations and setting a field to its current value increment zero.
 - **Cleanup revisions**: deleting a term, object, column or metric also increments each surviving
-  term that loses a broader relation, a `RELATED` relation or a binding. Each affected term gets
+  term that loses an outgoing relationship, a symmetric peer or a binding. Each affected term gets
   exactly one increment per cleanup transaction, regardless of the number of removed rows, and
   an audit record of the losses with its resulting revision. A change to a derived `narrower`
   list alone does not increment the parent, just as adding or removing a broader relation only
@@ -541,7 +563,7 @@ pending-content rules are specified separately below.
   review in Step 2.
 - **Business versions** are numbered within a stable term ID. Each snapshot freezes the name,
   definition, synonyms, links, source reference, properties, intended status, audit, domain
-  memberships and direct broader/related IDs. Narrower links are derived. Ownership, tags and
+  memberships and direct relationship IDs. Incoming directional links are derived. Ownership, tags and
   asset/metric bindings follow the term ID across versions. The concurrency revision guards
   the live row. Multiple proposals against one revision receive distinct business versions.
 - **Writes** return the exact version, its lifecycle and the current published and candidate
@@ -553,9 +575,10 @@ pending-content rules are specified separately below.
 - **Decisions** target the stable ID and exact submitted version. Further proposals against the
   live term supersede the previous candidate. A conditional edit with the current candidate token
   continues from that candidate. Until a proposed rename is published, edits to an already
-  published term use its live name. Unpublished ownership follows the registered creator ID. Publication checks the base revision and referenced
-  identities under lock, then updates the definition, relationships and published pointer in
-  one transaction. Rejection keeps the previous published version. Existing definitions acquire
+  published term use its live name. Unpublished ownership follows the registered creator ID.
+  Publication checks the base revision, referenced identities and reviewer read access to every
+  added or removed relationship endpoint under lock. It updates the definition, relationships
+  and published pointer in one transaction. Rejection keeps the previous published version. Existing definitions acquire
   a baseline snapshot on first history access or mutation. Existing audit describes creation;
   a baseline does not imply a reviewer decision. The extension supplies reviewer authorization.
 - The server discovers a single `TermPublicationPolicy` using `ServiceLoader`. With no provider
@@ -761,6 +784,7 @@ All paths are under `/api/metalakes/{metalake}`. They follow the Tag, Policy and
 | Drop                   | `DELETE /terms/{term}`                                                           | -> `DropResponse`                                                        |
 | List Domain members    | `GET /domains/{domain}/definition-members`                                       | `limit`, `offset` -> `members`, `hasMore`                                |
 | Hierarchy              | `GET /terms/{term}/hierarchy?direction=BROADER\|NARROWER&status=`                | -> `TermTreeResponse`                                                    |
+| Direct relations       | `GET /terms/{term}/relations?direction=&status=`                                 | -> `TermListResponse`                                                    |
 | Bindings of a term     | `GET /terms/{term}/objects?kind=&types=&status=`                                 | -> `TermBindingListResponse`                                             |
 | Terms of an object     | `GET /objects/{type}/{fullName}/terms?details=&children=&status=`                | -> `NameListResponse` / `ObjectTermsResponse`                            |
 | Bind / unbind          | `POST /objects/{type}/{fullName}/terms`                                          | `TermsAssociateRequest{termsToAdd, termsToRemove}` -> `NameListResponse` |
@@ -788,10 +812,11 @@ TermCreateRequest     { name, definition, synonyms, status?, domains, broader, r
                         sourceRef, properties }
 TermUpdatesRequest    { expectedRevision?, updates: [rename, updateDefinition, setStatus, addSynonym, removeSynonym,
                         addDomain, removeDomain, addBroader, removeBroader, addRelated,
-                        removeRelated, updateLinks, setSourceRef, setProperty, removeProperty] }
+                        removeRelated, addContains, removeContains, setReplacement, clearReplacement,
+                        updateLinks, setSourceRef, setProperty, removeProperty] }
 TermDTO               { name, definition, synonyms, status, domains, broader, narrower, related,
-                        links, owner, sourceRef, properties, version, revisionToken, audit,
-                        matchedBy?: [{word, field: NAME | SYNONYM}],
+                        contains?, replacedBy?, links, owner, sourceRef, properties, version,
+                        revisionToken, audit, matchedBy?: [{word, field: NAME | SYNONYM}],
                         bindings?: [TermBindingDTO], bindingsTruncated? }
 TermBindingListResponse { bindings: [TermBindingDTO] }
 TermBindingDTO        { kind: implemented_by | used_by, object: MetadataObjectDTO, metric? }
@@ -800,10 +825,10 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
 ```
 
 - **Status filtering on reads**: `status` is optional on the term collection, get, hierarchy,
-  term-binding and reverse object/metric GET endpoints. With no filter, return any term the
-  caller is allowed to read. With a filter, apply both
-  authorization and that status to all terms: roots, list items, `broader`, `narrower`, `related`,
-  hierarchy nodes and terms inside object/metric responses. A named root that is hidden, missing
+  direct relations, term-binding and reverse object/metric GET endpoints. With no filter, return
+  any term the caller is allowed to read. With a filter, apply both authorization and that status
+  to roots, list items, `broader`, `narrower`, `related`, `contains`, `replacedBy`, hierarchy nodes
+  and terms inside object/metric responses. A named root that is hidden, missing
   or in another status returns 404, including on `/terms/{term}/objects`, even though that
   response contains only bindings. A list omits nonmatching terms; a hierarchy stops at each
   nonmatching or hidden node and does not traverse through it. An invalid status returns 400.
@@ -1172,7 +1197,7 @@ tag. The second case cannot be blocked without changing how tags work.
 - **DataHub**: a glossary term has a definition, owners and a source reference. Terms are grouped
   in nested term groups. They have typed relations (Inherits From, Contains), and are attached to
   datasets and columns. In this design, term groups become domains and parent terms. Contains
-  becomes `RELATED`, and Inherits From becomes `BROADER`.
+  maps to the directional `CONTAINS` relationship, and Inherits From maps to `BROADER`.
 - **Unity Catalog**: a page defines a term inside a domain. It has draft and published states, and
   related assets. Access comes from the domain; nobody grants access on a single page. This design
   never grants on a single term either. Grants are on the metalake in Step 1, and also on domains

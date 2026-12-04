@@ -76,7 +76,8 @@ public final class GlossaryInvariants {
           Assertions.assertNotEquals(rows.getLong(1), rows.getLong(2));
           Assertions.assertTrue(
               keys.add(rows.getLong(1) + ":" + rows.getLong(2) + ":" + rows.getString(3)));
-          Assertions.assertTrue(Set.of("BROADER", "RELATED").contains(rows.getString(3)));
+          Assertions.assertTrue(
+              Set.of("BROADER", "RELATED", "CONTAINS", "REPLACED_BY").contains(rows.getString(3)));
           if ("RELATED".equals(rows.getString(3)))
             Assertions.assertTrue(rows.getLong(1) < rows.getLong(2));
           for (int i = 4; i <= 6; i++)

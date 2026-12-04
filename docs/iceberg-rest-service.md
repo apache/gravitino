@@ -116,8 +116,21 @@ The server-level `gravitino.fetchFile.blockUnsafeRemoteUri` configuration contro
 These settings apply only to `gravitino.conf`.
 Do not add them to the standalone server configuration.
 
-The auxiliary service name and all Iceberg REST configuration keys remain the same when using the
-experimental dependencies. Only select the experimental classpath:
+Binary packages omit the experimental Iceberg service by default. To use it, build Gravitino
+from source with `-PincludeExperimentalIceberg=true`. See [Build Gravitino](./how-to-build.md)
+for prerequisites and build instructions:
+
+```shell
+./gradlew compileDistribution -PincludeExperimentalIceberg=true -x test
+```
+
+The resulting `distribution/package/iceberg-rest-server-experiment` directory contains the
+experimental service and its matching runtime dependencies.
+
+The Gravitino Docker image enables `includeExperimentalIceberg` automatically. Packages built
+with this flag include the experimental runtime and its licensing and attribution in LICENSE and
+NOTICE. Select the experimental classpath; the auxiliary service name and all Iceberg REST
+configuration keys remain the same:
 
 ```properties
 gravitino.auxService.names = iceberg-rest
@@ -128,8 +141,9 @@ The selected directory is prepended to the Iceberg REST auxiliary service classp
 the regular and experimental directories can be active at a time. The selection takes effect when
 Iceberg classes are absent from the Gravitino server's base classpath; the binary distribution is
 packaged this way. The service logs the loaded Iceberg version and code source during startup so
-the effective runtime can be verified. The experimental directory uses the Datastrato Iceberg
-distribution published under the `com.datastrato` Maven group. Its version is pinned by
+the effective runtime can be verified. The optional Datastrato Experimental Iceberg runtime is a
+fork of Apache Iceberg with read restrictions, published under the `com.datastrato` Maven group.
+It is not an official Apache Iceberg release. Its version is pinned by
 `datastrato-iceberg` in `gradle/libs.versions.toml`, independently of the regular Iceberg version.
 
 #### HTTP Server
