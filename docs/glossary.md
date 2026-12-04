@@ -129,11 +129,18 @@ Use `clearReplacement` with the expected successor name to remove that assignmen
 Existing asset and metric bindings stay on their original term. When editing a pending
 version, send its revision token in the usual `expectedRevision` field.
 
-Publication checks that the reviewer can read the endpoints of every added or removed relationship.
+A reviewer must be able to read the other term in each relationship the candidate adds or removes.
+This includes removing a broader term or a related term. If the reviewer cannot read that term,
+the candidate stays submitted and the live relationship is preserved. Another authorized reviewer
+who can read both terms can publish the same candidate. An edit that leaves a relationship
+unchanged can be published without read access to the other term.
 
 Read direct neighbors with `GET /metalakes/{metalake}/terms/{term}/relations?direction=CONTAINS`.
 Use `CONTAINED_BY` for the reverse lookup, and `REPLACED_BY` or `REPLACES` for successors or
 predecessors. The optional `status` filter applies to the root and the visible neighbors.
+Java applications can call this REST endpoint directly. Implementing
+`GlossaryOperations.listTermRelations` in the Java client is tracked in
+[the Java glossary client issue](https://github.com/apache/gravitino/issues/15549).
 
 ### Bind the definition to data
 

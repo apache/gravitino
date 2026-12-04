@@ -359,7 +359,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testPublishRemovalRequiresReadAccessToEndpoints() throws Exception {
+  void testPublicationRequiresReadAccessOnlyToChangedRelationEndpoints() throws Exception {
     domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
     user("salesSteward", "salesManage", "useSales");
     GlossaryManager gated = approvalManager();
@@ -377,6 +377,18 @@ class TestGlossaryDomains extends TestJDBCBackend {
                 TermChange.setReplacement("Part"),
                 TermChange.addBroader("Part"),
                 TermChange.addRelated("Peer")));
+
+    long edit =
+        as(
+                "lakeOwner",
+                () ->
+                    gated.alterTerm(
+                        LAKE, root.name(), TermChange.updateDefinition("New definition")))
+            .publication()
+            .revisionId();
+    as("salesSteward", () -> gated.publishCandidate(LAKE, root.id(), edit));
+    assertEquals(
+        "New definition", as("lakeOwner", () -> manager.getTerm(LAKE, root.name())).definition());
 
     record Removal(GlossaryManager.Direction direction, String target, TermChange change) {}
     for (Removal removal :
