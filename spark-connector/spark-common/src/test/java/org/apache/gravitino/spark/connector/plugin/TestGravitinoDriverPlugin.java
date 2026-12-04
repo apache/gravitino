@@ -264,13 +264,14 @@ public class TestGravitinoDriverPlugin {
     }
   }
 
-  @Test
-  void testExplicitLanceAuthentication() {
+  @ParameterizedTest
+  @ValueSource(strings = {"impl", "IMPL", "ImPl"})
+  void testExplicitLanceAuthentication(String implKey) {
     String key = "spark.sql.catalog.lance";
     SparkConf conf =
         new SparkConf(false)
             .set(key, "org.lance.spark.LanceNamespaceSparkCatalog")
-            .set(key + ".impl", "rest")
+            .set(key + "." + implKey, "rest")
             .set(key + ".uri", "http://127.0.0.1:1/lance");
     String header = key + ".headers.Authorization";
 
@@ -291,6 +292,41 @@ public class TestGravitinoDriverPlugin {
     GravitinoDriverPlugin.configureExplicitLanceAuthentication(conf, () -> "alice");
     assertEquals("Bearer explicit", conf.get(header));
     assertFalse(conf.contains(key + ".headers.authorization"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testExplicitLanceAuthenticationFailureRespectsFailFast(boolean failFast) {
+    String key = "spark.sql.catalog.lance";
+    SparkConf conf =
+        connectionConf("http://localhost:8090", "test")
+            .set(GravitinoSparkConfig.GRAVITINO_FAIL_FAST, String.valueOf(failFast))
+            .set(key, "org.lance.spark.LanceNamespaceSparkCatalog")
+            .set(key + ".impl", "rest")
+            .set(key + ".gravitino.lance.useSparkUser", "true")
+            .set(key + ".headers.X-Region", "region-a")
+            .set(key + ".headers.x-region", "region-b");
+    SparkConf originalConf = conf.clone();
+    SparkContext sparkContext = mock(SparkContext.class);
+    when(sparkContext.conf()).thenReturn(conf);
+    GravitinoDriverPlugin plugin = new GravitinoDriverPlugin(withoutPaimon());
+
+    try (MockedStatic<GravitinoCatalogManager> managerClass =
+        Mockito.mockStatic(GravitinoCatalogManager.class)) {
+      if (failFast) {
+        IllegalArgumentException failure =
+            Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> plugin.init(sparkContext, mock(PluginContext.class)));
+        assertTrue(failure.getMessage().contains("Conflicting Lance HTTP header values"));
+      } else {
+        assertEquals(Collections.emptyMap(), plugin.init(sparkContext, mock(PluginContext.class)));
+      }
+      Assertions.assertArrayEquals(originalConf.getAll(), conf.getAll());
+      managerClass.verifyNoInteractions();
+      Mockito.verify(sparkContext, Mockito.never()).sparkUser();
+      Assertions.assertDoesNotThrow(plugin::shutdown);
+    }
   }
 
   @Test

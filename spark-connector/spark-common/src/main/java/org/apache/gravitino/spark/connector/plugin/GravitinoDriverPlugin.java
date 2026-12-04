@@ -66,6 +66,7 @@ import org.apache.spark.api.plugin.PluginContext;
 import org.apache.spark.sql.RuntimeConfig;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.internal.StaticSQLConf;
+import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import scala.Option;
@@ -118,9 +119,9 @@ public class GravitinoDriverPlugin implements DriverPlugin {
   @Override
   public Map<String, String> init(SparkContext sc, PluginContext pluginContext) {
     SparkConf conf = sc.conf();
-    configureExplicitLanceAuthentication(conf, sc::sparkUser);
     boolean failFast = conf.getBoolean(GravitinoSparkConfig.GRAVITINO_FAIL_FAST, false);
     try {
+      configureExplicitLanceAuthentication(conf, sc::sparkUser);
       initializeCatalogManager(sc, conf);
       registerOptInExtensions(conf);
     } catch (RuntimeException e) {
@@ -161,19 +162,21 @@ public class GravitinoDriverPlugin implements DriverPlugin {
         continue;
       }
       String catalogKey = prefix + key.substring(0, key.length() - suffix.length());
-      if (!"org.lance.spark.LanceNamespaceSparkCatalog".equals(conf.get(catalogKey, ""))
-          || !"rest".equals(conf.get(catalogKey + ".impl", ""))) {
+      if (!"org.lance.spark.LanceNamespaceSparkCatalog".equals(conf.get(catalogKey, ""))) {
         continue;
       }
       Map<String, String> options = new HashMap<>();
       for (Tuple2<String, String> option : conf.getAllWithPrefix(catalogKey + ".")) {
         options.put(option._1(), option._2());
       }
+      if (!"rest".equals(new CaseInsensitiveStringMap(options).get("impl"))) {
+        continue;
+      }
       LanceRESTCatalogProvider provider = new LanceRESTCatalogProvider();
       provider.normalizeCatalogProperties(options);
       provider.applyCatalogDefaults(options, authType, sparkUser.get());
       for (Tuple2<String, String> option : conf.getAllWithPrefix(catalogKey + ".")) {
-        if (StringUtils.startsWithIgnoreCase(option._1(), "headers.")) {
+        if (option._1().regionMatches(true, 0, "headers.", 0, "headers.".length())) {
           conf.remove(catalogKey + "." + option._1());
         }
       }
