@@ -474,7 +474,9 @@ def test_business_glossary_guide(lake, monkeypatch, language):
     monkeypatch.setenv("METALAKE", lake.name)
     monkeypatch.setenv("GRAVITINO_USER", "admin")
     guide = (
-        Path(__file__).resolve().parents[4] / "docs" / "business-glossary.md"
+        Path(__file__).resolve().parents[4]
+        / "docs"
+        / "manage-glossary-terms-in-gravitino.md"
     )
     sessions = re.findall(
         rf"^```{language}\n(.*?)^```$",

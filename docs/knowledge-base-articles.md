@@ -31,7 +31,7 @@ and the column used in the report.
 This walkthrough uses Python and `httpx` to call a Gravitino server with simple authentication.
 Set `GRAVITINO_URI` to the server address, `METALAKE` to a test metalake, and `GRAVITINO_USER`
 to its owner. The example uses an approved Term named `Order amount`, a published `Retail`
-Domain, and the column `dw.s.orders.amount` from the [Business Glossary walkthrough](./business-glossary.md).
+Domain, and the column `dw.s.orders.amount` from the [glossary term walkthrough](./manage-glossary-terms-in-gravitino.md).
 Keep those resources available until you finish. The server generates a name for the new Article.
 
 ```pycon

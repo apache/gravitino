@@ -61,6 +61,8 @@ Use either to manage metadata. See
 * [Manage domains in Gravitino](./manage-domains-in-gravitino.md) to learn how to create domains,
   manage backing tags, and query membership using REST and the Java/Python clients. Start with
   [Domains](./domains.md) for concepts, hierarchy, and membership semantics.
+* [Manage glossary terms](./manage-glossary-terms-in-gravitino.md) to publish definitions and bind
+  them to data. See [Business Glossary](./business-glossary.md) for the term model.
 * [Manage relational metadata using Gravitino](./manage-relational-metadata-using-gravitino.md)
   to learn how to manage relational metadata.
 * [Manage view metadata using Gravitino](./manage-view-metadata-using-gravitino.md)
@@ -170,7 +172,8 @@ Gravitino supports different catalogs to manage the metadata in different source
 
 Gravitino provides governance features to manage metadata in a unified way. See:
 
-* [Business glossary](./business-glossary.md): define business terms and connect them to data and metrics.
+* [Business Glossary](./business-glossary.md) explains term relationships, publication, and metadata bindings.
+* [Manage glossary terms](./manage-glossary-terms-in-gravitino.md) walks through creating, publishing, and binding a term.
 * [Domains](./domains.md): business groupings, membership and hierarchy.
 * [Manage domains in Gravitino](./manage-domains-in-gravitino.md): Java/Python examples, REST lifecycle and backing tags.
 * [Knowledge Base Articles](./knowledge-base-articles.md): publish explanations and find them from a term or data asset.
