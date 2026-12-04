@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -201,6 +202,16 @@ class TestArticleOperationEvents extends TestJDBCBackend {
   @TestTemplate
   void reportsMissingNameAgainstTheMetalake() {
     var failure = assertThrows(NullPointerException.class, () -> articles.loadArticle(LAKE, null));
+    assertEvents(OperationType.LOAD_ARTICLE, OperationStatus.UNPROCESSED, OperationStatus.FAILURE);
+    assertEquals(NameIdentifier.of(LAKE), events.get(0).identifier());
+    assertEquals(NameIdentifier.of(LAKE), events.get(1).identifier());
+    assertSame(failure, ((ArticleFailureEvent) events.get(1)).exception());
+  }
+
+  @TestTemplate
+  void reportsEmptyNameAgainstTheMetalake() {
+    var failure =
+        assertThrowsExactly(IllegalArgumentException.class, () -> articles.loadArticle(LAKE, ""));
     assertEvents(OperationType.LOAD_ARTICLE, OperationStatus.UNPROCESSED, OperationStatus.FAILURE);
     assertEquals(NameIdentifier.of(LAKE), events.get(0).identifier());
     assertEquals(NameIdentifier.of(LAKE), events.get(1).identifier());

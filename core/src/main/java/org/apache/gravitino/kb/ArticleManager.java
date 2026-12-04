@@ -799,7 +799,7 @@ public final class ArticleManager {
 
   private static NameIdentifier requested(String metalake, @Nullable String name) {
     // A listener can observe failed validation of an addressable name.
-    return name == null
+    return StringUtils.isEmpty(name)
         ? NameIdentifier.of(metalake)
         : NameIdentifier.of(metalake, Normalizer.normalize(name, Normalizer.Form.NFC));
   }
