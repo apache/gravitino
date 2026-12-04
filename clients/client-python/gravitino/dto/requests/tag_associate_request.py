@@ -52,15 +52,7 @@ class TagValuePairRequest(RESTRequest):
             "Tag name must not be null or empty",
         )
         if self._value is not None:
-            Precondition.check_argument(
-                self._value.strip() != "",
-                "Tag value must not be empty",
-            )
-            Precondition.check_argument(
-                len(self._value) <= 256,
-                "Tag value must not be longer than 256 characters",
-            )
-            TagValue(self._name, self._value)
+            TagValue.validate_value(self._value)
 
 
 @dataclass_json

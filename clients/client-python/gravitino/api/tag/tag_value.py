@@ -33,17 +33,24 @@ class TagValue:
             isinstance(self._name, str) and bool(self._name.strip()),
             "Tag name must not be blank",
         )
+        if self._value is not None:
+            self.validate_value(self._value)
+
+    @staticmethod
+    def validate_value(value: str) -> None:
+        """Validate an exact, non-null value without normalizing it.
+
+        Raises:
+            ValueError: If the value is blank, padded with whitespace, or longer
+                than 256 UTF-16 code units.
+        """
         Precondition.check_argument(
-            self._value is None
-            or (
-                isinstance(self._value, str)
-                and bool(self._value.strip())
-                and self._value == self._value.strip()
-                # Java String.length() counts UTF-16 code units.
-                and len(self._value.encode("utf-16-le", errors="surrogatepass")) // 2
-                <= 256
-            ),
-            "Tag value must not be blank or exceed 256 UTF-16 code units",
+            isinstance(value, str)
+            and bool(value.strip())
+            and value == value.strip()
+            # Java String.length() counts UTF-16 code units.
+            and len(value.encode("utf-16-le", errors="surrogatepass")) // 2 <= 256,
+            "Tag value must contain 1 to 256 UTF-16 code units with no leading or trailing whitespace",
         )
 
     def name(self) -> str:

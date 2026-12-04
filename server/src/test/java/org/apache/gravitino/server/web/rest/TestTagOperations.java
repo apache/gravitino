@@ -1349,6 +1349,20 @@ public class TestTagOperations extends BaseOperationsTest {
     Assertions.assertEquals(RuntimeException.class.getSimpleName(), errorResponse1.getType());
   }
 
+  /** Verifies padded and overlong UTF-16 filters return a client error before dispatch. */
+  @Test
+  public void testInvalidObjectValueFilter() throws Exception {
+    TagOperations operations = new TagOperations(tagManager);
+    FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
+    for (String value :
+        new String[] {" finance", "finance ", "\tfinance", "\uD83D\uDE00".repeat(129)}) {
+      try (Response response = operations.listMetadataObjectsForTag(metalake, "tag1", value)) {
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      }
+    }
+    Mockito.verifyNoInteractions(tagManager);
+  }
+
   @Test
   public void testListMetadataObjectForTag() {
     MetadataObject[] objects =

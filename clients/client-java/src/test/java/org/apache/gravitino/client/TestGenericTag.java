@@ -40,6 +40,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestGenericTag extends TestBase {
 
@@ -89,6 +91,18 @@ public class TestGenericTag extends TestBase {
   public void testAppendAllowedValuesConversion() {
     TagChange change = TagChange.addAllowedValues("Finance", "finance");
     Assertions.assertEquals(change, DTOConverters.toTagUpdateRequest(change).tagChange());
+  }
+
+  /** Verifies invalid exact-value filters are rejected before sending a request. */
+  @ParameterizedTest
+  @ValueSource(strings = {" value", "value ", "\tvalue", "value\n", ""})
+  public void testInvalidValueFilter(String value) {
+    Tag tag = new GenericTag(tagDTO, null, metalakeName);
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> tag.associatedObjects().objects(value));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> tag.associatedObjects().objects("\uD83D\uDE00".repeat(129)));
   }
 
   @Test

@@ -63,6 +63,10 @@ class TagUpdateRequest:
             self.tag_change()
 
         def tag_change(self) -> TagChange.AddAllowedValues:
+            Precondition.check_argument(
+                isinstance(self.values, (list, tuple)),
+                "Allowed values must be a list or tuple and must not be null",
+            )
             return TagChange.add_allowed_values(*self.values)
 
     @dataclass_json

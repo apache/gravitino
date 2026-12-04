@@ -1279,6 +1279,15 @@ public class TestTagManager {
         NameIdentifierUtil.toMetadataObject(
             NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE), Entity.EntityType.TABLE);
 
+    IllegalArgumentException noValueException =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                tagManager.associateTagValuesForMetadataObject(
+                    METALAKE, tableObject, new TagValue[] {TagValue.noValue(tag.name())}, null));
+    Assertions.assertTrue(noValueException.getMessage().contains("requires assignment values"));
+    Assertions.assertEquals(0, tagManager.listTagsForMetadataObject(METALAKE, tableObject).length);
+
     String[] tags =
         tagManager.associateTagValuesForMetadataObject(
             METALAKE,

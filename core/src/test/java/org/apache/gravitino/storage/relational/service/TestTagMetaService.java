@@ -1517,6 +1517,18 @@ public class TestTagMetaService extends TestJDBCBackend {
         new String[] {"dev", "prod"}, storedTag.valueConstraint().allowedValues());
     Assertions.assertFalse(storedTag.assignment().isPresent());
 
+    IllegalArgumentException noValueException =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                tagMetaService.associateTagValuesWithMetadataObject(
+                    catalog.nameIdentifier(),
+                    catalog.type(),
+                    new TagValue[] {TagValue.noValue("stage")},
+                    new TagValue[0]));
+    Assertions.assertTrue(noValueException.getMessage().contains("requires assignment values"));
+    Assertions.assertEquals(0, countActiveTagRel(tagEntity.id()));
+
     List<TagEntity> tagEntities =
         backend.updateEntityRelations(
             RelationUpdate.of(

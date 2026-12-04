@@ -45,9 +45,7 @@ class TagChange(ABC):
             if not self.values:
                 raise ValueError("Allowed values must not be empty")
             for value in self.values:
-                if value is None:
-                    raise ValueError("Allowed values must not contain null")
-                TagValue("tag", value)
+                TagValue.validate_value(value)
 
     @staticmethod
     def rename(new_name: str) -> RenameTag:

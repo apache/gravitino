@@ -176,8 +176,8 @@ allowed-values list. Existing values and assignments are preserved, and duplicat
 are ignored. Removing allowed values is not supported.
 
 The REST update is `{"@type":"addAllowedValues","values":["risk","ml"]}` in `updates`.
-Assignment values, allowed values, and policy selector values are case-sensitive strings of
-1 to 256 UTF-16 code units with no leading or trailing whitespace.
+Assignment values, allowed values, policy selector values, and object query value filters are
+case-sensitive strings of 1 to 256 UTF-16 code units with no leading or trailing whitespace.
 
 Changes are applied as a list in one request.
 
@@ -187,6 +187,7 @@ Changes are applied as a list in one request.
 | Update the comment | `{"@type":"updateComment","newComment":"new_comment"}`       | `TagChange.updateComment("new_comment")`  | `TagChange.update_comment("new_comment")`    |
 | Set a property     | `{"@type":"setProperty","property":"key1","value":"value1"}` | `TagChange.setProperty("key1", "value1")` | `TagChange.set_property("key1", "value1")`   |
 | Remove a property  | `{"@type":"removeProperty","property":"key1"}`               | `TagChange.removeProperty("key1")`        | `TagChange.remove_property("key1")`          |
+| Add allowed values | `{"@type":"addAllowedValues","values":["risk","ml"]}`        | `TagChange.addAllowedValues("risk", "ml")` | `TagChange.add_allowed_values("risk", "ml")` |
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
