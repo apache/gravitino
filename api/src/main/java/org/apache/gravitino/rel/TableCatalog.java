@@ -64,6 +64,22 @@ public interface TableCatalog {
   Table loadTable(NameIdentifier ident) throws NoSuchTableException;
 
   /**
+   * Loads stored table metadata without opening the underlying dataset.
+   *
+   * <p>The default implementation delegates to {@link #loadTable(NameIdentifier)}. Clients that
+   * talk to Gravitino over HTTP override this to request stored metadata from the server, and
+   * catalogs that refresh metadata from storage override this to return only the stored row.
+   *
+   * @param ident a table identifier
+   * @return the stored table metadata
+   * @throws NoSuchTableException if the table does not exist
+   * @throws NoSuchSchemaException if the containing schema does not exist
+   */
+  default Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+    return loadTable(ident);
+  }
+
+  /**
    * Load table metadata by {@link NameIdentifier} from the catalog with required privileges.
    *
    * <p>The default implementation throws {@link UnsupportedOperationException}: a catalog that

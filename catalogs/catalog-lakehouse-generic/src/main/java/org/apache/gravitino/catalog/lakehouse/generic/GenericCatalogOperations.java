@@ -55,6 +55,7 @@ import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
+import org.apache.gravitino.exceptions.UnsupportedTableStorageException;
 import org.apache.gravitino.lance.common.utils.LancePropertiesUtils;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.rel.Column;
@@ -254,13 +255,15 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
   @Override
   public Table loadTable(NameIdentifier ident) throws NoSuchTableException {
     Table loadedTable = tableOps(ident).loadTable(ident);
+    cacheTableFormat(ident, loadedTable);
+    return loadedTable;
+  }
 
-    Optional<String> tableFormat =
-        Optional.ofNullable(
-                loadedTable.properties().getOrDefault(Table.PROPERTY_TABLE_FORMAT, null))
-            .map(s -> s.toLowerCase(Locale.ROOT));
-    tableFormat.ifPresent(s -> tableFormatCache.put(ident, s));
-
+  /** {@inheritDoc} */
+  @Override
+  public Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+    Table loadedTable = tableOps(ident).loadStoredTable(ident);
+    cacheTableFormat(ident, loadedTable);
     return loadedTable;
   }
 
@@ -336,6 +339,24 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
   }
 
   /**
+   * Returns whether the stored table row exists. A dataset that cannot be opened still counts as
+   * present, because existence is a metadata check.
+   *
+   * @param ident the table identifier
+   * @return true when the table row exists
+   */
+  @Override
+  public boolean tableExists(NameIdentifier ident) {
+    try {
+      return loadStoredTable(ident) != null;
+    } catch (NoSuchTableException | NoSuchSchemaException e) {
+      return false;
+    } catch (UnsupportedTableStorageException e) {
+      return true;
+    }
+  }
+
+  /**
    * Returns the cache mapping a table to its format, so that tests can assert it is kept in step
    * with the tables that exist.
    *
@@ -407,8 +428,19 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
     // cold, which for a drop it usually is.
     ManagedTableOperations tableOps = tableOps(ident, tableProperties);
     boolean dropped;
+    boolean dataDeleted;
     try {
-      dropped = purge ? tableOps.purgeTable(ident) : tableOps.dropTable(ident);
+      if (tableOps instanceof LanceTableOperations) {
+        LanceTableOperations lanceOps = (LanceTableOperations) tableOps;
+        LanceTableOperations.RemovalOutcome outcome =
+            purge ? lanceOps.purgeTableWithOutcome(ident) : lanceOps.dropTableWithOutcome(ident);
+        dropped = outcome != LanceTableOperations.RemovalOutcome.NOT_FOUND;
+        dataDeleted = outcome == LanceTableOperations.RemovalOutcome.DATA_DELETED;
+      } else {
+        dropped = purge ? tableOps.purgeTable(ident) : tableOps.dropTable(ident);
+        boolean external = LancePropertiesUtils.isExternalTable(context.tableProperties());
+        dataDeleted = dropped && (purge || !external);
+      }
     } catch (RuntimeException e) {
       // A format that fails partway through a removal may already have deleted the metadata --
       // LanceTableOperations removes the entity first and deletes the dataset second, and wraps a
@@ -433,24 +465,11 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
       tableFormatCache.invalidate(ident);
     }
 
-    // The rule is "hand the location back once the data under it is gone", and `external` only
-    // approximates it on a drop: the table formats leave an external dataset in place there, so
-    // asking for the location back would invite the provider to delete exactly what the catalog
-    // just promised not to touch. A purge is the opposite request --
-    // LanceTableOperations#purgeTable
-    // deletes the external dataset its dropTable leaves alone -- so the location is handed back
-    // there whichever way `external` reads.
-    //
-    // The decision is made here rather than handed to the provider. By the time this runs the data
-    // is gone in all three cases that reach it, so there is nothing left for a provider to decide
-    // differently; and the case that is skipped is the one where a provider reclaiming by path
-    // would delete a user's data irrecoverably.
-    // Read the same way the table formats and the property metadata read it: a catalog that
-    // disagreed with the format about a value like `external=yes` would skip reclaiming a location
-    // the format had just deleted the data under.
-    // Use the same effective ownership as the format, including legacy Lance registrations.
-    boolean external = LancePropertiesUtils.isExternalTable(context.tableProperties());
-    if (dropped && (purge || !external)) {
+    // The rule is "hand the location back once the data under it is gone". Metadata-only removals
+    // -- dropping an external table, or removing a declared hdfs/viewfs Lance table whose dataset
+    // cannot be deleted by the server -- leave storage untouched, so asking a reclaiming provider
+    // to unprovision the location could delete data written outside the server.
+    if (dataDeleted) {
       TableLocationProvider provider = tableLocationProvider;
       try {
         provider.unprovisionTableLocation(context);
@@ -466,15 +485,23 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
       }
     } else if (dropped) {
       LOG.debug(
-          "Table {} is external and was dropped rather than purged, so its location '{}' is left "
-              + "alone rather than handed back to table location provider '{}': the data is still "
-              + "there and the catalog does not own it.",
+          "Table {} was {} without deleting underlying data, so its location '{}' is left alone "
+              + "rather than handed back to table location provider '{}'.",
           ident,
+          purge ? "purged" : "dropped",
           context.tableProperties().get(Table.PROPERTY_LOCATION),
           tableLocationProvider.name());
     }
 
     return dropped;
+  }
+
+  private void cacheTableFormat(NameIdentifier ident, Table loadedTable) {
+    Optional<String> tableFormat =
+        Optional.ofNullable(
+                loadedTable.properties().getOrDefault(Table.PROPERTY_TABLE_FORMAT, null))
+            .map(s -> s.toLowerCase(Locale.ROOT));
+    tableFormat.ifPresent(s -> tableFormatCache.put(ident, s));
   }
 
   private ManagedTableOperations tableOps(NameIdentifier tableIdent) {
