@@ -41,6 +41,7 @@ from mcp_server.core.context import (
     _get_request_authorization,
     get_request_metalake,
     service_fallback_authorization,
+    service_fallback_principal,
 )
 from mcp_server.core.errors import (
     GravitinoErrorHandlingMiddleware,
@@ -54,28 +55,37 @@ from mcp_server.core.setting import Setting
 from mcp_server.tools import load_tools
 
 
-def _get_principal_from_request(fallback_authorization: str = "") -> str:
+def _get_principal_from_request(
+    fallback_authorization: str = "", fallback_principal: str = ""
+) -> str:
     """Derive a display principal for audit attribution.
 
     Uses the incoming HTTP request's Authorization header when present;
-    otherwise falls back to the service identity (``--token`` or OAuth
-    client-credentials), which is what actually authenticates the call in
-    stdio mode or in HTTP requests that carry no Authorization header.
-    Returns "anonymous" when neither is set.
+    otherwise falls back to the service identity (``--token``, OAuth
+    client-credentials, or the Kerberos principal), which is what actually
+    authenticates the call in stdio mode or in HTTP requests that carry no
+    Authorization header. Returns "anonymous" when none is set.
     """
-    authorization = _get_request_authorization() or fallback_authorization
     # pylint: disable=protected-access
-    return audit._extract_principal(authorization)
+    extract_principal = audit._extract_principal
+    authorization = _get_request_authorization()
+    if not authorization:
+        return fallback_principal or extract_principal(fallback_authorization)
+    return extract_principal(authorization)
 
 
 class AuditMiddleware(Middleware):
     """Emit a structured audit record for every tool invocation."""
 
     def __init__(
-        self, fallback_authorization: str = "", default_metalake: str = ""
+        self,
+        fallback_authorization: str = "",
+        default_metalake: str = "",
+        fallback_principal: str = "",
     ):
         super().__init__()
         self._fallback_authorization = fallback_authorization
+        self._fallback_principal = fallback_principal
         self._default_metalake = default_metalake
 
     def _metalake(self, tool_name: str) -> str:
@@ -98,7 +108,9 @@ class AuditMiddleware(Middleware):
     ) -> ToolResult:
         tool_name = context.message.name if context.message else "unknown"
         arguments = context.message.arguments if context.message else None
-        principal = _get_principal_from_request(self._fallback_authorization)
+        principal = _get_principal_from_request(
+            self._fallback_authorization, self._fallback_principal
+        )
         metalake = self._metalake(tool_name)
         target_type, target_name = audit.extract_write_target(
             tool_name, arguments, metalake
@@ -160,7 +172,9 @@ def _create_gravitino_mcp(setting: Setting) -> FastMCP:
     )
     mcp.add_middleware(
         AuditMiddleware(
-            service_fallback_authorization(setting), setting.metalake
+            service_fallback_authorization(setting),
+            setting.metalake,
+            service_fallback_principal(setting),
         )
     )
     mcp.add_middleware(
@@ -191,6 +205,14 @@ def log_service_identity_fallback_policy(setting: Setting) -> None:
             "HTTP requests without an Authorization header will use the "
             "configured --token service identity. Do not expose this "
             "endpoint to untrusted callers."
+        )
+        return
+    if setting.has_kerberos():
+        logging.warning(
+            "HTTP requests without an Authorization header will use the "
+            "Kerberos service identity (%s). Do not expose this endpoint to "
+            "untrusted callers.",
+            setting.kerberos_principal.strip(),
         )
         return
     if setting.has_oauth_client():

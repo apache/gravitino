@@ -16,8 +16,10 @@
 # under the License.
 
 import math
+import os
 from dataclasses import dataclass, field
 from typing import Set
+from urllib.parse import urlparse
 
 # Tag carried by the metalake discovery tools. Defined here because
 # Setting is what interprets --include-tool-tags; tools/metalake.py
@@ -61,8 +63,17 @@ class Setting:  # pylint: disable=too-many-instance-attributes
     oauth_client_id: str = ""
     oauth_client_secret: str = field(default="", repr=False)
     oauth_scope: str = ""
-    # HTTP only: reject requests with no Authorization when service OAuth or
-    # --token is configured instead of falling back to the service identity.
+    # Kerberos service identity for the hop to Gravitino. When configured (and
+    # ``token`` is not), every request carries a freshly negotiated
+    # ``Authorization: Negotiate <AP-REQ>`` header. The keytab is optional:
+    # without it the process credential cache (KRB5CCNAME) is used.
+    kerberos_principal: str = ""
+    kerberos_keytab: str = ""
+    kerberos_spn: str = ""
+    kerberos_ccache: str = ""
+    # HTTP only: reject requests with no Authorization when service OAuth,
+    # Kerberos or --token is configured instead of falling back to the service
+    # identity.
     no_service_identity_fallback: bool = False
     gravitino_read_timeout: float = 60.0
 
@@ -87,6 +98,25 @@ class Setting:  # pylint: disable=too-many-instance-attributes
             and self.oauth_client_secret.strip()
         )
 
+    def has_kerberos(self) -> bool:
+        """Return True when a Kerberos service identity is configured."""
+        return bool(self.kerberos_principal.strip())
+
+    def resolved_spn(self) -> str:
+        """Return the Gravitino service principal to request a ticket for.
+
+        Defaults to ``HTTP/<gravitino_uri host>@<principal realm>``, which
+        matches the Java client's derivation. The host must be the name in
+        Gravitino's keytab, so deployments that address the server by IP need
+        an explicit ``--kerberos-spn``.
+        """
+        if self.kerberos_spn.strip():
+            return self.kerberos_spn.strip()
+        host = urlparse(self.gravitino_uri).hostname or ""
+        principal = self.kerberos_principal.strip()
+        realm = principal.split("@", 1)[1] if "@" in principal else ""
+        return f"HTTP/{host}@{realm}" if realm else f"HTTP/{host}"
+
     def exposes_metalake_discovery(self) -> bool:
         """Whether the `list_metalakes` tool is reachable in this deployment.
 
@@ -97,8 +127,12 @@ class Setting:  # pylint: disable=too-many-instance-attributes
         return not self.tags or METALAKE_TOOL_TAG in self.tags
 
     def has_service_identity(self) -> bool:
-        """Return True when a static token or OAuth client-credentials is set."""
-        return bool(self.token.strip()) or self.has_oauth_client()
+        """Return True when a static token, OAuth client or Kerberos is set."""
+        return (
+            bool(self.token.strip())
+            or self.has_oauth_client()
+            or self.has_kerberos()
+        )
 
     def validate_oauth(self) -> None:
         """Reject a partial OAuth client-credentials configuration."""
@@ -123,6 +157,36 @@ class Setting:  # pylint: disable=too-many-instance-attributes
                 "--oauth-client-secret)."
             )
 
+    def validate_kerberos(self) -> None:
+        """Reject an unusable Kerberos configuration before serving."""
+        if not self.has_kerberos():
+            if (
+                self.kerberos_keytab.strip()
+                or self.kerberos_spn.strip()
+                or self.kerberos_ccache.strip()
+            ):
+                raise ValueError(
+                    "--kerberos-principal is required when --kerberos-keytab, "
+                    "--kerberos-spn or --kerberos-ccache is set."
+                )
+            return
+        principal = self.kerberos_principal.strip()
+        if "@" not in principal:
+            raise ValueError(
+                "Kerberos principal must include the realm, for example "
+                "hadoop/host@EXAMPLE.COM."
+            )
+        if principal.upper().startswith("HTTP/"):
+            raise ValueError(
+                "Kerberos principal looks like a service principal; it must "
+                "be the client identity used to obtain a TGT."
+            )
+        keytab = self.kerberos_keytab.strip()
+        if keytab and not os.access(keytab, os.R_OK):
+            raise ValueError(
+                f"Kerberos keytab '{keytab}' does not exist or is not readable."
+            )
+
     def __str__(self) -> str:
         # Mirror startup_authorization: a whitespace-only token is anonymous on
         # the wire, so it must not be logged as a configured identity.
@@ -138,6 +202,10 @@ class Setting:  # pylint: disable=too-many-instance-attributes
             f"oauth_client_id={self.oauth_client_id}, "
             f"oauth_client_secret={secret_display}, "
             f"oauth_scope={self.oauth_scope}, "
+            f"kerberos_principal={self.kerberos_principal}, "
+            f"kerberos_keytab={self.kerberos_keytab}, "
+            f"kerberos_spn={self.kerberos_spn}, "
+            f"kerberos_ccache={self.kerberos_ccache}, "
             f"no_service_identity_fallback="
             f"{self.no_service_identity_fallback})"
         )
