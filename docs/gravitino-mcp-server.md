@@ -399,7 +399,11 @@ You could config Gravitino MCP server by arguments, `uv run mcp_server -h` shows
 | `--oauth-client-id`              | OAuth2 client id. Or `GRAVITINO_OAUTH_CLIENT_ID`.                                                                                                                                                                                                                                                              | none                        | No       |
 | `--oauth-client-secret`          | OAuth2 client secret. Or `GRAVITINO_OAUTH_CLIENT_SECRET`.                                                                                                                                                                                                                                                      | none                        | No       |
 | `--oauth-scope`                  | Optional OAuth2 scope. Or `GRAVITINO_OAUTH_SCOPE`.                                                                                                                                                                                                                                                             | none                        | No       |
-| `--no-service-identity-fallback` | HTTP only: reject requests with no `Authorization` when OAuth or `--token` is set. Or `GRAVITINO_NO_SERVICE_IDENTITY_FALLBACK`.                                                                                                                                                                                | `false`                     | No       |
+| `--kerberos-principal`           | Kerberos client principal, with realm, for example `hadoop/host@EXAMPLE.COM`. Or `GRAVITINO_KERBEROS_PRINCIPAL`. Requires the `gssapi` extra. See Authentication. Wins over OAuth, loses to `--token`.                                                                                                        | none                        | No       |
+| `--kerberos-keytab`              | Keytab holding `--kerberos-principal`. Or `GRAVITINO_KERBEROS_KEYTAB`. When omitted, the process credential cache (`KRB5CCNAME`) is used.                                                                                                                                                                      | none                        | No       |
+| `--kerberos-spn`                 | Gravitino service principal, for example `HTTP/gravitino.example.com@EXAMPLE.COM`. Or `GRAVITINO_KERBEROS_SPN`. Defaults to `HTTP/<host of --gravitino-uri>@<realm>`.                                                                                                                                          | none                        | No       |
+| `--kerberos-ccache`              | Credential-cache location for the TGT obtained from the keytab. Or `GRAVITINO_KERBEROS_CCACHE`.                                                                                                                                                                                                                | none                        | No       |
+| `--no-service-identity-fallback` | HTTP only: reject requests with no `Authorization` when OAuth, Kerberos or `--token` is set. Or `GRAVITINO_NO_SERVICE_IDENTITY_FALLBACK`.                                                                                                                                                                       | `false`                     | No       |
 | `--tls-cert`                     | PEM certificate to serve the endpoint over HTTPS. Requires `--tls-key`.                                                                                                                                                                                                                                        | none                        | No       |
 | `--tls-key`                      | PEM private key to serve the endpoint over HTTPS. Requires `--tls-cert`.                                                                                                                                                                                                                                       | none                        | No       |
 
@@ -407,7 +411,7 @@ A response read timeout means the MCP server stopped waiting for Gravitino. The 
 
 ## Authentication
 
-By default the MCP server talks to Gravitino anonymously. There are three ways to authenticate MCP when calling Gravitino.
+By default the MCP server talks to Gravitino anonymously. There are four ways to authenticate MCP when calling Gravitino.
 
 ### Static startup token (stdio and HTTP)
 
@@ -436,7 +440,7 @@ export GRAVITINO_TOKEN=<your-token>
 uv run mcp_server --metalake test --gravitino-uri http://127.0.0.1:8090
 ```
 
-In `stdio` mode this token is used for every request. In HTTP mode it is only the fallback, used when an incoming request does not carry its own `Authorization` header. If both `--token` and OAuth client-credentials are set, `--token` wins.
+In `stdio` mode this token is used for every request. In HTTP mode it is only the fallback, used when an incoming request does not carry its own `Authorization` header. If `--token` is also set alongside OAuth client-credentials or Kerberos, `--token` wins.
 
 ### OAuth client credentials (service identity)
 
@@ -463,11 +467,50 @@ The matching CLI flags (`--oauth-token-endpoint`, `--oauth-client-id`, `--oauth-
 
 This path does not replace per-request user identity in HTTP mode (see below).
 
+### Kerberos (service identity)
+
+When Gravitino uses `gravitino.authenticators = kerberos`, MCP obtains a ticket for Gravitino's service principal and sends it as `Authorization: Negotiate <token>`. No password or static secret is stored: the ticket is derived from a keytab or from an existing credential cache.
+
+On the server side, Gravitino needs its own service principal and keytab (see [Kerberos Mode](./security/how-to-authenticate.md#kerberos-mode)):
+
+```text
+gravitino.authenticators = kerberos
+gravitino.authenticator.kerberos.principal = HTTP/gravitino.example.com@EXAMPLE.COM
+gravitino.authenticator.kerberos.keytab = /etc/gravitino.keytab
+gravitino.authenticator.kerberos.principalMapper = regex
+gravitino.authenticator.kerberos.principalMapper.regex.pattern = ([^/@]+).*
+```
+
+On the MCP side you need:
+
+- A `krb5.conf` that points at the KDC (default `/etc/krb5.conf`, or `KRB5_CONFIG`).
+- The `gssapi` package, shipped as an optional extra because it needs the platform's Kerberos headers: `uv sync --extra kerberos`, or `pip install 'gravitino_mcp_server[kerberos]'`.
+- `--kerberos-principal` plus either `--kerberos-keytab` or a valid ticket in the default credential cache from a prior `kinit`.
+
+```shell
+export GRAVITINO_KERBEROS_PRINCIPAL=hadoop/host@EXAMPLE.COM
+export GRAVITINO_KERBEROS_KEYTAB=/etc/security/keytabs/mcp.keytab
+uv run mcp_server --metalake test --gravitino-uri http://gravitino.example.com:8090
+```
+
+`--kerberos-spn` defaults to `HTTP/<host of --gravitino-uri>@<realm of --kerberos-principal>`. The host must match the name in Gravitino's keytab, so set it explicitly when `--gravitino-uri` uses an IP address:
+
+```shell
+uv run mcp_server --metalake test --gravitino-uri http://192.168.4.242:40012 \
+  --kerberos-principal hadoop/host@EXAMPLE.COM \
+  --kerberos-keytab /etc/security/keytabs/mcp.keytab \
+  --kerberos-spn HTTP/gravitino.example.com@EXAMPLE.COM
+```
+
+Kerberos tickets are single-use, so MCP requests a fresh ticket for every call and caches only the initiator credential. When that credential expires, or Gravitino answers HTTP 401, MCP re-acquires it from the keytab (or credential cache) and retries once. The audit log records this identity as `kerberos:<principal>`.
+
+Precedence: an incoming HTTP `Authorization` header wins over everything; otherwise `--token` wins over Kerberos, and Kerberos wins over OAuth client-credentials. `--no-service-identity-fallback` also rejects HTTP requests without `Authorization` when Kerberos is the service identity.
+
 ### Per-request identity (HTTP)
 
-When the server runs with HTTP transport, the `Authorization` header of each incoming MCP request is forwarded verbatim to Gravitino. The scheme is preserved, so OAuth2 (`Bearer`), Gravitino simple authentication (`Basic <base64(user:dummy)>`) and others all work. This keeps concurrent sessions from different principals isolated — one principal's identity never leaks into another's calls — and lets Gravitino enforce authorization per caller. The per-request header takes priority over the static `--token` and over OAuth client-credentials.
+When the server runs with HTTP transport, the `Authorization` header of each incoming MCP request is forwarded verbatim to Gravitino. The scheme is preserved, so OAuth2 (`Bearer`), Gravitino simple authentication (`Basic <base64(user:dummy)>`), Kerberos (`Negotiate`) and others all work. This keeps concurrent sessions from different principals isolated — one principal's identity never leaks into another's calls — and lets Gravitino enforce authorization per caller. The per-request header takes priority over the static `--token`, OAuth client-credentials and Kerberos.
 
-**Security warning:** When OAuth client-credentials or `--token` is configured, an HTTP request with **no** `Authorization` header is authenticated as the **service identity**, not as anonymous. With OAuth, that identity refreshes automatically and stays valid for a long time. If the MCP HTTP endpoint is reachable by more than one caller, anyone who omits `Authorization` receives the service principal's full permissions. Use stdio transport for single-user integrations (for example Cursor), bind HTTP to a trusted network, or place the endpoint behind a reverse proxy that requires authentication.
+**Security warning:** When OAuth client-credentials, Kerberos or `--token` is configured, an HTTP request with **no** `Authorization` header is authenticated as the **service identity**, not as anonymous. With OAuth, that identity refreshes automatically and stays valid for a long time; with Kerberos it stays valid as long as the keytab does. If the MCP HTTP endpoint is reachable by more than one caller, anyone who omits `Authorization` receives the service principal's full permissions. Use stdio transport for single-user integrations (for example Cursor), bind HTTP to a trusted network, or place the endpoint behind a reverse proxy that requires authentication.
 
 For exposed or multi-caller HTTP deployments, set `--no-service-identity-fallback` (or `GRAVITINO_NO_SERVICE_IDENTITY_FALLBACK=1`) so requests without `Authorization` are rejected instead of using the service identity. The flag is ignored for stdio transport.
 
@@ -558,18 +601,24 @@ If the configured OAuth token endpoint rejects the MCP server's credentials or
 cannot be found, the tool reports `internal_error`. Check the server's OAuth
 configuration.
 
+If Kerberos authentication fails, the tool reports an error naming the GSS
+failure. Check that `gssapi` is installed (`uv sync --extra kerberos`), that
+`krb5.conf` points at the right KDC, that the keytab is readable by the MCP
+process, and that `--kerberos-spn` matches the principal in Gravitino's keytab
+(especially when `--gravitino-uri` uses an IP address).
+
 MCP protocol errors use the usual JSON-RPC error envelope. If strict SDK input
 validation rejects a request before middleware runs, the SDK supplies the error
 text and the call has no Gravitino classification metadata or tool audit record.
 
 ## Audit Logging
 
-Every tool invocation that reaches the audit middleware is recorded as one structured JSON line in `gravitino-mcp-audit.log` (written to the server's working directory). Each record is attributed to the incoming HTTP `Authorization` header when present; otherwise to the configured service identity (`--token` or OAuth client id).
+Every tool invocation that reaches the audit middleware is recorded as one structured JSON line in `gravitino-mcp-audit.log` (written to the server's working directory). Each record is attributed to the incoming HTTP `Authorization` header when present; otherwise to the configured service identity (`--token`, OAuth client id, or the Kerberos principal).
 
 | Field            | Description                                                                                                                                                                                                                                                                                                                                                                      |
 |------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `timestamp`      | UTC ISO-8601 time of the call.                                                                                                                                                                                                                                                                                                                                                   |
-| `principal`      | Caller identity: username for `Basic` simple auth, `bearer:<first-16-hex-of-sha256-of-token>` for a Bearer token (a fingerprint of the token, so it changes when the token is refreshed), `oauth:<first-16-hex-of-sha256-of-client-id>` when OAuth client-credentials is the service identity (stdio or HTTP with no caller header), or `anonymous` when no identity is present. |
+| `principal`      | Caller identity: username for `Basic` simple auth, `bearer:<first-16-hex-of-sha256-of-token>` for a Bearer token (a fingerprint of the token, so it changes when the token is refreshed), `oauth:<first-16-hex-of-sha256-of-client-id>` when OAuth client-credentials is the service identity (stdio or HTTP with no caller header), `kerberos:<principal>` when Kerberos is the service identity, or `anonymous` when no identity is present. |
 | `tool`           | Name of the invoked MCP tool.                                                                                                                                                                                                                                                                                                                                                    |
 | `outcome`        | `allow` for successful calls, `deny` for authentication or authorization denials (Gravitino HTTP 401/403, `PermissionError`, or `--no-service-identity-fallback` rejection), and `error` for other failures.                                                                                                                                                                     |
 | `metalake`       | Resolved metalake from the per-call argument or the `--metalake` default. Omitted when resolution fails or the tool spans tenants, as `list_metalakes` does.                                                                                                                                                                                                                     |
