@@ -315,22 +315,28 @@ only places tables is not involved in schemas.
   as they are. If it throws, the schema is not created. It is called before the catalog finds out
   whether the name is taken, so a creation of an existing schema consults the provider and then
   fails with `SchemaAlreadyExistsException`; a provider may also throw that itself.
-- **Drop.** `unprovisionSchemaLocation` is called after the tables are dropped and before the schema
-  itself is removed. With cascade, the tables are dropped through the usual path, so their table
-  callbacks have already run. It is not called when the cascade dropped an external table whose
-  data was left in place, for the same reason a dropped external table skips its own unprovision:
-  that data may still be under the schema location. If the provider throws, the drop fails and the
-  schema stays in place (tables already dropped by the cascade stay dropped), so the drop can be
-  retried. A retry calls the provider again for the same schema, so `unprovisionSchemaLocation`
-  must tolerate a location that is already released.
+- **Drop.** `unprovisionSchemaLocation` is a notification that the schema is gone. It is called
+  after the schema metadata is removed, on every drop that removes it, and not at all if the removal
+  fails. With cascade, the tables are dropped through the usual path first, so their table callbacks
+  have already run. It is called even when external table data was left in place, whether by the
+  cascade or by dropping those tables one by one beforehand: the catalog reports that the schema is
+  gone, not that nothing is left under its location, and whether the storage is still in use is for
+  the provider to establish. If the provider throws, the failure is logged at WARN and the drop
+  still succeeds.
+
+Both callbacks receive a `SchemaLocationContext` carrying the schema identifier, the schema's stable
+ID (`schemaId()`), the schema properties and the catalog properties. A schema name can be reused
+after a drop and a schema's `location` can be changed, so a provider should key what it records for
+a schema by the ID. The catalog properties let a provider selected by several catalogs read its
+per-catalog configuration, such as a service endpoint, even when creating a schema is the first call
+it receives.
 
 Both callbacks may be called concurrently by different schema requests and must be thread-safe, and
 the catalog applies no timeout to them. The same limitations apply as for tables: if a creation fails
 after the provider was consulted (an existing name, or a store failure), the catalog does not call
-`unprovisionSchemaLocation`, so any allocation made for it is left to the provider; altering the schema's `location` property does not tell the
-provider; a schema whose cascade left external data in place keeps its location; and if removing
-the schema fails after the provider released its location, the schema stays with that location
-released until it is dropped again. A provider reclaiming real storage needs its own
+`unprovisionSchemaLocation`, so any allocation made for it is left to the provider; altering the
+schema's `location` property does not tell the provider; and a crash between removing the schema
+and notifying the provider skips the notification. A provider reclaiming real storage needs its own
 reconciliation.
 
 #### Key Property: `location`

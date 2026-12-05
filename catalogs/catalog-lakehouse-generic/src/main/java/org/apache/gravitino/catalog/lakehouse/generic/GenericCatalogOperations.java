@@ -41,6 +41,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.SchemaChange;
+import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.ManagedTableOperations;
 import org.apache.gravitino.catalog.lakehouse.lance.LanceTableOperations;
@@ -197,11 +198,7 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
   public Schema createSchema(NameIdentifier ident, String comment, Map<String, String> properties)
       throws NoSuchCatalogException, SchemaAlreadyExistsException {
     String location =
-        locationProvider.provisionSchemaLocation(
-            SchemaLocationContext.builder()
-                .withSchemaIdentifier(ident)
-                .withSchemaProperties(properties)
-                .build());
+        locationProvider.provisionSchemaLocation(schemaLocationContext(ident, properties));
     Map<String, String> schemaProperties = properties;
     if (StringUtils.isNotBlank(location)) {
       schemaProperties = properties == null ? Maps.newHashMap() : Maps.newHashMap(properties);
@@ -231,11 +228,10 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
    * retried. A {@link LocationProvider} failing to unprovision a location does not abort it,
    * because the table it belongs to is already gone.
    *
-   * <p>The provider is then asked to unprovision the schema location, after the tables are dropped
-   * and before the schema itself is removed, so a provider failing to unprovision fails the drop
-   * and leaves the schema in place for a retry. It is not asked when the cascade dropped an
-   * external table whose data was left in place, because that data may still be under the schema
-   * location.
+   * <p>The provider is asked to unprovision the schema location once the schema itself is removed,
+   * on every drop that removes it, including a cascade that left an external table's data in place.
+   * A provider failing to unprovision is logged at WARN rather than propagated, for the same reason
+   * as for a table: the schema is already gone.
    *
    * @param ident the identifier of the schema to drop
    * @param cascade whether to drop the tables contained in the schema
@@ -260,41 +256,23 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
     }
 
     Schema schema = loadSchema(ident);
+    // Built before anything is removed, so that a schema whose context cannot be built fails the
+    // request while it is still there.
+    SchemaLocationContext context = schemaLocationContext(ident, schema.properties());
 
     // Drop all tables under the schema first if cascade is true. This goes through the same path
     // as the catalog level dropTable, so that the location of each table is unprovisioned and its
     // cached format invalidated. The schema is resolved once for the whole cascade rather than
     // once per table: every table here has the same parent.
-    boolean dataRetained = false;
     for (NameIdentifier tableIdent : tableIdents) {
-      dataRetained |=
-          dropOrPurgeTable(tableIdent, false /* purge */, schema)
-              == TableDropOutcome.DROPPED_DATA_RETAINED;
+      dropOrPurgeTable(tableIdent, false /* purge */, schema);
     }
 
-    if (dataRetained) {
-      LOG.warn(
-          "Schema {} had external tables whose data was left in place, so its location '{}' is "
-              + "not handed back to location provider '{}'.",
-          ident,
-          schema.properties().get(Schema.PROPERTY_LOCATION),
-          locationProvider.name());
-    } else {
-      boolean released =
-          locationProvider.unprovisionSchemaLocation(
-              SchemaLocationContext.builder()
-                  .withSchemaIdentifier(ident)
-                  .withSchemaProperties(schema.properties())
-                  .build());
-      if (!released) {
-        LOG.debug(
-            "Location provider '{}' had nothing to release for schema {} at '{}'.",
-            locationProvider.name(),
-            ident,
-            schema.properties().get(Schema.PROPERTY_LOCATION));
-      }
+    boolean dropped = schemaOps.dropSchema(ident, cascade);
+    if (dropped) {
+      unprovisionSchemaLocation(context);
     }
-    return schemaOps.dropSchema(ident, cascade);
+    return dropped;
   }
 
   @Override
@@ -417,8 +395,8 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
    * @return true if the table was dropped, false if it did not exist
    */
   private boolean dropOrPurgeTable(NameIdentifier ident, boolean purge) {
-    return dropOrPurgeTable(ident, purge, loadSchema(NameIdentifier.of(ident.namespace().levels())))
-        != TableDropOutcome.NOT_FOUND;
+    return dropOrPurgeTable(
+        ident, purge, loadSchema(NameIdentifier.of(ident.namespace().levels())));
   }
 
   /**
@@ -433,14 +411,14 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
    * @param ident the identifier of the table to drop
    * @param purge whether to purge the table instead of dropping it
    * @param schema the table's parent schema
-   * @return what the drop did
+   * @return true if the table was dropped, false if it did not exist
    */
-  private TableDropOutcome dropOrPurgeTable(NameIdentifier ident, boolean purge, Schema schema) {
+  private boolean dropOrPurgeTable(NameIdentifier ident, boolean purge, Schema schema) {
     Map<String, String> tableProperties;
     try {
       tableProperties = store.get(ident, TABLE, TableEntity.class).properties();
     } catch (NoSuchEntityException e) {
-      return TableDropOutcome.NOT_FOUND;
+      return false;
     } catch (IOException e) {
       throw new RuntimeException(
           String.format("Failed to load table %s before dropping it", ident), e);
@@ -533,10 +511,9 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
           ident,
           context.tableProperties().get(Table.PROPERTY_LOCATION),
           locationProvider.name());
-      return TableDropOutcome.DROPPED_DATA_RETAINED;
     }
 
-    return dropped ? TableDropOutcome.DROPPED : TableDropOutcome.NOT_FOUND;
+    return dropped;
   }
 
   private ManagedTableOperations tableOps(NameIdentifier tableIdent) {
@@ -651,13 +628,55 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
     return location;
   }
 
-  /** What dropping or purging one table did. */
-  private enum TableDropOutcome {
-    /** The table did not exist. */
-    NOT_FOUND,
-    /** The table was removed, and its data with it. */
-    DROPPED,
-    /** The table was an external table dropped rather than purged, so its data is still there. */
-    DROPPED_DATA_RETAINED
+  /**
+   * Builds the context passed to the schema callbacks of the {@link LocationProvider}.
+   *
+   * @param ident the identifier of the schema
+   * @param properties the schema properties, which must carry the schema's string identifier
+   * @return the context
+   * @throws IllegalArgumentException if the properties carry no string identifier
+   */
+  private SchemaLocationContext schemaLocationContext(
+      NameIdentifier ident, @Nullable Map<String, String> properties) {
+    StringIdentifier stringId = StringIdentifier.fromProperties(properties);
+    Preconditions.checkArgument(
+        stringId != null, "Property String identifier of schema %s should not be null", ident);
+    return SchemaLocationContext.builder()
+        .withSchemaIdentifier(ident)
+        .withSchemaId(stringId.id())
+        .withSchemaProperties(properties)
+        .withCatalogProperties(catalogProperties)
+        .build();
+  }
+
+  /**
+   * Notifies the {@link LocationProvider} that a schema is gone. A failure is logged at WARN rather
+   * than propagated, because the schema is already removed and failing the request would report a
+   * drop that did happen as unsuccessful.
+   *
+   * @param context the schema that was dropped
+   */
+  private void unprovisionSchemaLocation(SchemaLocationContext context) {
+    LocationProvider provider = locationProvider;
+    String location = context.schemaProperties().get(Schema.PROPERTY_LOCATION);
+    try {
+      if (!provider.unprovisionSchemaLocation(context)) {
+        LOG.debug(
+            "Location provider '{}' had nothing to release for schema {} (id {}) at '{}'.",
+            provider.name(),
+            context.schemaIdentifier(),
+            context.schemaId(),
+            location);
+      }
+    } catch (Exception e) {
+      LOG.warn(
+          "Schema {} (id {}) was already dropped, but location provider '{}' failed to unprovision "
+              + "its location '{}'. The storage may be leaked and needs to be reclaimed manually.",
+          context.schemaIdentifier(),
+          context.schemaId(),
+          provider.name(),
+          location,
+          e);
+    }
   }
 }

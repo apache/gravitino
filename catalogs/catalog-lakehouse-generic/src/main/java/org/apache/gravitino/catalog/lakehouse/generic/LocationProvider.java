@@ -78,8 +78,11 @@ import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
  * #provisionSchemaLocation(SchemaLocationContext)} and {@link
  * #unprovisionSchemaLocation(SchemaLocationContext)}. Both default to doing nothing, so a provider
  * that only places tables is not involved in schemas. Like the table callbacks, they may be called
- * concurrently by different schema requests and must be thread-safe. If either throws, the schema
- * creation or drop fails.
+ * concurrently by different schema requests and must be thread-safe, and as with tables, a failure
+ * on the provisioning path fails the schema creation while one on the drop path is logged at WARN.
+ * Both receive the schema's stable {@link SchemaLocationContext#schemaId() ID}: a schema name can
+ * be reused after a drop and a schema location can be changed, so a provider should key what it
+ * records for a schema by the ID rather than by either of those.
  *
  * <p>Implementations must satisfy two constraints imposed by the {@link java.util.ServiceLoader}
  * based discovery:
@@ -106,9 +109,11 @@ import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
  * callbacks here as a complete record of what it handed out.
  *
  * <ul>
- *   <li>{@code location} is a mutable table property, so {@code alterTable(setProperty("location",
- *       ...))} repoints a table without this provider being told. The old location is never
- *       unprovisioned and the new one never went through this provider.
+ *   <li>{@code location} is a mutable table and schema property, so {@code
+ *       alterTable(setProperty("location", ...))} or {@code alterSchema(setProperty("location",
+ *       ...))} repoints a table or schema without this provider being told. The new location never
+ *       went through this provider, and the location an unprovision call later carries is the new
+ *       one rather than the one this provider returned.
  *   <li>{@link #provisionTableLocation(TableLocationContext)} is called before the table is
  *       actually created, so a creation that fails afterwards -- a table that already exists, or a
  *       failure inside the table format itself -- leaves a location provisioned for a table that
@@ -307,17 +312,21 @@ public interface LocationProvider {
   }
 
   /**
-   * Unprovisions the location of a schema that is being dropped. The default implementation does
-   * nothing and returns false.
+   * Notifies the provider that a schema is gone, so that it can release what it issued for it. The
+   * default implementation does nothing and returns false.
    *
-   * <p>It is called before the schema is removed, after any tables it contained are dropped. It is
-   * not called when a cascading drop left an external table's data in place, since that data may
-   * still be under the schema location.
+   * <p>It is called after the schema metadata has been removed, on every drop that removes it, and
+   * not at all when the removal fails. That includes a cascading drop that left an external table's
+   * data in place, and a schema whose external tables were dropped one by one beforehand: the
+   * catalog reports that the schema is gone, not that nothing is left under its location. Whether
+   * the storage is still in use, and so whether to release it now, is for the provider to
+   * establish.
    *
-   * <p>It releases what the provider issued for the schema and must not delete content under the
-   * location. If it throws, the drop fails and the schema stays in place, so the drop can be
-   * retried. It may therefore be called more than once for the same schema and must tolerate a
-   * location that is already released.
+   * <p>It must not delete content under the location. Throwing does not roll the drop back: the
+   * failure is logged at WARN and the drop still reports success. As with tables, the call is not
+   * guaranteed to happen, since a crash right after the removal skips it, so a provider reclaiming
+   * real storage needs its own reconciliation, keyed by {@link SchemaLocationContext#schemaId()}.
+   * It must tolerate a schema it has already released.
    *
    * <p>The result reports whether this call released anything. The catalog only logs it; it does
    * not change the outcome of the drop.

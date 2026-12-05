@@ -160,6 +160,7 @@ public class TestDefaultLocationProvider {
         provider.unprovisionSchemaLocation(
             SchemaLocationContext.builder()
                 .withSchemaIdentifier(NameIdentifier.of("metalake", "catalog", "schema"))
+                .withSchemaId(1L)
                 .build()));
   }
 

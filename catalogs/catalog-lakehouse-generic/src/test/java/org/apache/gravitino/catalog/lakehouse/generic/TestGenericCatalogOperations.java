@@ -104,6 +104,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.lance.Dataset;
 import org.lance.Session;
 import org.lance.WriteParams;
+import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
 
 public class TestGenericCatalogOperations {
@@ -1068,6 +1069,80 @@ public class TestGenericCatalogOperations {
     Assertions.assertEquals(
         FakeSchemaLocationProvider.LOCATION_PREFIX + schemaIdent.name() + "/",
         context.schemaProperties().get(Schema.PROPERTY_LOCATION));
+    // Both callbacks see the same ID and the catalog's properties.
+    SchemaLocationContext provisioned = FakeSchemaLocationProvider.provisioned().get(0);
+    Assertions.assertEquals(provisioned.schemaId(), context.schemaId());
+    Assertions.assertEquals(
+        FakeSchemaLocationProvider.NAME,
+        provisioned.catalogProperties().get(GenericCatalogPropertiesMetadata.LOCATION_PROVIDER));
+    Assertions.assertEquals(provisioned.catalogProperties(), context.catalogProperties());
+  }
+
+  @Test
+  public void testASchemaRecreatedUnderTheSameNameGetsADifferentId() {
+    NameIdentifier schemaIdent = createSchemaWithSchemaProvider(null);
+    Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, false));
+    createSchemaWithSchemaProvider(schemaIdent, null);
+    Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, false));
+
+    List<SchemaLocationContext> provisioned = FakeSchemaLocationProvider.provisioned();
+    List<SchemaLocationContext> unprovisioned = FakeSchemaLocationProvider.unprovisioned();
+    Assertions.assertNotEquals(provisioned.get(0).schemaId(), provisioned.get(1).schemaId());
+    Assertions.assertEquals(provisioned.get(0).schemaId(), unprovisioned.get(0).schemaId());
+    Assertions.assertEquals(provisioned.get(1).schemaId(), unprovisioned.get(1).schemaId());
+  }
+
+  @Test
+  public void testASchemaWhoseMetadataDeleteFailsIsNotUnprovisioned() {
+    EntityStore failingStore = failingSchemaDeleteStore();
+    GenericCatalogOperations catalogOps = schemaProviderOps(failingStore);
+    try {
+      NameIdentifier schemaIdent = createSchemaWithSchemaProvider(catalogOps, null);
+      failNextSchemaDelete(failingStore, schemaIdent);
+
+      Assertions.assertThrows(
+          RuntimeException.class, () -> catalogOps.dropSchema(schemaIdent, false));
+      Assertions.assertTrue(catalogOps.schemaExists(schemaIdent));
+      Assertions.assertTrue(FakeSchemaLocationProvider.unprovisioned().isEmpty());
+
+      Assertions.assertTrue(catalogOps.dropSchema(schemaIdent, false));
+      Assertions.assertEquals(1, FakeSchemaLocationProvider.unprovisioned().size());
+    } finally {
+      catalogOps.close();
+    }
+  }
+
+  @Test
+  public void testARetriedCascadeThatLeftExternalDataNotifiesOnceAfterTheDrop() {
+    EntityStore failingStore = failingSchemaDeleteStore();
+    GenericCatalogOperations catalogOps = schemaProviderOps(failingStore);
+    try {
+      NameIdentifier schemaIdent = createSchemaWithSchemaProvider(catalogOps, null);
+      createExternalTable(catalogOps, schemaIdent, "external_table");
+      failNextSchemaDelete(failingStore, schemaIdent);
+
+      Assertions.assertThrows(
+          RuntimeException.class, () -> catalogOps.dropSchema(schemaIdent, true /* cascade */));
+      Assertions.assertTrue(catalogOps.schemaExists(schemaIdent));
+      Assertions.assertTrue(FakeSchemaLocationProvider.unprovisioned().isEmpty());
+
+      // The retry finds the schema empty; the provider is notified once, as on any other path.
+      Assertions.assertTrue(catalogOps.dropSchema(schemaIdent, true /* cascade */));
+      Assertions.assertEquals(1, FakeSchemaLocationProvider.unprovisioned().size());
+    } finally {
+      catalogOps.close();
+    }
+  }
+
+  @Test
+  public void testDroppingExternalTablesBeforeTheSchemaNotifiesTheSameWay() {
+    NameIdentifier schemaIdent = createSchemaWithSchemaProvider(null);
+    NameIdentifier tableIdent = createExternalTable(opsWithSchemaProvider, schemaIdent, "ext");
+
+    Assertions.assertTrue(opsWithSchemaProvider.dropTable(tableIdent));
+    Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, false));
+
+    Assertions.assertEquals(1, FakeSchemaLocationProvider.unprovisioned().size());
   }
 
   @Test
@@ -1080,25 +1155,17 @@ public class TestGenericCatalogOperations {
   }
 
   @Test
-  public void testACascadeThatLeftExternalDataInPlaceSkipsTheSchemaUnprovision() {
+  public void testACascadeThatLeftExternalDataInPlaceStillNotifiesTheProvider() {
     NameIdentifier schemaIdent = createSchemaWithSchemaProvider(null);
-    createTableThroughCatalog(
-        opsWithSchemaProvider,
-        schemaIdent,
-        "external_table",
-        ImmutableMap.of(
-            Table.PROPERTY_EXTERNAL,
-            "true",
-            Table.PROPERTY_LOCATION,
-            "s3://caller-owned-bucket/existing/data/"));
+    createExternalTable(opsWithSchemaProvider, schemaIdent, "external_table");
     createTableThroughCatalog(
         opsWithSchemaProvider, schemaIdent, "managed_table", ImmutableMap.of());
 
     Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, true /* cascade */));
 
-    // The external table was dropped rather than purged, so its data may still be under the schema
-    // location, which is therefore not handed back. The schema is dropped all the same.
-    Assertions.assertTrue(FakeSchemaLocationProvider.unprovisioned().isEmpty());
+    // The catalog reports that the schema is gone; whether its storage is still in use is for the
+    // provider to establish.
+    Assertions.assertEquals(1, FakeSchemaLocationProvider.unprovisioned().size());
     Assertions.assertFalse(opsWithSchemaProvider.schemaExists(schemaIdent));
   }
 
@@ -1114,23 +1181,7 @@ public class TestGenericCatalogOperations {
   }
 
   @Test
-  public void testAFailedSchemaUnprovisionFailsTheDropAndKeepsTheSchema() {
-    NameIdentifier schemaIdent = createSchemaWithSchemaProvider(null);
-    FakeSchemaLocationProvider.failOnUnprovision(true);
-
-    Assertions.assertThrows(
-        IllegalStateException.class, () -> opsWithSchemaProvider.dropSchema(schemaIdent, false));
-    Assertions.assertTrue(opsWithSchemaProvider.schemaExists(schemaIdent));
-
-    // A retry calls the provider again for the same schema, which is why it must be idempotent.
-    FakeSchemaLocationProvider.failOnUnprovision(false);
-    Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, false));
-    Assertions.assertEquals(2, FakeSchemaLocationProvider.unprovisioned().size());
-    Assertions.assertFalse(opsWithSchemaProvider.schemaExists(schemaIdent));
-  }
-
-  @Test
-  public void testAFailedSchemaUnprovisionAfterACascadeKeepsTheEmptiedSchema() {
+  public void testAFailedSchemaUnprovisionDoesNotFailTheDrop() {
     NameIdentifier schemaIdent = createSchemaWithSchemaProvider(null);
     NameIdentifier tableIdent =
         NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schemaIdent.name(), "managed_table");
@@ -1138,15 +1189,10 @@ public class TestGenericCatalogOperations {
         opsWithSchemaProvider, schemaIdent, tableIdent.name(), ImmutableMap.of());
     FakeSchemaLocationProvider.failOnUnprovision(true);
 
-    Assertions.assertThrows(
-        IllegalStateException.class,
-        () -> opsWithSchemaProvider.dropSchema(schemaIdent, true /* cascade */));
-    // The tables are dropped before the provider is asked, and stay dropped.
+    // The schema is already gone when the provider fails, so the drop still reports success.
+    Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, true /* cascade */));
+    Assertions.assertEquals(1, FakeSchemaLocationProvider.unprovisioned().size());
     Assertions.assertFalse(opsWithSchemaProvider.tableExists(tableIdent));
-    Assertions.assertTrue(opsWithSchemaProvider.schemaExists(schemaIdent));
-
-    FakeSchemaLocationProvider.failOnUnprovision(false);
-    Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, false));
     Assertions.assertFalse(opsWithSchemaProvider.schemaExists(schemaIdent));
   }
 
@@ -1168,12 +1214,66 @@ public class TestGenericCatalogOperations {
 
   private NameIdentifier createSchemaWithSchemaProvider(
       NameIdentifier schemaIdent, @Nullable String location) {
+    return createSchemaWithSchemaProvider(opsWithSchemaProvider, schemaIdent, location);
+  }
+
+  private NameIdentifier createSchemaWithSchemaProvider(
+      GenericCatalogOperations catalogOps, @Nullable String location) {
+    return createSchemaWithSchemaProvider(
+        catalogOps,
+        NameIdentifierUtil.ofSchema(METALAKE_NAME, CATALOG_NAME, randomSchemaName()),
+        location);
+  }
+
+  private NameIdentifier createSchemaWithSchemaProvider(
+      GenericCatalogOperations catalogOps, NameIdentifier schemaIdent, @Nullable String location) {
     StringIdentifier stringId = StringIdentifier.fromId(idGenerator.nextId());
     Map<String, String> properties =
         location == null ? null : ImmutableMap.of(Schema.PROPERTY_LOCATION, location);
-    opsWithSchemaProvider.createSchema(
+    catalogOps.createSchema(
         schemaIdent, "schema comment", StringIdentifier.newPropertiesWithId(stringId, properties));
     return schemaIdent;
+  }
+
+  private NameIdentifier createExternalTable(
+      GenericCatalogOperations catalogOps, NameIdentifier schemaIdent, String tableName) {
+    createTableThroughCatalog(
+        catalogOps,
+        schemaIdent,
+        tableName,
+        ImmutableMap.of(
+            Table.PROPERTY_EXTERNAL,
+            "true",
+            Table.PROPERTY_LOCATION,
+            "s3://caller-owned-bucket/" + tableName + "/"));
+    return NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schemaIdent.name(), tableName);
+  }
+
+  /** Returns a store that delegates to the shared one, so that a schema delete can be failed. */
+  private static EntityStore failingSchemaDeleteStore() {
+    return Mockito.mock(EntityStore.class, AdditionalAnswers.delegatesTo(store));
+  }
+
+  /** Makes the next delete of the given schema through the given store fail. */
+  private static void failNextSchemaDelete(EntityStore failingStore, NameIdentifier schemaIdent) {
+    try {
+      Mockito.doThrow(new IOException("Injected schema delete failure"))
+          .doAnswer(invocation -> store.delete(schemaIdent, SCHEMA, invocation.getArgument(2)))
+          .when(failingStore)
+          .delete(Mockito.eq(schemaIdent), Mockito.eq(SCHEMA), Mockito.anyBoolean());
+    } catch (IOException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  private static GenericCatalogOperations schemaProviderOps(EntityStore entityStore) {
+    GenericCatalogOperations catalogOps = new GenericCatalogOperations(entityStore, idGenerator);
+    catalogOps.initialize(
+        ImmutableMap.of(
+            GenericCatalogPropertiesMetadata.LOCATION_PROVIDER, FakeSchemaLocationProvider.NAME),
+        null /* CatalogInfo, unused */,
+        new GenericCatalog());
+    return catalogOps;
   }
 
   private NameIdentifier createSchema() {
