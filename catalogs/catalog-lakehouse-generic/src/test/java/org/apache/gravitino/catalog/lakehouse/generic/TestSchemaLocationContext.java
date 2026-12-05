@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.catalog.lakehouse.generic;
 
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.util.Map;
 import org.apache.gravitino.NameIdentifier;
@@ -28,24 +29,33 @@ public class TestSchemaLocationContext {
 
   private static final NameIdentifier SCHEMA = NameIdentifier.of("metalake", "catalog", "schema");
 
+  private static final long SCHEMA_ID = 42L;
+
   @Test
   public void testDefaults() {
-    SchemaLocationContext context =
-        SchemaLocationContext.builder().withSchemaIdentifier(SCHEMA).build();
+    SchemaLocationContext context = builder().build();
 
     Assertions.assertEquals(SCHEMA, context.schemaIdentifier());
+    Assertions.assertEquals(SCHEMA_ID, context.schemaId());
     Assertions.assertTrue(context.schemaProperties().isEmpty());
+    Assertions.assertTrue(context.catalogProperties().isEmpty());
+  }
+
+  @Test
+  public void testCatalogProperties() {
+    SchemaLocationContext context =
+        builder().withCatalogProperties(ImmutableMap.of("endpoint", "https://registry")).build();
+
+    Assertions.assertEquals("https://registry", context.catalogProperties().get("endpoint"));
   }
 
   @Test
   public void testNullCollectionsAreTreatedAsEmpty() {
     SchemaLocationContext context =
-        SchemaLocationContext.builder()
-            .withSchemaIdentifier(SCHEMA)
-            .withSchemaProperties(null)
-            .build();
+        builder().withSchemaProperties(null).withCatalogProperties(null).build();
 
     Assertions.assertTrue(context.schemaProperties().isEmpty());
+    Assertions.assertTrue(context.catalogProperties().isEmpty());
   }
 
   @Test
@@ -54,12 +64,10 @@ public class TestSchemaLocationContext {
     properties.put("a-property-with-no-value", null);
 
     SchemaLocationContext context =
-        SchemaLocationContext.builder()
-            .withSchemaIdentifier(SCHEMA)
-            .withSchemaProperties(properties)
-            .build();
+        builder().withSchemaProperties(properties).withCatalogProperties(properties).build();
 
     Assertions.assertTrue(context.schemaProperties().containsKey("a-property-with-no-value"));
+    Assertions.assertTrue(context.catalogProperties().containsKey("a-property-with-no-value"));
   }
 
   @Test
@@ -68,20 +76,32 @@ public class TestSchemaLocationContext {
     properties.put("location", "s3://bucket/db/");
 
     SchemaLocationContext context =
-        SchemaLocationContext.builder()
-            .withSchemaIdentifier(SCHEMA)
-            .withSchemaProperties(properties)
-            .build();
+        builder().withSchemaProperties(properties).withCatalogProperties(properties).build();
     properties.clear();
 
     Assertions.assertEquals("s3://bucket/db/", context.schemaProperties().get("location"));
+    Assertions.assertEquals("s3://bucket/db/", context.catalogProperties().get("location"));
     Assertions.assertThrows(
         UnsupportedOperationException.class, () -> context.schemaProperties().put("k", "v"));
+    Assertions.assertThrows(
+        UnsupportedOperationException.class, () -> context.catalogProperties().put("k", "v"));
   }
 
   @Test
   public void testTheSchemaIdentifierIsRequired() {
     Assertions.assertThrows(
-        IllegalArgumentException.class, () -> SchemaLocationContext.builder().build());
+        IllegalArgumentException.class,
+        () -> SchemaLocationContext.builder().withSchemaId(SCHEMA_ID).build());
+  }
+
+  @Test
+  public void testTheSchemaIdIsRequired() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> SchemaLocationContext.builder().withSchemaIdentifier(SCHEMA).build());
+  }
+
+  private static SchemaLocationContext.Builder builder() {
+    return SchemaLocationContext.builder().withSchemaIdentifier(SCHEMA).withSchemaId(SCHEMA_ID);
   }
 }
