@@ -85,12 +85,12 @@ losing audit context, fixed), [#12758](https://github.com/apache/gravitino/issue
 
 ## Goals
 
-1. **Explain a decision**: `POST /api/metalakes/{metalake}/authorization/explain` returns, for one
-   principal, one operation or privilege and one object, the allow or deny result together with a
-   trace of every check in the expression and the roles that granted or denied each one.
-2. **Exact agreement**: For every registered authorization expression, the `allowed` field of an
-   explain response equals the result the interceptor would compute for the same principal, active
-   roles and stored grants. A test enforces this over every expression constant.
+1. **Explain a decision**: `POST /api/metalakes/{metalake}/authorization/explain` shows what an
+   operation requires, or what is missing for a principal on an object. A trace view shows every
+   evaluated check and the roles that granted or denied it.
+2. **Exact agreement**: When explain returns an `allowed` decision, it equals the result the
+   interceptor would compute with the same request parameters, principal, active roles and stored
+   grants. A test enforces this over every supported expression and request shape.
 3. **Actionable output**: A failed explain lists, for each top-level alternative of the expression,
    the checks that would have to pass for that alternative to succeed and the `DENY` grants that
    block it.
@@ -132,21 +132,21 @@ losing audit context, fixed), [#12758](https://github.com/apache/gravitino/issue
 
 ### Industry precedents
 
-- **Authorization explain.** Snowflake's `EXPLAIN_PRIVILEGES` returns a tree of privileges
-  required by a SQL statement. `missing_only` limits the result to missing privileges, and
-  `for_role` evaluates a specified role. Snowflake requires the caller to be able to resolve
-  the objects named in the statement. Databricks can prefill an access request after an
-  `INSUFFICIENT_PERMISSIONS` error and checks for missing `USE CATALOG` and `USE SCHEMA`
-  privileges when a user requests access. Gravitino's explain API evaluates the rule for a
-  registered catalog REST operation and identifies failed checks and the roles behind explicit
-  denies. [Snowflake explain privileges](https://docs.snowflake.com/en/sql-reference/functions/explain_privileges)
+- **Authorization explain.** Snowflake is the reference for Gravitino's explain workflow. One
+  `EXPLAIN_PRIVILEGES` call can show all required privileges or only those missing for the caller
+  or a specified role. Its tree preserves alternative ways to satisfy the rule. Snowflake takes
+  SQL and requires the caller to resolve the referenced objects. Gravitino needs to bind the policy
+  to a catalog REST operation and its authorization parameters. Databricks can prefill an access
+  request after `INSUFFICIENT_PERMISSIONS` and checks for missing `USE CATALOG` and `USE SCHEMA`.
+  [Snowflake explain privileges](https://docs.snowflake.com/en/sql-reference/functions/explain_privileges)
   · [Databricks access requests](https://docs.databricks.com/aws/en/data-governance/unity-catalog/manage-privileges/access-requests)
 - **Access review.** Snowflake's `SHOW GRANTS` lists privileges granted on an object and can
-  expand the role hierarchy when inspecting a user or role. Databricks Unity Catalog's effective
-  permissions API lists direct and inherited privileges by principal and identifies the parent
-  object for an inherited privilege. Gravitino's access review shows which roles grant or deny
-  a privilege on the object or its ancestors, which users and groups hold those roles, and the
-  results of the catalog and schema usage checks. [Snowflake show grants](https://docs.snowflake.com/en/sql-reference/sql/show-grants)
+  expand the role hierarchy when inspecting a user or role. Databricks Unity Catalog is the
+  reference for Gravitino's object access review. Its effective permissions API lists direct and
+  inherited privileges by principal and identifies which parent object provided each inherited
+  grant. That helps review access across principals. Diagnosing a particular request from the
+  grant list also requires knowing the operation's rule.
+  [Snowflake show grants](https://docs.snowflake.com/en/sql-reference/sql/show-grants)
   · [Databricks effective permissions](https://docs.databricks.com/api/uc-grants/v1/get-effective-permissions)
 - **Queryable audit.** Snowflake's `ACCESS_HISTORY` records object access and changes, and
   `QUERY_HISTORY` includes failed statements. Databricks exposes the `system.access.audit` table
@@ -158,6 +158,11 @@ losing audit context, fixed), [#12758](https://github.com/apache/gravitino/issue
   · [Databricks audit table](https://docs.databricks.com/aws/en/admin/system-tables/audit-logs)
 
 ### Explain
+
+| Explain API shape | Pros | Cons | Decision |
+|-------------------|------|------|----------|
+| Separate `/explain/required-privileges/...` and `/explain/missing-privileges/...` routes keyed by the original method and path | The route makes the question explicit and clients can reuse a familiar URL | A method and path may leave out query options or request fields that change the rule. Nested paths need an encoding convention. The API also needs to represent a target principal, active roles and audit replay. | Considered |
+| One `POST /authorization/explain` with `required`, `missing` and `trace` views | The same request shape supports preflight, denial diagnosis and audit replay. The denial header identifies the operation directly. | Before the first request, callers use the published route-to-operation mapping. | **Chosen** |
 
 | Approach | Pros | Cons | Decision |
 |----------|------|------|----------|
@@ -194,7 +199,9 @@ losing audit context, fixed), [#12758](https://github.com/apache/gravitino/issue
 ### 1. Operation registry
 
 At startup each server collects every REST method carrying `@AuthorizationExpression` into an
-`AuthorizationOperationRegistry`, keyed by a stable operation id `<source>:<Resource>.<method>`:
+`AuthorizationOperationRegistry`, keyed by a published operation id `<source>:<Resource>.<method>`.
+The REST documentation maps HTTP methods and route templates to these ids. Published ids stay
+stable across Java method renames.
 
 ```text
 gravitino:TableOperations.loadTable
@@ -221,65 +228,89 @@ The id is also stored with the denial event (section 5), so an audit row can be 
 |-------|------|----------|-------------|
 | `operation` | string | one of `operation`, `privilege`, `auditEventId` | Operation id from the registry |
 | `privilege` | string | one of the three | A single privilege, such as `SELECT_TABLE`, evaluated with the matching `ANY_*` rule |
-| `auditEventId` | string | one of the three | Re-explain a stored denial: takes operation, object and principal from the event |
+| `auditEventId` | string | one of the three | Re-explain a stored denial using the operation, object, principal and recorded parameters from the event |
 | `object` | object | yes, unless `auditEventId` | `{ "type": "TABLE", "fullName": "sales.orders.daily" }` |
 | `principal` | object | no | `{ "name": "bob", "groups": ["analysts"] }`. Defaults to the caller, with the caller's token groups |
+| `parameters` | object | no | Authorization-relevant parameters declared by the registry for `operation`, such as `privileges` on `loadTable` |
+| `view` | string | no | `required` for preflight, `missing` (default) for denial diagnosis, or `trace` for per-check details |
 
-The `X-Gravitino-Active-Roles` header applies exactly as it does for the operation being
-explained. When `principal` names someone else, active roles default to all of that principal's
-roles.
+In `missing` and `trace`, the `X-Gravitino-Active-Roles` header applies as it does for the
+operation being explained. When `principal` names someone else, active roles default to all of
+that principal's roles.
 
-**Response:** `200 OK`
+For example, `GET /api/metalakes/lake/catalogs/sales/schemas/orders/tables/daily` maps to the
+following request to the explain endpoint. Before the call, set `view` to `required`. After a
+`403`, the operation id comes from `X-Gravitino-Authz-Operation`.
 
 ```json
 {
+  "operation": "gravitino:TableOperations.loadTable",
+  "object": { "type": "TABLE", "fullName": "sales.orders.daily" },
+  "view": "missing"
+}
+```
+
+The operation registry defines and validates the accepted `parameters` for each operation.
+Explain uses the same rule selection as enforcement. For example, a `loadTable` request whose
+`privileges` option requires `MODIFY_TABLE` selects the corresponding secondary expression.
+Omitted parameters use the defaults of the live operation. To diagnose a denial, the client
+passes the authorization parameters and active-roles header from the original request.
+
+**Response:** `200 OK`. `view` identifies the selected response shape.
+
+| View | Result |
+|------|--------|
+| `required` | A `requirements` tree of all applicable checks, including pre-checks, with `AND`, `OR` and `NOT` preserved. The tree contains only check types and scopes derived from the request and rule. |
+| `missing` | The decision for the principal, any failed pre-checks, and the missing checks and explicit denies for each alternative. If access is allowed, `alternatives` is empty. |
+| `trace` | The `missing` result plus the full evaluated `trace` and all pre-check outcomes. |
+
+For this GET, the paths shown by `required` are metalake or catalog ownership, schema ownership
+with `USE_CATALOG`, or `USE_CATALOG` and `USE_SCHEMA` with table ownership, `SELECT_TABLE` or
+`MODIFY_TABLE`.
+
+For the example above, Alice holds `USE_CATALOG` and has an `ALLOW` for `SELECT_TABLE`, but she
+lacks `USE_SCHEMA` and a `DENY` overrides her `SELECT_TABLE` grant. The `missing` response shows
+both blockers.
+
+```json
+{
+  "view": "missing",
   "allowed": false,
   "operation": "gravitino:TableOperations.loadTable",
   "principal": { "name": "alice", "groups": ["analysts"], "explicitGroups": false },
   "evaluatedAt": "2026-11-11T18:40:02Z",
-  "trace": {
-    "kind": "OR", "result": false,
-    "children": [
-      { "kind": "CHECK", "check": "OWNER", "object": "METALAKE:lake", "result": false },
-      { "kind": "CHECK", "check": "OWNER", "object": "CATALOG:sales", "result": false },
-      { "kind": "AND", "result": false, "children": [
-          { "kind": "CHECK", "check": "PRIVILEGE", "privilege": "USE_CATALOG", "result": true,
-            "allowedBy": [ { "role": "analyst", "grantedOn": "METALAKE:lake" } ], "deniedBy": [] },
-          { "kind": "CHECK", "check": "PRIVILEGE", "privilege": "USE_SCHEMA", "result": false,
-            "allowedBy": [], "deniedBy": [] },
-          { "kind": "CHECK", "check": "PRIVILEGE", "privilege": "SELECT_TABLE", "result": false,
-            "allowedBy": [ { "role": "analyst", "grantedOn": "CATALOG:sales" } ],
-            "deniedBy": [ { "role": "contractor", "grantedOn": "SCHEMA:sales.orders" } ] }
-      ] }
-    ]
-  },
   "alternatives": [
     { "description": "Own the metalake or catalog", "satisfied": false,
       "missing": ["OWNER on METALAKE:lake or CATALOG:sales"], "blockedBy": [] },
-    { "description": "USE_CATALOG, USE_SCHEMA and SELECT_TABLE, MODIFY_TABLE or table ownership",
+    { "description": "Own the schema and hold USE_CATALOG", "satisfied": false,
+      "missing": ["OWNER on SCHEMA:sales.orders"], "blockedBy": [] },
+    { "description": "Hold USE_CATALOG and USE_SCHEMA, plus table ownership, SELECT_TABLE or MODIFY_TABLE",
       "satisfied": false,
-      "missing": ["USE_SCHEMA on SCHEMA:sales.orders or an ancestor"],
+      "missing": ["USE_SCHEMA on SCHEMA:sales.orders or an ancestor",
+                  "OWNER on TABLE:sales.orders.daily or MODIFY_TABLE on the table or an ancestor"],
       "blockedBy": ["DENY SELECT_TABLE from role contractor on SCHEMA:sales.orders"] }
   ],
-  "preChecks": [
-    { "check": "USER_IN_METALAKE", "result": true },
-    { "check": "ACTIVE_ROLES_HELD", "result": true }
-  ],
+  "preChecks": [],
   "notes": []
 }
 ```
 
 **Behavior:**
 
+- All views use the same bound authorization rule and visibility checks. `required` projects the
+  parsed rule without evaluating the caller's grants. `missing` and `trace` evaluate it for the
+  selected principal.
 - `trace` mirrors the parsed expression: `OR`, `AND` and `NOT` nodes, and `CHECK` leaves for
   `PRIVILEGE`, `OWNER`, `SERVICE_ADMIN`, `SELF`, `SET_OWNER` and `GRANT_PRIVILEGE` calls. Every
   child is evaluated, including those the interceptor would short-circuit, so all alternatives are
-  visible. `result` on composite nodes uses normal boolean semantics, so the root equals `allowed`.
+  visible. `result` on composite nodes uses normal boolean semantics. When pre-checks pass, the
+  root result equals `allowed` for a complete explanation.
 - A `PRIVILEGE` leaf reports the scope it was evaluated at and both effects: `allowedBy` lists
   `ALLOW` grants among the request's active roles, `deniedBy` lists `DENY` grants among all held
   roles, because inactive roles still deny (see the role assumption design).
-- `alternatives` is derived from the top-level `OR`. For each branch it lists the failing positive
-  leaves as `missing` and the fired `DENY` leaves as `blockedBy`. Labels for the shared macros
+- `alternatives` is derived from the top-level `OR`. For each branch it lists unmet checks as
+  `missing` and fired `DENY` leaves as `blockedBy`. Missing checks preserve nested choices, and a
+  deny is attributed to the choice it blocks. Labels for the shared macros
   (`ANY_USE_SCHEMA` and similar) come from a description table in
   `AuthorizationExpressionConstants`, so they read in privilege terms rather than OGNL.
 - `preChecks` covers what the interceptor runs before the expression: the user belongs to the
@@ -287,27 +318,33 @@ roles.
   trace still shows what the expression would have returned.
 - Operations whose authorization completes inside a request-specific handler (the Iceberg REST
   `LoadTableAuthzHandler`, `RenameTableAuthzHandler` and siblings, and Lance) report a
-  `HANDLER` node. Handlers move to the same recording authorizer in phase 1, and until a handler is
-  converted its node carries `explained: false` and the handler's boolean result only.
+  `HANDLER` node in the tree. If a handler is unsupported or the necessary request context is
+  unavailable, the affected views report the limitation in `notes`. An evaluated view omits
+  `allowed` when the available checks cannot establish the decision.
 - `principal.explicitGroups` is `true` when the request supplied `groups` for another principal.
   The server cannot verify IdP group claims for someone who is not making the request, so the
   result is conditional on that list, and `notes` says so.
-- `auditEventId` explains the event's operation, object and principal against current grants and
-  adds a note giving the event time.
+- `auditEventId` reuses the event's operation, object, principal and recorded authorization
+  parameters, evaluates them against current grants and adds a note giving the event time.
 
 **Errors:** `400` if none or more than one of `operation`, `privilege` and `auditEventId` is set,
-or if the operation id is unknown. `403` if the caller may not explain the named principal.
+if the operation id or view is unknown, or if request parameters are invalid for the operation.
+`required` rejects `principal` and `auditEventId`. Audit replay rejects explicit `object`, `principal`
+and `parameters` because it takes those fields from the event. `403` if the caller may not explain
+the named principal.
 `404` if `auditEventId` does not exist or is not visible to the caller.
 
 **Who may call it:**
 
 | Explaining | Required |
 |------------|----------|
+| Operation or privilege requirements | Metalake user |
 | Yourself | Metalake user. No further privilege |
 | Another user or group | `METALAKE::OWNER` or `METALAKE::MANAGE_GRANTS` |
 
-**Leakage rules.** Explaining yourself reveals only your own role names, which `GET /users/{self}`
-already returns. A missing object and an object you hold no grants on produce the same trace,
+**Leakage rules.** Requirements use names from the request and its authorization rule regardless
+of object existence. Explaining yourself reveals only your own role names, which `GET /users/{self}`
+already returns. A missing object and an object you hold no grants on produce the same evaluated view,
 because `authorizeObject` already returns "not authorized" for an unresolved id, so explain gives
 no existence oracle. `grantedOn` for your own grants names objects you were granted on, which you
 can already see via your roles.
@@ -441,6 +478,10 @@ CREATE TABLE IF NOT EXISTS `audit_event` (
 Object names are stored rather than ids on purpose. An audit row must still describe a table after
 it is renamed or dropped, which is exactly when people go looking. `custom_info` passes through
 `AuditLogRedactor.redactCustomInfo` before it is written, the same as the JSON file formatter.
+Denial events record normalized, allowlisted authorization parameters under `authzParameters` in
+`custom_info`. An empty `authzParameters` map records that the original request used defaults.
+When those parameters cannot be reconstructed from an event, explain reports the limitation in
+`notes`.
 
 #### Write path
 
@@ -490,7 +531,7 @@ the existing garbage collector schedule as a batched `DELETE ... WHERE event_tim
       "authzOperation": "gravitino:TableOperations.loadTable",
       "remoteAddress": "10.0.4.7",
       "serverNode": "gravitino-1",
-      "customInfo": {}
+      "customInfo": { "authzParameters": {} }
     }
   ],
   "nextPageToken": "eyJ0IjoxNzMzOTEyNDAyMDAwLCJpZCI6MTczMzkxMjQwMjAwMDEyM30"
@@ -519,43 +560,42 @@ object access.
 |---------|----------|
 | Java client | `GravitinoMetalake#explainAuthorization(ExplainRequest)`, `#reviewAccess(MetadataObject, Privilege.Name)`, `#listAuditEvents(AuditEventQuery)` |
 | Python client | The same three on `GravitinoMetalake` |
-| CLI | `gcli authz explain`, `gcli authz access`, `gcli audit list` |
+| CLI | `gcli authz explain` with `--view`, `gcli authz access`, `gcli audit list` |
 | Web UI | "Why?" link on access-denied pages, an "Access" tab on object pages, an audit page for `VIEW_AUDIT` holders |
 | MCP server | Read-only `explain_access` and `list_audit_events` tools |
 
 ### User process
 
-1. Alice runs `SELECT * FROM sales.orders.daily` in Spark and gets a `403` carrying
-   `X-Gravitino-Authz-Operation: gravitino:TableOperations.loadTable`.
-2. Alice calls explain with that operation and the table, with no special privilege. The response
-   says she holds `USE_CATALOG` and `SELECT_TABLE` through `analyst`, is missing `USE_SCHEMA`, and
-   that a `DENY SELECT_TABLE` from `contractor` would block her anyway.
+1. Alice loads `sales.orders.daily` through the catalog REST API and gets a `403` carrying
+   `X-Gravitino-Authz-Operation: gravitino:TableOperations.loadTable`. Before making the request,
+   she can use the documented operation id with `view: required` to see the possible access paths.
+2. Alice calls explain with that operation and the table. The default `missing` view shows she
+   needs `USE_SCHEMA` and that a `DENY SELECT_TABLE` from `contractor` blocks the `SELECT_TABLE`
+   path. She can request `trace` to see which grants and denies contributed to each check.
 3. Alice sends the response to the catalog owner, who calls access review for `SELECT_TABLE` on the
    table and sees that `contractor` denies it on the whole `sales.orders` schema.
 4. The owner removes `contractor` from Alice and grants `USE_SCHEMA` to `analyst`. Alice's explain
    now returns `allowed: true`.
 5. An auditor with `VIEW_AUDIT` queries `/audit/events?object=sales.orders.daily&from=...` to see
-   every read, change and denial on the table across all server nodes, and explains any denial row
-   with `auditEventId`.
+   recorded events for the table across server nodes and explains a denial with `auditEventId`.
 
 ### Implementation process
 
 ```text
 Client ──► ExplainOperations (REST)
-              │ resolve operation id ─► AuthorizationOperationRegistry ─► expression string
-              │ permission check (self, or OWNER/MANAGE_GRANTS)
-              │ PrincipalUtils.doAs(target principal)
+              │ resolve operation id and parameters ─► AuthorizationOperationRegistry
+              │ check caller permissions and bind the applicable rule
               ▼
          AuthorizationExplainer
               │ parse: AuthorizationExpressionConverter + the shared OGNL parse cache
-              │ pre-checks: checkCurrentUser, findUnheldRoles
-              │ walk AST (no short circuit), one OgnlContext per leaf evaluation
+              ├─ required view ───► requirements tree from the parsed rule
+              │ missing and trace views: run pre-checks and evaluate as the target principal
               ▼
          RecordingAuthorizer  ──delegates──►  GravitinoAuthorizer (JcasbinAuthorizer)
               │ records each call + result      │ authorize / deny / isOwner ...
               │ for authorize/deny: explain()   │ explain(): filtered p rows under read lock
               ▼
-         ExplainResponse (trace, alternatives, preChecks, notes)
+         ExplainResponse (alternatives, preChecks, notes and optional trace)
 ```
 
 The walker evaluates each leaf AST node on its own through `Ognl.getValue(node, context, root)`,
@@ -564,10 +604,11 @@ with `authorizer` bound to the recording wrapper. It combines child results itse
 `AuthorizationRequestContext` is used, so explain never shares per-request caches with real
 traffic.
 
-The equality goal (Goal 2) is enforced by `TestAuthorizationExplainerEquivalence`. It iterates over
-every `@AuthorizationExpression` value in the registry, over a fixture of grant combinations
-(owners, allow and deny at each level, active-role narrowing), and asserts that
-`explain.allowed == AuthorizationExpressionEvaluator.evaluate`.
+The equality goal (Goal 2) is enforced by `TestAuthorizationExplainerEquivalence`. It exercises
+each supported expression and request shape, including secondary expressions, against a fixture of
+ownership, allow and deny grants at each level, and narrowed active roles. The `missing` and `trace`
+decisions must agree with the interceptor. API tests verify the `required` output and confirm that
+all views give equivalent responses for nonexistent and invisible objects.
 
 ### Backward compatibility
 
@@ -587,21 +628,21 @@ every `@AuthorizationExpression` value in the registry, over a fixture of grant 
 
 ### Phase 1: Explain
 
-- [ ] Add `AuthorizationOperationRegistry` with startup uniqueness checks, and the
-      `X-Gravitino-Authz-Operation` header on denials in `BaseMetadataAuthorizationMethodInterceptor`
+- [ ] Add `AuthorizationOperationRegistry` with startup uniqueness checks and request parameter
+      binding, and the `X-Gravitino-Authz-Operation` header on denials
 - [ ] Add `PrivilegeDecision` and the default `GravitinoAuthorizer#explain`, and implement it in
       `JcasbinAuthorizer` with role attribution
 - [ ] Add `RecordingAuthorizer` and `AuthorizationExplainer` (non-short-circuit AST walk,
       pre-checks, alternatives) in `server-common`
-- [ ] Add `TestAuthorizationExplainerEquivalence` over every registered expression
+- [ ] Add `TestAuthorizationExplainerEquivalence` for supported expression and parameter variants
 - [ ] Add macro descriptions to `AuthorizationExpressionConstants` for readable alternatives
-- [ ] Add `POST /api/metalakes/{metalake}/authorization/explain` in `server/`, with self and
-      `MANAGE_GRANTS` permission rules
+- [ ] Add `POST /api/metalakes/{metalake}/authorization/explain` in `server/` with the `required`,
+      `missing` and `trace` views, and test permissions and visibility for each view
 - [ ] Route the Iceberg REST and Lance authorization handlers through the recording authorizer
       (parallel)
 - [ ] Java client, Python client and CLI support for explain (parallel)
-- [ ] OpenAPI spec (`docs/open-api/*.yaml`, validated with `./gradlew :docs:build`) and
-      `docs/security/access-control.md` section "Diagnosing a Denial"
+- [ ] OpenAPI spec (`docs/open-api/*.yaml`, validated with `./gradlew :docs:build`), the
+      route-to-operation mapping, and `docs/security/access-control.md` section "Diagnosing a Denial"
 
 ### Phase 2: Access review
 
@@ -617,7 +658,8 @@ every `@AuthorizationExpression` value in the registry, over a fixture of grant 
 - [ ] Add the `OperationType` to category classification with a completeness test
 - [ ] Add `AuditStoreListener`, the batch writer and metrics in `core/`, wired from
       `AuditLogManager` behind `gravitino.audit.store.enabled`
-- [ ] Record the operation id on `AuthorizationDenialFailureEvent`
+- [ ] Record the operation id and allowlisted authorization parameters on
+      `AuthorizationDenialFailureEvent`
 - [ ] Add retention purge to the garbage collector
 - [ ] Add `VIEW_AUDIT` to `Privilege.Name`, privilege mapping and documentation
 - [ ] Add `GET /api/metalakes/{metalake}/audit/events` with keyset pagination
