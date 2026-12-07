@@ -24,7 +24,23 @@ plugins {
   id("idea")
 }
 
+// Keeps the Jackson artifacts brought in by Iceberg on the Jackson version of the catalog. The BOM
+// sits in a dedicated configuration so that it only applies to this module and is not exported to
+// the modules that depend on it.
+val jacksonBom: Configuration by configurations.creating {
+  isCanBeConsumed = false
+  isCanBeResolved = false
+}
+listOf(
+  "compileClasspath",
+  "runtimeClasspath",
+  "testCompileClasspath",
+  "testRuntimeClasspath"
+).forEach {
+  configurations.named(it) { extendsFrom(jacksonBom) }
+}
 dependencies {
+  jacksonBom(platform(libs.jackson.bom))
   // Force upgrade for outdated transitive libthrift pulled by Hive Metastore
   constraints {
     implementation(libs.thrift)
@@ -32,6 +48,11 @@ dependencies {
   // Raise the xnio-api pulled in by kerb-admin (3.8.8.Final) to the version in the catalog.
   constraints {
     implementation(libs.xnio.api)
+  }
+  // Raise the nimbus-jose-jwt pulled in by kerb-simplekdc (9.30.1) to the version in the catalog,
+  // which is the one already used by the server.
+  constraints {
+    implementation(libs.nimbus.jose.jwt)
   }
 
   implementation(project(":api"))

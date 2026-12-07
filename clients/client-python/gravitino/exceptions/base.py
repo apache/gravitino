@@ -20,14 +20,14 @@ class GravitinoRuntimeException(RuntimeError):
     """Base class for all Gravitino runtime exceptions."""
 
     def __init__(self, message, *args):
-        super().__init__(message % args)
+        super().__init__(message % args if args else message)
 
 
 class RESTException(RuntimeError):
     """An exception thrown when a REST request fails."""
 
     def __init__(self, message, *args):
-        super().__init__(message % args)
+        super().__init__(message % args if args else message)
 
 
 class HTTPResponseException(RESTException):
@@ -64,7 +64,7 @@ class IllegalArgumentException(ValueError):
     """Base class for all exceptions thrown when arguments are invalid."""
 
     def __init__(self, message, *args):
-        super().__init__(message % args)
+        super().__init__(message % args if args else message)
 
 
 class IllegalNameIdentifierException(IllegalArgumentException):
@@ -299,6 +299,10 @@ class NoSuchSemanticModelException(NotFoundException):
     """An exception thrown when a Semantic Model with specified name is not found."""
 
 
+class NoSuchSemanticModelRevisionException(NotFoundException):
+    """The requested Semantic Model revision could not be found."""
+
+
 class SemanticModelAlreadyExistsException(AlreadyExistsException):
     """An exception thrown when a Semantic Model already exists."""
 
@@ -345,3 +349,47 @@ class NoSuchGroupException(NotFoundException):
 
 class GroupAlreadyExistsException(AlreadyExistsException):
     """An exception thrown when a group already exists."""
+
+
+class NoSuchDomainException(NotFoundException):
+    """The domain does not exist or is not visible to the caller."""
+
+
+class DomainAlreadyExistsException(AlreadyExistsException):
+    """A domain with the requested name already exists."""
+
+
+class BackingTagAlreadyBoundException(AlreadyExistsException):
+    """The backing tag conflicts with another domain's binding."""
+
+
+class NonEmptyDomainException(NotEmptyException):
+    """A domain with subdomains, glossary terms, or Knowledge Base Articles cannot be deleted."""
+
+
+class IllegalOntologyException(IllegalArgumentException):
+    """An ontology document or definition is invalid."""
+
+
+class IllegalOntologyMappingException(IllegalArgumentException):
+    """An ontology mapping document or reference is invalid."""
+
+
+class NoSuchOntologyException(NotFoundException):
+    """The ontology does not exist."""
+
+
+class NoSuchOntologyMappingException(NotFoundException):
+    """The ontology mapping does not exist."""
+
+
+class OntologyAlreadyExistsException(AlreadyExistsException):
+    """An ontology with the same name already exists."""
+
+
+class OntologyMappingAlreadyExistsException(AlreadyExistsException):
+    """A mapping with the same name already exists under the model."""
+
+
+class OntologyInUseException(InUseException):
+    """Live mappings prevent the ontology change."""

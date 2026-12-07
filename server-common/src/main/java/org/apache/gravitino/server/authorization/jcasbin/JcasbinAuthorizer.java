@@ -21,12 +21,14 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -34,7 +36,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -56,13 +60,25 @@ import org.apache.gravitino.auth.ActiveRoles;
 import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.authorization.AuthorizationUtils;
+import org.apache.gravitino.authorization.DomainAccess;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.authorization.SecurableObject;
+import org.apache.gravitino.authorization.TagPolicyMatcher;
 import org.apache.gravitino.cache.CaffeineGravitinoCache;
 import org.apache.gravitino.cache.GravitinoCache;
+import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.glossary.GlossaryAccess;
+import org.apache.gravitino.kb.ArticleAccess;
+import org.apache.gravitino.meta.DomainEntity;
+import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.RoleEntity;
+import org.apache.gravitino.policy.AccessControlContent;
+import org.apache.gravitino.policy.ObjectPolicyResolver;
+import org.apache.gravitino.policy.Policy;
+import org.apache.gravitino.server.authorization.DomainAuthzHelper;
 import org.apache.gravitino.server.authorization.MetadataIdConverter;
 import org.apache.gravitino.storage.relational.SupportsEntityChangeLog;
 import org.apache.gravitino.storage.relational.mapper.GroupMetaMapper;
@@ -74,10 +90,12 @@ import org.apache.gravitino.storage.relational.po.auth.GroupUpdatedAt;
 import org.apache.gravitino.storage.relational.po.auth.OwnerInfo;
 import org.apache.gravitino.storage.relational.po.auth.RoleUpdatedAt;
 import org.apache.gravitino.storage.relational.po.auth.UserUpdatedAt;
+import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
+import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.casbin.jcasbin.main.Enforcer;
 import org.casbin.jcasbin.main.SyncedEnforcer;
@@ -243,6 +261,25 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   private GravitinoCache<Long, Long> loadedRoles;
 
   /**
+   * In-progress policy loads shared across requests. Versions and clear generations are part of the
+   * key: an older load must not satisfy a request that observed newer privileges or a policy
+   * invalidation. Entries are removed on completion, including failures; this is not another cache.
+   */
+  private final Map<RolePolicyLoadKey, CompletableFuture<Boolean>> rolePolicyLoads =
+      new ConcurrentHashMap<>();
+
+  /**
+   * Highest observed role versions while calls are loading or waiting. A partial load has no
+   * loadedRoles marker, so that cache alone cannot stop an older in-progress load from overwriting
+   * it. References keep this floor alive until all such calls finish, independently of the partial
+   * retry backoff. This is not a persistent version watermark: once these calls finish and any
+   * partial-load backoff expires, a caller delayed before retention can still publish an older
+   * probed version. A later request probing the newer version reloads it. Guarded by the write lock
+   * of {@link #rolePolicyLock}; removed when idle.
+   */
+  private final Map<Long, RolePolicyLoadState> rolePolicyLoadStates = new HashMap<>();
+
+  /**
    * partialRoleLoadBackoff: roleId -> marker present while a role whose last load was incomplete
    * must not be retried. Policy replacement writes this marker under {@link #rolePolicyLock}, so a
    * delayed loaded-role removal callback can also use its presence to recognize a newer partial
@@ -282,6 +319,15 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
 
   /** Background HA invalidator for {@link #metadataIdCache} and {@link #ownerRelCache}. */
   private JcasbinChangeListener changePoller;
+
+  /** Tag-policy resolver initialized at startup; null when tag authorization is disabled. */
+  @Nullable private ObjectPolicyResolver objectPolicyResolver;
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean supportsResolvedTargetAuthorization() {
+    return true;
+  }
 
   @Override
   public void initialize() {
@@ -328,6 +374,11 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     lookups = new JcasbinAuthorizationLookups(metadataIdCache, ownerRelCache);
     changePoller = new JcasbinChangeListener(metadataIdCache, ownerRelCache, pollIntervalSecs);
     EntityStore entityStore = GravitinoEnv.getInstance().entityStore();
+    objectPolicyResolver =
+        Boolean.TRUE.equals(
+                GravitinoEnv.getInstance().config().get(Configs.ENABLE_TAG_BASED_AUTHORIZATION))
+            ? new ObjectPolicyResolver(entityStore)
+            : null;
     if (entityStore instanceof SupportsEntityChangeLog) {
       ((SupportsEntityChangeLog) entityStore).registerEntityChangeLogListener(changePoller);
     }
@@ -382,6 +433,99 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   }
 
   @Override
+  public boolean canAccessArticle(
+      Principal principal,
+      String metalake,
+      MetadataObject object,
+      AuthorizationRequestContext context) {
+    return ArticleAccess.canRead(this, principal, metalake, object, context);
+  }
+
+  @Override
+  public boolean isArticleOwner(
+      Principal principal, String metalake, long articleId, AuthorizationRequestContext context) {
+    return ownerMatchesUserOrGroups(
+        lookups.currentDefinitionOwner(articleId, MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE),
+        principal,
+        metalake,
+        context);
+  }
+
+  @Override
+  public ArticleOwnerIds articleOwnerIds(
+      Principal principal, String metalake, AuthorizationRequestContext context) {
+    Long userId =
+        loadUserInfo(metalake, principal.getName(), context)
+            .map(UserUpdatedAt::getUserId)
+            .orElse(null);
+    Set<Long> groupIds = new HashSet<>();
+    for (String name : principalGroupNames(principal)) {
+      loadGroupInfo(metalake, name, context)
+          .map(GroupUpdatedAt::getGroupId)
+          .ifPresent(groupIds::add);
+    }
+    return new ArticleOwnerIds(userId, groupIds);
+  }
+
+  @Override
+  public Set<Long> ownedArticleIds(
+      Principal principal,
+      String metalake,
+      List<Long> articleIds,
+      AuthorizationRequestContext context) {
+    // Subclasses may implement different ownership rules in their single-Article check.
+    if (getClass() != JcasbinAuthorizer.class) {
+      return GravitinoAuthorizer.super.ownedArticleIds(principal, metalake, articleIds, context);
+    }
+    return lookups
+        .currentDefinitionOwners(articleIds, MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE)
+        .entrySet()
+        .stream()
+        .filter(
+            entry ->
+                ownerMatchesUserOrGroups(
+                    Optional.of(entry.getValue()), principal, metalake, context))
+        .map(Map.Entry::getKey)
+        .collect(Collectors.toSet());
+  }
+
+  @Override
+  public boolean canAccessGlossaryTerm(
+      Principal principal,
+      String metalake,
+      MetadataObject object,
+      AuthorizationRequestContext context) {
+    return GlossaryAccess.canRead(this, principal, metalake, object, context);
+  }
+
+  @Override
+  public boolean canAccessDomain(
+      Principal principal,
+      String metalake,
+      MetadataObject object,
+      AuthorizationRequestContext requestContext) {
+    if (object == null || object.type() != MetadataObject.Type.DOMAIN) {
+      return false;
+    }
+    DomainEntity domain;
+    try {
+      domain =
+          GravitinoEnv.getInstance()
+              .internalDomainDispatcher()
+              .getDomain(metalake, object.fullName());
+    } catch (NoSuchDomainException e) {
+      return false;
+    }
+    return DomainAuthzHelper.allowed(
+        this,
+        principal,
+        metalake,
+        DomainAuthzHelper.scopes(metalake, domain),
+        DomainAccess.readPrivilege(domain),
+        requestContext);
+  }
+
+  @Override
   public boolean deny(
       Principal principal,
       String metalake,
@@ -412,6 +556,59 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     return result;
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public boolean isTagAuthorizationEnabled() {
+    return objectPolicyResolver != null;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Optional<PolicyEntity> matchTagPolicy(
+      Principal principal,
+      String metalake,
+      MetadataObject target,
+      Privilege.Name privilege,
+      AuthorizationRequestContext requestContext) {
+    if (objectPolicyResolver == null
+        || !AccessControlContent.PERMITTED_PRIVILEGES.contains(privilege)
+        || requestContext.getActiveRoles().isNone()) {
+      return Optional.empty();
+    }
+    if (prefetchUserAndGroupInfo(
+            metalake, principal.getName(), principalGroupNames(principal), requestContext)
+        .isEmpty()) {
+      return Optional.empty();
+    }
+    ActiveRoles activeRoles = requestContext.getActiveRoles();
+    Set<String> roleNames =
+        requestContext.getPrefetchedRoleVersions().values().stream()
+            .map(RoleUpdatedAt::getRoleName)
+            .filter(name -> activeRoles.isAll() || activeRoles.roleNames().contains(name))
+            .collect(Collectors.toSet());
+    if (roleNames.isEmpty()
+        || !requestContext.hasEnabledAccessPolicies(
+            metalake, () -> hasEnabledAccessPolicies(metalake))) {
+      return Optional.empty();
+    }
+    String rawKey = JcasbinAuthorizationCacheKeys.metadataIdCacheKey(metalake, target);
+    MetadataObject canonicalTarget;
+    try {
+      canonicalTarget =
+          requestContext.computeNormalizedMetadataObjectIfAbsent(
+              rawKey,
+              NameIdentifierUtil.getCatalogIdentifier(
+                  MetadataObjectUtil.toEntityIdent(metalake, target)),
+              ignored -> MetadataIdConverter.normalizeMetadataObject(target, metalake));
+    } catch (NotFoundException e) {
+      return Optional.empty();
+    }
+    return TagPolicyMatcher.match(
+        privilege,
+        roleNames,
+        objectPolicyResolver.resolve(metalake, canonicalTarget, requestContext));
+  }
+
   @Override
   public boolean isOwner(
       Principal principal,
@@ -425,6 +622,25 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     // so we treat a missing object as "not the owner".
     if (metadataObject == null) {
       return false;
+    }
+
+    if (metadataObject.type() == MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE) {
+      try {
+        long id =
+            KnowledgeBaseArticleMetaService.getInstance()
+                .getIds(NameIdentifier.of(metalake, metadataObject.name()))
+                .entityId();
+        return isArticleOwner(principal, metalake, id, requestContext);
+      } catch (NoSuchEntityException missing) {
+        return false;
+      }
+    }
+    if (metadataObject.type() == MetadataObject.Type.GLOSSARY_TERM) {
+      return ownerMatchesUserOrGroups(
+          lookups.currentGlossaryTermOwner(metalake, metadataObject.name()),
+          principal,
+          metalake,
+          requestContext);
     }
 
     if (metadataObject.type() == MetadataObject.Type.SCHEMA) {
@@ -462,13 +678,24 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
       Principal principal,
       String metalake,
       AuthorizationRequestContext requestContext) {
-    Optional<Long> metadataId = lookups.resolveMetadataId(metadataObject, metalake, requestContext);
+    Optional<Long> metadataId =
+        lookups.resolveTargetId(metadataObject, metalake, requestContext).metadataId();
     if (!metadataId.isPresent()) {
       return false;
     }
     Optional<OwnerInfo> owner =
         lookups.resolveOwnerId(metadataId.get(), metadataObject.type(), requestContext);
     return ownerMatchesUserOrGroups(owner, principal, metalake, requestContext);
+  }
+
+  @Override
+  public boolean isGlossaryTermOwner(
+      Principal principal, String metalake, long termId, AuthorizationRequestContext context) {
+    return ownerMatchesUserOrGroups(
+        lookups.currentDefinitionOwner(termId, MetadataObject.Type.GLOSSARY_TERM),
+        principal,
+        metalake,
+        context);
   }
 
   @Override
@@ -695,7 +922,7 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
               currentPrincipal, metalake, metadataObject, metalakeObject, requestContext)) {
         return true;
       }
-    } while ((metadataObject = MetadataObjects.parent(metadataObject)) != null);
+    } while ((metadataObject = DomainAuthzHelper.parent(metalake, metadataObject)) != null);
     return false;
   }
 
@@ -790,7 +1017,9 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     MetadataObject metalakeObject =
         MetadataObjects.of(ImmutableList.of(metalake), MetadataObject.Type.METALAKE);
     List<MetadataObject> chain = new ArrayList<>();
-    for (MetadataObject obj = targetObject; obj != null; obj = MetadataObjects.parent(obj)) {
+    for (MetadataObject obj = targetObject;
+        obj != null;
+        obj = DomainAuthzHelper.parent(metalake, obj)) {
       chain.add(obj);
     }
     chain.add(metalakeObject);
@@ -837,6 +1066,18 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     } catch (RuntimeException e) {
       LOG.warn("Failed to resolve metadata id for owner cache invalidation: {}", metadataObject, e);
     }
+  }
+
+  @Override
+  public void handleMetadataOwnerChange(
+      String metalake,
+      Long oldOwnerId,
+      NameIdentifier nameIdentifier,
+      Entity.EntityType type,
+      long metadataId) {
+    MetadataObject object = NameIdentifierUtil.toMetadataObjectForRead(nameIdentifier, type);
+    metadataIdCache.invalidate(JcasbinAuthorizationCacheKeys.metadataIdCacheKey(metalake, object));
+    ownerRelCache.invalidate(metadataId);
   }
 
   @Override
@@ -1019,7 +1260,7 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
         String privilege,
         AuthorizationRequestContext requestContext) {
       JcasbinAuthorizationLookups.MetadataIdResolution resolution =
-          lookups.resolveMetadataIdResult(metadataObject, metalake, requestContext);
+          lookups.resolveTargetId(metadataObject, metalake, requestContext);
       if (resolution.normalizationFailed()) {
         // Failure to resolve a DENY scope must not let a parent ALLOW grant access, even when
         // the role's policies are already loaded. Missing entities retain their existing semantics.
@@ -1429,8 +1670,10 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   /**
    * Reloads every role in {@code roleIds} whose loaded version is missing or older than the DB.
    *
-   * @return ids of stale roles whose entity could not be read, so their policies were not reloaded.
-   *     A role that no longer exists is not included: having no policies is correct for it.
+   * @return ids of stale roles whose policies could not be read, were superseded by a newer
+   *     observed version without a complete replacement, or were recreated under the same name
+   *     after the version probe. A role that no longer exists is not included: having no policies
+   *     is correct for it.
    */
   private Set<Long> versionCheckAndLoadRoles(
       String metalake, List<Long> roleIds, AuthorizationRequestContext requestContext) {
@@ -1467,102 +1710,357 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
 
     List<RoleUpdatedAt> staleRoleVersions = new ArrayList<>();
     for (RoleUpdatedAt rv : roleVersions) {
-      Optional<Long> cachedUpdatedAt = loadedRoles.getIfPresent(rv.getRoleId());
-      if (cachedUpdatedAt.isPresent() && cachedUpdatedAt.get() >= rv.getUpdatedAt()) {
-        continue;
+      if (needsRolePolicyLoad(rv)) {
+        staleRoleVersions.add(rv);
       }
-      // A role missing from loadedRoles because its last load was incomplete would otherwise be
-      // retried on every single request. Its partially loaded policies stay in the enforcer, so
-      // the privileges that did resolve keep working while the backoff is in effect.
-      if (!cachedUpdatedAt.isPresent()
-          && partialRoleLoadBackoff.getIfPresent(rv.getRoleId()).isPresent()) {
-        continue;
-      }
-      staleRoleVersions.add(rv);
     }
 
     if (staleRoleVersions.isEmpty()) {
       return Collections.emptySet();
     }
 
+    List<Long> leasedRoles = new ArrayList<>();
+    try {
+      return coalesceRolePolicyLoads(metalake, staleRoleVersions, requestContext, leasedRoles);
+    } finally {
+      releaseRolePolicyLoadStates(leasedRoles);
+    }
+  }
+
+  private Set<Long> coalesceRolePolicyLoads(
+      String metalake,
+      List<RoleUpdatedAt> staleRoleVersions,
+      AuthorizationRequestContext requestContext,
+      List<Long> leasedRoles) {
+    Map<RolePolicyLoadKey, CompletableFuture<Boolean>> requestLoads = new LinkedHashMap<>();
+    List<RolePolicyLoadKey> ownedLoads = new ArrayList<>();
+    try {
+      for (RolePolicyLoadKey key : retainRolePolicyLoadStates(staleRoleVersions, leasedRoles)) {
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        CompletableFuture<Boolean> existing = rolePolicyLoads.putIfAbsent(key, result);
+        requestLoads.put(key, existing == null ? result : existing);
+        if (existing == null) {
+          ownedLoads.add(key);
+        }
+      }
+
+      // Claim every role before doing I/O, and finish every load we own before waiting for another
+      // request. Waiting first could deadlock requests owning opposite halves of a role batch.
+      List<RolePolicyLoadKey> pendingLoads = new ArrayList<>();
+      // Recheck after claiming: a request can observe a stale marker, be delayed, and become the
+      // owner after the previous owner has already completed and removed its flight.
+      for (RolePolicyLoadKey key : ownedLoads) {
+        if (needsRolePolicyLoad(key.roleVersion)) {
+          pendingLoads.add(key);
+        } else {
+          requestLoads.get(key).complete(true);
+        }
+      }
+      loadRolePolicies(metalake, pendingLoads, requestContext, requestLoads);
+    } catch (RuntimeException | Error e) {
+      for (RolePolicyLoadKey key : ownedLoads) {
+        requestLoads.get(key).completeExceptionally(e);
+      }
+      throw e;
+    } finally {
+      for (RolePolicyLoadKey key : ownedLoads) {
+        rolePolicyLoads.remove(key, requestLoads.get(key));
+      }
+    }
+
     Set<Long> unreadableRoleIds = new HashSet<>();
+    for (Map.Entry<RolePolicyLoadKey, CompletableFuture<Boolean>> load : requestLoads.entrySet()) {
+      if (!awaitRolePolicyLoad(load.getKey(), load.getValue())) {
+        unreadableRoleIds.add(load.getKey().roleVersion.getRoleId());
+      }
+    }
+    return unreadableRoleIds;
+  }
+
+  /**
+   * Captures the clear generation of every stale role and retains its version floor, all in one
+   * critical section. The write lock is shared with every enforce() call, so it is taken once per
+   * request rather than once per role. Pruning removes map entries before publishing its watermark
+   * under the same lock, so a captured generation never observes the gap between the two.
+   */
+  private List<RolePolicyLoadKey> retainRolePolicyLoadStates(
+      List<RoleUpdatedAt> staleRoleVersions, List<Long> leasedRoles) {
+    List<RolePolicyLoadKey> keys = new ArrayList<>(staleRoleVersions.size());
+    rolePolicyLock.writeLock().lock();
+    try {
+      for (RoleUpdatedAt rv : staleRoleVersions) {
+        long roleId = rv.getRoleId();
+        RolePolicyLoadKey key = new RolePolicyLoadKey(rv, roleClearGenerationWithoutLock(roleId));
+        RolePolicyLoadState state = rolePolicyLoadStates.get(roleId);
+        if (state == null) {
+          rolePolicyLoadStates.put(roleId, new RolePolicyLoadState(rv.getUpdatedAt()));
+        } else {
+          state.highestVersion = Math.max(state.highestVersion, rv.getUpdatedAt());
+          state.references++;
+        }
+        leasedRoles.add(roleId);
+        keys.add(key);
+      }
+    } finally {
+      rolePolicyLock.writeLock().unlock();
+    }
+    return keys;
+  }
+
+  private void releaseRolePolicyLoadStates(List<Long> leasedRoles) {
+    rolePolicyLock.writeLock().lock();
+    try {
+      for (Long roleId : leasedRoles) {
+        RolePolicyLoadState state = rolePolicyLoadStates.get(roleId);
+        if (--state.references == 0) {
+          rolePolicyLoadStates.remove(roleId);
+        }
+      }
+    } finally {
+      rolePolicyLock.writeLock().unlock();
+    }
+  }
+
+  private boolean needsRolePolicyLoad(RoleUpdatedAt roleVersion) {
+    Optional<Long> cachedUpdatedAt = loadedRoles.getIfPresent(roleVersion.getRoleId());
+    if (cachedUpdatedAt.isPresent() && cachedUpdatedAt.get() >= roleVersion.getUpdatedAt()) {
+      return false;
+    }
+    // Partially loaded policies stay usable during their existing retry backoff, even though
+    // they deliberately have no loadedRoles marker.
+    return cachedUpdatedAt.isPresent()
+        || !partialRoleLoadBackoff.getIfPresent(roleVersion.getRoleId()).isPresent();
+  }
+
+  private boolean awaitRolePolicyLoad(RolePolicyLoadKey key, CompletableFuture<Boolean> result) {
+    try {
+      // There is no separate waiter timeout. This wait depends on the owner's completion,
+      // including its DB pool maxWaitMillis and query execution time (and query timeouts, if set).
+      // One stuck owner can delay every request waiting on its roles.
+      return result.get();
+    } catch (InterruptedException e) {
+      // Interrupting a waiter must not cancel the load other requests still depend on.
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(
+          "Interrupted while waiting for role policy load " + key.roleVersion.getRoleId(), e);
+    } catch (ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof RuntimeException) {
+        throw (RuntimeException) cause;
+      }
+      if (cause instanceof Error) {
+        throw (Error) cause;
+      }
+      throw new IllegalStateException("Failed to load role policies", cause);
+    }
+  }
+
+  private void loadRolePolicies(
+      String metalake,
+      List<RolePolicyLoadKey> pendingLoads,
+      AuthorizationRequestContext requestContext,
+      Map<RolePolicyLoadKey, CompletableFuture<Boolean>> requestLoads) {
+    if (pendingLoads.isEmpty()) {
+      return;
+    }
     EntityStore entityStore = GravitinoEnv.getInstance().entityStore();
     List<NameIdentifier> roleIdents =
-        staleRoleVersions.stream()
-            .map(rv -> NameIdentifierUtil.ofRole(metalake, rv.getRoleName()))
+        pendingLoads.stream()
+            .map(key -> NameIdentifierUtil.ofRole(metalake, key.roleVersion.getRoleName()))
             .collect(Collectors.toList());
     List<RoleEntity> roleEntities;
     try {
       roleEntities = entityStore.batchGet(roleIdents, Entity.EntityType.ROLE, RoleEntity.class);
     } catch (Exception e) {
-      LOG.warn("Failed to batch load stale role policies for roleIds {}", staleRoleVersions, e);
-      roleEntities = new ArrayList<>();
+      LOG.warn("Failed to batch load stale role policies for roles {}", roleIdents, e);
+      roleEntities = Collections.emptyList();
     }
-    if (roleEntities == null) {
-      roleEntities = new ArrayList<>();
-    }
-    // Some EntityStore implementations don't support batchGet for ROLE and return empty;
-    // fall back to per-role get so policies still load.
-    if (roleEntities.isEmpty()) {
-      roleEntities = new ArrayList<>(staleRoleVersions.size());
-      for (RoleUpdatedAt rv : staleRoleVersions) {
-        try {
-          roleEntities.add(
-              entityStore.get(
-                  NameIdentifierUtil.ofRole(metalake, rv.getRoleName()),
-                  Entity.EntityType.ROLE,
-                  RoleEntity.class));
-        } catch (NoSuchEntityException e) {
-          LOG.debug("Role {} was dropped before its policies could be loaded", rv.getRoleId(), e);
-        } catch (Exception e) {
-          LOG.warn("Failed to load role policies for roleId {}", rv.getRoleId(), e);
-          unreadableRoleIds.add(rv.getRoleId());
+    Map<Long, RoleEntity> roleEntitiesById = new HashMap<>();
+    if (roleEntities != null) {
+      for (RoleEntity roleEntity : roleEntities) {
+        if (roleEntity != null) {
+          roleEntitiesById.put(roleEntity.id(), roleEntity);
         }
       }
     }
 
-    Map<Long, RoleUpdatedAt> staleRoleVersionById =
-        staleRoleVersions.stream().collect(Collectors.toMap(RoleUpdatedAt::getRoleId, rv -> rv));
-    for (RoleEntity roleEntity : roleEntities) {
-      if (roleEntity == null) {
-        continue;
-      }
-      RoleUpdatedAt rv = staleRoleVersionById.get(roleEntity.id());
-      if (rv == null) {
-        continue;
-      }
-      long roleId = rv.getRoleId();
-      long dbUpdatedAt = rv.getUpdatedAt();
-
-      // Resolve every securable object to a metadata id before touching the enforcers, so the
-      // critical section below stays free of DB round-trips.
-      Optional<ResolvedRolePolicies> resolution = resolveRolePolicies(roleEntity, requestContext);
-      if (!resolution.isPresent()) {
-        unreadableRoleIds.add(roleId);
-        continue;
-      }
-      ResolvedRolePolicies resolved = resolution.get();
-
-      if (!replaceRolePolicies(roleId, dbUpdatedAt, resolved)) {
-        // Another request completed this version (or a newer one) while this request was resolving
-        // metadata ids. Its policies and marker are authoritative, even if this request's older
-        // resolution result was partial.
-        continue;
-      }
-
-      if (!resolved.isComplete()) {
-        LOG.warn(
-            "Loaded role {} ({}) with {} of {} securable objects; unresolved objects: {}. "
-                + "The role is not marked as loaded and will be retried in at most {} ms.",
-            roleId,
-            rv.getRoleName(),
-            roleEntity.securableObjects().size() - resolved.getUnresolvedObjects().size(),
-            roleEntity.securableObjects().size(),
-            resolved.getUnresolvedObjects(),
-            PARTIAL_ROLE_LOAD_RETRY_MS);
+    for (RolePolicyLoadKey key : pendingLoads) {
+      CompletableFuture<Boolean> result = requestLoads.get(key);
+      try {
+        result.complete(
+            loadRolePolicy(
+                entityStore,
+                metalake,
+                key,
+                roleEntitiesById.get(key.roleVersion.getRoleId()),
+                requestContext));
+      } catch (RuntimeException | Error e) {
+        // A failed role must not fail another role's waiters, including roles still to be loaded.
+        // Settle each owned flight before the caller awaits results and propagates its failure.
+        result.completeExceptionally(e);
       }
     }
-    return unreadableRoleIds;
+  }
+
+  private boolean loadRolePolicy(
+      EntityStore entityStore,
+      String metalake,
+      RolePolicyLoadKey key,
+      @Nullable RoleEntity roleEntity,
+      AuthorizationRequestContext requestContext) {
+    RoleUpdatedAt rv = key.roleVersion;
+    long roleId = rv.getRoleId();
+    // Stores may not support batchGet for ROLE, or may return only part of a batch. Every owned
+    // role needs a concrete outcome so all its waiters receive the same read failure, if any.
+    if (roleEntity == null) {
+      try {
+        roleEntity =
+            entityStore.get(
+                NameIdentifierUtil.ofRole(metalake, rv.getRoleName()),
+                Entity.EntityType.ROLE,
+                RoleEntity.class);
+      } catch (NoSuchEntityException e) {
+        LOG.debug("Role {} was dropped before its policies could be loaded", roleId, e);
+        invalidateRolePolicies(roleId);
+        return true;
+      } catch (Exception e) {
+        LOG.warn("Failed to load role policies for roleId {}", roleId, e);
+        return false;
+      }
+    }
+    if (roleEntity == null) {
+      return false;
+    }
+    if (roleEntity.id() != roleId) {
+      LOG.warn(
+          "Role {} ({}) was read with id {}: it was dropped and recreated after its version was"
+              + " probed, so its policies are not loaded and requests on it fail closed",
+          roleId,
+          rv.getRoleName(),
+          roleEntity.id());
+      return false;
+    }
+
+    // Resolve every securable object to a metadata id before touching the enforcers, so the
+    // critical section below stays free of DB round-trips.
+    // Shared loads reuse the owner's request context, including catalog normalization failures
+    // remembered earlier in that request. A transient failure can therefore publish a partial load
+    // for all waiters; unresolved DENY objects install catalog-level deny guards. Other requests
+    // reuse that fail-closed state until PARTIAL_ROLE_LOAD_RETRY_MS expires (unless invalidated).
+    // Keeping this context also preserves request-local lookup deduplication.
+    Optional<ResolvedRolePolicies> resolution = resolveRolePolicies(roleEntity, requestContext);
+    if (!resolution.isPresent()) {
+      return false;
+    }
+    ResolvedRolePolicies resolved = resolution.get();
+
+    RolePolicyPublication publication = replaceUnclearedRolePolicies(key, resolved);
+    if (publication != RolePolicyPublication.APPLIED) {
+      // A skipped publication can follow an invalidation. Keep the caller's pre-load request
+      // generation so the bounded evaluation loop revalidates and reloads cleared policies.
+      return publication != RolePolicyPublication.UNREADABLE;
+    }
+
+    if (!resolved.isComplete()) {
+      LOG.warn(
+          "Loaded role {} ({}) with {} of {} securable objects; unresolved objects: {}. "
+              + "The role is not marked as loaded and will be retried in at most {} ms.",
+          roleId,
+          rv.getRoleName(),
+          roleEntity.securableObjects().size() - resolved.getUnresolvedObjects().size(),
+          roleEntity.securableObjects().size(),
+          resolved.getUnresolvedObjects(),
+          PARTIAL_ROLE_LOAD_RETRY_MS);
+    }
+    return true;
+  }
+
+  private long roleClearGenerationWithoutLock(long roleId) {
+    return Math.max(roleClearGenerations.getOrDefault(roleId, 0L), prunedRoleClearGeneration);
+  }
+
+  private RolePolicyPublication replaceUnclearedRolePolicies(
+      RolePolicyLoadKey key, ResolvedRolePolicies resolved) {
+    rolePolicyLock.writeLock().lock();
+    try {
+      long roleId = key.roleVersion.getRoleId();
+      if (roleClearGenerationWithoutLock(roleId) != key.clearGeneration) {
+        return RolePolicyPublication.SKIPPED;
+      }
+      RolePolicyLoadState state = rolePolicyLoadStates.get(roleId);
+      if (state.highestVersion > key.roleVersion.getUpdatedAt()) {
+        Optional<Long> loadedVersion = loadedRoles.getIfPresent(roleId);
+        if (!loadedVersion.isPresent() || loadedVersion.get() < state.highestVersion) {
+          // A newer partial load (or failed read) may have no loaded marker. Do not overwrite it
+          // with an old snapshot. Unlike an epoch change, this has no generation repair signal,
+          // so explicitly fail this load and every waiter closed.
+          LOG.warn(
+              "Discarded the policies of role {} loaded at version {}, as version {} was observed"
+                  + " concurrently without a complete load; failing closed",
+              roleId,
+              key.roleVersion.getUpdatedAt(),
+              state.highestVersion);
+          return RolePolicyPublication.UNREADABLE;
+        }
+        // A complete newer version already satisfies the request. Do not delegate an obsolete
+        // candidate to replacement: expiry between two marker probes could otherwise admit it.
+        return RolePolicyPublication.SKIPPED;
+      }
+      return replaceRolePolicies(
+              key.roleVersion.getRoleId(), key.roleVersion.getUpdatedAt(), resolved)
+          ? RolePolicyPublication.APPLIED
+          : RolePolicyPublication.SKIPPED;
+    } finally {
+      rolePolicyLock.writeLock().unlock();
+    }
+  }
+
+  private enum RolePolicyPublication {
+    APPLIED,
+    SKIPPED,
+    UNREADABLE
+  }
+
+  private static final class RolePolicyLoadState {
+    private long highestVersion;
+    private int references = 1;
+
+    private RolePolicyLoadState(long highestVersion) {
+      this.highestVersion = highestVersion;
+    }
+  }
+
+  private static final class RolePolicyLoadKey {
+    private final RoleUpdatedAt roleVersion;
+    private final long clearGeneration;
+
+    private RolePolicyLoadKey(RoleUpdatedAt roleVersion, long clearGeneration) {
+      // RoleUpdatedAt is a mutable mapper DTO; keep the map key stable even if its caller reuses
+      // it.
+      this.roleVersion =
+          new RoleUpdatedAt(
+              roleVersion.getRoleId(), roleVersion.getRoleName(), roleVersion.getUpdatedAt());
+      this.clearGeneration = clearGeneration;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (this == other) {
+        return true;
+      }
+      if (!(other instanceof RolePolicyLoadKey)) {
+        return false;
+      }
+      RolePolicyLoadKey that = (RolePolicyLoadKey) other;
+      return roleVersion.getRoleId() == that.roleVersion.getRoleId()
+          && roleVersion.getUpdatedAt() == that.roleVersion.getUpdatedAt()
+          && clearGeneration == that.clearGeneration;
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(roleVersion.getRoleId(), roleVersion.getUpdatedAt(), clearGeneration);
+    }
   }
 
   /**
@@ -1750,7 +2248,8 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
       String metalake, AuthorizationRequestContext requestContext, BooleanSupplier evaluation) {
     if (!requestContext.getUnreadableRoleIds().isEmpty()) {
       LOG.warn(
-          "Failed to read roles {} during the initial role load; failing closed",
+          "Roles {} could not be read, were superseded by a newer version, or were recreated"
+              + " during the initial role load; failing closed",
           requestContext.getUnreadableRoleIds());
       return Optional.empty();
     }
@@ -1786,13 +2285,15 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
             e);
         return Optional.empty();
       }
-      // A role whose entity could not be read has lost its policies without a replacement. Its
+      // A role whose entity could not be read, was superseded or was recreated under the same name
+      // has lost its policies without a replacement. Its
       // missing rows prove neither the absence of a deny nor of an allow, so the check cannot be
       // evaluated. Partially loaded and dropped roles are evaluated as usual: their policy state is
       // the same one any request would see.
       if (!unreadableRoleIds.isEmpty()) {
         LOG.warn(
-            "Failed to read roles {} to reload their cleared policies; failing closed",
+            "Roles {} could not be read, were superseded by a newer version, or were recreated"
+                + " while reloading their cleared policies; failing closed",
             unreadableRoleIds);
         return Optional.empty();
       }
@@ -1927,6 +2428,32 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
               roleId, type.name(), String.valueOf(metadataId), action, AuthConstants.ALLOW
             });
       }
+      // Expand allowed definition grants before Casbin combines policies from all roles.
+      // A deny on MANAGE must not discard the same grant's independent CREATE and VIEW allows.
+      if ((type == MetadataObject.Type.METALAKE || type == MetadataObject.Type.DOMAIN)
+          && privilege.condition() == Privilege.Condition.ALLOW) {
+        if (privilege.name() == Privilege.Name.MANAGE_DEFINITIONS) {
+          allowRows.add(
+              new String[] {
+                roleId,
+                type.name(),
+                String.valueOf(metadataId),
+                Privilege.Name.CREATE_DEFINITION.name(),
+                AuthConstants.ALLOW
+              });
+        }
+        if (privilege.name() == Privilege.Name.MANAGE_DEFINITIONS
+            || privilege.name() == Privilege.Name.CREATE_DEFINITION) {
+          allowRows.add(
+              new String[] {
+                roleId,
+                type.name(),
+                String.valueOf(metadataId),
+                Privilege.Name.VIEW_DEFINITION.name(),
+                AuthConstants.ALLOW
+              });
+        }
+      }
       allowRows.add(
           new String[] {
             roleId,
@@ -2041,6 +2568,30 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     } catch (Exception e) {
       // A diagnostic must never change the outcome of an authorization check.
       LOG.debug("Failed to diagnose denial for user {}", userId, e);
+    }
+  }
+
+  /**
+   * Checks current policy contents without the entity cache so new requests see policy changes.
+   *
+   * <p>The caller caches the result or failure only within its authorization request context.
+   *
+   * @param metalake the metalake to inspect
+   * @return whether an enabled access-control policy exists
+   * @throws UncheckedIOException if policies cannot be read
+   */
+  private boolean hasEnabledAccessPolicies(String metalake) {
+    try {
+      return GravitinoEnv.getInstance()
+          .entityStore()
+          .list(
+              NamespaceUtil.ofPolicy(metalake), PolicyEntity.class, Entity.EntityType.POLICY, true)
+          .stream()
+          .anyMatch(
+              policy ->
+                  policy.enabled() && policy.policyType() == Policy.BuiltInType.ACCESS_CONTROL);
+    } catch (IOException e) {
+      throw new UncheckedIOException("Failed to check access policies in " + metalake, e);
     }
   }
 }

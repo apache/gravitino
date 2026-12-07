@@ -45,6 +45,7 @@ import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
 import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
 import org.apache.gravitino.iceberg.service.dispatcher.IcebergTableOperationDispatcher;
 import org.apache.gravitino.iceberg.service.extension.DummyCredentialProvider;
+import org.apache.gravitino.iceberg.service.idempotency.IcebergIdempotencyManager;
 import org.apache.gravitino.iceberg.service.metrics.IcebergMetricsManager;
 import org.apache.gravitino.iceberg.service.restriction.IcebergReadRestrictionLoader;
 import org.apache.gravitino.listener.api.event.Event;
@@ -110,6 +111,8 @@ import org.apache.iceberg.rest.requests.UpdateTableRequest;
 import org.apache.iceberg.rest.responses.ErrorResponse;
 import org.apache.iceberg.rest.responses.ListTablesResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
+import org.apache.iceberg.types.Types;
+import org.apache.iceberg.types.Types.BooleanType;
 import org.apache.iceberg.types.Types.NestedField;
 import org.apache.iceberg.types.Types.StringType;
 import org.apache.iceberg.util.JsonUtil;
@@ -719,6 +722,130 @@ public class TestIcebergTableOperations extends IcebergNamespaceTestBase {
     Assertions.assertEquals(
         Status.OK.getStatusCode(),
         getTableClientBuilder(namespace, Optional.of("bad_default_tbl")).get().getStatus());
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testAddV3ColumnToV2TableReturnsBadRequest(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    String tableName = "v2_add_v3_col";
+    CreateTableRequest create =
+        CreateTableRequest.builder()
+            .withName(tableName)
+            .withSchema(tableSchema)
+            .setProperties(ImmutableMap.of("format-version", "2"))
+            .build();
+    try (Response createResponse =
+        getTableClientBuilder(namespace, Optional.empty())
+            .post(Entity.entity(create, MediaType.APPLICATION_JSON_TYPE))) {
+      Assertions.assertEquals(Status.OK.getStatusCode(), createResponse.getStatus());
+    }
+
+    Schema evolved =
+        new Schema(
+            NestedField.of(1, false, "foo_string", StringType.get()),
+            NestedField.optional(2, "payload", Types.VariantType.get()));
+    UpdateTableRequest request =
+        new UpdateTableRequest(
+            ImmutableList.of(),
+            ImmutableList.of(
+                new MetadataUpdate.AddSchema(evolved), new MetadataUpdate.SetCurrentSchema(-1)));
+    assertBadRequest(
+        getTableClientBuilder(namespace, Optional.of(tableName))
+            .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE)),
+        "variant is not supported until v3");
+    Assertions.assertEquals(
+        Status.OK.getStatusCode(),
+        getTableClientBuilder(namespace, Optional.of(tableName)).get().getStatus());
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testCreateWithV3TypeAndDefaultFormatVersionReturnsBadRequest(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    Schema variantSchema = new Schema(NestedField.optional(1, "payload", Types.VariantType.get()));
+    CreateTableRequest request =
+        CreateTableRequest.builder()
+            .withName("create_variant_default_v2")
+            .withSchema(variantSchema)
+            .build();
+    assertBadRequest(
+        getTableClientBuilder(namespace, Optional.empty())
+            .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE)),
+        "variant is not supported until v3");
+    verifyLoadTableFail(namespace, "create_variant_default_v2", 404);
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testCreateWithInvalidTruncateReturnsBadRequest(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    for (boolean staged : new boolean[] {false, true}) {
+      for (String version : new String[] {null, "2", "3"}) {
+        for (String definition :
+            new String[] {
+              "\"partition-spec\": {\"spec-id\": 0, \"fields\": [{\"source-id\": 1,"
+                  + " \"field-id\": 1000, \"name\": \"p\", \"transform\": \"truncate[4]\"}]}",
+              "\"write-order\": {\"order-id\": 1, \"fields\": [{\"source-id\": 1,"
+                  + " \"transform\": \"truncate[4]\", \"direction\": \"asc\","
+                  + " \"null-order\": \"nulls-first\"}]}"
+            }) {
+          String request =
+              String.format(
+                  "{\"name\": \"bad_truncate_tbl\", \"schema\": {\"type\": \"struct\","
+                      + " \"schema-id\": 0, \"fields\": [{\"id\": 1, \"name\": \"b\","
+                      + " \"required\": false, \"type\": \"boolean\"}]}, %s,"
+                      + " \"stage-create\": %b, \"properties\": %s}",
+                  definition,
+                  staged,
+                  version == null ? "{}" : "{\"format-version\": \"" + version + "\"}");
+          try (Response response =
+              getTableClientBuilder(namespace, Optional.empty())
+                  .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE))) {
+            assertBadRequest(response, "Cannot truncate type: boolean");
+          }
+          verifyLoadTableFail(namespace, "bad_truncate_tbl", 404);
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testInvalidTruncateAndUnknownCommitTypesDoNotChangeMetadata(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    String tableName = "bad_commit_tbl";
+    CreateTableRequest create =
+        CreateTableRequest.builder()
+            .withName(tableName)
+            .withSchema(new Schema(NestedField.optional(1, "b", BooleanType.get())))
+            .build();
+    try (Response response =
+        getTableClientBuilder(namespace, Optional.empty())
+            .post(Entity.entity(create, MediaType.APPLICATION_JSON_TYPE))) {
+      Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
+    }
+    String metadataLocation = getTableMeta(namespace, tableName).metadataFileLocation();
+    Assertions.assertNotNull(metadataLocation);
+    for (String request :
+        new String[] {
+          "{\"requirements\": [], \"updates\": [{\"action\": \"add-spec\", \"spec\":"
+              + " {\"spec-id\": 0, \"fields\": [{\"source-id\": 1, \"field-id\": 1000,"
+              + " \"name\": \"p\", \"transform\": \"truncate[4]\"}]}}]}",
+          "{\"requirements\": [], \"updates\": [{\"action\": \"add-sort-order\", \"sort-order\":"
+              + " {\"order-id\": 1, \"fields\": [{\"source-id\": 1, \"transform\": \"truncate[4]\","
+              + " \"direction\": \"asc\", \"null-order\": \"nulls-first\"}]}}]}",
+          "{\"requirements\": [], \"updates\": [{\"action\": \"frob\"}]}",
+          "{\"requirements\": [{\"type\": \"assert-frob\"}], \"updates\": []}"
+        }) {
+      try (Response response =
+          getTableClientBuilder(namespace, Optional.of(tableName))
+              .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE))) {
+        assertBadRequest(response, null);
+      }
+      Assertions.assertEquals(
+          metadataLocation, getTableMeta(namespace, tableName).metadataFileLocation());
+    }
   }
 
   private static void assertBadRequest(Response response, String expectedInMessage) {
@@ -1367,7 +1494,11 @@ public class TestIcebergTableOperations extends IcebergNamespaceTestBase {
         .thenThrow(new IllegalNameIdentifierException("Dotted names are unsupported"));
 
     IcebergTableOperations operations =
-        new IcebergTableOperations(Mockito.mock(IcebergMetricsManager.class), dispatcher, loader);
+        new IcebergTableOperations(
+            Mockito.mock(IcebergMetricsManager.class),
+            dispatcher,
+            Mockito.mock(IcebergIdempotencyManager.class),
+            loader);
     HttpServletRequest request = Mockito.mock(HttpServletRequest.class);
     Mockito.when(request.getRemoteAddr()).thenReturn("127.0.0.1");
     Mockito.when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());

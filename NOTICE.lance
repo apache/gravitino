@@ -23,6 +23,9 @@ Copyright (c) 2008 Alexander Beider & Stephen P. Morse.
 Apache Commons Collections
 Copyright 2001-2015 The Apache Software Foundation
 
+Apache Commons IO
+Copyright 2002-2026 The Apache Software Foundation
+
 Apache Commons Lang
 Copyright 2001-2023 The Apache Software Foundation
 
@@ -47,9 +50,6 @@ Copyright 2005-2006 Tim Fennell
 Apache Log4j SLF4J 2.0 Binding
 Copyright 1999-2023 The Apache Software Foundation
 
-Google Guice - Core Library
-Copyright 2006-2023 Google, Inc.
-
 LanceDB Lance Namespace Core
 Copyright 2024 LanceDB, Inc.
 
@@ -64,9 +64,6 @@ The Apache Software Foundation (http://www.apache.org/).
 
 Apache HttpComponents Client
 Copyright 1999-2023 The Apache Software Foundation
-
-Apache HttpCore
-Copyright 2005-2020 The Apache Software Foundation
 
 Apache HttpComponents Core HTTP/1.1
 Copyright 2005-2021 The Apache Software Foundation
@@ -104,6 +101,15 @@ FastDoubleParser includes code derived from the following projects:
 
   bigint, Copyright 2020 Tim Buktu. 2-clause BSD License.
   <https://github.com/tbuktu/bigint>
+
+## Schubfach
+
+jackson-core bundles a copy of the Schubfach number writing code
+<https://github.com/c4f7fcce9cb06515/Schubfach>. That code is available under an MIT
+license <https://github.com/c4f7fcce9cb06515/Schubfach/blob/master/todec/LICENSE>
+under the following copyright.
+
+Copyright 2018-2020 Raffaello Giulietti
 
 ## Base64 implementation
 
@@ -178,115 +184,8 @@ This product includes software developed at
 The Apache Software Foundation (https://www.apache.org/).
 ```
 
-                            The Netty Project
-                            =================
-
-Please visit the Netty web site for more information:
-
-  * http://netty.io/
-
-Copyright 2011 The Netty Project
-
-The Netty Project licenses this file to you under the Apache License,
-version 2.0 (the "License"); you may not use this file except in compliance
-with the License. You may obtain a copy of the License at:
-
-http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
-WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
-License for the specific language governing permissions and limitations
-under the License.
-
-Also, please refer to each LICENSE.<component>.txt file, which is located in
-the 'license' directory of the distribution file, for the license terms of the
-components that this product depends on.
-
--------------------------------------------------------------------------------
-This product contains the extensions to Java Collections Framework which has
-been derived from the works by JSR-166 EG, Doug Lea, and Jason T. Greene:
-
-  * LICENSE:
-    * license/LICENSE.jsr166y.txt (Public Domain)
-  * HOMEPAGE:
-    * http://gee.cs.oswego.edu/cgi-bin/viewcvs.cgi/jsr166/
-    * http://viewvc.jboss.org/cgi-bin/viewvc.cgi/jbosscache/experimental/jsr166/
-
-This product contains a modified version of Robert Harder's Public Domain
-Base64 Encoder and Decoder, which can be obtained at:
-
-  * LICENSE:
-    * license/LICENSE.base64.txt (Public Domain)
-  * HOMEPAGE:
-    * http://iharder.sourceforge.net/current/java/base64/
-
-This product contains a modified version of 'JZlib', a re-implementation of
-zlib in pure Java, which can be obtained at:
-
-  * LICENSE:
-    * license/LICENSE.jzlib.txt (BSD Style License)
-  * HOMEPAGE:
-    * http://www.jcraft.com/jzlib/
-
-This product optionally depends on 'SLF4J', a simple logging facade for Java,
-which can be obtained at:
-
-  * LICENSE:
-    * license/LICENSE.slf4j.txt (MIT License)
-  * HOMEPAGE:
-    * http://www.slf4j.org/
-
-This product optionally depends on 'Apache Commons Logging', a logging
-framework, which can be obtained at:
-
-  * LICENSE:
-    * license/LICENSE.commons-logging.txt (Apache License 2.0)
-  * HOMEPAGE:
-    * http://commons.apache.org/logging/
-
-This product optionally depends on 'Apache Log4J', a logging framework,
-which can be obtained at:
-
-  * LICENSE:
-    * license/LICENSE.log4j.txt (Apache License 2.0)
-  * HOMEPAGE:
-    * http://logging.apache.org/log4j/
-
-This product optionally depends on 'JBoss Logging', a logging framework,
-which can be obtained at:
-
-  * LICENSE:
-    * license/LICENSE.jboss-logging.txt (GNU LGPL 2.1)
-  * HOMEPAGE:
-    * http://anonsvn.jboss.org/repos/common/common-logging-spi/
-
-This product optionally depends on 'Apache Felix', an open source OSGi
-framework implementation, which can be obtained at:
-
-  * LICENSE:
-    * license/LICENSE.felix.txt (Apache License 2.0)
-  * HOMEPAGE:
-    * http://felix.apache.org/
-
-This product optionally depends on 'Webbit', a Java event based
-WebSocket and HTTP server:
-
-  * LICENSE:
-    * license/LICENSE.webbit.txt (BSD License)
-  * HOMEPAGE:
-    * https://github.com/joewalnes/webbit
-
 FlatBuffers
 Copyright 2014 Google Inc.
-
-Eclipse Collections
-Copyright (c) 2022 Goldman Sachs and others.
-All rights reserved.
-
-This program and the accompanying materials are made available under the
-terms of the Eclipse Public License v1.0 and Eclipse Distribution License v1.0
-which accompany this distribution.
 
 Prometheus instrumentation library for JVM applications
 Copyright 2012-2015 The Prometheus Authors
@@ -340,3 +239,9 @@ modified April 2001  by Iris Van den Broeke, Daniel Deville.
 Permission to use, copy, modify and distribute UnixCrypt
 for non-commercial or commercial purposes and without fee is
 granted provided that the copyright notice appears in all copies.
+
+JSR305 3.0.2 javax.annotation.concurrent annotations
+Copyright (c) 2005 Brian Goetz
+Released under the Creative Commons Attribution License
+(http://creativecommons.org/licenses/by/2.5)
+Official home: http://www.jcip.net

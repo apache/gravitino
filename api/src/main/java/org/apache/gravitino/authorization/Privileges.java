@@ -115,7 +115,8 @@ public class Privileges {
           MetadataObject.Type.FILESET,
           MetadataObject.Type.MODEL,
           MetadataObject.Type.FUNCTION,
-          MetadataObject.Type.SEMANTIC_MODEL);
+          MetadataObject.Type.SEMANTIC_MODEL,
+          MetadataObject.Type.DOMAIN);
 
   /**
    * Returns the Privilege with allow condition from the string representation.
@@ -255,6 +256,22 @@ public class Privileges {
         return UseSemanticModel.allow();
       case MODIFY_SEMANTIC_MODEL:
         return ModifySemanticModel.allow();
+      case MANAGE_DOMAIN:
+        return ManageDomain.allow();
+      case USE_DOMAIN:
+        return UseDomain.allow();
+      case CREATE_ONTOLOGY:
+        return CreateOntology.allow();
+      case USE_ONTOLOGY:
+        return UseOntology.allow();
+      case MODIFY_ONTOLOGY:
+        return ModifyOntology.allow();
+      case VIEW_DEFINITION:
+        return ViewDefinition.allow();
+      case CREATE_DEFINITION:
+        return CreateDefinition.allow();
+      case MANAGE_DEFINITIONS:
+        return ManageDefinitions.allow();
 
       default:
         throw new IllegalArgumentException("Doesn't support the privilege: " + name);
@@ -399,6 +416,22 @@ public class Privileges {
         return UseSemanticModel.deny();
       case MODIFY_SEMANTIC_MODEL:
         return ModifySemanticModel.deny();
+      case MANAGE_DOMAIN:
+        return ManageDomain.deny();
+      case USE_DOMAIN:
+        return UseDomain.deny();
+      case CREATE_ONTOLOGY:
+        return CreateOntology.deny();
+      case USE_ONTOLOGY:
+        return UseOntology.deny();
+      case MODIFY_ONTOLOGY:
+        return ModifyOntology.deny();
+      case VIEW_DEFINITION:
+        return ViewDefinition.deny();
+      case CREATE_DEFINITION:
+        return CreateDefinition.deny();
+      case MANAGE_DEFINITIONS:
+        return ManageDefinitions.deny();
 
       default:
         throw new IllegalArgumentException("Doesn't support the privilege: " + name);
@@ -1830,6 +1863,260 @@ public class Privileges {
     @Override
     public boolean canBindTo(MetadataObject.Type type) {
       return SEMANTIC_MODEL_SUPPORTED_TYPES.contains(type);
+    }
+  }
+
+  /** The privilege to manage domains. */
+  public static class ManageDomain extends GenericPrivilege<ManageDomain> {
+
+    private static final ManageDomain ALLOW_INSTANCE =
+        new ManageDomain(Condition.ALLOW, Name.MANAGE_DOMAIN);
+    private static final ManageDomain DENY_INSTANCE =
+        new ManageDomain(Condition.DENY, Name.MANAGE_DOMAIN);
+
+    private ManageDomain(Condition condition, Name name) {
+      super(condition, name);
+    }
+
+    /**
+     * @return The allowed privilege.
+     */
+    public static ManageDomain allow() {
+      return ALLOW_INSTANCE;
+    }
+
+    /**
+     * @return The denied privilege.
+     */
+    public static ManageDomain deny() {
+      return DENY_INSTANCE;
+    }
+
+    @Override
+    public boolean canBindTo(MetadataObject.Type type) {
+      return type == MetadataObject.Type.METALAKE || type == MetadataObject.Type.DOMAIN;
+    }
+  }
+
+  /** The privilege to use published domains. */
+  public static class UseDomain extends GenericPrivilege<UseDomain> {
+
+    private static final UseDomain ALLOW_INSTANCE = new UseDomain(Condition.ALLOW, Name.USE_DOMAIN);
+    private static final UseDomain DENY_INSTANCE = new UseDomain(Condition.DENY, Name.USE_DOMAIN);
+
+    private UseDomain(Condition condition, Name name) {
+      super(condition, name);
+    }
+
+    /**
+     * @return The allowed privilege.
+     */
+    public static UseDomain allow() {
+      return ALLOW_INSTANCE;
+    }
+
+    /**
+     * @return The denied privilege.
+     */
+    public static UseDomain deny() {
+      return DENY_INSTANCE;
+    }
+
+    @Override
+    public boolean canBindTo(MetadataObject.Type type) {
+      return type == MetadataObject.Type.METALAKE || type == MetadataObject.Type.DOMAIN;
+    }
+  }
+
+  /** The privilege to create ontologies. */
+  public static class CreateOntology extends GenericPrivilege<CreateOntology> {
+
+    private static final CreateOntology ALLOW_INSTANCE =
+        new CreateOntology(Condition.ALLOW, Name.CREATE_ONTOLOGY);
+    private static final CreateOntology DENY_INSTANCE =
+        new CreateOntology(Condition.DENY, Name.CREATE_ONTOLOGY);
+
+    private CreateOntology(Condition condition, Name name) {
+      super(condition, name);
+    }
+
+    /**
+     * @return The allowed privilege.
+     */
+    public static CreateOntology allow() {
+      return ALLOW_INSTANCE;
+    }
+
+    /**
+     * @return The denied privilege.
+     */
+    public static CreateOntology deny() {
+      return DENY_INSTANCE;
+    }
+
+    @Override
+    public boolean canBindTo(MetadataObject.Type type) {
+      return type == MetadataObject.Type.METALAKE;
+    }
+  }
+
+  /** The privilege to load and export ontologies. */
+  public static class UseOntology extends GenericPrivilege<UseOntology> {
+
+    private static final UseOntology ALLOW_INSTANCE =
+        new UseOntology(Condition.ALLOW, Name.USE_ONTOLOGY);
+    private static final UseOntology DENY_INSTANCE =
+        new UseOntology(Condition.DENY, Name.USE_ONTOLOGY);
+
+    private UseOntology(Condition condition, Name name) {
+      super(condition, name);
+    }
+
+    /**
+     * @return The allowed privilege.
+     */
+    public static UseOntology allow() {
+      return ALLOW_INSTANCE;
+    }
+
+    /**
+     * @return The denied privilege.
+     */
+    public static UseOntology deny() {
+      return DENY_INSTANCE;
+    }
+
+    @Override
+    public boolean canBindTo(MetadataObject.Type type) {
+      return type == MetadataObject.Type.METALAKE || type == MetadataObject.Type.ONTOLOGY;
+    }
+  }
+
+  /** The privilege to alter ontologies. */
+  public static class ModifyOntology extends GenericPrivilege<ModifyOntology> {
+
+    private static final ModifyOntology ALLOW_INSTANCE =
+        new ModifyOntology(Condition.ALLOW, Name.MODIFY_ONTOLOGY);
+    private static final ModifyOntology DENY_INSTANCE =
+        new ModifyOntology(Condition.DENY, Name.MODIFY_ONTOLOGY);
+
+    private ModifyOntology(Condition condition, Name name) {
+      super(condition, name);
+    }
+
+    /**
+     * @return The allowed privilege.
+     */
+    public static ModifyOntology allow() {
+      return ALLOW_INSTANCE;
+    }
+
+    /**
+     * @return The denied privilege.
+     */
+    public static ModifyOntology deny() {
+      return DENY_INSTANCE;
+    }
+
+    @Override
+    public boolean canBindTo(MetadataObject.Type type) {
+      return type == MetadataObject.Type.METALAKE || type == MetadataObject.Type.ONTOLOGY;
+    }
+  }
+
+  /** The privilege to read published glossary definitions. */
+  public static class ViewDefinition extends GenericPrivilege<ViewDefinition> {
+
+    private static final ViewDefinition ALLOW_INSTANCE =
+        new ViewDefinition(Condition.ALLOW, Name.VIEW_DEFINITION);
+    private static final ViewDefinition DENY_INSTANCE =
+        new ViewDefinition(Condition.DENY, Name.VIEW_DEFINITION);
+
+    private ViewDefinition(Condition condition, Name name) {
+      super(condition, name);
+    }
+
+    /**
+     * @return The allowed privilege.
+     */
+    public static ViewDefinition allow() {
+      return ALLOW_INSTANCE;
+    }
+
+    /**
+     * @return The denied privilege.
+     */
+    public static ViewDefinition deny() {
+      return DENY_INSTANCE;
+    }
+
+    @Override
+    public boolean canBindTo(MetadataObject.Type type) {
+      return type == MetadataObject.Type.METALAKE || type == MetadataObject.Type.DOMAIN;
+    }
+  }
+
+  /** The privilege to create glossary definitions and maintain owned definitions. */
+  public static class CreateDefinition extends GenericPrivilege<CreateDefinition> {
+
+    private static final CreateDefinition ALLOW_INSTANCE =
+        new CreateDefinition(Condition.ALLOW, Name.CREATE_DEFINITION);
+    private static final CreateDefinition DENY_INSTANCE =
+        new CreateDefinition(Condition.DENY, Name.CREATE_DEFINITION);
+
+    private CreateDefinition(Condition condition, Name name) {
+      super(condition, name);
+    }
+
+    /**
+     * @return The allowed privilege.
+     */
+    public static CreateDefinition allow() {
+      return ALLOW_INSTANCE;
+    }
+
+    /**
+     * @return The denied privilege.
+     */
+    public static CreateDefinition deny() {
+      return DENY_INSTANCE;
+    }
+
+    @Override
+    public boolean canBindTo(MetadataObject.Type type) {
+      return type == MetadataObject.Type.METALAKE || type == MetadataObject.Type.DOMAIN;
+    }
+  }
+
+  /** The privilege to manage all glossary definitions. */
+  public static class ManageDefinitions extends GenericPrivilege<ManageDefinitions> {
+
+    private static final ManageDefinitions ALLOW_INSTANCE =
+        new ManageDefinitions(Condition.ALLOW, Name.MANAGE_DEFINITIONS);
+    private static final ManageDefinitions DENY_INSTANCE =
+        new ManageDefinitions(Condition.DENY, Name.MANAGE_DEFINITIONS);
+
+    private ManageDefinitions(Condition condition, Name name) {
+      super(condition, name);
+    }
+
+    /**
+     * @return The allowed privilege.
+     */
+    public static ManageDefinitions allow() {
+      return ALLOW_INSTANCE;
+    }
+
+    /**
+     * @return The denied privilege.
+     */
+    public static ManageDefinitions deny() {
+      return DENY_INSTANCE;
+    }
+
+    @Override
+    public boolean canBindTo(MetadataObject.Type type) {
+      return type == MetadataObject.Type.METALAKE || type == MetadataObject.Type.DOMAIN;
     }
   }
 }

@@ -102,6 +102,9 @@ public class IcebergConstants {
   /** Read-only partition spec ID projected from Iceberg table metadata. */
   public static final String DEFAULT_SPEC_ID = "default-spec-id";
 
+  /** Read-only JSON array of every Iceberg partition spec, including historical specs. */
+  public static final String PARTITION_SPECS = "partition-specs";
+
   public static final String CHERRY_PICK_SNAPSHOT_ID = "cherry-pick-snapshot-id";
   public static final String SORT_ORDER = "sort-order";
   public static final String IDENTIFIER_FIELDS = "identifier-fields";
@@ -217,4 +220,19 @@ public class IcebergConstants {
   public static final String SCAN_PLAN_CACHE_IMPL = "scan-plan-cache-impl";
   public static final String SCAN_PLAN_CACHE_CAPACITY = "scan-plan-cache-capacity";
   public static final String SCAN_PLAN_CACHE_EXPIRE_MINUTES = "scan-plan-cache-expire-minutes";
+
+  /** Whether the Iceberg REST server honors the {@code Idempotency-Key} header. */
+  public static final String ICEBERG_IDEMPOTENCY_ENABLED = "idempotency-enabled";
+
+  /** Client reuse window for an idempotency key, as an ISO-8601 duration. */
+  public static final String ICEBERG_IDEMPOTENCY_KEY_LIFETIME = "idempotency-key-lifetime";
+
+  /** Storage backend holding idempotency records. */
+  public static final String ICEBERG_IDEMPOTENCY_STORE_TYPE = "idempotency-store-type";
+
+  /** Capacity of the in-memory idempotency store. */
+  public static final String ICEBERG_IDEMPOTENCY_MAX_ENTRIES = "idempotency-max-entries";
+
+  /** Interval between JDBC idempotency cleanup passes. */
+  public static final String ICEBERG_IDEMPOTENCY_CLEANUP_INTERVAL = "idempotency-cleanup-interval";
 }

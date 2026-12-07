@@ -39,7 +39,10 @@ import org.apache.gravitino.exceptions.MetalakeNotInUseException;
 import org.apache.gravitino.exceptions.ModelAlreadyExistsException;
 import org.apache.gravitino.exceptions.ModelVersionAliasesAlreadyExistException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
+import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
+import org.apache.gravitino.exceptions.NoSuchSemanticModelRevisionException;
 import org.apache.gravitino.exceptions.NonEmptyCatalogException;
+import org.apache.gravitino.exceptions.NonEmptyDomainException;
 import org.apache.gravitino.exceptions.NonEmptyMetalakeException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.NotFoundException;
@@ -132,6 +135,20 @@ public class ExceptionHandlers {
   public static Response handleGroupPermissionOperationException(
       OperationType op, String roles, String parent, Exception e) {
     return GroupPermissionOperationExceptionHandler.INSTANCE.handle(op, roles, parent, e);
+  }
+
+  /**
+   * Maps domain query failures to REST error responses.
+   *
+   * @param op The operation.
+   * @param name The queried domain or metadata object.
+   * @param metalake The metalake name.
+   * @param e The failure.
+   * @return The error response.
+   */
+  public static Response handleDomainException(
+      OperationType op, String name, String metalake, Exception e) {
+    return DomainExceptionHandler.INSTANCE.handle(op, name, metalake, e);
   }
 
   public static Response handleTagException(
@@ -669,6 +686,9 @@ public class ExceptionHandlers {
       } else if (e instanceof NotInUseException) {
         return Utils.notInUse(errorMsg, e);
 
+      } else if (e instanceof InUseException) {
+        return Utils.inUse(errorMsg, e);
+
       } else {
         return super.handle(op, role, metalake, e);
       }
@@ -888,6 +908,39 @@ public class ExceptionHandlers {
     }
   }
 
+  private static class DomainExceptionHandler extends BaseExceptionHandler {
+
+    private static final ExceptionHandler INSTANCE = new DomainExceptionHandler();
+
+    @Override
+    public Response handle(OperationType op, String name, String metalake, Exception e) {
+      String message =
+          String.format(
+              "Failed to execute domain operation [%s] on [%s] under metalake [%s], reason [%s]",
+              op, name, metalake, getErrorMsg(e));
+      LOG.warn(message, e);
+      if (e instanceof IllegalArgumentException) {
+        return Utils.illegalArguments(message, e);
+      }
+      if (e instanceof NotFoundException) {
+        return Utils.notFound(message, e);
+      }
+      if (e instanceof NotInUseException) {
+        return Utils.notInUse(message, e);
+      }
+      if (e instanceof AlreadyExistsException) {
+        return Utils.alreadyExists(message, e);
+      }
+      if (e instanceof NonEmptyDomainException) {
+        return Utils.nonEmpty(message, e);
+      }
+      if (e instanceof ForbiddenException) {
+        return Utils.forbidden(message, e);
+      }
+      return super.handle(op, name, metalake, e);
+    }
+  }
+
   private static class PolicyExceptionHandler extends BaseExceptionHandler {
 
     private static final ExceptionHandler INSTANCE = new PolicyExceptionHandler();
@@ -948,6 +1001,9 @@ public class ExceptionHandlers {
 
       } else if (e instanceof NotFoundException) {
         return Utils.notFound(errorMsg, e);
+
+      } else if (e instanceof ForbiddenException) {
+        return Utils.forbidden(errorMsg, e);
 
       } else if (e instanceof NotInUseException) {
         return Utils.notInUse(errorMsg, e);
@@ -1051,6 +1107,11 @@ public class ExceptionHandlers {
 
       if (e instanceof IllegalArgumentException) {
         return Utils.illegalArguments(errorMsg, e);
+
+      } else if (e instanceof NoSuchSemanticModelRevisionException
+          || e instanceof NoSuchSemanticModelException) {
+        // A hidden draft and a missing snapshot must have the same public error shape.
+        return Utils.notFound(e.getClass().getSimpleName(), errorMsg);
 
       } else if (e instanceof NotFoundException) {
         return Utils.notFound(errorMsg, e);

@@ -30,6 +30,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
 import org.apache.gravitino.iceberg.service.IcebergCatalogWrapperManager;
@@ -47,6 +48,8 @@ import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.rest.RESTUtil;
+import org.apache.iceberg.rest.requests.CreateTableRequest;
+import org.apache.iceberg.rest.requests.UpdateTableRequest;
 
 /**
  * Through dynamic proxy, obtain the annotations on the method and parameter list to perform
@@ -168,7 +171,8 @@ public class IcebergMetadataAuthorizationMethodInterceptor
       Object[] args,
       Map<Entity.EntityType, NameIdentifier> nameIdentifierMap) {
     AuthorizationExpression authExpr = method.getAnnotation(AuthorizationExpression.class);
-    for (Parameter parameter : parameters) {
+    for (int i = 0; i < parameters.length; i++) {
+      Parameter parameter = parameters[i];
       IcebergAuthorizationMetadata icebergMetadata =
           parameter.getAnnotation(IcebergAuthorizationMetadata.class);
       if (icebergMetadata != null) {
@@ -185,6 +189,10 @@ public class IcebergMetadataAuthorizationMethodInterceptor
             return Optional.of(new RenameViewAuthzHandler(parameters, args));
           case CREATE_NAMESPACE:
             return Optional.of(new CreateNamespaceAuthzHandler(parameters, args));
+          case CREATE_TABLE:
+            return Optional.of(new CreateTableAuthzHandler((CreateTableRequest) args[i]));
+          case UPDATE_TABLE:
+            return Optional.of(new UpdateTableAuthzHandler((UpdateTableRequest) args[i]));
           case REGISTER_TABLE:
             return Optional.of(new RegisterTableAuthzHandler(parameters, args, nameIdentifierMap));
           default:
@@ -202,7 +210,8 @@ public class IcebergMetadataAuthorizationMethodInterceptor
 
   @Override
   protected boolean isExceptionPropagate(Exception exception) {
-    return exception.getClass().getName().startsWith("org.apache.iceberg.exceptions");
+    return exception instanceof IllegalNameIdentifierException
+        || exception.getClass().getName().startsWith("org.apache.iceberg.exceptions");
   }
 
   /**

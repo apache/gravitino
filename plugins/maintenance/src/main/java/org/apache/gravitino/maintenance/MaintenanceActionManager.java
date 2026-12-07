@@ -19,9 +19,7 @@
 package org.apache.gravitino.maintenance;
 
 import com.google.common.base.Preconditions;
-import javax.annotation.Nullable;
 import org.apache.gravitino.GravitinoEnv;
-import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
 
 /**
@@ -30,8 +28,13 @@ import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMe
  * <p>Reads {@code table_maintenance_action} through {@link TableMaintenanceActionMetaService}.
  * Unbound rows ({@code job_id} null, {@code finished_at = 0}) occupy the soft slot while still
  * within TTL on the database clock. Bound rows stay occupied until Spark closes them via
- * before/after metrics with {@code ?finish=true}. This manager does not reclaim on Gravitino job
- * terminal state, and it does not acquire or release the slot.
+ * before/after metrics with {@code ?finish=true}, or until the bound Gravitino job reaches a
+ * terminal state ({@code CANCELLED}, {@code FAILED}, {@code SUCCEEDED}). The driver can no longer
+ * call back once the job is terminal, so a row whose job finished at least {@code claimTimeoutMs}
+ * ago does not occupy; {@link TableMaintenanceActionMetaService#tryAcquireInFlight} closes it. The
+ * grace period lets a driver that is still exiting after a cancel finish first. Cooldown is
+ * measured on the database clock. This manager only reads, and it does not acquire or release the
+ * slot.
  */
 public final class MaintenanceActionManager {
 
@@ -86,49 +89,35 @@ public final class MaintenanceActionManager {
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @return true when any open row is a live unbound claim or a still-bound soft-slot row
+   * @return true when an open row is a live unbound claim or is bound to a job that has not reached
+   *     a terminal state, or finished less than {@code claimTimeoutMs} ago
    */
   public boolean isOccupied(long tableId, long policyId) {
-    if (actionMetaService.hasLiveUnboundClaim(tableId, policyId, claimTimeoutMs)) {
-      return true;
-    }
-    for (TableMaintenanceActionPO open : actionMetaService.listInFlight(tableId, policyId)) {
-      if (open.jobId() != null) {
-        return true;
-      }
-    }
-    return false;
+    return actionMetaService.hasLiveUnboundClaim(tableId, policyId, claimTimeoutMs)
+        || actionMetaService.hasActiveBoundAction(tableId, policyId, claimTimeoutMs);
   }
 
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
    * @param minIntervalMs resolved minimum interval
-   * @param nowMs current epoch millis used only for cooldown (not unbound TTL)
-   * @return true when the last known finish is still inside the cooldown window
+   * @return true when a completed action of the table and policy finished inside the cooldown
+   *     window, measured on the database clock
    */
-  public boolean isCoolingDown(long tableId, long policyId, long minIntervalMs, long nowMs) {
+  public boolean isCoolingDown(long tableId, long policyId, long minIntervalMs) {
     if (minIntervalMs <= 0) {
       return false;
     }
-    Long lastFinished = lastFinishedAt(tableId, policyId);
-    return lastFinished != null && nowMs - lastFinished < minIntervalMs;
+    return actionMetaService.hasFinishedWithin(tableId, policyId, minIntervalMs);
   }
 
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
    * @param minIntervalMs resolved minimum interval
-   * @param nowMs current epoch millis used only for cooldown (not unbound TTL)
    * @return true when the soft slot is free and the cooldown has elapsed
    */
-  public boolean canStart(long tableId, long policyId, long minIntervalMs, long nowMs) {
-    return !isOccupied(tableId, policyId)
-        && !isCoolingDown(tableId, policyId, minIntervalMs, nowMs);
-  }
-
-  @Nullable
-  private Long lastFinishedAt(long tableId, long policyId) {
-    return actionMetaService.maxFinishedAt(tableId, policyId);
+  public boolean canStart(long tableId, long policyId, long minIntervalMs) {
+    return !isOccupied(tableId, policyId) && !isCoolingDown(tableId, policyId, minIntervalMs);
   }
 }

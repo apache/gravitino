@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.UriInfo;
 import org.aopalliance.intercept.MethodInvocation;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Config;
@@ -74,6 +75,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -143,22 +145,90 @@ public class TestIcebergMetadataAuthorizationMethodInterceptor {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"table.with.dots", "table%2Ewith%2Edots", "table%2ewith%2edots"})
+  void testLoadDottedTableReturnsBadRequestDuringAuthorization(String table) throws Throwable {
+    IcebergCatalogWrapperManager wrapperManager = Mockito.mock(IcebergCatalogWrapperManager.class);
+    CatalogWrapperForREST wrapper = Mockito.mock(CatalogWrapperForREST.class);
+    Mockito.when(wrapperManager.getCatalogWrapper(TEST_CATALOG)).thenReturn(wrapper);
+    resetContext(wrapperManager, false);
+
+    Method method =
+        IcebergTableOperations.class.getMethod(
+            "loadTable",
+            String.class,
+            String.class,
+            String.class,
+            String.class,
+            String.class,
+            String.class);
+    MethodInvocation invocation = Mockito.mock(MethodInvocation.class);
+    Mockito.when(invocation.getMethod()).thenReturn(method);
+    Mockito.when(invocation.getArguments())
+        .thenReturn(new Object[] {TEST_CATALOG + "/", TEST_SCHEMA, table, "all", null, null});
+
+    GravitinoAuthorizer authorizer = Mockito.mock(GravitinoAuthorizer.class);
+    GravitinoAuthorizerProvider provider = Mockito.mock(GravitinoAuthorizerProvider.class);
+    Mockito.when(provider.getGravitinoAuthorizer()).thenReturn(authorizer);
+    try (MockedStatic<AuthorizationUtils> authorization =
+            Mockito.mockStatic(AuthorizationUtils.class);
+        MockedStatic<GravitinoAuthorizerProvider> providerStatic =
+            Mockito.mockStatic(GravitinoAuthorizerProvider.class);
+        MockedStatic<PrincipalUtils> principalUtils = Mockito.mockStatic(PrincipalUtils.class)) {
+      providerStatic.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      principalUtils
+          .when(PrincipalUtils::getCurrentPrincipal)
+          .thenReturn(new UserPrincipal("tester"));
+      principalUtils.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+
+      IcebergMetadataAuthorizationMethodInterceptor interceptor =
+          new IcebergMetadataAuthorizationMethodInterceptor();
+      try (Response response = (Response) interceptor.invoke(invocation)) {
+        assertEquals(400, response.getStatus());
+        ErrorResponse error = (ErrorResponse) response.getEntity();
+        assertEquals(400, error.code());
+        assertEquals("IllegalNameIdentifierException", error.type());
+        assertTrue(error.message().contains("table.with.dots"));
+        assertTrue(error.message().contains("qualified-name separator"));
+      }
+      Mockito.verify(invocation, Mockito.never()).proceed();
+      Mockito.verifyNoInteractions(authorizer);
+    }
+  }
+
+  @ParameterizedTest
   @MethodSource("invalidNamespaceRequests")
   void testInvalidNamespaceIsBadRequestBeforeAuthorization(String operation, String namespace)
       throws Throwable {
     resetContext(null, false);
     boolean update = operation.equals("updateNamespace");
-    Method method =
-        update
-            ? IcebergNamespaceOperations.class.getMethod(
-                operation, String.class, String.class, UpdateNamespacePropertiesRequest.class)
-            : IcebergNamespaceOperations.class.getMethod(operation, String.class, String.class);
-    Object[] args =
-        update
-            ? new Object[] {
-              TEST_CATALOG + "/", namespace, Mockito.mock(UpdateNamespacePropertiesRequest.class)
-            }
-            : new Object[] {TEST_CATALOG + "/", namespace};
+    Method method;
+    Object[] args;
+    if (update) {
+      method =
+          IcebergNamespaceOperations.class.getMethod(
+              operation,
+              String.class,
+              String.class,
+              UpdateNamespacePropertiesRequest.class,
+              String.class,
+              UriInfo.class);
+      args =
+          new Object[] {
+            TEST_CATALOG + "/",
+            namespace,
+            Mockito.mock(UpdateNamespacePropertiesRequest.class),
+            null,
+            null
+          };
+    } else if (operation.equals("dropNamespace")) {
+      method =
+          IcebergNamespaceOperations.class.getMethod(
+              operation, String.class, String.class, String.class, UriInfo.class);
+      args = new Object[] {TEST_CATALOG + "/", namespace, null, null};
+    } else {
+      method = IcebergNamespaceOperations.class.getMethod(operation, String.class, String.class);
+      args = new Object[] {TEST_CATALOG + "/", namespace};
+    }
     MethodInvocation invocation = Mockito.mock(MethodInvocation.class);
     Mockito.when(invocation.getMethod()).thenReturn(method);
     Mockito.when(invocation.getArguments()).thenReturn(args);

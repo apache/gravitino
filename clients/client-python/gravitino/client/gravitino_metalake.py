@@ -26,6 +26,21 @@ from gravitino.api.authorization.role import Role
 from gravitino.api.authorization.securable_objects import SecurableObject
 from gravitino.api.authorization.supports_roles import SupportsRoles
 from gravitino.api.authorization.user import User
+from gravitino.api.domain.domain import Domain
+from gravitino.api.domain.domain_change import DomainChangeVariant
+from gravitino.api.domain.domain_operations import DomainOperations
+from gravitino.client.generic_domain import GenericDomain
+from gravitino.dto.requests.domain_create_request import (
+    BackingTagCreate,
+    DomainCreateRequest,
+)
+from gravitino.dto.requests.domain_updates_request import DomainUpdatesRequest
+from gravitino.dto.responses.domain_response import (
+    DomainListResponse,
+    DomainNamesListResponse,
+    DomainResponse,
+)
+from gravitino.exceptions.handlers.domain_error_handler import DOMAIN_ERROR_HANDLER
 from gravitino.api.catalog import Catalog
 from gravitino.api.catalog_change import CatalogChange
 from gravitino.api.job.job_handle import JobHandle
@@ -137,7 +152,15 @@ from gravitino.exceptions.handlers.owner_error_handler import OWNER_ERROR_HANDLE
 from gravitino.exceptions.handlers.policy_error_handler import POLICY_ERROR_HANDLER
 from gravitino.exceptions.handlers.tag_error_handler import TAG_ERROR_HANDLER
 from gravitino.exceptions.handlers.user_error_handler import USER_ERROR_HANDLER
-from gravitino.rest.rest_utils import encode_string
+from gravitino.rest.rest_utils import (
+    domain_path,
+    encode_metadata_object_name,
+    encode_string,
+)
+from gravitino.name_identifier import NameIdentifier
+from gravitino.api.ontology.ontology import Ontology
+from gravitino.api.ontology.ontology_change import OntologyChange
+from gravitino.client.ontology_operations import SupportsOntologies
 from gravitino.utils.http_client import HTTPClient
 from gravitino.utils.precondition import Precondition
 from gravitino.utils.string_utils import StringUtils
@@ -153,6 +176,7 @@ class GravitinoMetalake(
     SupportsJobs,
     SupportsRoles,
     TagOperations,
+    DomainOperations,
     PolicyOperations,
     SupportsSecrets,
 ):  # pylint: disable=too-many-ancestors
@@ -202,6 +226,7 @@ class GravitinoMetalake(
             _audit=metalake.audit_info(),
         )
         self.rest_client = client
+        self._ontology_operations = SupportsOntologies(client, self.name())
         metalake_object = MetadataObjects.of(
             [self.name()], MetadataObject.Type.METALAKE
         )
@@ -211,6 +236,46 @@ class GravitinoMetalake(
         self._object_secret_operations = MetadataObjectSecretOperations(
             self.name(), metalake_object, client
         )
+
+    def list_ontologies(self) -> list[str]:
+        """Lists visible ontology names."""
+        return self._ontology_operations.list_ontologies()
+
+    def load_ontology(self, name: str) -> Ontology:
+        """Loads the latest ontology snapshot."""
+        return self._ontology_operations.load_ontology(name)
+
+    def create_ontology(
+        self,
+        name: str,
+        comment: Optional[str],
+        definition: dict,
+        properties: Optional[dict[str, str]] = None,
+    ) -> Ontology:
+        """Creates an ontology."""
+        return self._ontology_operations.create_ontology(
+            name, comment, definition, properties
+        )
+
+    def import_ontology(self, document: str, document_format: str = "yaml") -> Ontology:
+        """Imports an Ossie ontology document."""
+        return self._ontology_operations.import_ontology(document, document_format)
+
+    def export_ontology(self, name: str, document_format: str = "yaml") -> str:
+        """Exports the ontology as an Ossie document."""
+        return self._ontology_operations.export_ontology(name, document_format)
+
+    def alter_ontology(self, name: str, *changes: OntologyChange) -> Ontology:
+        """Applies an ordered batch of changes."""
+        return self._ontology_operations.alter_ontology(name, *changes)
+
+    def drop_ontology(self, name: str) -> bool:
+        """Drops an ontology with no live mappings."""
+        return self._ontology_operations.drop_ontology(name)
+
+    def list_ontology_mappings(self, name: str) -> list[NameIdentifier]:
+        """Lists the visible mapping identifiers, relative to the metalake."""
+        return self._ontology_operations.list_ontology_mappings(name)
 
     def list_catalogs(self) -> List[str]:
         """List all the catalogs under this metalake.
@@ -227,8 +292,16 @@ class GravitinoMetalake(
         entity_list.validate()
         return [identifier.name() for identifier in entity_list.identifiers()]
 
-    def list_catalogs_info(self) -> List[Catalog]:
+    def list_catalogs_info(self, include_properties: bool = True) -> List[Catalog]:
         """List all the catalogs with their information under this metalake.
+
+        Args:
+            include_properties: Whether to resolve catalog properties. Defaults to True.
+                False returns lightweight descriptors without initializing server-side
+                catalog wrappers. Their properties retain only in-use, read from stored
+                metadata and defaulting to "true" when absent; name, type, provider,
+                comment, and audit information remain populated. Use descriptors for discovery
+                only. Call load_catalog before reading, comparing, or altering properties.
 
         Raises:
             NoSuchMetalakeException if the metalake with specified namespace does not exist.
@@ -236,7 +309,10 @@ class GravitinoMetalake(
         Returns:
             A list of Catalog under the specified namespace.
         """
-        params = {"details": "true"}
+        params = {
+            "details": "true",
+            "includeProperties": str(include_properties).lower(),
+        }
         url = f"api/metalakes/{encode_string(self.name())}/catalogs"
         response = self.rest_client.get(
             url, params=params, error_handler=CATALOG_ERROR_HANDLER
@@ -447,6 +523,59 @@ class GravitinoMetalake(
             )
         else:
             response = self.rest_client.post(url, error_handler=CATALOG_ERROR_HANDLER)
+        self._check_test_connection_response(response)
+
+    def test_connection_before_create(
+        self,
+        name: str,
+        catalog_type: Catalog.Type,
+        provider: str,
+        comment: str,
+        properties: Dict[str, str],
+        secret_bindings: Mapping[str, SecretBinding] = _EMPTY_SECRET_BINDINGS,
+        secret_references: Mapping[str, SecretReference] = _EMPTY_SECRET_REFERENCES,
+    ) -> None:
+        """Test whether a catalog can be created with the given parameters, without creating it.
+
+        Secrets are resolved the same way as in `create_catalog`. The plaintext of
+        `secret_bindings` is used only for this test and is never persisted.
+
+        Args:
+            name: The name of the catalog to be tested.
+            catalog_type: The type of the catalog.
+            provider: The provider of the catalog.
+            comment: The comment of the catalog.
+            properties: The properties of the catalog.
+            secret_bindings: Optional property key → binding (provider + plaintext).
+            secret_references: Optional property key → locator attributes.
+
+        Raises:
+            ConnectionFailedException: If the catalog cannot reach its external system.
+            UnsupportedOperationException: If the catalog does not define a connection probe.
+            IllegalArgumentException: If the server rejects the parameters.
+            ValueError: If local validation rejects the request before any HTTP call, for
+                example when the catalog name is empty.
+        """
+        catalog_create_request = CatalogCreateRequest(
+            name=name,
+            catalog_type=catalog_type,
+            provider=provider,
+            comment=comment,
+            properties=properties,
+            secret_bindings=secret_bindings,
+            secret_references=secret_references,
+        )
+        catalog_create_request.validate()
+
+        url = f"api/metalakes/{encode_string(self.name())}/catalogs/testConnection"
+        response = self.rest_client.post(
+            url, json=catalog_create_request, error_handler=CATALOG_ERROR_HANDLER
+        )
+        self._check_test_connection_response(response)
+
+    @staticmethod
+    def _check_test_connection_response(response) -> None:
+        """Raise the matching exception when a test connection response reports a failure."""
         base_response = BaseResponse.from_json(response.body, infer_missing=True)
         base_response.validate()
         if base_response.code() == 0:
@@ -689,6 +818,98 @@ class GravitinoMetalake(
         resp.validate()
 
         return GenericJobHandle(resp.job())
+
+    def list_domains(self) -> list[str]:
+        """List visible domain names, including subdomains."""
+        response = self.rest_client.get(
+            f"api/metalakes/{encode_string(self.name())}/domains",
+            error_handler=DOMAIN_ERROR_HANDLER,
+        )
+        result = DomainNamesListResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return result.names()
+
+    def list_domains_info(self) -> list[Domain]:
+        """List visible domain snapshots, including subdomains."""
+        response = self.rest_client.get(
+            f"api/metalakes/{encode_string(self.name())}/domains",
+            params={"details": "true"},
+            error_handler=DOMAIN_ERROR_HANDLER,
+        )
+        result = DomainListResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return [
+            GenericDomain(self.name(), dto, self.rest_client)
+            for dto in result.domains()
+        ]
+
+    def get_domain(self, name: str) -> Domain:
+        """Load a domain by name; hidden drafts raise NoSuchDomainException."""
+        response = self.rest_client.get(
+            domain_path(self.name(), name),
+            error_handler=DOMAIN_ERROR_HANDLER,
+        )
+        result = DomainResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return GenericDomain(self.name(), result.domain(), self.rest_client)
+
+    def create_domain(
+        self,
+        name: str,
+        comment: Optional[str],
+        properties: Optional[dict[str, str]],
+        backing_tag: str,
+        create_backing_tag: bool,
+    ) -> Domain:
+        """Create a draft top-level domain with an explicit new or existing tag."""
+        Precondition.check_argument(
+            backing_tag is not None, "backing_tag must not be None"
+        )
+        request = DomainCreateRequest(
+            name,
+            comment,
+            properties,
+            None,
+            BackingTagCreate(backing_tag, create_backing_tag),
+        )
+        request.validate()
+        response = self.rest_client.post(
+            f"api/metalakes/{encode_string(self.name())}/domains",
+            json=request,
+            error_handler=DOMAIN_ERROR_HANDLER,
+        )
+        result = DomainResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return GenericDomain(self.name(), result.domain(), self.rest_client)
+
+    def alter_domain(self, name: str, *changes: DomainChangeVariant) -> Domain:
+        """Alter name, comment or properties; the backing tag is unchanged."""
+        request = DomainUpdatesRequest.from_changes(changes)
+        request.validate()
+        response = self.rest_client.put(
+            domain_path(self.name(), name),
+            json=request,
+            error_handler=DOMAIN_ERROR_HANDLER,
+        )
+        result = DomainResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return GenericDomain(self.name(), result.domain(), self.rest_client)
+
+    def delete_domain(self, name: str) -> bool:
+        """Delete a draft domain, preserving its backing tag and object tags.
+
+        Return False if the domain is missing or hidden from the caller.
+        A published domain raises IllegalArgumentException, even if it has members.
+        A draft with subdomains, glossary terms, or Knowledge Base Articles raises
+        NonEmptyDomainException.
+        """
+        response = self.rest_client.delete(
+            domain_path(self.name(), name),
+            error_handler=DOMAIN_ERROR_HANDLER,
+        )
+        result = DropResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return result.dropped()
 
     #########
     # Tag operations
@@ -1263,13 +1484,15 @@ class GravitinoMetalake(
             Optional[Owner]: The owner of the metadata object, or None if no owner is set.
 
         Raises:
-            NoSuchMetadataObjectException: If the metadata object does not exist.
+            ForbiddenException: If the caller cannot view the owner. The default
+                authorizer also returns this error for a missing glossary term.
+            NoSuchMetadataObjectException: If the server reports the metadata object as missing.
             NotFoundException: If a related resource is not found.
             MetalakeNotInUseException: If the metalake is not in use.
         """
         url = self.API_METALAKES_OWNERS_PATH.format(
             encode_string(self.name()),
-            f"{metadata_object.type().value}/{encode_string(metadata_object.full_name())}",
+            f"{metadata_object.type().value}/{encode_metadata_object_name(metadata_object)}",
         )
         response = self.rest_client.get(url, error_handler=OWNER_ERROR_HANDLER)
         resp = OwnerResponse.from_json(response.body, infer_missing=True)
@@ -1287,6 +1510,7 @@ class GravitinoMetalake(
             owner_type: The type of the owner (USER or GROUP).
 
         Raises:
+            ForbiddenException: If the caller lacks permission to transfer ownership.
             NoSuchMetadataObjectException: If the metadata object does not exist.
             NotFoundException: If a related resource is not found.
             MetalakeNotInUseException: If the metalake is not in use.
@@ -1294,7 +1518,7 @@ class GravitinoMetalake(
         """
         url = self.API_METALAKES_OWNERS_PATH.format(
             encode_string(self.name()),
-            f"{metadata_object.type().value}/{encode_string(metadata_object.full_name())}",
+            f"{metadata_object.type().value}/{encode_metadata_object_name(metadata_object)}",
         )
         req = OwnerSetRequest(owner_name, owner_type)
         req.validate()
@@ -1783,7 +2007,7 @@ class GravitinoMetalake(
             encode_string(self.name()),
             encode_string(role_name),
             encode_string(securable_object.type().name.lower()),
-            encode_string(securable_object.full_name()),
+            encode_metadata_object_name(securable_object),
         )
         response = self.rest_client.put(
             url, json=req, error_handler=PERMISSION_ERROR_HANDLER
@@ -1824,7 +2048,7 @@ class GravitinoMetalake(
             encode_string(self.name()),
             encode_string(role_name),
             encode_string(securable_object.type().name.lower()),
-            encode_string(securable_object.full_name()),
+            encode_metadata_object_name(securable_object),
         )
         response = self.rest_client.put(
             url, json=req, error_handler=PERMISSION_ERROR_HANDLER

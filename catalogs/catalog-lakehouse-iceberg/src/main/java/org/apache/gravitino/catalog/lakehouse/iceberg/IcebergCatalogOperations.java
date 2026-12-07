@@ -38,6 +38,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.SchemaChange;
 import org.apache.gravitino.catalog.lakehouse.iceberg.ops.IcebergCatalogWrapperHelper;
+import org.apache.gravitino.catalog.lakehouse.iceberg.utils.IcebergTablePropertiesUtil;
 import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
@@ -52,7 +53,6 @@ import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.exceptions.ViewAlreadyExistsException;
-import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper.IcebergTableChange;
 import org.apache.gravitino.iceberg.common.utils.IcebergCatalogUtil;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
 import org.apache.gravitino.meta.AuditInfo;
@@ -466,15 +466,17 @@ public class IcebergCatalogOperations
       throws NoSuchTableException, IllegalArgumentException {
     try {
       String[] levels = tableIdent.namespace().levels();
-      IcebergTableChange icebergTableChange =
+      NameIdentifier schemaTableIdent =
+          NameIdentifier.of(levels[levels.length - 1], tableIdent.name());
+      IcebergCatalogWrapperHelper helper = backend.helper();
+      LoadTableResponse loadTableResponse =
           backend
-              .helper()
-              .buildIcebergTableChanges(
-                  NameIdentifier.of(levels[levels.length - 1], tableIdent.name()), changes);
-      LoadTableResponse loadTableResponse = backend.wrapper().updateTable(icebergTableChange);
+              .wrapper()
+              .buildAndUpdateTable(
+                  catalog -> helper.buildIcebergTableChanges(catalog, schemaTableIdent, changes));
       loadTableResponse.validate();
       return IcebergTable.fromIcebergTable(loadTableResponse.tableMetadata(), tableIdent.name());
-    } catch (ValidationException e) {
+    } catch (ValidationException | BadRequestException e) {
       throw new IllegalArgumentException(e.getMessage(), e);
     } catch (org.apache.iceberg.exceptions.NoSuchTableException e) {
       throw new NoSuchTableException(e, ICEBERG_TABLE_DOES_NOT_EXIST_MSG, tableIdent.name());
@@ -626,6 +628,20 @@ public class IcebergCatalogOperations
       loadTableResponse.validate();
 
       LOG.info("Created Iceberg table {}", tableIdent.name());
+      // Keep the caller's columns, provider, and distribution. Copy only the spec properties from
+      // backend metadata; reloading the whole table rewrites those fields.
+      Map<String, String> reserved =
+          IcebergTablePropertiesUtil.buildReservedProperties(loadTableResponse.tableMetadata());
+      createdTable
+          .properties()
+          .put(
+              IcebergTablePropertiesMetadata.DEFAULT_SPEC_ID,
+              reserved.get(IcebergTablePropertiesMetadata.DEFAULT_SPEC_ID));
+      createdTable
+          .properties()
+          .put(
+              IcebergTablePropertiesMetadata.PARTITION_SPECS,
+              reserved.get(IcebergTablePropertiesMetadata.PARTITION_SPECS));
       return createdTable;
     } catch (AlreadyExistsException e) {
       throw new TableAlreadyExistsException(e, "Table already exists: %s", tableIdent.name());

@@ -15,13 +15,18 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
 import unittest
 from unittest.mock import MagicMock
 
+from gravitino.api.catalog import Catalog
+from gravitino.client.gravitino_client import GravitinoClient
 from gravitino.api.catalog_change import CatalogChange
 from gravitino.client.gravitino_metalake import GravitinoMetalake
 from gravitino.constants.error import ErrorConstants
+from gravitino.api.secret import SecretBinding, SecretReference
 from gravitino.dto.metalake_dto import MetalakeDTO
+from gravitino.dto.requests.catalog_create_request import CatalogCreateRequest
 from gravitino.dto.requests.catalog_update_request import CatalogUpdateRequest
 from gravitino.dto.requests.catalog_updates_request import CatalogUpdatesRequest
 from gravitino.dto.responses.metalake_response import MetalakeResponse
@@ -33,6 +38,75 @@ from gravitino.exceptions.handlers.catalog_error_handler import CATALOG_ERROR_HA
 
 
 class TestMetalake(unittest.TestCase):
+    def test_list_catalogs_info_properties(self):
+        for include_properties in (None, True, False):
+            with self.subTest(include_properties=include_properties):
+                rest_client = MagicMock()
+                properties = {"in-use": "false"}
+                if include_properties is not False:
+                    properties["key"] = "value"
+                rest_client.get.return_value.body = json.dumps(
+                    {
+                        "code": 0,
+                        "catalogs": [
+                            {
+                                "name": "catalog",
+                                "type": "relational",
+                                "provider": "hive",
+                                "comment": "test catalog",
+                                "properties": properties,
+                                "audit": {"creator": "tester"},
+                            }
+                        ],
+                    }
+                ).encode("utf-8")
+                metalake = GravitinoMetalake(
+                    MetalakeDTO("metalake/name", None, {}, None), rest_client
+                )
+                catalogs = (
+                    metalake.list_catalogs_info()
+                    if include_properties is None
+                    else metalake.list_catalogs_info(
+                        include_properties=include_properties
+                    )
+                )
+                rest_client.get.assert_called_once_with(
+                    "api/metalakes/metalake%2Fname/catalogs",
+                    params={
+                        "details": "true",
+                        "includeProperties": (
+                            "false" if include_properties is False else "true"
+                        ),
+                    },
+                    error_handler=CATALOG_ERROR_HANDLER,
+                )
+                self.assertEqual(1, len(catalogs))
+                catalog = catalogs[0]
+                self.assertEqual("catalog", catalog.name())
+                self.assertEqual(Catalog.Type.RELATIONAL, catalog.type())
+                self.assertEqual("hive", catalog.provider())
+                self.assertEqual("test catalog", catalog.comment())
+                self.assertEqual(properties, catalog.properties())
+                self.assertEqual("tester", catalog.audit_info().creator())
+
+    def test_client_list_catalogs_info_delegation(self):
+        client = MagicMock(spec=GravitinoClient)
+        for include_properties in (None, True, False):
+            with self.subTest(include_properties=include_properties):
+                metalake = client.get_metalake.return_value
+                metalake.reset_mock()
+                catalogs = (
+                    GravitinoClient.list_catalogs_info(client)
+                    if include_properties is None
+                    else GravitinoClient.list_catalogs_info(
+                        client, include_properties=include_properties
+                    )
+                )
+                metalake.list_catalogs_info.assert_called_once_with(
+                    True if include_properties is None else include_properties
+                )
+                self.assertIs(metalake.list_catalogs_info.return_value, catalogs)
+
     def test_existing_catalog_connection(self):
         rest_client = MagicMock()
         rest_client.post.return_value.body = b'{"code":0}'
@@ -92,6 +166,120 @@ class TestMetalake(unittest.TestCase):
 
         with self.assertRaisesRegex(UnsupportedOperationException, "unsupported"):
             metalake.test_connection("catalog")
+
+    def test_connection_before_create_sends_secrets(self):
+        rest_client = MagicMock()
+        rest_client.post.return_value.body = b'{"code":0}'
+        metalake = GravitinoMetalake(
+            MetalakeDTO("metalake", None, {}, None), rest_client
+        )
+        bindings = {"jdbc-password": SecretBinding("vault", "pw-plaintext")}
+        references = {"jdbc-user": SecretReference("vault", {"path": "secret/user"})}
+
+        metalake.test_connection_before_create(
+            "catalog",
+            Catalog.Type.RELATIONAL,
+            "jdbc-postgresql",
+            "comment",
+            {"key": "value"},
+            bindings,
+            references,
+        )
+
+        expected_request = CatalogCreateRequest(
+            name="catalog",
+            catalog_type=Catalog.Type.RELATIONAL,
+            provider="jdbc-postgresql",
+            comment="comment",
+            properties={"key": "value"},
+            secret_bindings=bindings,
+            secret_references=references,
+        )
+        rest_client.post.assert_called_once_with(
+            "api/metalakes/metalake/catalogs/testConnection",
+            json=expected_request,
+            error_handler=CATALOG_ERROR_HANDLER,
+        )
+
+    def test_connection_before_create_without_secrets(self):
+        rest_client = MagicMock()
+        rest_client.post.return_value.body = b'{"code":0}'
+        metalake = GravitinoMetalake(
+            MetalakeDTO("metalake", None, {}, None), rest_client
+        )
+
+        metalake.test_connection_before_create(
+            "catalog", Catalog.Type.RELATIONAL, "hive", "comment", {}
+        )
+
+        expected_request = CatalogCreateRequest(
+            name="catalog",
+            catalog_type=Catalog.Type.RELATIONAL,
+            provider="hive",
+            comment="comment",
+            properties={},
+        )
+        rest_client.post.assert_called_once_with(
+            "api/metalakes/metalake/catalogs/testConnection",
+            json=expected_request,
+            error_handler=CATALOG_ERROR_HANDLER,
+        )
+
+    def test_connection_before_create_rejects_empty_name_locally(self):
+        rest_client = MagicMock()
+        metalake = GravitinoMetalake(
+            MetalakeDTO("metalake", None, {}, None), rest_client
+        )
+
+        with self.assertRaisesRegex(ValueError, "name"):
+            metalake.test_connection_before_create(
+                "", Catalog.Type.RELATIONAL, "hive", "comment", {}
+            )
+
+        rest_client.post.assert_not_called()
+
+    def test_connection_before_create_failure(self):
+        rest_client = MagicMock()
+        rest_client.post.return_value.body = (
+            '{"code":%d,"type":"ConnectionFailedException",'
+            '"message":"connection failed","stack":null}'
+            % ErrorConstants.CONNECTION_FAILED_CODE.value
+        ).encode("utf-8")
+        metalake = GravitinoMetalake(
+            MetalakeDTO("metalake", None, {}, None), rest_client
+        )
+
+        with self.assertRaisesRegex(ConnectionFailedException, "connection failed"):
+            metalake.test_connection_before_create(
+                "catalog", Catalog.Type.RELATIONAL, "hive", "comment", {}
+            )
+
+    def test_client_delegates_connection_before_create(self):
+        client = GravitinoClient.__new__(GravitinoClient)
+        metalake = MagicMock()
+        client.get_metalake = MagicMock(return_value=metalake)
+        bindings = {"jdbc-password": SecretBinding("vault", "pw-plaintext")}
+        references = {}
+
+        client.test_connection_before_create(
+            "catalog",
+            Catalog.Type.RELATIONAL,
+            "hive",
+            "comment",
+            {},
+            bindings,
+            references,
+        )
+
+        metalake.test_connection_before_create.assert_called_once_with(
+            "catalog",
+            Catalog.Type.RELATIONAL,
+            "hive",
+            "comment",
+            {},
+            bindings,
+            references,
+        )
 
     def test_from_json_metalake_response(self):
         str_json = (

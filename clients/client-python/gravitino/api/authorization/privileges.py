@@ -225,6 +225,30 @@ class Privilege(ABC):
         MODIFY_SEMANTIC_MODEL = (0, 1 << 41)
         """The privilege to rename a Semantic Model or alter its definition and metadata."""
 
+        MANAGE_DOMAIN = (0, 1 << 42)
+        """The privilege to manage domains, including drafts."""
+
+        USE_DOMAIN = (0, 1 << 43)
+        """The privilege to discover published domains and their accessible members."""
+
+        CREATE_ONTOLOGY = (0, 1 << 44)
+        """The privilege to create ontologies in a metalake."""
+
+        USE_ONTOLOGY = (0, 1 << 45)
+        """The privilege to load and export ontologies and reference them from mappings."""
+
+        MODIFY_ONTOLOGY = (0, 1 << 46)
+        """The privilege to rename an ontology or alter its definition and metadata."""
+
+        VIEW_DEFINITION = (0, 1 << 47)
+        """The privilege to read published glossary definitions."""
+
+        CREATE_DEFINITION = (0, 1 << 48)
+        """The privilege to create glossary definitions and maintain owned definitions."""
+
+        MANAGE_DEFINITIONS = (0, 1 << 49)
+        """The privilege to manage all glossary definitions."""
+
         def __init__(self, high_bits: int, low_bits: int) -> None:
             """
             Initialize the Name with the high and low bits.
@@ -1883,6 +1907,230 @@ class IncludeCredentialSecrets(GenericPrivilege):
         return obj_type in Privileges.SECRET_SUPPORTED_TYPES
 
 
+class ManageDomain(GenericPrivilege):
+    """The privilege to manage domains, including drafts."""
+
+    _ALLOW_INSTANCE: Optional[ManageDomain] = None
+    _DENY_INSTANCE: Optional[ManageDomain] = None
+
+    @staticmethod
+    def allow() -> ManageDomain:
+        """Return the privilege with the allow condition."""
+        if ManageDomain._ALLOW_INSTANCE is None:
+            ManageDomain._ALLOW_INSTANCE = ManageDomain(
+                Privilege.Condition.ALLOW, Privilege.Name.MANAGE_DOMAIN
+            )
+        return ManageDomain._ALLOW_INSTANCE
+
+    @staticmethod
+    def deny() -> ManageDomain:
+        """Return the privilege with the deny condition."""
+        if ManageDomain._DENY_INSTANCE is None:
+            ManageDomain._DENY_INSTANCE = ManageDomain(
+                Privilege.Condition.DENY, Privilege.Name.MANAGE_DOMAIN
+            )
+        return ManageDomain._DENY_INSTANCE
+
+    def can_bind_to(self, obj_type: MetadataObject.Type) -> bool:
+        return obj_type in Privileges.DOMAIN_SUPPORTED_TYPES
+
+
+class UseDomain(GenericPrivilege):
+    """The privilege to discover published domains and accessible members."""
+
+    _ALLOW_INSTANCE: Optional[UseDomain] = None
+    _DENY_INSTANCE: Optional[UseDomain] = None
+
+    @staticmethod
+    def allow() -> UseDomain:
+        """Return the privilege with the allow condition."""
+        if UseDomain._ALLOW_INSTANCE is None:
+            UseDomain._ALLOW_INSTANCE = UseDomain(
+                Privilege.Condition.ALLOW, Privilege.Name.USE_DOMAIN
+            )
+        return UseDomain._ALLOW_INSTANCE
+
+    @staticmethod
+    def deny() -> UseDomain:
+        """Return the privilege with the deny condition."""
+        if UseDomain._DENY_INSTANCE is None:
+            UseDomain._DENY_INSTANCE = UseDomain(
+                Privilege.Condition.DENY, Privilege.Name.USE_DOMAIN
+            )
+        return UseDomain._DENY_INSTANCE
+
+    def can_bind_to(self, obj_type: MetadataObject.Type) -> bool:
+        return obj_type in Privileges.DOMAIN_SUPPORTED_TYPES
+
+
+class CreateOntology(GenericPrivilege):
+    """The privilege to create ontologies."""
+
+    _ALLOW_INSTANCE: Optional[CreateOntology] = None
+    _DENY_INSTANCE: Optional[CreateOntology] = None
+
+    @staticmethod
+    def allow() -> CreateOntology:
+        """Return the privilege with the allow condition."""
+        if CreateOntology._ALLOW_INSTANCE is None:
+            CreateOntology._ALLOW_INSTANCE = CreateOntology(
+                Privilege.Condition.ALLOW, Privilege.Name.CREATE_ONTOLOGY
+            )
+        return CreateOntology._ALLOW_INSTANCE
+
+    @staticmethod
+    def deny() -> CreateOntology:
+        """Return the privilege with the deny condition."""
+        if CreateOntology._DENY_INSTANCE is None:
+            CreateOntology._DENY_INSTANCE = CreateOntology(
+                Privilege.Condition.DENY, Privilege.Name.CREATE_ONTOLOGY
+            )
+        return CreateOntology._DENY_INSTANCE
+
+    def can_bind_to(self, obj_type: MetadataObject.Type) -> bool:
+        return obj_type is MetadataObject.Type.METALAKE
+
+
+class UseOntology(GenericPrivilege):
+    """The privilege to use ontologies."""
+
+    _ALLOW_INSTANCE: Optional[UseOntology] = None
+    _DENY_INSTANCE: Optional[UseOntology] = None
+
+    @staticmethod
+    def allow() -> UseOntology:
+        """Return the privilege with the allow condition."""
+        if UseOntology._ALLOW_INSTANCE is None:
+            UseOntology._ALLOW_INSTANCE = UseOntology(
+                Privilege.Condition.ALLOW, Privilege.Name.USE_ONTOLOGY
+            )
+        return UseOntology._ALLOW_INSTANCE
+
+    @staticmethod
+    def deny() -> UseOntology:
+        """Return the privilege with the deny condition."""
+        if UseOntology._DENY_INSTANCE is None:
+            UseOntology._DENY_INSTANCE = UseOntology(
+                Privilege.Condition.DENY, Privilege.Name.USE_ONTOLOGY
+            )
+        return UseOntology._DENY_INSTANCE
+
+    def can_bind_to(self, obj_type: MetadataObject.Type) -> bool:
+        return obj_type in (MetadataObject.Type.METALAKE, MetadataObject.Type.ONTOLOGY)
+
+
+class ModifyOntology(GenericPrivilege):
+    """The privilege to modify ontologies."""
+
+    _ALLOW_INSTANCE: Optional[ModifyOntology] = None
+    _DENY_INSTANCE: Optional[ModifyOntology] = None
+
+    @staticmethod
+    def allow() -> ModifyOntology:
+        """Return the privilege with the allow condition."""
+        if ModifyOntology._ALLOW_INSTANCE is None:
+            ModifyOntology._ALLOW_INSTANCE = ModifyOntology(
+                Privilege.Condition.ALLOW, Privilege.Name.MODIFY_ONTOLOGY
+            )
+        return ModifyOntology._ALLOW_INSTANCE
+
+    @staticmethod
+    def deny() -> ModifyOntology:
+        """Return the privilege with the deny condition."""
+        if ModifyOntology._DENY_INSTANCE is None:
+            ModifyOntology._DENY_INSTANCE = ModifyOntology(
+                Privilege.Condition.DENY, Privilege.Name.MODIFY_ONTOLOGY
+            )
+        return ModifyOntology._DENY_INSTANCE
+
+    def can_bind_to(self, obj_type: MetadataObject.Type) -> bool:
+        return obj_type in (MetadataObject.Type.METALAKE, MetadataObject.Type.ONTOLOGY)
+
+
+class ViewDefinition(GenericPrivilege):
+    """The privilege to read published glossary definitions."""
+
+    _ALLOW_INSTANCE: Optional[ViewDefinition] = None
+    _DENY_INSTANCE: Optional[ViewDefinition] = None
+
+    @staticmethod
+    def allow() -> ViewDefinition:
+        """Return the privilege with the allow condition."""
+        if ViewDefinition._ALLOW_INSTANCE is None:
+            ViewDefinition._ALLOW_INSTANCE = ViewDefinition(
+                Privilege.Condition.ALLOW, Privilege.Name.VIEW_DEFINITION
+            )
+        return ViewDefinition._ALLOW_INSTANCE
+
+    @staticmethod
+    def deny() -> ViewDefinition:
+        """Return the privilege with the deny condition."""
+        if ViewDefinition._DENY_INSTANCE is None:
+            ViewDefinition._DENY_INSTANCE = ViewDefinition(
+                Privilege.Condition.DENY, Privilege.Name.VIEW_DEFINITION
+            )
+        return ViewDefinition._DENY_INSTANCE
+
+    def can_bind_to(self, obj_type: MetadataObject.Type) -> bool:
+        return obj_type in Privileges.DOMAIN_SUPPORTED_TYPES
+
+
+class CreateDefinition(GenericPrivilege):
+    """The privilege to create glossary definitions and maintain owned definitions."""
+
+    _ALLOW_INSTANCE: Optional[CreateDefinition] = None
+    _DENY_INSTANCE: Optional[CreateDefinition] = None
+
+    @staticmethod
+    def allow() -> CreateDefinition:
+        """Return the privilege with the allow condition."""
+        if CreateDefinition._ALLOW_INSTANCE is None:
+            CreateDefinition._ALLOW_INSTANCE = CreateDefinition(
+                Privilege.Condition.ALLOW, Privilege.Name.CREATE_DEFINITION
+            )
+        return CreateDefinition._ALLOW_INSTANCE
+
+    @staticmethod
+    def deny() -> CreateDefinition:
+        """Return the privilege with the deny condition."""
+        if CreateDefinition._DENY_INSTANCE is None:
+            CreateDefinition._DENY_INSTANCE = CreateDefinition(
+                Privilege.Condition.DENY, Privilege.Name.CREATE_DEFINITION
+            )
+        return CreateDefinition._DENY_INSTANCE
+
+    def can_bind_to(self, obj_type: MetadataObject.Type) -> bool:
+        return obj_type in Privileges.DOMAIN_SUPPORTED_TYPES
+
+
+class ManageDefinitions(GenericPrivilege):
+    """The privilege to manage all glossary definitions."""
+
+    _ALLOW_INSTANCE: Optional[ManageDefinitions] = None
+    _DENY_INSTANCE: Optional[ManageDefinitions] = None
+
+    @staticmethod
+    def allow() -> ManageDefinitions:
+        """Return the privilege with the allow condition."""
+        if ManageDefinitions._ALLOW_INSTANCE is None:
+            ManageDefinitions._ALLOW_INSTANCE = ManageDefinitions(
+                Privilege.Condition.ALLOW, Privilege.Name.MANAGE_DEFINITIONS
+            )
+        return ManageDefinitions._ALLOW_INSTANCE
+
+    @staticmethod
+    def deny() -> ManageDefinitions:
+        """Return the privilege with the deny condition."""
+        if ManageDefinitions._DENY_INSTANCE is None:
+            ManageDefinitions._DENY_INSTANCE = ManageDefinitions(
+                Privilege.Condition.DENY, Privilege.Name.MANAGE_DEFINITIONS
+            )
+        return ManageDefinitions._DENY_INSTANCE
+
+    def can_bind_to(self, obj_type: MetadataObject.Type) -> bool:
+        return obj_type in Privileges.DOMAIN_SUPPORTED_TYPES
+
+
 class Privileges:
     _PRIVILEGE_TYPES = {
         Privilege.Name.CREATE_CATALOG: CreateCatalog,
@@ -1924,9 +2172,19 @@ class Privileges:
         Privilege.Name.CREATE_SEMANTIC_MODEL: CreateSemanticModel,
         Privilege.Name.USE_SEMANTIC_MODEL: UseSemanticModel,
         Privilege.Name.MODIFY_SEMANTIC_MODEL: ModifySemanticModel,
+        Privilege.Name.MANAGE_DOMAIN: ManageDomain,
+        Privilege.Name.USE_DOMAIN: UseDomain,
+        Privilege.Name.CREATE_ONTOLOGY: CreateOntology,
+        Privilege.Name.USE_ONTOLOGY: UseOntology,
+        Privilege.Name.MODIFY_ONTOLOGY: ModifyOntology,
+        Privilege.Name.VIEW_DEFINITION: ViewDefinition,
+        Privilege.Name.CREATE_DEFINITION: CreateDefinition,
+        Privilege.Name.MANAGE_DEFINITIONS: ManageDefinitions,
         Privilege.Name.USE_SECRETS: UseSecrets,
         Privilege.Name.INCLUDE_CREDENTIAL_SECRETS: IncludeCredentialSecrets,
     }
+
+    DOMAIN_SUPPORTED_TYPES = {MetadataObject.Type.METALAKE, MetadataObject.Type.DOMAIN}
 
     TABLE_SUPPORTED_TYPES = {
         MetadataObject.Type.METALAKE,
@@ -1988,6 +2246,7 @@ class Privileges:
         MetadataObject.Type.MODEL,
     }
     MANAGE_GRANTS_SUPPORTED_TYPES = {
+        MetadataObject.Type.DOMAIN,
         MetadataObject.Type.METALAKE,
         MetadataObject.Type.CATALOG,
         MetadataObject.Type.SCHEMA,

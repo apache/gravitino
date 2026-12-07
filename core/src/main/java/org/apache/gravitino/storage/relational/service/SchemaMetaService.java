@@ -72,6 +72,7 @@ import org.apache.gravitino.storage.relational.mapper.ViewMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewVersionInfoMapper;
 import org.apache.gravitino.storage.relational.po.CatalogPO;
 import org.apache.gravitino.storage.relational.po.FunctionPO;
+import org.apache.gravitino.storage.relational.po.GlossaryTermBindingPO;
 import org.apache.gravitino.storage.relational.po.SchemaPO;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
@@ -139,10 +140,22 @@ public class SchemaMetaService {
   }
 
   /**
+   * Lists recorded descendant schemas using the existing hierarchy prefix lookup.
+   *
+   * @param identifier The logical schema identifier.
+   * @return Descendant schemas in logical form, excluding the requested schema.
+   * @throws NoSuchEntityException If the schema does not exist.
+   */
+  public List<SchemaEntity> listDescendantSchemas(NameIdentifier identifier) {
+    SchemaPO schema = getSchemaPOByIdentifier(identifier);
+    return POConverters.fromSchemaPOs(listDescendantSchemaPOs(schema), identifier.namespace());
+  }
+
+  /**
    * Registers a schema without replacing another active identity at the same name.
    *
    * @param schemaEntity the schema to register
-   * @param overwrite whether to update or revive the same schema ID; active cross-catalog IDs and
+   * @param overwrite whether to update the same active schema ID; active cross-catalog IDs and
    *     different active IDs at the same name are rejected even when true
    * @throws EntityAlreadyExistsException if the name or identity conflicts with a registration
    * @throws IOException if the store operation fails
@@ -317,6 +330,8 @@ public class SchemaMetaService {
 
     if (cascade) {
       AtomicReference<List<Long>> schemaIds = new AtomicReference<>();
+      AtomicReference<List<GlossaryTermBindingPO>> cascadeBindings =
+          new AtomicReference<>(List.of());
       SessionUtils.doMultipleWithCommit(
           () -> {
             // Take the parent catalog lock first, then delete this schema, and only then look at
@@ -332,6 +347,14 @@ public class SchemaMetaService {
             descendants.stream().map(SchemaPO::getSchemaId).forEach(ids::add);
             schemaIds.set(ids);
           },
+          () ->
+              // Collect live bindings before child entity rows are soft-deleted, without locking
+              // glossary terms yet. Term locks are acquired only at the end of the transaction
+              // after all child endpoint locks are held, preserving endpoint -> term lock order.
+              cascadeBindings.set(
+                  GlossaryTermBindingService.getInstance()
+                      .collectSchemaCascadeBindings(
+                          schemaPO.getMetalakeId(), schemaIds.get(), "DROP_SCHEMA")),
           () ->
               SessionUtils.doWithoutCommit(
                   TableMetaMapper.class,
@@ -367,7 +390,9 @@ public class SchemaMetaService {
           () ->
               SessionUtils.doWithoutCommit(
                   OwnerMetaMapper.class,
-                  mapper -> mapper.softDeleteOwnerRelBySchemaIds(schemaIds.get())),
+                  mapper ->
+                      mapper.softDeleteOwnerRelBySchemaIds(
+                          schemaPO.getMetalakeId(), schemaIds.get())),
           () ->
               SessionUtils.doWithoutCommit(
                   SecurableObjectMapper.class,
@@ -408,6 +433,7 @@ public class SchemaMetaService {
               SessionUtils.doWithoutCommit(
                   SemanticModelVersionInfoMapper.class,
                   mapper -> mapper.softDeleteSemanticModelVersionsBySchemaIds(schemaIds.get())),
+          () -> OntologyMetaService.getInstance().cascadeSchemas(schemaIds.get()),
           () ->
               SessionUtils.doWithoutCommit(
                   SemanticModelMetricMapper.class,
@@ -415,7 +441,11 @@ public class SchemaMetaService {
           () ->
               SessionUtils.doWithoutCommit(
                   SemanticModelSourceMapper.class,
-                  mapper -> mapper.softDeleteBySchemaIds(schemaIds.get())));
+                  mapper -> mapper.softDeleteBySchemaIds(schemaIds.get())),
+          () ->
+              GlossaryTermBindingService.getInstance()
+                  .retireCollectedBindings(
+                      schemaPO.getMetalakeId(), cascadeBindings.get(), "DROP_SCHEMA"));
     } else {
       SessionUtils.doMultipleWithCommit(
           () -> {
@@ -454,7 +484,15 @@ public class SchemaMetaService {
           () ->
               SessionUtils.doWithoutCommit(
                   StatisticMetaMapper.class,
-                  mapper -> mapper.softDeleteStatisticsByEntityId(schemaId)));
+                  mapper -> mapper.softDeleteStatisticsByEntityId(schemaId)),
+          () ->
+              GlossaryTermBindingService.getInstance()
+                  .cleanupObjectBindings(
+                      schemaPO.getMetalakeId(),
+                      GlossaryTermBindingService.TargetType.SCHEMA,
+                      schemaId,
+                      schemaPO.getSchemaName(),
+                      "DROP_SCHEMA"));
     }
     return deletedSchema;
   }
@@ -513,9 +551,9 @@ public class SchemaMetaService {
     // must still revalidate identity because the first check is only a fail-fast optimization.
     SchemaPO registeredId = mapper.selectSchemaMetaById(incoming.getSchemaId());
     rejectForeignSchemaIdentity(identifier, incoming, registeredId);
-    // Lock even a retired ID before reviving it. Otherwise two catalogs could both revive the
-    // same marker and the slower upsert would move the winner's newly live registration.
-    registeredId = mapper.selectSchemaMetaByIdIncludingDeletedForUpdate(incoming.getSchemaId());
+    // Revalidate the active identity under its row lock. A retired identity is imported with a
+    // plain insert, so the composite primary key arbitrates concurrent registrations.
+    registeredId = mapper.selectSchemaMetaByIdForUpdate(incoming.getSchemaId());
     rejectForeignSchemaIdentity(identifier, incoming, registeredId);
     SchemaPO stored =
         ops.listPOs(mapper, identifier.namespace(), List.of(identifier.name())).stream()

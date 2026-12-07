@@ -18,26 +18,25 @@
  */
 package org.apache.gravitino.storage.relational.mapper;
 
+import java.util.Collection;
 import java.util.List;
+import javax.annotation.Nullable;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.storage.relational.po.SemanticModelMetricListingPO;
 import org.apache.gravitino.storage.relational.po.SemanticModelMetricPO;
 import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.InsertProvider;
+import org.apache.ibatis.annotations.Options;
+import org.apache.ibatis.annotations.Options.FlushCachePolicy;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.SelectProvider;
+import org.apache.ibatis.annotations.Update;
 import org.apache.ibatis.annotations.UpdateProvider;
 
 /** A MyBatis mapper for identities of metrics contained in Semantic Models. */
 public interface SemanticModelMetricMapper {
   /** The metric identity table name. */
   String TABLE_NAME = "semantic_model_metric_meta";
-
-  /** Lists live metric and model names in one statement without reading snapshots. */
-  @SelectProvider(type = SemanticModelMetricSQLProviderFactory.class, method = "listMetricNames")
-  List<SemanticModelMetricListingPO> listMetricNames(
-      @Param("metalakeName") String metalakeName,
-      @Param("catalogName") String catalogName,
-      @Param("schemaName") String schemaName);
 
   /** Lists model names and current metric arrays in one statement without reading identities. */
   @SelectProvider(
@@ -46,7 +45,8 @@ public interface SemanticModelMetricMapper {
   List<SemanticModelMetricListingPO> listMetricSnapshots(
       @Param("metalakeName") String metalakeName,
       @Param("catalogName") String catalogName,
-      @Param("schemaName") String schemaName);
+      @Param("schemaName") String schemaName,
+      @Param("selector") SemanticModelRevisionSelector selector);
 
   /** Inserts new metric identities in one statement. */
   @InsertProvider(
@@ -60,6 +60,23 @@ public interface SemanticModelMetricMapper {
       method = "selectSemanticModelMetricsByModelIdForUpdate")
   List<SemanticModelMetricPO> selectSemanticModelMetricsByModelIdForUpdate(
       @Param("semanticModelId") Long semanticModelId);
+
+  /** Finds a live metric identity by containing Semantic Model ID and exact metric name. */
+  @Nullable
+  @Options(useCache = false, flushCache = FlushCachePolicy.TRUE)
+  @SelectProvider(
+      type = SemanticModelMetricSQLProviderFactory.class,
+      method = "selectSemanticModelMetricByModelIdAndName")
+  SemanticModelMetricPO selectSemanticModelMetricByModelIdAndName(
+      @Param("semanticModelId") Long semanticModelId, @Param("metricName") String metricName);
+
+  /** Lists live metric identities for a nonempty batch of metric IDs. */
+  @Options(useCache = false, flushCache = FlushCachePolicy.TRUE)
+  @SelectProvider(
+      type = SemanticModelMetricSQLProviderFactory.class,
+      method = "listSemanticModelMetricsByMetricIds")
+  List<SemanticModelMetricPO> listSemanticModelMetricsByMetricIds(
+      @Param("metricIds") Collection<Long> metricIds);
 
   /** Retires selected live identities belonging to a Semantic Model. */
   @UpdateProvider(
@@ -99,4 +116,12 @@ public interface SemanticModelMetricMapper {
       method = "deleteSemanticModelMetricsByLegacyTimeline")
   Integer deleteSemanticModelMetricsByLegacyTimeline(
       @Param("legacyTimeline") Long legacyTimeline, @Param("limit") int limit);
+
+  /** Moves a model's live metric identities to the schema the model was moved to. */
+  @Update(
+      "UPDATE "
+          + TABLE_NAME
+          + " SET schema_id = #{schemaId} WHERE semantic_model_id = #{modelId} AND deleted_at = 0")
+  int moveSemanticModelMetricsToSchema(
+      @Param("modelId") long modelId, @Param("schemaId") long schemaId);
 }

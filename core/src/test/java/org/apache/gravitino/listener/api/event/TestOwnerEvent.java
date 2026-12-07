@@ -31,12 +31,15 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.Owner;
+import org.apache.gravitino.authorization.OwnerDispatcher;
 import org.apache.gravitino.authorization.OwnerEventManager;
 import org.apache.gravitino.authorization.OwnerManager;
 import org.apache.gravitino.listener.DummyEventListener;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.info.OwnerInfo;
+import org.apache.gravitino.utils.PrincipalUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -81,6 +84,62 @@ public class TestOwnerEvent {
     public Type type() {
       return type;
     }
+  }
+
+  @Test
+  void testArticleOwnerTransferRetainsActorAndTarget() throws Exception {
+    var target = MetadataObjects.parse("guide", MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE);
+    var transfers = Mockito.mock(OwnerDispatcher.class);
+    var listener = new DummyEventListener();
+    var dispatcher = new OwnerEventManager(new EventBus(List.of(listener)), transfers);
+
+    PrincipalUtils.doAs(
+        new UserPrincipal("editor"),
+        () -> {
+          dispatcher.setOwner("lake", target, "writers", Owner.Type.GROUP);
+          return null;
+        });
+
+    Assertions.assertEquals(1, listener.getPreEvents().size());
+    Assertions.assertEquals(1, listener.getPostEvents().size());
+    var event = Assertions.assertInstanceOf(SetOwnerEvent.class, listener.getPostEvents().get(0));
+    Assertions.assertEquals("editor", event.user());
+    Assertions.assertEquals(NameIdentifier.of("lake", "guide"), event.identifier());
+    Assertions.assertEquals(MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE, event.metadataObjectType());
+    Assertions.assertEquals(new OwnerInfo("writers", Owner.Type.GROUP), event.ownerInfo());
+  }
+
+  @Test
+  void testGlossaryTransferEventsReflectPartialCompletion() {
+    String lake = "lake";
+    MetadataObject first = MetadataObjects.parse("first", MetadataObject.Type.GLOSSARY_TERM);
+    MetadataObject alias = MetadataObjects.parse("FIRST", MetadataObject.Type.GLOSSARY_TERM);
+    MetadataObject second = MetadataObjects.parse("second", MetadataObject.Type.GLOSSARY_TERM);
+    MetadataObject last = MetadataObjects.parse("last", MetadataObject.Type.GLOSSARY_TERM);
+    OwnerDispatcher transfers = Mockito.mock(OwnerDispatcher.class);
+    DummyEventListener listener = new DummyEventListener();
+    OwnerEventManager dispatcher =
+        new OwnerEventManager(new EventBus(List.of(listener)), transfers);
+    RuntimeException failure = new RuntimeException("transfer rejected");
+    doThrow(failure).when(transfers).setOwner(lake, second, "user", Owner.Type.USER);
+
+    Assertions.assertSame(
+        failure,
+        Assertions.assertThrows(
+            RuntimeException.class,
+            () ->
+                dispatcher.setOwners(
+                    lake, List.of(first, alias, second, last), "user", Owner.Type.USER)));
+    Mockito.verify(transfers).setOwner(lake, first, "user", Owner.Type.USER);
+    Mockito.verify(transfers).setOwner(lake, second, "user", Owner.Type.USER);
+    Mockito.verifyNoMoreInteractions(transfers);
+    Assertions.assertEquals(2, listener.getPreEvents().size());
+    List<Event> events = listener.getPostEvents();
+    Assertions.assertEquals(2, events.size());
+    Assertions.assertEquals("first", events.get(0).identifier().name());
+    Assertions.assertEquals(OperationStatus.SUCCESS, events.get(0).operationStatus());
+    Assertions.assertEquals("second", events.get(1).identifier().name());
+    Assertions.assertEquals(OperationStatus.FAILURE, events.get(1).operationStatus());
   }
 
   @Test

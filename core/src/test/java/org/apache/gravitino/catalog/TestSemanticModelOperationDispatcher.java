@@ -55,6 +55,10 @@ import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.semantic.CustomExtension;
 import org.apache.gravitino.semantic.Dataset;
+import org.apache.gravitino.semantic.DialectExpression;
+import org.apache.gravitino.semantic.Dialects;
+import org.apache.gravitino.semantic.Expression;
+import org.apache.gravitino.semantic.Field;
 import org.apache.gravitino.semantic.OssieDocument;
 import org.apache.gravitino.semantic.OssieFormat;
 import org.apache.gravitino.semantic.Relationship;
@@ -187,6 +191,7 @@ public class TestSemanticModelOperationDispatcher {
             () ->
                 dispatcher.alterSemanticModel(
                     MODEL_IDENT,
+                    1,
                     sources(definitionWithReservedExtension()),
                     SemanticModelChange.updateComment("Must not persist"),
                     SemanticModelChange.setProperty("owner", "changed"),
@@ -266,17 +271,22 @@ public class TestSemanticModelOperationDispatcher {
         dispatcher.alterSemanticModel(
             MODEL_IDENT,
             SemanticModelSourceUpdate.preserve(),
-            SemanticModelChange.rename("renamed_sales_model"),
-            SemanticModelChange.updateComment("Updated"));
+            SemanticModelChange.rename("renamed_sales_model"));
     NameIdentifier renamedIdent = NameIdentifier.of(NAMESPACE, renamed.name());
+    SemanticModel updated =
+        dispatcher.alterSemanticModel(
+            renamedIdent,
+            SemanticModelSourceUpdate.preserve(),
+            SemanticModelChange.updateComment("Updated"));
     assertEquals(
         Map.of("owner", "analytics", PROPERTY_OSSIE_VERSION, DEFAULT_VERSION),
         propertyUpdated.properties());
-    assertEquals("Updated", renamed.comment());
+    assertEquals("Updated", updated.comment());
 
     SemanticModel replaced =
         dispatcher.alterSemanticModel(
             renamedIdent,
+            updated.revision(),
             sources(validDefinition()),
             SemanticModelChange.replaceDefinition(validDefinition()));
     assertEquals(2, replaced.definition().datasets().length);
@@ -284,6 +294,24 @@ public class TestSemanticModelOperationDispatcher {
         new NameIdentifier[] {renamedIdent}, dispatcher.listSemanticModels(NAMESPACE));
     assertTrue(dispatcher.dropSemanticModel(renamedIdent));
     assertFalse(dispatcher.dropSemanticModel(renamedIdent));
+  }
+
+  @Test
+  public void testMoveToMissingSchemaIsRejectedBeforePersistence() {
+    SemanticModel created =
+        dispatcher.createSemanticModel(
+            MODEL_IDENT, "Original", validDefinition(), Map.of(), sources(validDefinition()));
+
+    NoSuchSchemaException exception =
+        assertThrows(
+            NoSuchSchemaException.class,
+            () ->
+                dispatcher.alterSemanticModel(
+                    MODEL_IDENT,
+                    SemanticModelSourceUpdate.preserve(),
+                    SemanticModelChange.rename("moved_model", "missing_schema")));
+    assertTrue(exception.getMessage().contains("missing_schema"));
+    assertEquals(created, dispatcher.loadSemanticModel(MODEL_IDENT));
   }
 
   @Test
@@ -311,8 +339,8 @@ public class TestSemanticModelOperationDispatcher {
         () ->
             dispatcher.alterSemanticModel(
                 MODEL_IDENT,
+                1,
                 sources(invalidReplacement),
-                SemanticModelChange.rename("must_not_persist"),
                 SemanticModelChange.updateComment("Must not persist"),
                 SemanticModelChange.setProperty("owner", "changed"),
                 SemanticModelChange.replaceDefinition(invalidReplacement)));
@@ -530,9 +558,16 @@ public class TestSemanticModelOperationDispatcher {
 
   private static SemanticModelDefinition validDefinition() {
     Dataset orders =
-        dataset("orders", "orders", new String[] {"order_id"}, new String[][] {{"customer_id"}});
+        dataset(
+            "orders",
+            "orders",
+            new String[] {"order_id"},
+            new String[][] {{"customer_id"}},
+            "order_id",
+            "customer_id");
     Dataset customers =
-        dataset("customers", "customers", new String[] {"customer_id"}, new String[0][]);
+        dataset(
+            "customers", "customers", new String[] {"customer_id"}, new String[0][], "customer_id");
     Relationship relationship =
         Relationship.builder()
             .withName("orders_to_customers")
@@ -560,12 +595,37 @@ public class TestSemanticModelOperationDispatcher {
   }
 
   private static Dataset dataset(
-      String name, String source, String[] primaryKey, String[][] uniqueKeys) {
+      String name,
+      String source,
+      String[] primaryKey,
+      String[][] uniqueKeys,
+      String... fieldNames) {
+    Field[] fields = new Field[fieldNames.length];
+    for (int index = 0; index < fieldNames.length; index++) {
+      fields[index] = field(fieldNames[index]);
+    }
     return Dataset.builder()
         .withName(name)
         .withSource(NameIdentifier.of("sales", "mart", source))
         .withPrimaryKey(primaryKey)
         .withUniqueKeys(uniqueKeys)
+        .withFields(fields)
+        .build();
+  }
+
+  private static Field field(String name) {
+    return Field.builder()
+        .withName(name)
+        .withExpression(
+            Expression.builder()
+                .withDialects(
+                    new DialectExpression[] {
+                      DialectExpression.builder()
+                          .withDialect(Dialects.ANSI_SQL)
+                          .withExpression(name)
+                          .build()
+                    })
+                .build())
         .build();
   }
 }

@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -58,6 +59,7 @@ import org.apache.gravitino.audit.FilesetAuditConstants;
 import org.apache.gravitino.audit.FilesetDataOperation;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.FilesetAlreadyExistsException;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.ModelAlreadyExistsException;
 import org.apache.gravitino.exceptions.ModelVersionAliasesAlreadyExistException;
@@ -137,10 +139,19 @@ public class TestCatalogOperations
   public static final String FAIL_CREATE = "fail-create";
 
   public static final String FAIL_TEST = "need-fail";
+  public static final String FORBID_TEST = "need-forbid";
 
   public static final String VALIDATE_ON_CREATE = "validate-on-create";
 
   public static final String FAIL_INITIALIZE = "fail-initialize";
+
+  /** Config the connector was initialized with, for tests that inspect the probe conf. */
+  public static final AtomicReference<Map<String, String>> LAST_INIT_CONFIG =
+      new AtomicReference<>();
+
+  /** Properties passed to the pre-create connection probe, for tests that inspect them. */
+  public static final AtomicReference<Map<String, String>> LAST_PROBE_PROPERTIES =
+      new AtomicReference<>();
 
   private static final String SLASH = "/";
 
@@ -160,6 +171,7 @@ public class TestCatalogOperations
   public void initialize(
       Map<String, String> config, CatalogInfo info, HasPropertyMetadata propertyMetadata)
       throws RuntimeException {
+    LAST_INIT_CONFIG.set(config == null ? Map.of() : Map.copyOf(config));
     if (config != null && "true".equals(config.get(FAIL_INITIALIZE))) {
       throw new IllegalArgumentException("Simulated: backend rejected catalog configuration");
     }
@@ -907,6 +919,10 @@ public class TestCatalogOperations
     if ("true".equals(config.get(FAIL_TEST))) {
       throw new ConnectionFailedException("Connection failed");
     }
+    // Mirror a backend that refuses the configured credentials.
+    if ("true".equals(config.get(FORBID_TEST))) {
+      throw new ForbiddenException("Backend denied access");
+    }
     // A catalog that opts into create-time verification mirrors a reachable JDBC backend: the probe
     // succeeds. Otherwise keep the interface default (unsupported) so the standalone testConnection
     // REST path still reports that this test catalog does not support connection testing.
@@ -924,6 +940,7 @@ public class TestCatalogOperations
       String provider,
       String comment,
       Map<String, String> properties) {
+    LAST_PROBE_PROPERTIES.set(properties == null ? Map.of() : Map.copyOf(properties));
     if ("true".equals(properties.get(FAIL_TEST))) {
       throw new ConnectionFailedException("Connection failed");
     }

@@ -32,6 +32,7 @@ import org.apache.gravitino.storage.relational.mapper.TopicMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.po.SchemaPO;
+import org.apache.gravitino.storage.relational.utils.SqlLikePattern;
 import org.apache.ibatis.annotations.Param;
 
 public class SchemaMetaBaseSQLProvider {
@@ -128,11 +129,10 @@ public class SchemaMetaBaseSQLProvider {
         + " FROM "
         + TABLE_NAME
         + " WHERE catalog_id = #{catalogId}"
-        // The descendantPrefix has its LIKE metacharacters escaped with '!' by the caller
-        // (SchemaPOStorageOps#escapeLikeMetacharacters), so '!' is declared as the ESCAPE
-        // character to keep the prefix match literal across MySQL, H2, and PostgreSQL.
         + " AND (schema_name = #{schemaName}"
-        + " OR schema_name LIKE CONCAT(#{descendantPrefix}, '%') ESCAPE '!')"
+        + " OR schema_name LIKE CONCAT(#{descendantPrefix}, '%') "
+        + SqlLikePattern.ESCAPE_CLAUSE
+        + ")"
         + " AND deleted_at = 0";
   }
 
@@ -191,16 +191,6 @@ public class SchemaMetaBaseSQLProvider {
 
   public String selectSchemaMetaById(@Param("schemaId") Long schemaId) {
     return SELECT_SCHEMA_BY_ID + " AND deleted_at = 0";
-  }
-
-  /**
-   * Returns SQL that locks a schema identity, including a retired row that can be revived.
-   *
-   * @param schemaId the schema ID bound by MyBatis
-   * @return a select-for-update statement without a deleted-at filter
-   */
-  public String selectSchemaMetaByIdIncludingDeletedForUpdate(@Param("schemaId") Long schemaId) {
-    return SELECT_SCHEMA_BY_ID + " FOR UPDATE";
   }
 
   /** Returns SQL that checks whether an active child exists in the schema. */
@@ -360,6 +350,7 @@ public class SchemaMetaBaseSQLProvider {
         + " last_version = #{newSchemaMeta.lastVersion},"
         + " deleted_at = #{newSchemaMeta.deletedAt}"
         + " WHERE schema_id = #{oldSchemaMeta.schemaId}"
+        + " AND catalog_id = #{oldSchemaMeta.catalogId}"
         + " AND current_version = #{oldSchemaMeta.currentVersion}"
         + " AND deleted_at = 0";
   }

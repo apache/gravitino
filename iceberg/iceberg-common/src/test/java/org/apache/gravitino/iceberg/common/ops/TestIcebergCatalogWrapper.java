@@ -33,10 +33,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.common.cache.SupportsMetadataLocation;
 import org.apache.gravitino.iceberg.common.cache.TableMetadataCache;
+import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper.IcebergTableChange;
 import org.apache.gravitino.iceberg.common.utils.IcebergCatalogUtil;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.DataFiles;
@@ -47,6 +49,8 @@ import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.TableMetadataParser;
+import org.apache.iceberg.Transaction;
+import org.apache.iceberg.UpdateRequirement;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -61,6 +65,7 @@ import org.apache.iceberg.rest.requests.ImmutableRegisterViewRequest;
 import org.apache.iceberg.rest.requests.RegisterTableRequest;
 import org.apache.iceberg.rest.requests.RegisterViewRequest;
 import org.apache.iceberg.rest.requests.UpdateTableRequest;
+import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.responses.LoadViewResponse;
 import org.apache.iceberg.types.Types;
 import org.apache.iceberg.view.ViewOperations;
@@ -134,12 +139,17 @@ public class TestIcebergCatalogWrapper {
     Mockito.doReturn("org.apache.iceberg.aws.s3.S3FileIO").when(wrapper).fileIOImpl();
     Catalog catalog = Mockito.mock(Catalog.class);
     Mockito.doReturn(catalog).when(wrapper).getCatalog();
-    Mockito.when(catalog.registerTable(Mockito.any(), Mockito.eq(location), Mockito.anyBoolean()))
+    String pointer = location + "/metadata/v1.metadata.json";
+    TableMetadata metadata = Mockito.mock(TableMetadata.class);
+    Mockito.when(metadata.location()).thenReturn(location);
+    Mockito.when(metadata.properties()).thenReturn(Collections.emptyMap());
+    Mockito.doReturn(metadata).when(wrapper).loadTableMetadataFromLocation(pointer);
+    Mockito.when(catalog.registerTable(Mockito.any(), Mockito.eq(pointer), Mockito.anyBoolean()))
         .thenThrow(new IllegalStateException("register backend reached"));
     Mockito.when(catalog.loadTable(Mockito.any()))
         .thenThrow(new IllegalStateException("update backend reached"));
     RegisterTableRequest register =
-        ImmutableRegisterTableRequest.builder().name("t").metadataLocation(location).build();
+        ImmutableRegisterTableRequest.builder().name("t").metadataLocation(pointer).build();
     UpdateTableRequest update =
         new UpdateTableRequest(
             Collections.emptyList(),
@@ -360,11 +370,267 @@ public class TestIcebergCatalogWrapper {
             .setProperties(ImmutableMap.of("format-version", "3"))
             .build();
     Assertions.assertDoesNotThrow(() -> IcebergCatalogWrapper.validateTableDefinition(v3));
+  }
 
-    // Without an explicit version the catalog defaults decide; nothing is rejected up front.
+  @Test
+  public void testCreateTableWithV3TypeAndDefaultFormatVersionIsBadRequest(
+      @TempDir Path warehouseDir) throws Exception {
+    Schema variantSchema =
+        new Schema(Types.NestedField.optional(1, "payload", Types.VariantType.get()));
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(sqliteConfig(warehouseDir)))) {
+      Namespace namespace = Namespace.of("db");
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      CreateTableRequest request =
+          CreateTableRequest.builder().withName("t_variant").withSchema(variantSchema).build();
+      BadRequestException failure =
+          Assertions.assertThrows(
+              BadRequestException.class, () -> wrapper.createTable(namespace, request));
+      Assertions.assertTrue(
+          failure.getMessage().contains("variant is not supported until v3"), failure.getMessage());
+    }
+  }
+
+  @Test
+  public void testAddV3ColumnToV2TableIsBadRequest(@TempDir Path warehouseDir) throws Exception {
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(sqliteConfig(warehouseDir)))) {
+      Namespace namespace = Namespace.of("db");
+      TableIdentifier identifier = TableIdentifier.of(namespace, "t_v2");
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      wrapper.createTable(
+          namespace,
+          CreateTableRequest.builder()
+              .withName("t_v2")
+              .withSchema(new Schema(Types.NestedField.required(1, "id", Types.LongType.get())))
+              .setProperties(ImmutableMap.of("format-version", "2"))
+              .build());
+
+      // Commit without pre-validate: buildAndUpdateTable safety net maps ISE → BadRequestException.
+      BadRequestException failure =
+          Assertions.assertThrows(
+              BadRequestException.class,
+              () ->
+                  wrapper.buildAndUpdateTable(
+                      catalog -> {
+                        Transaction transaction = catalog.loadTable(identifier).newTransaction();
+                        transaction
+                            .updateSchema()
+                            .addColumn("payload", Types.VariantType.get())
+                            .commit();
+                        return new IcebergTableChange(identifier, transaction);
+                      }));
+      Assertions.assertTrue(
+          failure.getMessage().contains("variant is not supported until v3"), failure.getMessage());
+    }
+  }
+
+  @Test
+  public void testUpdateTableAddV3SchemaToV2IsBadRequest(@TempDir Path warehouseDir)
+      throws Exception {
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(sqliteConfig(warehouseDir)))) {
+      Namespace namespace = Namespace.of("db");
+      TableIdentifier identifier = TableIdentifier.of(namespace, "t_v2_rest");
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      wrapper.createTable(
+          namespace,
+          CreateTableRequest.builder()
+              .withName("t_v2_rest")
+              .withSchema(new Schema(Types.NestedField.required(1, "id", Types.LongType.get())))
+              .setProperties(ImmutableMap.of("format-version", "2"))
+              .build());
+
+      Schema evolved =
+          new Schema(
+              Types.NestedField.required(1, "id", Types.LongType.get()),
+              Types.NestedField.optional(2, "payload", Types.VariantType.get()));
+      UpdateTableRequest request =
+          new UpdateTableRequest(
+              Collections.emptyList(),
+              Arrays.asList(
+                  new MetadataUpdate.AddSchema(evolved), new MetadataUpdate.SetCurrentSchema(-1)));
+      BadRequestException failure =
+          Assertions.assertThrows(
+              BadRequestException.class, () -> wrapper.updateTable(identifier, request));
+      Assertions.assertTrue(
+          failure.getMessage().contains("variant is not supported until v3"), failure.getMessage());
+    }
+  }
+
+  @Test
+  public void testValidateStagedCreateAllowsAddSchemaBeforeUpgradeFormatVersion() {
+    Schema variantSchema =
+        new Schema(Types.NestedField.optional(1, "payload", Types.VariantType.get()));
+    // AddSchema before UpgradeFormatVersion: still validates against v3 (CatalogHandlers.create).
+    UpdateTableRequest request =
+        new UpdateTableRequest(
+            Collections.emptyList(),
+            Arrays.asList(
+                new MetadataUpdate.AddSchema(variantSchema),
+                new MetadataUpdate.UpgradeFormatVersion(3)));
+    Assertions.assertDoesNotThrow(() -> IcebergCatalogWrapper.validateStagedCreateUpdates(request));
+  }
+
+  @Test
+  public void testStagedCreateCommitDoesNotLoadMissingTable(@TempDir Path warehouseDir)
+      throws Exception {
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(sqliteConfig(warehouseDir)))) {
+      Namespace namespace = Namespace.of("db");
+      TableIdentifier identifier = TableIdentifier.of(namespace, "staged_t");
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+
+      // Trino CREATE TABLE: stage-create then commit with AssertTableDoesNotExist. Must not call
+      // validateSchemaUpdates (loadTable) or NoSuchTableException leaks as a failed create.
+      LoadTableResponse staged =
+          wrapper.createTable(
+              namespace,
+              CreateTableRequest.builder()
+                  .withName("staged_t")
+                  .withSchema(new Schema(Types.NestedField.required(1, "id", Types.LongType.get())))
+                  .setProperties(ImmutableMap.of("format-version", "2"))
+                  .stageCreate()
+                  .build());
+      UpdateTableRequest commit =
+          new UpdateTableRequest(
+              Collections.singletonList(new UpdateRequirement.AssertTableDoesNotExist()),
+              staged.tableMetadata().changes());
+      Assertions.assertDoesNotThrow(() -> wrapper.updateTable(identifier, commit));
+      Assertions.assertTrue(wrapper.tableExists(identifier));
+    }
+  }
+
+  @Test
+  public void testStagedCreateCommitRejectsV3TypeWithoutFormatVersion3(@TempDir Path warehouseDir)
+      throws Exception {
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(sqliteConfig(warehouseDir)))) {
+      Namespace namespace = Namespace.of("db");
+      TableIdentifier identifier = TableIdentifier.of(namespace, "staged_variant");
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+
+      Schema variantSchema =
+          new Schema(Types.NestedField.optional(1, "payload", Types.VariantType.get()));
+      LoadTableResponse staged =
+          wrapper.createTable(
+              namespace,
+              CreateTableRequest.builder()
+                  .withName("staged_variant")
+                  .withSchema(variantSchema)
+                  .setProperties(ImmutableMap.of("format-version", "3"))
+                  .stageCreate()
+                  .build());
+      // Drop format upgrade from the staged changes so commit would default to v2 — should 400.
+      java.util.List<MetadataUpdate> updatesWithoutUpgrade =
+          staged.tableMetadata().changes().stream()
+              .filter(update -> !(update instanceof MetadataUpdate.UpgradeFormatVersion))
+              .collect(java.util.stream.Collectors.toList());
+      UpdateTableRequest commit =
+          new UpdateTableRequest(
+              Collections.singletonList(new UpdateRequirement.AssertTableDoesNotExist()),
+              updatesWithoutUpgrade);
+      BadRequestException failure =
+          Assertions.assertThrows(
+              BadRequestException.class, () -> wrapper.updateTable(identifier, commit));
+      Assertions.assertTrue(
+          failure.getMessage().contains("variant is not supported until v3"), failure.getMessage());
+      Assertions.assertFalse(wrapper.tableExists(identifier));
+    }
+  }
+
+  @Test
+  public void testUpdateTableUpgradeThenAddV3SchemaSucceeds(@TempDir Path warehouseDir)
+      throws Exception {
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(sqliteConfig(warehouseDir)))) {
+      Namespace namespace = Namespace.of("db");
+      TableIdentifier identifier = TableIdentifier.of(namespace, "t_v2_upgrade_add");
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      wrapper.createTable(
+          namespace,
+          CreateTableRequest.builder()
+              .withName("t_v2_upgrade_add")
+              .withSchema(new Schema(Types.NestedField.required(1, "id", Types.LongType.get())))
+              .setProperties(ImmutableMap.of("format-version", "2"))
+              .build());
+
+      Schema evolved =
+          new Schema(
+              Types.NestedField.required(1, "id", Types.LongType.get()),
+              Types.NestedField.optional(2, "payload", Types.VariantType.get()));
+      UpdateTableRequest request =
+          new UpdateTableRequest(
+              Collections.emptyList(),
+              Arrays.asList(
+                  new MetadataUpdate.UpgradeFormatVersion(3),
+                  new MetadataUpdate.AddSchema(evolved),
+                  new MetadataUpdate.SetCurrentSchema(-1)));
+      Assertions.assertDoesNotThrow(() -> wrapper.updateTable(identifier, request));
+      Assertions.assertEquals(
+          3,
+          ((HasTableOperations) wrapper.getCatalog().loadTable(identifier))
+              .operations()
+              .current()
+              .formatVersion());
+    }
+  }
+
+  @Test
+  public void testUpdateTableAddV3SchemaBeforeUpgradeIsBadRequest(@TempDir Path warehouseDir)
+      throws Exception {
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(sqliteConfig(warehouseDir)))) {
+      Namespace namespace = Namespace.of("db");
+      TableIdentifier identifier = TableIdentifier.of(namespace, "t_v2_add_before_upgrade");
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      wrapper.createTable(
+          namespace,
+          CreateTableRequest.builder()
+              .withName("t_v2_add_before_upgrade")
+              .withSchema(new Schema(Types.NestedField.required(1, "id", Types.LongType.get())))
+              .setProperties(ImmutableMap.of("format-version", "2"))
+              .build());
+
+      Schema evolved =
+          new Schema(
+              Types.NestedField.required(1, "id", Types.LongType.get()),
+              Types.NestedField.optional(2, "payload", Types.VariantType.get()));
+      // Same order Iceberg commit would reject: AddSchema still sees format-version 2.
+      UpdateTableRequest request =
+          new UpdateTableRequest(
+              Collections.emptyList(),
+              Arrays.asList(
+                  new MetadataUpdate.AddSchema(evolved),
+                  new MetadataUpdate.UpgradeFormatVersion(3),
+                  new MetadataUpdate.SetCurrentSchema(-1)));
+      BadRequestException failure =
+          Assertions.assertThrows(
+              BadRequestException.class, () -> wrapper.updateTable(identifier, request));
+      Assertions.assertTrue(
+          failure.getMessage().contains("variant is not supported until v3"), failure.getMessage());
+    }
+  }
+
+  @Test
+  public void testValidateTableDefinitionRejectsTypesWhenFormatVersionUsesCatalogDefault() {
+    Schema nanos =
+        new Schema(Types.NestedField.required(1, "ts", Types.TimestampNanoType.withZone()));
     CreateTableRequest unspecified =
         CreateTableRequest.builder().withName("t").withSchema(nanos).build();
-    Assertions.assertDoesNotThrow(() -> IcebergCatalogWrapper.validateTableDefinition(unspecified));
+    Assertions.assertThrows(
+        BadRequestException.class,
+        () -> IcebergCatalogWrapper.validateTableDefinition(unspecified));
+
+    // Blank matches catalog decodeFormatVersion: treat as unset and default to v2.
+    CreateTableRequest blank =
+        CreateTableRequest.builder()
+            .withName("t")
+            .withSchema(nanos)
+            .setProperties(ImmutableMap.of("format-version", ""))
+            .build();
+    Assertions.assertThrows(
+        BadRequestException.class, () -> IcebergCatalogWrapper.validateTableDefinition(blank));
   }
 
   @Test
@@ -400,6 +666,105 @@ public class TestIcebergCatalogWrapper {
                   new MetadataUpdate.SetDefaultPartitionSpec(0),
                   new MetadataUpdate.SetDefaultSortOrder(0)));
       Assertions.assertDoesNotThrow(() -> wrapper.updateTable(ident, existing));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testTransactionUpdateInvalidatesMetadataCachedDuringCommit(
+      boolean useBuilder, @TempDir Path warehouseDir) throws Exception {
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(metadataConfig(warehouseDir)))) {
+      Namespace namespace = Namespace.of("db");
+      TableIdentifier identifier = TableIdentifier.of(namespace, "t");
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      wrapper.createTable(
+          namespace,
+          CreateTableRequest.builder()
+              .withName("t")
+              .withSchema(new Schema(Types.NestedField.required(1, "id", Types.LongType.get())))
+              .build());
+      TableMetadataCache cache = invokeGetMetadataCache(wrapper);
+      Assertions.assertTrue(cache.getTableMetadata(identifier).isPresent());
+      Assertions.assertFalse(
+          cache.getTableMetadata(identifier).get().properties().containsKey("key"));
+
+      Function<Catalog, IcebergTableChange> builder =
+          catalog -> {
+            Transaction transaction = catalog.loadTable(identifier).newTransaction();
+            transaction.updateProperties().set("key", "value").commit();
+            Transaction committingTransaction = Mockito.mock(Transaction.class);
+            Mockito.doAnswer(
+                    invocation -> {
+                      // Reproduce a concurrent load before the commit becomes visible.
+                      Assertions.assertFalse(
+                          wrapper
+                              .loadTable(identifier)
+                              .tableMetadata()
+                              .properties()
+                              .containsKey("key"));
+                      Assertions.assertTrue(cache.getTableMetadata(identifier).isPresent());
+                      transaction.commitTransaction();
+                      return null;
+                    })
+                .when(committingTransaction)
+                .commitTransaction();
+            return new IcebergTableChange(identifier, committingTransaction);
+          };
+      LoadTableResponse response =
+          useBuilder
+              ? wrapper.buildAndUpdateTable(builder)
+              : wrapper.updateTable(builder.apply(wrapper.getCatalog()));
+
+      Assertions.assertEquals("value", response.tableMetadata().properties().get("key"));
+      Assertions.assertEquals(
+          "value", wrapper.loadTable(identifier).tableMetadata().properties().get("key"));
+      Assertions.assertEquals(
+          "value", cache.getTableMetadata(identifier).get().properties().get("key"));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testTransactionUpdateInvalidatesMetadataAfterCommitFailure(
+      boolean useBuilder, @TempDir Path warehouseDir) throws Exception {
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(metadataConfig(warehouseDir)))) {
+      Namespace namespace = Namespace.of("db");
+      TableIdentifier identifier = TableIdentifier.of(namespace, "t");
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      wrapper.createTable(
+          namespace,
+          CreateTableRequest.builder()
+              .withName("t")
+              .withSchema(new Schema(Types.NestedField.required(1, "id", Types.LongType.get())))
+              .build());
+      TableMetadataCache cache = invokeGetMetadataCache(wrapper);
+      RuntimeException failure = new RuntimeException("Commit failed");
+      Transaction transaction = Mockito.mock(Transaction.class);
+      Mockito.doAnswer(
+              invocation -> {
+                wrapper.loadTable(identifier);
+                Assertions.assertTrue(cache.getTableMetadata(identifier).isPresent());
+                throw failure;
+              })
+          .when(transaction)
+          .commitTransaction();
+      IcebergTableChange change = new IcebergTableChange(identifier, transaction);
+
+      RuntimeException actual =
+          Assertions.assertThrows(
+              RuntimeException.class,
+              () -> {
+                if (useBuilder) {
+                  wrapper.buildAndUpdateTable(catalog -> change);
+                } else {
+                  wrapper.updateTable(change);
+                }
+              });
+
+      Assertions.assertSame(failure, actual);
+      Assertions.assertFalse(cache.getTableMetadata(identifier).isPresent());
     }
   }
 
@@ -599,6 +964,7 @@ public class TestIcebergCatalogWrapper {
   public static class TrackingTableMetadataCache implements TableMetadataCache {
     private static final AtomicInteger INITIALIZE_COUNT = new AtomicInteger();
     private static final AtomicBoolean CLOSED = new AtomicBoolean();
+    private final Map<TableIdentifier, TableMetadata> metadata = new HashMap<>();
 
     static void reset() {
       INITIALIZE_COUNT.set(0);
@@ -615,15 +981,19 @@ public class TestIcebergCatalogWrapper {
     }
 
     @Override
-    public void invalidate(TableIdentifier tableIdentifier) {}
-
-    @Override
-    public Optional<TableMetadata> getTableMetadata(TableIdentifier tableIdentifier) {
-      return Optional.empty();
+    public void invalidate(TableIdentifier tableIdentifier) {
+      metadata.remove(tableIdentifier);
     }
 
     @Override
-    public void updateTableMetadata(TableIdentifier tableIdentifier, TableMetadata tableMetadata) {}
+    public Optional<TableMetadata> getTableMetadata(TableIdentifier tableIdentifier) {
+      return Optional.ofNullable(metadata.get(tableIdentifier));
+    }
+
+    @Override
+    public void updateTableMetadata(TableIdentifier tableIdentifier, TableMetadata tableMetadata) {
+      metadata.put(tableIdentifier, tableMetadata);
+    }
 
     @Override
     public void close() throws IOException {

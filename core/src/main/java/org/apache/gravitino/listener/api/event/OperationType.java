@@ -35,6 +35,61 @@ public enum OperationType {
   TABLE_EXISTS,
   REPORT_TABLE_METRICS,
 
+  /** Lists readable Articles. */
+  LIST_ARTICLES,
+  /** Loads Article metadata. */
+  LOAD_ARTICLE,
+  /** Reads Article content. */
+  LOAD_ARTICLE_CONTENT,
+  /** Lists the Terms bound to an Article. */
+  LIST_ARTICLE_TERMS,
+  /** Lists the assets bound to an Article. */
+  LIST_ARTICLE_ASSETS,
+  /** Creates an Article. */
+  CREATE_ARTICLE,
+  /** Changes an Article. */
+  ALTER_ARTICLE,
+  /** Deletes an Article. */
+  DROP_ARTICLE,
+  /** Changes the bindings of an Article. */
+  ALTER_ARTICLE_BINDINGS,
+  /** Detaches an Article from a Domain. */
+  DETACH_ARTICLE_DOMAIN,
+
+  // Domain operations
+  /** Domain operation: ListDomains. */
+  LIST_DOMAIN,
+  /** Domain operation: ListDomainsInfo. */
+  LIST_DOMAINS_INFO,
+  /** Domain operation: GetDomain. */
+  GET_DOMAIN,
+  /** Domain operation: CreateDomain. */
+  CREATE_DOMAIN,
+  /** Domain operation: AlterDomain. */
+  ALTER_DOMAIN,
+  /** Domain operation: DeleteDomain. */
+  DELETE_DOMAIN,
+  /** Domain operation: PublishDomain. */
+  PUBLISH_DOMAIN,
+  /** Domain operation: UnpublishDomain. */
+  UNPUBLISH_DOMAIN,
+  /** Domain operation: UpdateDomainBackingTag. */
+  UPDATE_DOMAIN_BACKING_TAG,
+  /** Domain operation: AttachDomain. */
+  ATTACH_DOMAIN,
+  /** Domain operation: DetachDomain. */
+  DETACH_DOMAIN,
+  /** Domain operation: ListSubdomains. */
+  LIST_SUBDOMAINS,
+  /** Domain operation: ListSubdomainsInfo. */
+  LIST_SUBDOMAINS_INFO,
+  /** Lists the direct definition members of a Domain. */
+  LIST_DOMAIN_DEFINITION_MEMBERS,
+  /** Domain operation: ListDomainMembers. */
+  LIST_DOMAIN_MEMBERS,
+  /** Domain operation: ListDomainsForMetadataObject. */
+  LIST_DOMAINS_FOR_METADATA_OBJECT,
+
   // Tag operations
   CREATE_TAG,
   GET_TAG,
@@ -227,6 +282,38 @@ public enum OperationType {
   IMPORT_SEMANTIC_MODEL,
   /** Export a Semantic Model as an Ossie document. */
   EXPORT_SEMANTIC_MODEL,
+  /** Publish a saved Semantic Model revision. */
+  PUBLISH_SEMANTIC_MODEL_REVISION,
+  /** Create an ontology. */
+  CREATE_ONTOLOGY,
+  /** Load an ontology. */
+  LOAD_ONTOLOGY,
+  /** Alter an ontology. */
+  ALTER_ONTOLOGY,
+  /** Drop an ontology. */
+  DROP_ONTOLOGY,
+  /** List ontologies. */
+  LIST_ONTOLOGY,
+  /** Import an ontology. */
+  IMPORT_ONTOLOGY,
+  /** Export an ontology. */
+  EXPORT_ONTOLOGY,
+  /** Create a mapping. */
+  CREATE_ONTOLOGY_MAPPING,
+  /** Load a mapping. */
+  LOAD_ONTOLOGY_MAPPING,
+  /** Alter a mapping. */
+  ALTER_ONTOLOGY_MAPPING,
+  /** Drop a mapping. */
+  DROP_ONTOLOGY_MAPPING,
+  /** List mappings. */
+  LIST_ONTOLOGY_MAPPING,
+  /** Import a mapping. */
+  IMPORT_ONTOLOGY_MAPPING,
+  /** Export a mapping. */
+  EXPORT_ONTOLOGY_MAPPING,
+  /** List mappings of an ontology. */
+  LIST_MAPPINGS_BY_ONTOLOGY,
 
   // Function operations
   REGISTER_FUNCTION,
