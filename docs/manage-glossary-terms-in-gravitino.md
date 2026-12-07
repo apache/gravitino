@@ -255,6 +255,10 @@ term by its live name. For a term awaiting first publication, use its current ca
 
 ### Edit and read directional relationships
 
+To create a term with direct parts, include their names in the create request, for example
+`{"name":"Revenue","contains":["Net revenue"]}`. All parts must already exist and be readable.
+If any target is missing or hidden, the request creates neither the term nor its links.
+
 Use `PUT /metalakes/{metalake}/terms/{term}` with the usual `updates` array. For example,
 `{"updates":[{"@type":"addContains","contained":"Net revenue"}]}` makes the named term
 a direct part of the root. Use `removeContains` with the same field to remove that edge.

@@ -357,13 +357,15 @@ public class TestTermOperations extends BaseOperationsTest {
   @Test
   void testCreateAndFilter() throws Exception {
     TermDTO term = JsonUtils.objectMapper().readValue("{\"name\":\"Term\"}", TermDTO.class);
-    when(dispatcher.createTerm("test", TermSpec.builder("Term").build())).thenReturn(term);
+    when(dispatcher.createTerm("test", TermSpec.builder("Term").withContains("Part").build()))
+        .thenReturn(term);
     when(dispatcher.listTerms(
             "test", "Sales", "erm", GlossaryTerm.Status.APPROVED, List.of(), false))
         .thenReturn(new TermDTO[] {term});
     when(dispatcher.listTermNames("test", "Sales", "erm", GlossaryTerm.Status.APPROVED, List.of()))
         .thenReturn(new String[] {"Term"});
-    try (Response r = target(BASE).request().post(Entity.json("{\"name\":\"Term\"}"))) {
+    try (Response r =
+        target(BASE).request().post(Entity.json("{\"name\":\"Term\",\"contains\":[\"Part\"]}"))) {
       assertEquals(200, r.getStatus());
       assertTrue(MediaType.APPLICATION_JSON_TYPE.isCompatible(r.getMediaType()));
       assertEquals("Term", r.readEntity(TermResponse.class).getTerm().getName());

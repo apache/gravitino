@@ -845,6 +845,12 @@ components:
           type: array
           items:
             type: string
+        contains:
+          description: Names of existing, readable terms directly contained by the new term.
+            A missing or unreadable target causes the entire create request to fail.
+          type: array
+          items:
+            type: string
         links:
           type: array
           items:
@@ -993,8 +999,9 @@ components:
           nullable: true
           description: Current candidate revision, or null when no candidate is visible to the caller.
     TermWriteResponse:
-      description: Definition, audit, domain membership and direct broader and related terms
-        come from the returned revision. Narrower terms are derived from visible children that
+      description: Definition, audit, domain membership, broader terms, related terms,
+        contained terms and the replacement come from the returned revision.
+        Narrower terms are derived from visible children that
         reference this term. The revision token can be used for the next conditional edit.
       allOf:
         - $ref: "#/components/schemas/TermRevisionResponse"
