@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from gravitino.exceptions.base import IllegalArgumentException
+from gravitino.utils.precondition import Precondition
 
 
 class PolicyAssociationSelector(ABC):
@@ -66,8 +66,10 @@ class TagValueSelector(PolicyAssociationSelector):
     TYPE = "TAG_VALUE"
 
     def __init__(self, value: str):
-        if value is None or value.strip() == "":
-            raise IllegalArgumentException("tag value cannot be blank")
+        Precondition.check_argument(
+            isinstance(value, str) and bool(value.strip()),
+            "tag value cannot be blank",
+        )
         self._value = value
 
     @staticmethod

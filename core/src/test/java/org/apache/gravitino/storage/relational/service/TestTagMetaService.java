@@ -81,6 +81,7 @@ import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.CatalogMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.po.CatalogPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.TagPO;
@@ -100,6 +101,56 @@ public class TestTagMetaService extends TestJDBCBackend {
   private static final String METALAKE_NAME = "metalake_for_tag_meta_service_test";
 
   private final Map<String, String> props = ImmutableMap.of("k1", "v1");
+
+  /** Reads and removes a legacy stored assignment while rejecting the same value in new adds. */
+  @TestTemplate
+  public void testLegacyTagAssignmentCanBeRemoved() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "legacy_assignment");
+    TagEntity tag =
+        TagEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("legacy_stage")
+            .withNamespace(NamespaceUtil.ofTag(METALAKE_NAME))
+            .withProperties(props)
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    TagMetaService.getInstance().insertTag(tag, false);
+    SessionUtils.doWithCommit(
+        TagMetadataObjectRelMapper.class,
+        mapper ->
+            mapper.batchInsertTagMetadataObjectRels(
+                List.of(
+                    POConverters.initializeTagMetadataObjectRelPOWithVersion(
+                        tag.id(), catalog.id(), catalog.type().toString(), "risk ", AUDIT_INFO))));
+    assertAssignmentValues(
+        TagMetaService.getInstance()
+            .getTagForMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+        "risk ");
+
+    RelationEdgeTarget legacy =
+        RelationEdgeTarget.of(tag.nameIdentifier(), Entity.EntityType.TAG, "risk ");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            backend.updateEntityRelations(
+                RelationUpdate.of(
+                    SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+                    catalog.nameIdentifier(),
+                    catalog.type(),
+                    new RelationEdgeTarget[] {legacy},
+                    new RelationEdgeTarget[0])));
+    Assertions.assertEquals(1, countActiveTagRel(tag.id()));
+    backend.updateEntityRelations(
+        RelationUpdate.of(
+            SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+            catalog.nameIdentifier(),
+            catalog.type(),
+            new RelationEdgeTarget[0],
+            new RelationEdgeTarget[] {legacy}));
+    Assertions.assertEquals(0, countActiveTagRel(tag.id()));
+  }
 
   /** Verifies membership lookups against live stored tags and object lifecycles. */
   @TestTemplate
@@ -1517,6 +1568,18 @@ public class TestTagMetaService extends TestJDBCBackend {
         new String[] {"dev", "prod"}, storedTag.valueConstraint().allowedValues());
     Assertions.assertFalse(storedTag.assignment().isPresent());
 
+    IllegalArgumentException noValueException =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                tagMetaService.associateTagValuesWithMetadataObject(
+                    catalog.nameIdentifier(),
+                    catalog.type(),
+                    new TagValue[] {TagValue.noValue("stage")},
+                    new TagValue[0]));
+    Assertions.assertTrue(noValueException.getMessage().contains("requires assignment values"));
+    Assertions.assertEquals(0, countActiveTagRel(tagEntity.id()));
+
     List<TagEntity> tagEntities =
         backend.updateEntityRelations(
             RelationUpdate.of(
@@ -1610,16 +1673,13 @@ public class TestTagMetaService extends TestJDBCBackend {
                     new TagValue[0]));
     Assertions.assertTrue(exception.getMessage().contains("is not in allowed values"));
 
-    IllegalArgumentException noValueException =
-        Assertions.assertThrows(
-            IllegalArgumentException.class,
-            () ->
-                tagMetaService.associateTagValuesWithMetadataObject(
-                    catalog.nameIdentifier(),
-                    catalog.type(),
-                    new TagValue[] {TagValue.noValue("stage")},
-                    new TagValue[0]));
-    Assertions.assertTrue(noValueException.getMessage().contains("requires assignment values"));
+    List<TagEntity> unchanged =
+        tagMetaService.associateTagValuesWithMetadataObject(
+            catalog.nameIdentifier(),
+            catalog.type(),
+            new TagValue[] {TagValue.noValue("stage")},
+            new TagValue[0]);
+    assertAssignmentValues(unchanged.get(0), "prod");
   }
 
   @TestTemplate
