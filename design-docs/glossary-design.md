@@ -453,10 +453,11 @@ Both can write bindings. The server checks each term in the request separately:
 - `?children=true` on a table or semantic model also returns the terms of each table column or
   metric that has readable terms. A schema tab or a metric table then loads in one call, not one
   call per column. On the server it is one query on `glossary_term_binding`, by the table and its
-  column IDs. For a semantic model, resolve its live metric IDs in a batch and query bindings
-  with `target_type = METRIC` and those IDs; do not query one metric at a time. Other types,
-  including VIEW, reject `children=true` with 400. Views still support listing their own terms
-  with no children.
+  column IDs. For a semantic model, one query selects both `SEMANTIC_MODEL` rows for
+  the model's ID and `METRIC` rows for the IDs of its live metrics. Visible direct model terms
+  appear in `terms` even when no metric has a visible term and `children` is empty.
+  Other types, including VIEW, reject `children=true` with 400. Views still support listing
+  their own terms with no children.
 
 **Cleanup**
 
