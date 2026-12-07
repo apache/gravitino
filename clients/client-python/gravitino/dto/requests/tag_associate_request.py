@@ -21,6 +21,7 @@ from typing import Optional
 
 from dataclasses_json import config, dataclass_json
 
+from gravitino.api.tag.tag_value import TagValue
 from gravitino.rest.rest_message import RESTRequest
 from gravitino.utils.precondition import Precondition
 from gravitino.utils.string_utils import StringUtils
@@ -44,21 +45,20 @@ class TagValuePairRequest(RESTRequest):
         """Gets the tag assignment value."""
         return self._value
 
-    def validate(self) -> None:
-        """Validates the request."""
+    def validate(self, *, for_add: bool = True) -> None:
+        """Validate a pair, preserving exact legacy values when used for removal."""
         Precondition.check_argument(
             StringUtils.is_not_blank(self._name),
             "Tag name must not be null or empty",
         )
         if self._value is not None:
-            Precondition.check_argument(
-                self._value.strip() != "",
-                "Tag value must not be empty",
-            )
-            Precondition.check_argument(
-                len(self._value) <= 256,
-                "Tag value must not be longer than 256 characters",
-            )
+            if for_add:
+                TagValue.validate_value(self._value)
+            else:
+                Precondition.check_argument(
+                    isinstance(self._value, str) and bool(self._value.strip()),
+                    "Tag value must not be blank",
+                )
 
 
 @dataclass_json
@@ -174,7 +174,7 @@ class TagValuesAssociateRequest(RESTRequest):
             f"{field_name} must not contain null tag value pairs",
         )
         for pair in pairs:
-            pair.validate()
+            pair.validate(for_add=field_name == "tagsToAdd")
 
     def _validate_no_intersection(self) -> None:
         if not self._tags_to_add or not self._tags_to_remove:

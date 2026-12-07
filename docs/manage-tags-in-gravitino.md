@@ -63,8 +63,9 @@ tag = client.create_tag(
 
 ### Create a Tag With a Value Constraint
 
-A tag can accept any value, no value, or only a fixed set of values. The constraint is set at
-creation time and cannot be altered later. Omitting `allowedValues` over REST or Python creates an
+A tag can accept any value, no value, or only values from an allowed list. The constraint mode is
+set at creation time; an existing allowed list can be extended with the append-only update.
+Omitting `allowedValues` over REST or Python creates an
 unrestricted tag; an empty list creates a tag that can only be assigned without a value.
 
 <Tabs groupId='language' queryString>
@@ -170,14 +171,32 @@ tag = client.get_tag("pii")
 
 ### Alter a Tag
 
+Append allowed values using `TagChange.addAllowedValues("risk", "ml")` in Java or
+`TagChange.add_allowed_values("risk", "ml")` in Python. The tag must already have an
+allowed-values list. Existing values and assignments are preserved, and duplicate additions
+are ignored. Removing allowed values is not supported.
+
+The REST update is `{"@type":"addAllowedValues","values":["risk","ml"]}` in `updates`.
+New assignment values, newly added allowed values, and newly supplied policy selector values are
+case-sensitive strings of 1 to 256 UTF-16 code units with no leading or trailing whitespace.
+Both clients use Unicode White_Space plus control separators U+001C through U+001F as whitespace,
+including nonbreaking spaces. Existing definitions, assignments and selectors retain their original
+values when read. Strict validation applies to newly supplied values when creating or adding data.
+Legacy assignment values can be removed by their exact stored value, without trimming or normalizing them.
+
+Object query value filters match exact, case-sensitive, nonblank values of up to 256 UTF-16 code
+units. Leading and trailing whitespace is preserved, so `"finance "` matches a legacy assignment
+with that exact value.
+
 Changes are applied as a list in one request.
 
-| Change             | JSON                                                         | Java                                      | Python                                       |
-|--------------------|--------------------------------------------------------------|-------------------------------------------|----------------------------------------------|
-| Rename             | `{"@type":"rename","newName":"tag_renamed"}`                 | `TagChange.rename("tag_renamed")`         | `TagChange.rename("tag_renamed")`            |
-| Update the comment | `{"@type":"updateComment","newComment":"new_comment"}`       | `TagChange.updateComment("new_comment")`  | `TagChange.update_comment("new_comment")`    |
-| Set a property     | `{"@type":"setProperty","property":"key1","value":"value1"}` | `TagChange.setProperty("key1", "value1")` | `TagChange.set_property("key1", "value1")`   |
-| Remove a property  | `{"@type":"removeProperty","property":"key1"}`               | `TagChange.removeProperty("key1")`        | `TagChange.remove_property("key1")`          |
+| Change             | JSON                                                         | Java                                       | Python                                       |
+| ------------------ | ------------------------------------------------------------ | ------------------------------------------ | -------------------------------------------- |
+| Rename             | `{"@type":"rename","newName":"tag_renamed"}`                 | `TagChange.rename("tag_renamed")`          | `TagChange.rename("tag_renamed")`            |
+| Update the comment | `{"@type":"updateComment","newComment":"new_comment"}`       | `TagChange.updateComment("new_comment")`   | `TagChange.update_comment("new_comment")`    |
+| Set a property     | `{"@type":"setProperty","property":"key1","value":"value1"}` | `TagChange.setProperty("key1", "value1")`  | `TagChange.set_property("key1", "value1")`   |
+| Remove a property  | `{"@type":"removeProperty","property":"key1"}`               | `TagChange.removeProperty("key1")`         | `TagChange.remove_property("key1")`          |
+| Add allowed values | `{"@type":"addAllowedValues","values":["risk","ml"]}`        | `TagChange.addAllowedValues("risk", "ml")` | `TagChange.add_allowed_values("risk", "ml")` |
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -308,6 +327,12 @@ its columns is being renamed, and check the column's tags after the rename.
 :::
 
 ### Assign and Remove Tag Values
+
+Adding a tag without a value when the object already carries values succeeds and preserves
+those values, even when the tag requires assignment values. This is a successful no-op in both
+the v1 tag-name API and the v2 tag-value API; it bypasses the v1 duplicate-assignment check for this
+case. Duplicate valueless assignments keep their existing v1 conflict behavior. Adding a value
+to an assignment without a value converts it into a valued assignment.
 
 Tag values are updated as pairs of tag name and value. Adding a pair preserves the tag's other
 values; removing a pair removes only that value. Omit `value` to represent an assignment without a

@@ -234,6 +234,7 @@ public class PolicyTagRelService {
     }
     PolicyAssociationSelector selector = PolicyAssociationSelectorSerde.deserialize(selectorJson);
     if (selector instanceof TagValueSelector) {
+      TagValue.validateValue(((TagValueSelector) selector).value());
       TagMetaService.validateAllowedValue(
           tagPO, TagValue.of(tagPO.getTagName(), ((TagValueSelector) selector).value()));
     }
