@@ -35,7 +35,13 @@ import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 public abstract class JdbcPropertiesConverter
     implements CatalogPropertiesConverter, SchemaAndTablePropertiesConverter {
 
-  private static final Pattern jdbcUrlPattern = Pattern.compile("(jdbc:\\w+://[^:/]+(?::\\d+)?)");
+  // Group 1 is the URL with its authority and without the database and the query parameters. After
+  // its first character, the authority ends at the first slash or question mark, and a colon does
+  // not end it (jdbc:postgresql://[2001:db8::1]:5432/myDatabase,
+  // jdbc:mysql://user:password@localhost:3306/myDatabase,
+  // jdbc:mysql://host1:3306,host2:3307/myDatabase). The authority does not start with a colon, so
+  // an authority that is a port only, as in jdbc:mysql://:3306/myDatabase, is refused.
+  private static final Pattern jdbcUrlPattern = Pattern.compile("(jdbc:\\w+://[^/?:][^/?]*)");
 
   // Group 1 is the URL up to the authority, group 2 the optional query parameters.
   private static final Pattern jdbcBaseUrlPattern =
