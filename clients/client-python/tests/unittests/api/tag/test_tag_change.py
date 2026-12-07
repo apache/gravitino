@@ -22,6 +22,7 @@ from gravitino.api.tag.tag_value import TagValue
 from gravitino.client.dto_converters import DTOConverters
 from gravitino.dto.requests.tag_update_request import TagUpdateRequest
 from gravitino.dto.requests.tag_associate_request import TagValuePairRequest
+from gravitino.exceptions.base import IllegalArgumentException
 
 
 class TestTagChange(unittest.TestCase):
@@ -41,7 +42,9 @@ class TestTagChange(unittest.TestCase):
             ).tag_change(),
         )
         for values in [(), (" value",), ("value ",), ("x" * 257,), (None,)]:
-            with self.assertRaises(ValueError):
+            with self.subTest(values=values), self.assertRaises(
+                IllegalArgumentException
+            ):
                 TagChange.add_allowed_values(*values)
 
     def test_value_boundaries(self) -> None:

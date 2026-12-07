@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from dataclasses_json import config
 
 from gravitino.api.tag.tag_value import TagValue
+from gravitino.utils.precondition import Precondition
 
 
 class TagChange(ABC):
@@ -42,8 +43,9 @@ class TagChange(ABC):
         values: tuple[str, ...]
 
         def __post_init__(self) -> None:
-            if not self.values:
-                raise ValueError("Allowed values must not be empty")
+            Precondition.check_argument(
+                bool(self.values), "Allowed values must not be empty"
+            )
             for value in self.values:
                 TagValue.validate_value(value)
 
