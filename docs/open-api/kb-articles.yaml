@@ -122,7 +122,8 @@ paths:
         Creation requires effective CREATE_DEFINITION at the destination. Selecting a domain other than General also
         requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
         The server generates a name from the title if the caller omits it. New Term bindings
-        require approved Terms.
+        require approved Terms. Article creators can bind an approved Term by exact name
+        even when they lack permission to read its definition.
       requestBody:
         required: true
         content:
@@ -182,7 +183,8 @@ paths:
         the Article identity and revision. Changing the governing domain requires Article edit access and
         effective CREATE_DEFINITION at the final destination. A new destination other than General also
         requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
-        Clearing the list moves the Article to General.
+        Clearing the list moves the Article to General. Article editors may add approved Terms
+        and remove existing Term bindings by exact name across Term read scopes.
         A matching no-op preserves the revision.
       requestBody:
         required: true
@@ -288,6 +290,43 @@ paths:
           $ref: "#/components/responses/MetalakeNotInUse"
         5XX:
           $ref: "#/components/responses/ServerError"
+  "/metalakes/{metalake}/kb-articles/{article}/terms/names":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - $ref: "#/components/parameters/article"
+    get:
+      operationId: listKnowledgeBaseArticleTermNamesForEdit
+      tags: [knowledge-base]
+      summary: List bound Term names for editing an Article
+      description: Requires Article edit permission. Returns the names of all live bound Terms
+        in stable binding order, including Terms whose definitions the caller cannot read.
+      parameters:
+        - $ref: "#/components/parameters/bindingLimit"
+        - $ref: "#/components/parameters/bindingOffset"
+      responses:
+        "200":
+          description: Bound names with continuation for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, names, hasMore]
+                properties:
+                  code: {type: integer, enum: [0]}
+                  names: {$ref: "#/components/schemas/Names"}
+                  hasMore: {type: boolean}
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: ./openapi.yaml#/components/responses/ForbiddenErrorResponse
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
+        5XX:
+          $ref: "#/components/responses/ServerError"
   "/metalakes/{metalake}/kb-articles/{article}/objects":
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/metalake
@@ -366,12 +405,12 @@ components:
     bindingLimit:
       in: query
       name: limit
-      description: Maximum number of readable entries per binding list.
+      description: Maximum number of entries in the requested binding view.
       schema: {type: integer, format: int32, minimum: 1, maximum: 1000, default: 20}
     bindingOffset:
       in: query
       name: offset
-      description: Number of readable entries to skip in each binding list.
+      description: Number of entries to skip in the requested binding view.
       schema: {type: integer, format: int32, minimum: 0, default: 0}
     article:
       in: path

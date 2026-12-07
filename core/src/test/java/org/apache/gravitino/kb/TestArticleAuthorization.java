@@ -1214,7 +1214,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void hiddenTermBindingsAreFilteredBeforePagingAndStatusConflicts() throws Exception {
+  void readersSeeFilteredBindingsAndEditorsCanListTheirNames() throws Exception {
     var glossary = new GlossaryManager(ids::incrementAndGet, true);
     as("writer2", () -> glossary.createTerm(LAKE, TermSpec.builder("First").build()));
     as("writer2", () -> glossary.createTerm(LAKE, TermSpec.builder("Second").build()));
@@ -1243,16 +1243,17 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertEquals(1, loaded.article().bindings().size());
           assertFalse(loaded.article().termsHasMore());
           assertTrue(manager.listTermBindings(LAKE, "guide", 1, 1).terms().isEmpty());
-          assertThrows(
-              NoSuchTermException.class,
-              () ->
-                  manager.alterArticle(
-                      LAKE, "guide", token, KnowledgeBaseArticleChange.addTerms("First")));
-          assertThrows(
-              NoSuchTermException.class,
-              () ->
-                  manager.alterArticle(
-                      LAKE, "guide", "malformed", KnowledgeBaseArticleChange.addTerms("First")));
+          assertEquals(
+              new ArticleManager.TermNamePage(List.of("First"), true),
+              manager.listTermNamesForEdit(LAKE, "guide", 1, 0));
+          assertEquals(
+              new ArticleManager.TermNamePage(List.of("Second"), false),
+              manager.listTermNamesForEdit(LAKE, "guide", 1, 1));
+          assertEquals(
+              token,
+              manager
+                  .alterArticle(LAKE, "guide", token, KnowledgeBaseArticleChange.addTerms("First"))
+                  .revisionToken());
           assertThrows(
               NoSuchTermException.class,
               () -> manager.listArticlesForTerm(LAKE, "First", true, 1, 0));
@@ -1262,6 +1263,11 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertEquals(1, summary.terms().length);
           return null;
         });
+    as(
+        "viewer",
+        () ->
+            assertThrows(
+                ForbiddenException.class, () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0)));
     as(
         "writer2",
         () -> {
@@ -1287,6 +1293,9 @@ class TestArticleAuthorization extends TestJDBCBackend {
               NoSuchKnowledgeBaseArticleException.class,
               () -> manager.listTermBindings(LAKE, "guide", 1, 0));
           assertThrows(
+              NoSuchKnowledgeBaseArticleException.class,
+              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0));
+          assertThrows(
               NoSuchTermException.class,
               () -> manager.listArticlesForTerm(LAKE, "Second", false, 1, 0));
           return null;
@@ -1294,7 +1303,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void termBindingsHonorDeniesInheritedFromTheTermsParentDomain() throws Exception {
+  void articleEditorManagesBindingsAcrossTermReadScopes() throws Exception {
     insertDomain(LAKE, "Finance", Domain.Status.PUBLISHED, null, AUDIT_INFO);
     insertDomain(LAKE, "Payroll", Domain.Status.PUBLISHED, "Finance", AUDIT_INFO);
     role(
@@ -1326,11 +1335,16 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertEquals(
               List.of("Hours"),
               Arrays.stream(summary.terms()).map(ArticleTermBinding::name).toList());
-          assertThrows(
-              NoSuchTermException.class,
-              () ->
-                  manager.alterArticle(
-                      LAKE, "guide", null, KnowledgeBaseArticleChange.removeTerms("Salary")));
+          assertThrows(NoSuchTermException.class, () -> glossary.getTerm(LAKE, "Salary"));
+          manager.alterArticle(
+              LAKE, "guide", null, KnowledgeBaseArticleChange.removeTerms("Salary"));
+          assertEquals(
+              List.of("Hours"), manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names());
+          manager.alterArticle(LAKE, "guide", null, KnowledgeBaseArticleChange.addTerms("Salary"));
+          assertEquals(
+              List.of("Salary", "Hours"),
+              manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names());
+          assertThrows(NoSuchTermException.class, () -> glossary.getTerm(LAKE, "Salary"));
           return null;
         });
   }

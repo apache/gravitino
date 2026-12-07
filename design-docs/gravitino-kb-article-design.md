@@ -349,14 +349,15 @@ An article may have no bindings. Bindings point to object identity, not to one t
 Article→Term, Article→Asset and Term→Asset are independent. There is no inheritance from a table
 to columns or from a term to its assets. A binding may cross catalogs or Domains.
 
-- Adding a binding requires Article edit permission and read access to the target. A missing or
-  invisible target fails the complete request; no partial binding changes are stored.
-- A new Term binding requires the Term to be `APPROVED`; otherwise return `409`. Check target
-  visibility before returning details of that conflict. Existing bindings remain if a Term
+- Article editors can add and remove Term bindings by exact name. Asset bindings also require
+  target read access. A missing target fails the complete request.
+- A new Term binding requires the Term to be `APPROVED`; otherwise return `409`.
+  Editors can page through live bound names with `GET /kb-articles/{article}/terms/names`.
+  Glossary authorization governs access to Term definitions. Existing bindings remain if a Term
   becomes `DRAFT` or `DEPRECATED`; returned Term details carry its current status.
 - Add/remove sets apply atomically. Duplicate adds and absent removals are no-ops; an effective
   mixed request advances the Article revision once.
-- Reads resolve target identity, liveness and visibility before pagination, previews and
+- Ordinary reads resolve target identity, liveness and visibility before pagination, previews and
   continuation. Missing targets are omitted even before background cleanup; unreadable live
   targets remain stored, with no hidden-target counts in responses.
 - Extend `OrphanedMetadataObjectRelationService` and its mappers to batch-soft-delete Article
@@ -924,7 +925,7 @@ Storage and lifecycle operations preserve the following invariants:
 
 1. A live Article has one current row with its stable identity, title, body format and body.
    There is no historical-content table or pointer, and same-name recreation gets a new Article ID.
-2. Relation tables hold current bindings and Domain memberships. Reads omit retired or unreadable
+2. Relation tables hold current bindings and Domain memberships. Ordinary reads omit retired or unreadable
    targets; orphan rows can remain until cleanup. Article deletion removes its relations atomically.
 3. Article names are unique within a metalake. Articles may share display titles. Only actual
    memberships appear in the shared table.

@@ -416,6 +416,36 @@ public final class ArticleManager {
         page -> page.terms().size());
   }
 
+  /** A page of live Term names for editing an Article's bindings. */
+  public record TermNamePage(List<String> names, boolean hasMore) {}
+
+  /** Lists bound Term names for a caller authorized to edit the Article. */
+  public TermNamePage listTermNamesForEdit(String metalake, String name, int limit, int offset) {
+    return list(
+        OperationType.LIST_ARTICLE_TERMS,
+        requested(metalake, name),
+        () -> {
+          ArticleTerms.checkPage(limit, offset);
+          NameIdentifier ident = ident(metalake, name);
+          return readArticle(
+              ident,
+              () -> articles.getForPreview(ident),
+              (access, current) -> access.requireEdit(current.article()),
+              current -> {
+                var names =
+                    SessionUtils.getWithoutCommit(
+                        KnowledgeBaseArticleMapper.class,
+                        mapper ->
+                            mapper.boundTermNames(
+                                current.metalakeId(), current.article().id(), limit + 1, offset));
+                return new TermNamePage(
+                    List.copyOf(names.subList(0, Math.min(limit, names.size()))),
+                    names.size() > limit);
+              });
+        },
+        page -> page.names().size());
+  }
+
   /** Lists the requested window of live, readable assets in stable binding order. */
   public AssetBindingPage listAssetBindings(String metalake, String name, int limit, int offset) {
     return list(

@@ -385,6 +385,25 @@ class TestArticleOperations extends BaseOperationsTest {
   }
 
   @Test
+  void listsOnlyNamesForBindingEdits() throws IOException {
+    when(manager.listTermNamesForEdit("test", "guide", 1, 2))
+        .thenReturn(new ArticleManager.TermNamePage(List.of("Salary"), true));
+    try (Response response =
+        target(BASE + "/guide/terms/names")
+            .queryParam("limit", 1)
+            .queryParam("offset", 2)
+            .request(V1)
+            .get()) {
+      assertEquals(
+          JsonUtils.objectMapper()
+              .readTree("""
+          {"code":0,"names":["Salary"],"hasMore":true}
+          """),
+          success(response));
+    }
+  }
+
+  @Test
   void listsAssetBindingsWithStructuredIdentifiers() throws IOException {
     var column =
         ArticleObjectIdentifier.of(
