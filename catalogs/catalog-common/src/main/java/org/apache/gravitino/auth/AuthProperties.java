@@ -43,6 +43,15 @@ public class AuthProperties {
   /** The configuration key for the client credential. */
   public static final String GRAVITINO_OAUTH2_CREDENTIAL = "oauth2.credential";
 
+  /** The configuration key for the grant type used to request the OAuth2 token. */
+  public static final String GRAVITINO_OAUTH2_GRANT_TYPE = "oauth2.grantType";
+
+  /** The configuration key for the resource owner username used by the OAuth2 password grant. */
+  public static final String GRAVITINO_OAUTH2_USERNAME = "oauth2.username";
+
+  /** The configuration key for the resource owner password used by the OAuth2 password grant. */
+  public static final String GRAVITINO_OAUTH2_PASSWORD = "oauth2.password";
+
   /** The configuration key for the path which to get the token. */
   public static final String GRAVITINO_OAUTH2_TOKEN_PATH = "oauth2.tokenPath";
 

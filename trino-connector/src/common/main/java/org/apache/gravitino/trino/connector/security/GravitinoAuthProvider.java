@@ -30,6 +30,7 @@ import org.apache.gravitino.client.DefaultOAuth2TokenProvider;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoClientConfiguration;
 import org.apache.gravitino.client.KerberosTokenProvider;
+import org.apache.gravitino.client.OAuth2GrantType;
 import org.apache.gravitino.trino.connector.GravitinoConfig;
 import org.apache.gravitino.trino.connector.GravitinoErrorCode;
 
@@ -83,6 +84,18 @@ public class GravitinoAuthProvider {
   /** OAuth2 credential configuration key. */
   public static final String OAUTH_CREDENTIAL_KEY =
       GravitinoClientConfiguration.GRAVITINO_CLIENT_CONFIG_PREFIX + "oauth2.credential";
+
+  /** OAuth2 grant type configuration key. */
+  public static final String OAUTH_GRANT_TYPE_KEY =
+      GravitinoClientConfiguration.GRAVITINO_CLIENT_CONFIG_PREFIX + "oauth2.grantType";
+
+  /** OAuth2 resource owner username configuration key, used by the password grant. */
+  public static final String OAUTH_USERNAME_KEY =
+      GravitinoClientConfiguration.GRAVITINO_CLIENT_CONFIG_PREFIX + "oauth2.username";
+
+  /** OAuth2 resource owner password configuration key, used by the password grant. */
+  public static final String OAUTH_PASSWORD_KEY =
+      GravitinoClientConfiguration.GRAVITINO_CLIENT_CONFIG_PREFIX + "oauth2.password";
 
   /** OAuth2 path configuration key. */
   public static final String OAUTH_PATH_KEY =
@@ -268,6 +281,9 @@ public class GravitinoAuthProvider {
     clientConfig.remove(BASIC_PASSWORD_KEY);
     clientConfig.remove(OAUTH_SERVER_URI_KEY);
     clientConfig.remove(OAUTH_CREDENTIAL_KEY);
+    clientConfig.remove(OAUTH_GRANT_TYPE_KEY);
+    clientConfig.remove(OAUTH_USERNAME_KEY);
+    clientConfig.remove(OAUTH_PASSWORD_KEY);
     clientConfig.remove(OAUTH_PATH_KEY);
     clientConfig.remove(OAUTH_SCOPE_KEY);
     clientConfig.remove(KERBEROS_PRINCIPAL_KEY);
@@ -307,6 +323,10 @@ public class GravitinoAuthProvider {
     String credential = config.get(OAUTH_CREDENTIAL_KEY);
     String path = config.get(OAUTH_PATH_KEY);
     String scope = config.get(OAUTH_SCOPE_KEY);
+    String grantType =
+        config.getOrDefault(OAUTH_GRANT_TYPE_KEY, OAuth2GrantType.CLIENT_CREDENTIALS.value());
+    String username = config.get(OAUTH_USERNAME_KEY);
+    String password = config.get(OAUTH_PASSWORD_KEY);
 
     if (StringUtils.isBlank(serverUri)) {
       throw new IllegalArgumentException(
@@ -332,6 +352,9 @@ public class GravitinoAuthProvider {
     return DefaultOAuth2TokenProvider.builder()
         .withUri(serverUri)
         .withCredential(credential)
+        .withGrantType(OAuth2GrantType.fromValue(grantType))
+        .withUsername(username)
+        .withPassword(password)
         .withPath(normalizedPath)
         .withScope(scope)
         .build();

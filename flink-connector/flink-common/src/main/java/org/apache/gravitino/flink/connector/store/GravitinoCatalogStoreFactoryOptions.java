@@ -100,6 +100,9 @@ public class GravitinoCatalogStoreFactoryOptions {
   // OAuth2 config keys
   public static final String OAUTH2_SERVER_URI = "gravitino.client.oauth2.serverUri";
   public static final String OAUTH2_CREDENTIAL = "gravitino.client.oauth2.credential";
+  public static final String OAUTH2_GRANT_TYPE = "gravitino.client.oauth2.grantType";
+  public static final String OAUTH2_USERNAME = "gravitino.client.oauth2.username";
+  public static final String OAUTH2_PASSWORD = "gravitino.client.oauth2.password";
   public static final String OAUTH2_TOKEN_PATH = "gravitino.client.oauth2.tokenPath";
   public static final String OAUTH2_SCOPE = "gravitino.client.oauth2.scope";
 }

@@ -66,6 +66,33 @@ table.catalog-store.gravitino.gravitino.client.oauth2.credential: client-id:clie
 table.catalog-store.gravitino.gravitino.client.oauth2.scope: your-scope
 ```
 
+The `credential` property accepts the following formats:
+
+- `client_secret`
+- `client_id:client_secret`
+
+Both use the `client_credentials` grant, so the Flink job acts as a service account. Everything
+after the first `:` is the client secret, so a client secret may itself contain `:`.
+
+To request the token on behalf of the user who submitted the job instead of a service account,
+select the `password` grant explicitly and provide that user's username and password:
+
+| Property                                                               | Type   | Default Value        | Description                                        | Required                    |
+|------------------------------------------------------------------------|--------|----------------------|----------------------------------------------------|-----------------------------|
+| table.catalog-store.gravitino.gravitino.client.oauth2.grantType        | string | `client_credentials` | The grant type: `client_credentials` or `password`. | No                          |
+| table.catalog-store.gravitino.gravitino.client.oauth2.username         | string | (none)               | The username used by the `password` grant.          | Yes, for the password grant |
+| table.catalog-store.gravitino.gravitino.client.oauth2.password         | string | (none)               | The password used by the `password` grant.          | Yes, for the password grant |
+
+The grant type is independent of the credential, so a client ID such as `password` is not reserved
+and existing credentials keep their meaning. The password is sent to the token endpoint verbatim,
+so leading and trailing whitespace is significant.
+
+:::caution
+The credential, and the user password when the `password` grant is used, are stored in the Flink
+configuration in plain text. Restrict the permissions of the configuration file and do not commit
+credentials to version control.
+:::
+
 ## Kerberos Mode
 
 In Kerberos mode, use Flink security configurations to obtain a Kerberos ticket for accessing the Gravitino server. Configure `security.kerberos.login.principal` and `security.kerberos.login.keytab` for the Kerberos principal and keytab.
