@@ -120,8 +120,6 @@ import org.apache.gravitino.storage.relational.service.GlossaryTermBindingServic
 import org.apache.gravitino.storage.relational.service.GlossaryTermBindingService.LostBinding;
 import org.apache.gravitino.storage.relational.service.GlossaryTermBindingService.TargetType;
 import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
-import org.apache.gravitino.storage.relational.service.GlossaryTermRelService;
-import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
 import org.apache.gravitino.storage.relational.service.MetadataObjectService;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
@@ -1000,14 +998,14 @@ class TestGlossaryBindings extends TestJDBCBackend {
     String[] names = {old.name()};
     glossary.associateTerms(LAKE, table, names, null);
     glossary.associateMetricTerms(LAKE, model, "net_revenue", names, null);
-    glossary.alterTerm(LAKE, old.name(), TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
-    GlossaryTermRelService.getInstance()
-        .add(
-            GlossaryManager.resolveMetalakeId(LAKE),
-            old.id(),
-            successor.id(),
-            RelationType.REPLACED_BY);
-    assertEquals(2, glossary.listTermBindings(LAKE, old.name(), null, null, null).size());
+    glossary.alterTerm(
+        LAKE,
+        old.name(),
+        TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+        TermChange.setReplacement(successor.name()));
+    assertEquals(
+        Set.of(TermBinding.implementedBy(table), TermBinding.usedBy(model, "net_revenue")),
+        Set.copyOf(glossary.listTermBindings(LAKE, old.name(), null, null, null)));
     assertTrue(glossary.listTermBindings(LAKE, successor.name(), null, null, null).isEmpty());
   }
 
@@ -1088,13 +1086,14 @@ class TestGlossaryBindings extends TestJDBCBackend {
         () ->
             manager.associateMetricTerms(
                 LAKE, smObj, "net_revenue", new String[] {"CoreTerm"}, null));
+    as("lakeOwner", () -> manager.associateTerms(LAKE, smObj, new String[] {"CoreTerm"}, null));
     long beforeSchemaDrop = as("lakeOwner", () -> manager.getTerm(LAKE, "CoreTerm")).version();
     auditRecords.clear();
     SchemaMetaService.getInstance().deleteSchema(NameIdentifier.of(LAKE, CAT, SCH), true);
     assertEquals(
         beforeSchemaDrop + 1, as("lakeOwner", () -> manager.getTerm(LAKE, "CoreTerm")).version());
     assertEquals(1, auditRecords.size());
-    assertEquals(5, auditRecords.get(0).lostBindings().size());
+    assertEquals(6, auditRecords.get(0).lostBindings().size());
     assertTrue(
         as("lakeOwner", () -> manager.listTermBindings(LAKE, "CoreTerm", null, null, null))
             .isEmpty());
@@ -2060,6 +2059,33 @@ class TestGlossaryBindings extends TestJDBCBackend {
     openManager.associateMetricTerms(LAKE, smObj, "m_keep", new String[] {"LeafCleanupTerm"}, null);
     openManager.associateMetricTerms(LAKE, smObj, "m_drop", new String[] {"LeafCleanupTerm"}, null);
 
+    String[] termNames = {"LeafCleanupTerm"};
+    openManager.associateTerms(LAKE, smObj, termNames, null);
+    TermBinding direct = TermBinding.implementedBy(smObj);
+    TermBinding keep = TermBinding.usedBy(smObj, "m_keep");
+    TermBinding drop = TermBinding.usedBy(smObj, "m_drop");
+    Set<MetadataObject.Type> modelTypes = Set.of(MetadataObject.Type.SEMANTIC_MODEL);
+    assertEquals(
+        Set.of(direct, keep, drop),
+        Set.copyOf(openManager.listTermBindings(LAKE, termNames[0], null, modelTypes, null)));
+    assertEquals(
+        List.of(direct),
+        openManager.listTermBindings(
+            LAKE, termNames[0], TermBinding.Kind.IMPLEMENTED_BY, modelTypes, null));
+    assertEquals(
+        List.of(termNames[0]),
+        openManager.listObjectTerms(LAKE, smObj, null).stream()
+            .map(GlossaryTermEntity::name)
+            .toList());
+    openManager.associateMetricTerms(LAKE, smObj, "m_drop", null, termNames);
+    assertEquals(
+        Set.of(direct, keep),
+        Set.copyOf(openManager.listTermBindings(LAKE, termNames[0], null, null, null)));
+    openManager.associateTerms(LAKE, smObj, null, termNames);
+    assertEquals(List.of(keep), openManager.listTermBindings(LAKE, termNames[0], null, null, null));
+    openManager.associateMetricTerms(LAKE, smObj, "m_drop", termNames, null);
+    openManager.associateTerms(LAKE, smObj, termNames, null);
+
     // Overwrite removing m_drop cleans up only m_drop's binding.
     rev = openManager.getTerm(LAKE, "LeafCleanupTerm").version();
     auditRecords.clear();
@@ -2068,7 +2094,9 @@ class TestGlossaryBindings extends TestJDBCBackend {
     assertEquals(rev + 1, openManager.getTerm(LAKE, "LeafCleanupTerm").version());
     assertEquals(1, auditRecords.size());
     assertEquals("OVERWRITE_SEMANTIC_MODEL", auditRecords.get(0).triggeringOperation());
-    assertEquals(1, openManager.listTermBindings(LAKE, "LeafCleanupTerm", null, null, null).size());
+    assertEquals(
+        Set.of(direct, keep),
+        Set.copyOf(openManager.listTermBindings(LAKE, "LeafCleanupTerm", null, null, null)));
 
     // Rolled-back metric alter leaves m_keep binding intact and emits no audit record.
     rev = openManager.getTerm(LAKE, "LeafCleanupTerm").version();
@@ -2092,10 +2120,12 @@ class TestGlossaryBindings extends TestJDBCBackend {
                   throw new IllegalStateException("simulated metric alter failure");
                 }));
     assertEquals(rev, openManager.getTerm(LAKE, "LeafCleanupTerm").version());
-    assertEquals(1, openManager.listTermBindings(LAKE, "LeafCleanupTerm", null, null, null).size());
+    assertEquals(
+        Set.of(direct, keep),
+        Set.copyOf(openManager.listTermBindings(LAKE, "LeafCleanupTerm", null, null, null)));
     assertTrue(auditRecords.isEmpty());
 
-    // Dropping the semantic model cleans up remaining m_keep binding.
+    // Dropping the model retires both rows in one term revision.
     assertTrue(
         SemanticModelMetaService.getInstance()
             .deleteSemanticModel(NameIdentifier.of(schNs, smName)));
@@ -2770,6 +2800,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
     String[] all = {"Approved", "Other", "Draft"};
     openManager.associateTerms(LAKE, table, all, null);
     openManager.associateTerms(LAKE, view, all, null);
+    openManager.associateTerms(LAKE, model, all, null);
     String[] columns = {"customer_id", "email", "is_active"};
     String[] metrics = {"one", "two", "three"};
     for (int i = 0; i < 3; i++) {
@@ -2794,7 +2825,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
     assertArrayEquals(new String[] {"Visible"}, matches[0].getDomains());
     assertArrayEquals(new String[0], matches[1].getDomains());
     for (TermDTO match : matches) {
-      assertEquals(4, match.getBindings().size());
+      assertEquals(5, match.getBindings().size());
       assertEquals(Boolean.FALSE, match.getBindingsTruncated());
     }
     assertArrayEquals(new String[] {"Private"}, openManager.getTerm(LAKE, "Other").domains());
@@ -2838,8 +2869,8 @@ class TestGlossaryBindings extends TestJDBCBackend {
         assertEquals(
             isTable ? List.of("customer_id", "email") : List.of("one", "two"),
             result.getChildren().stream().map(ObjectTermsResponse.Child::getName).toList());
-        assertEquals(isTable ? 2 : 0, result.getTerms().length);
-        if (isTable) assertArrayEquals(new String[] {"Visible"}, result.getTerms()[0].getDomains());
+        assertEquals(2, result.getTerms().length);
+        assertArrayEquals(new String[] {"Visible"}, result.getTerms()[0].getDomains());
         TermDTO withDomain = result.getChildren().get(0).getTerms().get(0);
         TermDTO withoutDomain = result.getChildren().get(1).getTerms().get(0);
         assertEquals("Approved", withDomain.getName());
@@ -2867,7 +2898,8 @@ class TestGlossaryBindings extends TestJDBCBackend {
         IllegalArgumentException.class,
         () -> as("limited", () -> views.listTargetTermsWithChildren(LAKE, view, null)));
     assertArrayEquals(
-        new String[0], as("limited", () -> views.listTargetTermNames(LAKE, model, null, null)));
+        new String[] {"Approved", "Draft", "Other"},
+        as("limited", () -> views.listTargetTermNames(LAKE, model, null, null)));
     assertArrayEquals(
         new String[] {"Visible"},
         as("limited", () -> views.listDirectTargetTerms(LAKE, model, "one", null))[0].getDomains());

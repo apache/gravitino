@@ -22,7 +22,7 @@ info:
   license:
     name: Apache 2.0
     url: https://www.apache.org/licenses/LICENSE-2.0.html
-  version: 2.0.0-SNAPSHOT
+  version: 2.1.0-SNAPSHOT
   description: |
     Defines the specification for the first version of the Gravitino REST API.
 
@@ -92,6 +92,8 @@ paths:
 
   /metalakes/{metalake}/terms/{term}/hierarchy:
     $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1hierarchy"
+  /metalakes/{metalake}/terms/{term}/relations:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1relations"
 
   /metalakes/{metalake}/kb-articles:
     $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles"

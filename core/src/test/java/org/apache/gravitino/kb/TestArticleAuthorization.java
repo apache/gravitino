@@ -883,7 +883,8 @@ class TestArticleAuthorization extends TestJDBCBackend {
             Mockito.isNull(),
             Mockito.argThat(
                 article ->
-                    article.id().equals(draft.article().id()) && article.domainIds().size() == 1));
+                    article.id().equals(draft.article().id()) && article.domainIds().size() == 1),
+            Mockito.eq(true));
     var object = MetadataObjects.of(null, "draft", MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE);
     assertEquals("writer", as("writer", () -> owners.getOwner(LAKE, object)).orElseThrow().name());
     assertThrows(

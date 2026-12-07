@@ -285,6 +285,26 @@ class TestMetadataObjectTagOperations(unittest.TestCase):
                 error_handler=TAG_ERROR_HANDLER,
             )
 
+    def test_remove_legacy_tag_value(self) -> None:
+        operations = MetadataObjectTagOperations(
+            self.METALAKE_NAME,
+            MetadataObjects.of(
+                ["catalog", "schema", "table"], MetadataObject.Type.TABLE
+            ),
+            self.REST_CLIENT,
+        )
+        removed = [{"name": "data_domain", "value": "risk "}]
+        response = mock_base.mock_http_response(TagNamesListResponse(0, []).to_json())
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.post", return_value=response
+        ) as post:
+            self.assertEqual([], operations.assign_tags([], removed))
+            request = post.call_args.kwargs["json"]
+            self.assertEqual("risk ", request.tags_to_remove[0].value)
+            with self.assertRaises(ValueError):
+                operations.assign_tags(removed, [])
+            post.assert_called_once()
+
     def check_tag_equal(self, left: Tag, right: Tag) -> None:
         self.assertEqual(left.name(), right.name())
         self.assertEqual(left.comment(), right.comment())

@@ -49,7 +49,7 @@ version comparisons and grants on domains. Implementation Steps lists what each 
 2. **Hierarchy**: a term can have several broader (parent) terms, in any domain. Narrower (child)
    terms come from the other side. `RELATED` links two terms both ways. The server rejects cycles.
 3. **Bindings**: a term can be linked to catalogs, schemas, tables, views, columns, filesets,
-   topics and models (where the data is), and to semantic-model metrics (what is computed from it).
+   topics, models and semantic models. Individual metrics use terms independently of the model.
    Column bindings in Step 1 support table columns only; views themselves can be bound. A term
    lists its objects, and an object lists its terms. A binding never gives access to data.
 4. **Domains**: each term belongs to one governing domain. Omitting it at creation selects General. Domains group and filter terms. Definition privileges on a domain apply to its terms.
@@ -181,9 +181,9 @@ TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 busine
   endpoint names; inverse links are derived from live rows. The relation store and manager
   support typed reads in both directions. Extensions that edit these edges must check edit access,
   lock the source and endpoints under the hierarchy mutex, and advance the source revision and
-  business version in the same transaction. Public mutation and traversal APIs for these two
-  relation types are deferred. The REST hierarchy endpoint traverses only broader and narrower
-  terms.
+  business version in the same transaction. Term updates support `addContains`, `removeContains`,
+  `setReplacement` and `clearReplacement`. The relations endpoint lists direct neighbors in
+  either direction. The hierarchy endpoint traverses broader or narrower links transitively.
 - **Relation cleanup**: term deletion retires touching edges under the hierarchy mutex, and metalake
   deletion retires its edges and removes its mutex row under the exclusive parent fence. Relation
   deletion timestamps advance beyond retained timestamps in that metalake, avoiding primary-key
@@ -358,10 +358,10 @@ list uses the backing tag to identify assets.
 A binding links a term to the data behind it. A term page shows two kinds of bindings. An object
 page shows the terms linked to the object.
 
-| Kind               | Meaning                                        | Targets                                                                     | Example                                                                                        |
-| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| **Implemented by** | The object stores or computes the term         | `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`, `MODEL` | `Customer` is implemented by table `sales.public.customers` and column `customers.customer_id` |
-| **Used by**        | A semantic-model metric is built from the term | `METRIC`, identified by its existing `metric_id`                            | metric `net_revenue` uses `Net revenue` and `Order`                                            |
+| Kind               | Meaning                                        | Targets                                                                                       | Example                                                                                        |
+| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **Implemented by** | The object stores or computes the term         | `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`, `MODEL`, `SEMANTIC_MODEL` | `Customer` is implemented by table `sales.public.customers` and column `customers.customer_id` |
+| **Used by**        | A semantic-model metric is built from the term | `METRIC`, identified by its existing `metric_id`                                              | metric `net_revenue` uses `Net revenue` and `Order`                                            |
 
 **Column scope in Step 1**: `COLUMN` means a table column. Resolve its identity as
 `catalog.schema.table.column`, using the table and column IDs, and authorize through that table.
@@ -379,7 +379,7 @@ itself remains supported, but `children=true` on a view returns 400.
 
 Both kinds are stored in `glossary_term_binding`, using the target's own stable ID:
 
-- `target_type` identifies one of the eight Implemented by asset types, or `METRIC` for Used by.
+- `target_type` identifies the asset type for Implemented by, or `METRIC` for Used by.
   This is a binding-specific type; it does not add `METRIC` to `MetadataObject.Type`.
 - `target_id` is the asset's ID, the stable column ID for `COLUMN` (not a version-row ID), or the
   existing `semantic_model_metric_meta.metric_id` for `METRIC`. It is never the containing
@@ -453,10 +453,11 @@ Both can write bindings. The server checks each term in the request separately:
 - `?children=true` on a table or semantic model also returns the terms of each table column or
   metric that has readable terms. A schema tab or a metric table then loads in one call, not one
   call per column. On the server it is one query on `glossary_term_binding`, by the table and its
-  column IDs. For a semantic model, resolve its live metric IDs in a batch and query bindings
-  with `target_type = METRIC` and those IDs; do not query one metric at a time. Other types,
-  including VIEW, reject `children=true` with 400. Views still support listing their own terms
-  with no children.
+  column IDs. For a semantic model, one query selects both `SEMANTIC_MODEL` rows for
+  the model's ID and `METRIC` rows for the IDs of its live metrics. Visible direct model terms
+  appear in `terms` even when no metric has a visible term and `children` is empty.
+  Other types, including VIEW, reject `children=true` with 400. Views still support listing
+  their own terms with no children.
 
 **Cleanup**
 
@@ -575,9 +576,10 @@ pending-content rules are specified separately below.
 - **Decisions** target the stable ID and exact submitted version. Further proposals against the
   live term supersede the previous candidate. A conditional edit with the current candidate token
   continues from that candidate. Until a proposed rename is published, edits to an already
-  published term use its live name. Unpublished ownership follows the registered creator ID. Publication checks the base revision and referenced
-  identities under lock, then updates the definition, relationships and published pointer in
-  one transaction. Rejection keeps the previous published version. Existing definitions acquire
+  published term use its live name. Unpublished ownership follows the registered creator ID.
+  Publication checks the base revision, referenced identities and reviewer read access to every
+  added or removed relationship endpoint under lock. It updates the definition, relationships
+  and published pointer in one transaction. Rejection keeps the previous published version. Existing definitions acquire
   a baseline snapshot on first history access or mutation. Existing audit describes creation;
   a baseline does not imply a reviewer decision. The extension supplies reviewer authorization.
 - The server discovers a single `TermPublicationPolicy` using `ServiceLoader`. With no provider
@@ -783,6 +785,7 @@ All paths are under `/api/metalakes/{metalake}`. They follow the Tag, Policy and
 | Drop                   | `DELETE /terms/{term}`                                                           | -> `DropResponse`                                                        |
 | List Domain members    | `GET /domains/{domain}/definition-members`                                       | `limit`, `offset` -> `members`, `hasMore`                                |
 | Hierarchy              | `GET /terms/{term}/hierarchy?direction=BROADER\|NARROWER&status=`                | -> `TermTreeResponse`                                                    |
+| Direct relations       | `GET /terms/{term}/relations?direction=&status=`                                 | -> `TermListResponse`                                                    |
 | Bindings of a term     | `GET /terms/{term}/objects?kind=&types=&status=`                                 | -> `TermBindingListResponse`                                             |
 | Terms of an object     | `GET /objects/{type}/{fullName}/terms?details=&children=&status=`                | -> `NameListResponse` / `ObjectTermsResponse`                            |
 | Bind / unbind          | `POST /objects/{type}/{fullName}/terms`                                          | `TermsAssociateRequest{termsToAdd, termsToRemove}` -> `NameListResponse` |
@@ -810,10 +813,11 @@ TermCreateRequest     { name, definition, synonyms, status?, domains, broader, r
                         sourceRef, properties }
 TermUpdatesRequest    { expectedRevision?, updates: [rename, updateDefinition, setStatus, addSynonym, removeSynonym,
                         addDomain, removeDomain, addBroader, removeBroader, addRelated,
-                        removeRelated, updateLinks, setSourceRef, setProperty, removeProperty] }
+                        removeRelated, addContains, removeContains, setReplacement, clearReplacement,
+                        updateLinks, setSourceRef, setProperty, removeProperty] }
 TermDTO               { name, definition, synonyms, status, domains, broader, narrower, related,
-                        links, owner, sourceRef, properties, version, revisionToken, audit,
-                        matchedBy?: [{word, field: NAME | SYNONYM}],
+                        contains?, replacedBy?, links, owner, sourceRef, properties, version,
+                        revisionToken, audit, matchedBy?: [{word, field: NAME | SYNONYM}],
                         bindings?: [TermBindingDTO], bindingsTruncated? }
 TermBindingListResponse { bindings: [TermBindingDTO] }
 TermBindingDTO        { kind: implemented_by | used_by, object: MetadataObjectDTO, metric? }
@@ -822,10 +826,10 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
 ```
 
 - **Status filtering on reads**: `status` is optional on the term collection, get, hierarchy,
-  term-binding and reverse object/metric GET endpoints. With no filter, return any term the
-  caller is allowed to read. With a filter, apply both
-  authorization and that status to all terms: roots, list items, `broader`, `narrower`, `related`,
-  hierarchy nodes and terms inside object/metric responses. A named root that is hidden, missing
+  direct relations, term-binding and reverse object/metric GET endpoints. With no filter, return
+  any term the caller is allowed to read. With a filter, apply both authorization and that status
+  to roots, list items, `broader`, `narrower`, `related`, `contains`, `replacedBy`, hierarchy nodes
+  and terms inside object/metric responses. A named root that is hidden, missing
   or in another status returns 404, including on `/terms/{term}/objects`, even though that
   response contains only bindings. A list omits nonmatching terms; a hierarchy stops at each
   nonmatching or hidden node and does not traverse through it. An invalid status returns 400.
@@ -864,8 +868,7 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
   link list. On create, omitting `status` delegates publication to the server policy.
 - **Terms of an object**: `children=true` works on `table` and `semantic_model` after target-read
   authorization. It adds one entry to `children` for each table column or metric with terms
-  passing the authorization and optional status filter. A semantic model itself has no terms;
-  only its metrics do. A view supports its own terms, without `children=true`.
+  passing the authorization and optional status filter. A semantic model can have direct terms as well as terms on individual metrics. A view supports its own terms, without `children=true`.
 - **Binding list**: `GET /terms/{term}/objects` returns all matching bindings visible to the
   caller in one response. Check root visibility, status and target access in the same read
   snapshot. An empty list means no visible bindings matched.
@@ -918,9 +921,11 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
     without binding expansion. It is also usable by agents that do not use MCP.
   - On a `Term`: `broader()`, `narrower()`, and `listBindings(kind)` for all visible bindings.
   - `SupportsTerms` (`listTerms()`, `associateTerms(add, remove)`) on catalogs, schemas, tables,
-    views, table columns, filesets, topics and models. Tables also have `listColumnTerms()`;
-    views do not support column-term operations in Step 1.
-    `SemanticModel` has `listMetricTerms` and `associateMetricTerms`.
+    views, table columns, filesets, topics, models and semantic models. Tables also have
+    `listColumnTerms()`; views do not support column-term operations in Step 1.
+    `SemanticModel.supportsMetricTerms()` exposes metric-level operations. For direct model
+    bindings, Java applications use the object terms REST endpoint until
+    [Java client glossary support](https://github.com/apache/gravitino/issues/15549) is implemented.
 
 ### Web UI support
 
@@ -1629,7 +1634,8 @@ The users for these cases:
 
 **T11. Bindings**
 
-- T11.1 Bind and unbind a term on each of the 8 object types and on a metric.
+- T11.1 Bind and unbind a term on each supported object type, including a semantic model, and on
+  a metric.
 - T11.2 Binding a tag, a role or a term fails with 400. Binding a missing object or metric fails
   with 404.
 - T11.3 An object admin with VIEW but without term edit access binds an `APPROVED` term: it
@@ -1833,8 +1839,8 @@ The users for these cases:
 
 **T19. User documentation**
 
-- T19.1 Every request and response example in `docs/glossary.md` comes from a run of the
-  integration tests, not from hand writing.
+- T19.1 The request and response examples in `docs/manage-glossary-terms-in-gravitino.md` come
+  from running the integration tests.
 - T19.2 `./gradlew :docs:build` passes.
 
 ### Critical user journeys
@@ -2069,7 +2075,7 @@ publication. Public request/response shapes remain reusable; write behavior inte
 | Relations            | Several broader terms, related terms, cycle check, cleanup                                                                | Relation changes are reviewed                                                            |
 | Domain membership    | Explicit relations (Option A); one optional governing domain; filters and cleanup                                         | Same membership source; changes are reviewed and domains become the scope of grants      |
 | Tags                 | Ordinary tags on terms through the existing tag APIs                                                                      | Same                                                                                     |
-| Bindings             | Catalogs, schemas, tables, views, table columns, filesets, topics, models and metrics; both privilege paths               | Binding changes are reviewed, on both paths                                              |
+| Bindings             | Catalogs, schemas, tables, views, table columns, filesets, topics, models, semantic models and metrics; both grant paths  | Binding changes are reviewed, on both paths                                              |
 | Privileges           | Metalake grants; CREATE maintains own terms; MANAGE reads, edits and deletes any term; private drafts, deny and filtering | MANAGE retains scoped administration and adds approval/rejection; grants also on domains |
 | Status               | Default `APPROVED`, immediately readable with VIEW; ordinary status edits; no approval decision                           | Submitted by default; explicit approval required, including for MANAGE submissions       |
 | Changes              | Take effect at once; `TermChangeHandler` is the write hook                                                                | Always reviewed; proposed changes are kept apart; nobody approves their own change       |

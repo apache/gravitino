@@ -71,6 +71,7 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
 import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.GlossaryOperations.RelationDirection;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.glossary.TermBinding;
@@ -97,6 +98,8 @@ public class TestTermOperations extends BaseOperationsTest {
 
   private static final String BASE = "/metalakes/test/terms";
   private static final String TABLE_TERMS = "/metalakes/test/objects/table/dw.sales.table/terms";
+  private static final String MODEL_TERMS =
+      "/metalakes/test/objects/semantic_model/dw.sales.model/terms";
   private static final String METRIC_TERMS =
       "/metalakes/test/objects/semantic_model/dw.sales.model/metrics/revenue%20net/terms";
   private static final String ACCEPT_V1 = "application/vnd.gravitino.v1+json";
@@ -356,13 +359,15 @@ public class TestTermOperations extends BaseOperationsTest {
   @Test
   void testCreateAndFilter() throws Exception {
     TermDTO term = JsonUtils.objectMapper().readValue("{\"name\":\"Term\"}", TermDTO.class);
-    when(dispatcher.createTerm("test", TermSpec.builder("Term").build())).thenReturn(term);
+    when(dispatcher.createTerm("test", TermSpec.builder("Term").withContains("Part").build()))
+        .thenReturn(term);
     when(dispatcher.listTerms(
             "test", "Sales", "erm", GlossaryTerm.Status.APPROVED, List.of(), false))
         .thenReturn(new TermDTO[] {term});
     when(dispatcher.listTermNames("test", "Sales", "erm", GlossaryTerm.Status.APPROVED, List.of()))
         .thenReturn(new String[] {"Term"});
-    try (Response r = target(BASE).request().post(Entity.json("{\"name\":\"Term\"}"))) {
+    try (Response r =
+        target(BASE).request().post(Entity.json("{\"name\":\"Term\",\"contains\":[\"Part\"]}"))) {
       assertEquals(200, r.getStatus());
       assertTrue(MediaType.APPLICATION_JSON_TYPE.isCompatible(r.getMediaType()));
       assertEquals("Term", r.readEntity(TermResponse.class).getTerm().getName());
@@ -641,6 +646,39 @@ public class TestTermOperations extends BaseOperationsTest {
   }
 
   @Test
+  void testDirectTermRelationsOverHttp() throws Exception {
+    TermDTO term =
+        JsonUtils.objectMapper()
+            .readValue(
+                "{\"name\":\"Whole\",\"status\":\"APPROVED\",\"version\":1,\"revisionToken\":\"v\"}",
+                TermDTO.class);
+    when(dispatcher.listTermRelations(
+            "test", "Part", RelationDirection.CONTAINED_BY, GlossaryTerm.Status.APPROVED))
+        .thenReturn(new TermDTO[] {term});
+    try (Response r =
+        target(BASE + "/Part/relations")
+            .queryParam("direction", "contained_by")
+            .queryParam("status", "approved")
+            .request()
+            .get()) {
+      assertEquals(200, r.getStatus());
+      TermDTO[] neighbors = r.readEntity(TermListResponse.class).getTerms();
+      assertEquals(1, neighbors.length);
+      assertEquals("Whole", neighbors[0].getName());
+    }
+    try (Response r = target(BASE + "/Part/relations").request().get()) {
+      assertEquals(400, r.getStatus());
+    }
+    try (Response r =
+        target(BASE + "/Part/relations").queryParam("direction", "unknown").request().get()) {
+      assertEquals(400, r.getStatus());
+      String message = r.readEntity(ErrorResponse.class).getMessage();
+      assertTrue(message.contains("unknown"), message);
+      assertTrue(message.contains(Arrays.toString(RelationDirection.values())), message);
+    }
+  }
+
+  @Test
   void testCaseInsensitiveHierarchyDirection() throws Exception {
     TermDTO term =
         JsonUtils.objectMapper()
@@ -715,6 +753,8 @@ public class TestTermOperations extends BaseOperationsTest {
     ObjectTermsResponse detail =
         new ObjectTermsResponse(
             new TermDTO[] {term}, List.of(new ObjectTermsResponse.Child("amount", List.of(term))));
+    when(dispatcher.listTargetTermNames("test", model, null, null)).thenReturn(names);
+    when(dispatcher.associateTerms("test", model, null, names, null)).thenReturn(names);
     when(dispatcher.listTargetTermNames("test", table, null, null)).thenReturn(names);
     when(dispatcher.listTargetTermNames("test", model, "revenue net", null)).thenReturn(names);
     when(dispatcher.listTargetTermsWithChildren("test", table, GlossaryTerm.Status.APPROVED))
@@ -738,7 +778,7 @@ public class TestTermOperations extends BaseOperationsTest {
       assertEquals("Revenue", direct.getTerms()[0].getName());
       assertTrue(direct.getChildren().isEmpty());
     }
-    for (String path : List.of(TABLE_TERMS, METRIC_TERMS)) {
+    for (String path : List.of(TABLE_TERMS, MODEL_TERMS, METRIC_TERMS)) {
       for (String accept : List.of(MediaType.APPLICATION_JSON, ACCEPT_V1, NORMALIZED_JSON_ACCEPT)) {
         MediaType expected =
             accept.equals(ACCEPT_V1)

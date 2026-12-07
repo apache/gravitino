@@ -40,6 +40,7 @@ public class TestTermSpec {
     Assertions.assertEquals(0, spec.domains().length);
     Assertions.assertEquals(0, spec.broader().length);
     Assertions.assertEquals(0, spec.related().length);
+    Assertions.assertEquals(0, spec.contains().length);
     Assertions.assertEquals(0, spec.links().length);
     Assertions.assertTrue(spec.properties().isEmpty());
   }
@@ -57,6 +58,7 @@ public class TestTermSpec {
             .withDomains("Sales")
             .withBroader("Customer")
             .withRelated("Churn")
+            .withContains("Account")
             .withLinks(link)
             .withSourceRef("datahub:urn:li:glossaryTerm:ActiveCustomer")
             .withProperties(properties)
@@ -68,6 +70,7 @@ public class TestTermSpec {
     Assertions.assertArrayEquals(new String[] {"Sales"}, spec.domains());
     Assertions.assertArrayEquals(new String[] {"Customer"}, spec.broader());
     Assertions.assertArrayEquals(new String[] {"Churn"}, spec.related());
+    Assertions.assertArrayEquals(new String[] {"Account"}, spec.contains());
     Assertions.assertArrayEquals(new TermLink[] {link}, spec.links());
     Assertions.assertEquals(
         "datahub:urn:li:glossaryTerm:ActiveCustomer", spec.sourceRef().orElse(null));
@@ -76,6 +79,8 @@ public class TestTermSpec {
     // The spec keeps its own copies.
     properties.put("other", "x");
     spec.synonyms()[0] = "changed";
+    spec.contains()[0] = "changed";
+    Assertions.assertArrayEquals(new String[] {"Account"}, spec.contains());
     Assertions.assertEquals(ImmutableMap.of("owner_team", "sales"), spec.properties());
     Assertions.assertArrayEquals(new String[] {"active user"}, spec.synonyms());
 
@@ -87,6 +92,7 @@ public class TestTermSpec {
             .withDomains("Sales")
             .withBroader("Customer")
             .withRelated("Churn")
+            .withContains("Account")
             .withLinks(link)
             .withSourceRef("datahub:urn:li:glossaryTerm:ActiveCustomer")
             .withProperties(ImmutableMap.of("owner_team", "sales"))
@@ -108,6 +114,7 @@ public class TestTermSpec {
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> builder.withDomains("Finance", "Sales"));
     Assertions.assertThrows(IllegalArgumentException.class, () -> builder.withBroader(""));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> builder.withContains(" "));
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> builder.withRelated("Order", null));
     Assertions.assertThrows(
