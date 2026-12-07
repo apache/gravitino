@@ -453,7 +453,7 @@ paths:
             example: IMPLEMENTED_BY
         - in: query
           name: types
-          description: Filter by metadata object types. Use SEMANTIC_MODEL for metrics.
+          description: Filter by metadata object types. SEMANTIC_MODEL matches both direct model and metric bindings. Use kind to distinguish them.
           schema:
             type: array
             items:
@@ -492,9 +492,8 @@ paths:
         name: type
         required: true
         description: >-
-          Accepts CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC and MODEL, ignoring case.
-          GET also accepts SEMANTIC_MODEL. A semantic model has no direct terms; use children=true
-          to read its metrics or the named metric endpoint to change their bindings.
+          Accepts CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL and SEMANTIC_MODEL, ignoring case.
+          Use children=true to include metric terms and the named metric endpoint to change them.
         schema:
           type: string
       - in: path
@@ -743,7 +742,7 @@ components:
               properties:
                 type:
                   type: string
-                  enum: [catalog, schema, table, view, column, fileset, topic, model]
+                  enum: [catalog, schema, table, view, column, fileset, topic, model, semantic_model]
           not:
             required: [metric]
         - type: object

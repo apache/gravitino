@@ -26,6 +26,7 @@ import org.apache.gravitino.storage.relational.mapper.GlossaryTermBindingMapper;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SchemaMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.SemanticModelMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelMetricMapper;
 import org.apache.gravitino.storage.relational.mapper.TableColumnMapper;
 import org.apache.gravitino.storage.relational.mapper.TableMetaMapper;
@@ -153,7 +154,7 @@ public class GlossaryTermBindingBaseSQLProvider {
         + ") ORDER BY b.term_id, b.target_type, b.target_id";
   }
 
-  /** Lists live bindings on any live metric of a semantic model. */
+  /** Lists live bindings on a semantic model and its live metrics. */
   public String listBySemanticModel(
       @Param("metalakeId") long metalakeId, @Param("semanticModelId") long semanticModelId) {
     return "SELECT "
@@ -161,10 +162,11 @@ public class GlossaryTermBindingBaseSQLProvider {
         + " FROM "
         + TABLE
         + " b WHERE b.metalake_id=#{metalakeId} AND b.deleted_at=0"
-        + " AND b.target_type='METRIC' AND b.target_id IN ("
+        + " AND ((b.target_type='SEMANTIC_MODEL' AND b.target_id=#{semanticModelId})"
+        + " OR (b.target_type='METRIC' AND b.target_id IN ("
         + "SELECT m.metric_id FROM "
         + SemanticModelMetricMapper.TABLE_NAME
-        + " m WHERE m.semantic_model_id=#{semanticModelId} AND m.deleted_at=0)"
+        + " m WHERE m.semantic_model_id=#{semanticModelId} AND m.deleted_at=0)))"
         + " ORDER BY b.term_id, b.target_type, b.target_id";
   }
 
@@ -211,6 +213,11 @@ public class GlossaryTermBindingBaseSQLProvider {
         + " WHERE schema_id IN "
         + inSchemas
         + " AND deleted_at=0)) OR "
+        + "(b.target_type='SEMANTIC_MODEL' AND b.target_id IN (SELECT semantic_model_id FROM "
+        + SemanticModelMetaMapper.TABLE_NAME
+        + " WHERE schema_id IN "
+        + inSchemas
+        + " AND deleted_at=0)) OR "
         + "(b.target_type='METRIC' AND b.target_id IN (SELECT metric_id FROM "
         + SemanticModelMetricMapper.TABLE_NAME
         + " WHERE schema_id IN "
@@ -248,6 +255,9 @@ public class GlossaryTermBindingBaseSQLProvider {
         + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
         + "(b.target_type='MODEL' AND b.target_id IN (SELECT model_id FROM "
         + ModelMetaMapper.TABLE_NAME
+        + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
+        + "(b.target_type='SEMANTIC_MODEL' AND b.target_id IN (SELECT semantic_model_id FROM "
+        + SemanticModelMetaMapper.TABLE_NAME
         + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
         + "(b.target_type='METRIC' AND b.target_id IN (SELECT metric_id FROM "
         + SemanticModelMetricMapper.TABLE_NAME
