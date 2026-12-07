@@ -28,6 +28,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.exceptions.FunctionAlreadyExistsException;
 import org.apache.gravitino.exceptions.NoSuchFunctionException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.function.Function;
 import org.apache.gravitino.function.FunctionChange;
 import org.apache.gravitino.function.FunctionDefinition;
@@ -148,8 +149,13 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
     // Validate schema exists in the underlying catalog
     schemaOps.loadSchema(schemaIdent);
 
-    return managedFunctionOps.registerFunction(
-        ident, comment, functionType, deterministic, definitions);
+    try {
+      return managedFunctionOps.registerFunction(
+          ident, comment, functionType, deterministic, definitions);
+    } catch (NoSuchSchemaException e) {
+      throw new OptimisticLockException(
+          e, "Schema %s disappeared while registering function %s", schemaIdent, ident);
+    }
   }
 
   /**

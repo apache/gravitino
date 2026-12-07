@@ -237,14 +237,15 @@ public class TestFunctionMetaService extends TestJDBCBackend {
     SchemaOperationDispatcher schemas = mock(SchemaOperationDispatcher.class);
     CountDownLatch validated = new CountDownLatch(1);
     CountDownLatch dropped = new CountDownLatch(1);
-    FunctionOperationDispatcher first =
-        dispatcher(
-            schemas,
-            () -> {
+    when(schemas.loadSchema(schema))
+        .thenAnswer(
+            call -> {
+              assertNotNull(backend.get(schema, Entity.EntityType.SCHEMA));
               validated.countDown();
               await(dropped);
-              return definition.id();
+              return null;
             });
+    FunctionOperationDispatcher first = dispatcher(schemas, definition::id);
     ExecutorService executor = Executors.newSingleThreadExecutor();
     try {
       Future<?> create = executor.submit(() -> register(first, definition, "new"));
@@ -253,13 +254,69 @@ public class TestFunctionMetaService extends TestJDBCBackend {
       dropped.countDown();
       ExecutionException failure =
           assertThrows(ExecutionException.class, () -> create.get(30, TimeUnit.SECONDS));
-      assertInstanceOf(NoSuchSchemaException.class, failure.getCause());
+      assertInstanceOf(OptimisticLockException.class, failure.getCause());
+      assertInstanceOf(NoSuchSchemaException.class, failure.getCause().getCause());
       assertNull(
           SessionUtils.getWithoutCommit(
               FunctionMetaMapper.class, m -> m.selectFunctionMetaByIdForUpdate(definition.id())));
       assertTrue(listFunctionVersions(definition.id()).isEmpty());
     } finally {
       dropped.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void missingSchemaAtValidationStillReturnsNotFound() throws Exception {
+    FunctionEntity definition = functionForRace();
+    NameIdentifier schema = NameIdentifier.of(definition.namespace().levels());
+    SchemaOperationDispatcher schemas = mock(SchemaOperationDispatcher.class);
+    when(schemas.loadSchema(schema))
+        .thenThrow(new NoSuchSchemaException("Missing schema %s", schema));
+    FunctionOperationDispatcher first = dispatcher(schemas, definition::id);
+    assertThrows(NoSuchSchemaException.class, () -> register(first, definition, "new"));
+    assertTrue(listFunctionVersions(definition.id()).isEmpty());
+  }
+
+  @TestTemplate
+  void functionDropWaitsForFilesetSchemaDrop() throws Exception {
+    FunctionEntity definition = functionForRace();
+    FunctionMetaService functions = FunctionMetaService.getInstance();
+    functions.insertFunction(definition, false);
+    NameIdentifier name = definition.nameIdentifier();
+    NameIdentifier schema = NameIdentifier.of(name.namespace().levels());
+    Long schemaId = functions.getFunctionPOByIdentifier(name).schemaId();
+    CountDownLatch started = new CountDownLatch(1);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      SessionUtils.beginTransaction();
+      Future<?> drop;
+      try {
+        assertNotNull(
+            SessionUtils.getWithoutCommit(
+                SchemaMetaMapper.class, m -> m.selectSchemaMetaByIdForUpdate(schemaId)));
+        drop =
+            executor.submit(
+                () -> {
+                  started.countDown();
+                  return functions.deleteFunction(name);
+                });
+        assertTrue(started.await(30, TimeUnit.SECONDS));
+        assertThrows(TimeoutException.class, () -> drop.get(500, TimeUnit.MILLISECONDS));
+        assertNotNull(SchemaMetaService.getInstance().deleteSchemaAndGet(schema, false, true));
+        SessionUtils.commitTransaction();
+      } finally {
+        if (SessionUtils.isInTransaction()) {
+          SessionUtils.rollbackTransaction();
+        }
+      }
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> drop.get(30, TimeUnit.SECONDS));
+      assertInstanceOf(NoSuchEntityException.class, failure.getCause());
+      assertFalse(backend.exists(schema, Entity.EntityType.SCHEMA));
+      assertFalse(backend.exists(name, Entity.EntityType.FUNCTION));
+      assertVersionSoftDeleted(listFunctionVersions(definition.id()), 1);
+    } finally {
       executor.shutdownNow();
     }
   }

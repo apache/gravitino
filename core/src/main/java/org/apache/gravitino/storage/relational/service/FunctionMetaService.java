@@ -145,7 +145,15 @@ public class FunctionMetaService {
   public boolean deleteFunction(NameIdentifier ident) {
     FunctionPO functionPO = getFunctionPOByIdentifier(ident);
 
-    deleteFunctionWithVersion(ident, functionPO);
+    // A schema drop enumerates functions and deletes them while holding the exclusive schema
+    // lock. Join the parent lock order before deleting a function independently.
+    SchemaMetaService.getInstance()
+        .doWithSchemaWriteLock(
+            ident,
+            functionPO.schemaId(),
+            functionPO.catalogId(),
+            functionPO.metalakeId(),
+            () -> deleteFunctionWithVersion(ident, functionPO));
     return true;
   }
 
