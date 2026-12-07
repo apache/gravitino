@@ -77,8 +77,10 @@ privileges apply. See [Glossary privileges](./security/access-control.md#glossar
 
 A binding records how a term relates to data. The column `dw.s.orders.amount` **implements**
 the definition of `Order amount` (`IMPLEMENTED_BY`). The metric `volume` in the `dw.s.metrics`
-[semantic model](./semantic-models.md) **uses** that definition (`USED_BY`). Readers can follow
-either binding from the term or from the object, subject to their existing access.
+[semantic model](./semantic-models.md) **uses** that definition (`USED_BY`). The semantic model
+itself can also implement a term. You can add or remove its direct binding independently of its
+metric bindings. Readers can follow each binding from the term or from the object, subject to
+their existing access.
 
 For the requests that establish these bindings, see
 [Bind the definition to data](./manage-glossary-terms-in-gravitino.md#bind-the-definition-to-data).
