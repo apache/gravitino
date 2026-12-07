@@ -24,6 +24,7 @@ import com.google.common.collect.Maps;
 import java.util.HashMap;
 import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.flink.configuration.Configuration;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergPropertiesUtils;
 import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
@@ -52,9 +53,33 @@ public class IcebergPropertiesConverter
           GravitinoCatalogStoreFactoryOptions.BASIC_USERNAME, AuthProperties.BASIC_USERNAME,
           GravitinoCatalogStoreFactoryOptions.BASIC_PASSWORD, AuthProperties.BASIC_PASSWORD);
 
+  // ICEBERG_CATALOG_CONFIG_TO_GRAVITINO maps the Iceberg name of the data access mode to its
+  // Gravitino name, data-access. The Gravitino name maps to itself: it is the name that the Flink
+  // documentation uses and that GravitinoIcebergCatalog names in the error of a rejected catalog.
   @Override
   public String transformPropertyToGravitinoCatalog(String configKey) {
-    return IcebergPropertiesUtils.ICEBERG_CATALOG_CONFIG_TO_GRAVITINO.get(configKey);
+    String gravitinoKey = IcebergPropertiesUtils.ICEBERG_CATALOG_CONFIG_TO_GRAVITINO.get(configKey);
+    if (gravitinoKey == null
+        && IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS.equals(configKey)) {
+      gravitinoKey = configKey;
+    }
+    return gravitinoKey;
+  }
+
+  // A catalog can be created with both names. Then the value of the Iceberg name is stored, as it
+  // is the one that the inner catalog gets
+  // (GravitinoIcebergCatalogFactory.toIcebergCatalogOptions).
+  @Override
+  public Map<String, String> toGravitinoCatalogProperties(Configuration flinkConf) {
+    Map<String, String> gravitinoProperties =
+        CatalogPropertiesConverter.super.toGravitinoCatalogProperties(flinkConf);
+    String icebergName =
+        flinkConf.toMap().get(IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION);
+    if (icebergName != null) {
+      gravitinoProperties.put(
+          IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS, icebergName);
+    }
+    return gravitinoProperties;
   }
 
   @Override

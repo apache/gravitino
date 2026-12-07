@@ -114,6 +114,7 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
   @VisibleForTesting
   Map<String, String> toIcebergCatalogOptions(Map<String, String> catalogOptions) {
     Map<String, String> icebergCatalogOptions = Maps.newHashMap(catalogOptions);
+    renameDataAccess(icebergCatalogOptions);
     String catalogBackend =
         catalogOptions.get(IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND);
     // catalogBackend is only present here on the CREATE CATALOG path (raw user SQL options). On
@@ -131,6 +132,19 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
     // `catalog-type=iceberg` when building the native Iceberg catalog instance.
     icebergCatalogOptions.put(CommonCatalogOptions.CATALOG_TYPE.key(), "iceberg");
     return icebergCatalogOptions;
+  }
+
+  // The options of CREATE CATALOG are not converted, so data-access can arrive here under its
+  // Gravitino name; a catalog that was stored with it as a bypass property is loaded with that
+  // name as well. The Iceberg catalog of a REST backend takes the property under its Iceberg name,
+  // header.X-Iceberg-Access-Delegation. An Iceberg name that is given as well is kept.
+  private static void renameDataAccess(Map<String, String> icebergCatalogOptions) {
+    String dataAccess =
+        icebergCatalogOptions.remove(IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS);
+    if (dataAccess != null) {
+      icebergCatalogOptions.putIfAbsent(
+          IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION, dataAccess);
+    }
   }
 
   // Copies catalog-backend into catalog-type so the CREATE CATALOG path lines up with the

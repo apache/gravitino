@@ -20,6 +20,7 @@
 package org.apache.gravitino.flink.connector.iceberg;
 
 import com.google.common.collect.ImmutableMap;
+import java.util.HashMap;
 import java.util.Map;
 import org.apache.flink.table.catalog.Catalog;
 import org.apache.flink.table.catalog.CommonCatalogOptions;
@@ -157,5 +158,96 @@ class TestGravitinoIcebergCatalogFactory {
             IllegalStateException.class, () -> factory.toIcebergCatalogOptions(options));
     String msg = exception.getMessage();
     Assertions.assertTrue(msg != null && msg.contains("GravitinoCatalogManager"));
+  }
+
+  @Test
+  void testDataAccessIsPassedToTheInnerCatalogUnderItsIcebergName() {
+    for (String name :
+        new String[] {
+          IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
+          IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION
+        }) {
+      for (String value :
+          new String[] {
+            IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS, "remote-signing"
+          }) {
+        assertTheInnerCatalogGets(name, value);
+      }
+    }
+  }
+
+  private void assertTheInnerCatalogGets(String name, String value) {
+    Map<String, String> options = new HashMap<>();
+    options.put(
+        IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+        IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST);
+    options.put(
+        IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_URI, "http://localhost:9001/iceberg/");
+    // Pre-set so the REST auth-propagation branch, which needs a GravitinoCatalogManager, is
+    // skipped.
+    options.put(AuthProperties.AUTH_TYPE, "none");
+    options.put(name, value);
+    Map<String, String> given = new HashMap<>(options);
+
+    Map<String, String> result = factory.toIcebergCatalogOptions(options);
+    String written = name + "=" + value;
+
+    // Whichever of the two names is used, the inner catalog gets the value under the Iceberg name
+    // only.
+    Assertions.assertEquals(
+        value, result.get(IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION), written);
+    Assertions.assertFalse(
+        result.containsKey(IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS), written);
+    Assertions.assertEquals(
+        IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+        result.get(IcebergPropertiesConstants.ICEBERG_CATALOG_TYPE),
+        written);
+    // The given options are not changed.
+    Assertions.assertEquals(given, options, written);
+  }
+
+  @Test
+  void testACatalogWithoutTheDataAccessModeGetsNone() {
+    Map<String, String> options =
+        ImmutableMap.of(
+            IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+            IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+            IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_URI,
+            "http://localhost:9001/iceberg/",
+            AuthProperties.AUTH_TYPE,
+            "none");
+
+    Map<String, String> result = factory.toIcebergCatalogOptions(options);
+
+    Assertions.assertFalse(
+        result.containsKey(IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION),
+        "the inner catalog gets no data access mode");
+    Assertions.assertFalse(
+        result.containsKey(IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS));
+  }
+
+  @Test
+  void testTheIcebergNameOfTheDataAccessModeIsKeptWhenBothNamesAreGiven() {
+    Map<String, String> options =
+        ImmutableMap.of(
+            IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+            IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+            IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_URI,
+            "http://localhost:9001/iceberg/",
+            AuthProperties.AUTH_TYPE,
+            "none",
+            IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
+            IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS,
+            IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION,
+            "remote-signing");
+
+    Map<String, String> result = factory.toIcebergCatalogOptions(options);
+
+    // The Iceberg name that is given is not overwritten, and the Gravitino name is gone.
+    Assertions.assertEquals(
+        "remote-signing", result.get(IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION));
+    Assertions.assertFalse(
+        result.containsKey(IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS),
+        "the Gravitino name is not given to the inner catalog");
   }
 }

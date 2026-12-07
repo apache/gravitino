@@ -20,6 +20,9 @@
 package org.apache.gravitino.flink.connector.iceberg;
 
 import com.google.common.collect.ImmutableMap;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.catalog.CommonCatalogOptions;
@@ -199,5 +202,100 @@ public class TestIcebergPropertiesConverter {
     Assertions.assertTrue(
         CONVERTER.toRestAuthProperties(ImmutableMap.of()).isEmpty(),
         "No auth type configured should yield no REST auth properties");
+  }
+
+  @Test
+  void testDataAccessIsStoredUnderItsGravitinoName() {
+    for (String name : namesOfTheDataAccessMode()) {
+      Map<String, String> stored = storedRestCatalogCreatedWith(name);
+
+      // Whichever of the two names is used, the catalog is stored with the Gravitino name.
+      Assertions.assertEquals(
+          ImmutableMap.of(
+              IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+              IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+              IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
+              IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS),
+          stored,
+          name);
+    }
+  }
+
+  @Test
+  void testACatalogStoredWithTheGravitinoNameIsLoadedWithTheIcebergName() {
+    for (String name : namesOfTheDataAccessMode()) {
+      Map<String, String> stored = storedRestCatalogCreatedWith(name);
+
+      // A session that loads the catalog gets these options for the factory.
+      Map<String, String> loaded = CONVERTER.toFlinkCatalogProperties(stored);
+
+      Assertions.assertEquals(
+          IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS,
+          loaded.get(IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION),
+          name);
+      Assertions.assertFalse(
+          loaded.containsKey(IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS), name);
+    }
+  }
+
+  private static String[] namesOfTheDataAccessMode() {
+    return new String[] {
+      IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
+      IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION
+    };
+  }
+
+  /** Returns the Gravitino properties of a REST catalog created with the data access mode. */
+  private static Map<String, String> storedRestCatalogCreatedWith(String name) {
+    return CONVERTER.toGravitinoCatalogProperties(
+        Configuration.fromMap(
+            ImmutableMap.of(
+                IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+                IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+                name,
+                IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS)));
+  }
+
+  @Test
+  void testTheValueOfTheIcebergNameIsStoredWhenBothNamesAreGiven() {
+    // The converter reads the options in the order in which the configuration lists them. That
+    // order shall not decide which of the two values is stored.
+    for (List<String> order :
+        Arrays.asList(
+            Arrays.asList(
+                IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION,
+                IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS),
+            Arrays.asList(
+                IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
+                IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION))) {
+      Configuration options = optionsListedIn(order);
+      options.setString(
+          IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
+          IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS);
+      options.setString(IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION, "remote-signing");
+
+      Map<String, String> stored = CONVERTER.toGravitinoCatalogProperties(options);
+
+      Assertions.assertEquals(
+          ImmutableMap.of(
+              IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS, "remote-signing"),
+          stored,
+          order.toString());
+    }
+  }
+
+  /** Returns options that list their entries in the given order; the values are set afterwards. */
+  private static Configuration optionsListedIn(List<String> keys) {
+    return new Configuration() {
+      @Override
+      public Map<String, String> toMap() {
+        Map<String, String> values = super.toMap();
+        Map<String, String> listed = new LinkedHashMap<>();
+        for (String key : keys) {
+          listed.put(key, values.get(key));
+        }
+        return listed;
+      }
+    };
   }
 }
