@@ -128,7 +128,7 @@ public final class GlossaryTermRevisions {
     public Snapshot withCandidateReferenceNames(
         Map<Long, String> previousNames, Set<Long> originalRelated, @Nullable Long creatorId) {
       Snapshot snapshot = withReferenceNames(previousNames, originalRelated, creatorId);
-      for (Set<Long> members : List.of(broader, related)) {
+      for (Set<Long> members : List.of(broader, related, contains)) {
         Set<String> distinctNames = new HashSet<>();
         for (long id : members) {
           String name = snapshot.referenceNames().get(id);
@@ -145,12 +145,34 @@ public final class GlossaryTermRevisions {
   /** Freezes the proposed definition and its final relationships in one transaction. */
   public static Snapshot captureSnapshot(
       long lake, GlossaryTermEntity term, Set<Long> domains, Set<Long> broader, Set<Long> related) {
+    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
+    return captureSnapshot(
+        lake,
+        term,
+        domains,
+        broader,
+        related,
+        edges.neighbors(lake, term.id(), RelationType.CONTAINS, false),
+        edges.replacement(lake, term.id()));
+  }
+
+  /** Freezes the final outgoing links of a proposed or published definition. */
+  public static Snapshot captureSnapshot(
+      long lake,
+      GlossaryTermEntity term,
+      Set<Long> domains,
+      Set<Long> broader,
+      Set<Long> related,
+      Set<Long> contains,
+      @Nullable Long replacedBy) {
     return captureSnapshot(
         GlossaryTermMetaService.getInstance().toPO(term, lake),
         List.of(term.synonyms()),
         domains,
         broader,
-        related);
+        related,
+        contains,
+        replacedBy);
   }
 
   private static Snapshot captureSnapshot(
@@ -158,22 +180,21 @@ public final class GlossaryTermRevisions {
       List<String> synonyms,
       Set<Long> domains,
       Set<Long> broader,
-      Set<Long> related) {
+      Set<Long> related,
+      Set<Long> contains,
+      @Nullable Long replacedBy) {
     Map<Long, String> names = new HashMap<>();
     for (DomainPO domain : loadDomainsById(domains)) {
       names.put(domain.domainId(), domain.domainName());
     }
-    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
-    long lake = definition.getMetalakeId();
-    long id = definition.getTermId();
     return new Snapshot(
         definition,
         synonyms,
         names,
         broader,
         related,
-        edges.neighbors(lake, id, RelationType.CONTAINS, false),
-        edges.replacement(lake, id),
+        contains,
+        replacedBy,
         Set.of(),
         Map.of(),
         null);
@@ -202,7 +223,9 @@ public final class GlossaryTermRevisions {
                         terms.synonyms(termId),
                         GlossaryTermDomainService.getInstance().domainIds(lake, termId),
                         relations.listBroader(lake, termId),
-                        relations.listRelated(lake, termId));
+                        relations.listRelated(lake, termId),
+                        relations.neighbors(lake, termId, RelationType.CONTAINS, false),
+                        relations.replacement(lake, termId));
                   });
           recordTermRevision(
               lake, baseline, baseline.definition().getCurrentVersion(), State.PUBLISHED, null);
