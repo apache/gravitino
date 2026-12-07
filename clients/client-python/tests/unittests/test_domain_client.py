@@ -719,16 +719,25 @@ class TestDomainClient(unittest.TestCase):
     def test_tag_value_utf16_length(self):
         for value in ("x" * 256, "😀" * 128):
             self.assertEqual(value, TagValue("tag", value).value())
-        for value in ("😀" * 129, "😀" * 128 + "x"):
-            with self.assertRaises(IllegalArgumentException):
-                TagValue("tag", value)
+            TagValue.validate_value(value)
+        for value in ("x" * 257, "😀" * 129, "😀" * 128 + "x"):
+            with self.subTest(value=value):
+                self.assertEqual(value, TagValue("tag", value).value())
+                with self.assertRaises(IllegalArgumentException):
+                    TagValue.validate_value(value)
+
+    def test_legacy_tag_value_preserves_whitespace(self):
+        for value in (" finance", "finance ", "\tfinance", "finance\n"):
+            with self.subTest(value=value):
+                self.assertEqual(value, TagValue("tag", value).value())
+                with self.assertRaises(IllegalArgumentException):
+                    TagValue.validate_value(value)
 
     def test_value_and_filter_validation(self):
         for name, value in (
             (None, None),
             (" ", None),
             ("tag", " "),
-            ("tag", "x" * 257),
         ):
             with self.subTest(name=name, value=value):
                 with self.assertRaises(IllegalArgumentException):
