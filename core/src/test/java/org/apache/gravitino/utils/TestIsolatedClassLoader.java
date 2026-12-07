@@ -22,6 +22,7 @@ package org.apache.gravitino.utils;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -32,6 +33,7 @@ import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.stream.Collectors;
@@ -397,26 +399,42 @@ public class TestIsolatedClassLoader {
         exception.getMessage().contains("GRAVITINO_HOME"), exception.getMessage());
   }
 
-  /** Closing one loader must not close a jar that another loader is still reading from. */
+  /**
+   * Closing a loader closes the resource streams it opened, but not those of another loader that
+   * reads the same jar.
+   */
   @Test
-  public void testResourceReadSurvivesCloseOfLoaderSharingJar() throws Exception {
+  public void testCloseLoaderClosesOnlyItsOwnResourceStreams() throws Exception {
     String resource = PROVIDER.replace('.', '/') + ".class";
     IsolatedClassLoader first = newFixtureLoader();
     IsolatedClassLoader second = newFixtureLoader();
-    try {
-      try (InputStream firstStream =
-          first.withClassLoader(cl -> cl.getResourceAsStream(resource))) {
-        Assertions.assertNotNull(firstStream);
-      }
-      try (InputStream secondStream =
-          second.withClassLoader(cl -> cl.getResourceAsStream(resource))) {
-        Assertions.assertNotNull(secondStream);
-        first.close();
-        Assertions.assertTrue(secondStream.readAllBytes().length > 0);
-      }
-    } finally {
+    try (InputStream firstStream = first.withClassLoader(cl -> cl.getResourceAsStream(resource));
+        InputStream secondStream = second.withClassLoader(cl -> cl.getResourceAsStream(resource))) {
+      Assertions.assertNotNull(firstStream);
+      Assertions.assertNotNull(secondStream);
+
       first.close();
+
+      Assertions.assertThrows(IOException.class, firstStream::read);
+      Assertions.assertTrue(secondStream.readAllBytes().length > 0);
+    } finally {
       second.close();
+    }
+  }
+
+  @Test
+  public void testClosedResourceStreamIsNoLongerTracked() throws Exception {
+    String resource = PROVIDER.replace('.', '/') + ".class";
+    try (IsolatedClassLoader loader = newFixtureLoader()) {
+      for (int i = 0; i < 3; i++) {
+        try (InputStream stream = loader.withClassLoader(cl -> cl.getResourceAsStream(resource))) {
+          Assertions.assertTrue(stream.readAllBytes().length > 0);
+        }
+      }
+      Field field =
+          loader.getInternalClassLoader().getClass().getDeclaredField("openResourceStreams");
+      field.setAccessible(true);
+      Assertions.assertTrue(((Set<?>) field.get(loader.getInternalClassLoader())).isEmpty());
     }
   }
 

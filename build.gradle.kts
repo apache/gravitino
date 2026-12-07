@@ -1350,9 +1350,10 @@ fun pruneJarsDuplicatedInPackageLibs(packageDir: File) {
         serverJar.length() == jar.length() &&
         Files.mismatch(serverJar.toPath(), jar.toPath()) == -1L
       ) {
-        prunedBytes += jar.length()
+        val size = jar.length()
+        Files.delete(jar.toPath())
+        prunedBytes += size
         prunedFiles++
-        jar.delete()
       }
     }
   }
@@ -1391,6 +1392,22 @@ fun isJarOfArtifacts(jarName: String, artifactNames: Set<String>): Boolean =
       jarName.removePrefix("$it-").firstOrNull()?.isDigit() == true
   }
 
+// Returns true if the shared library group of the given project has the exact jar (same artifact
+// and version) that a plugin would package, so the plugin can leave it out. Fails the build
+// otherwise: the plugin was built and tested against another version than the group ships.
+fun checkSameJarAsSharedLibGroup(pluginPath: String, jarName: String, groupPath: String): Boolean {
+  val group = sharedLibGroups.getValue(groupPath)
+  val groupJars = rootProject.file("distribution/package/shared-libs/$group")
+    .listFiles { f -> f.isFile && f.name.endsWith(".jar") }?.map { it.name }?.sorted() ?: emptyList()
+  if (jarName !in groupJars) {
+    throw GradleException(
+      "$pluginPath packages $jarName, but the shared library group $group ($groupPath) has " +
+        "$groupJars. Use the same version as the group."
+    )
+  }
+  return true
+}
+
 subprojects {
   afterEvaluate {
     val groupPaths = configurations.findByName("sharedLibGroup")?.dependencies
@@ -1408,11 +1425,17 @@ subprojects {
     }
 
     val groupNames = groupPaths.map { sharedLibGroups.getValue(it) }.sorted()
+    val pluginPath = path
     tasks.withType<Copy>()
       .matching { it.name == "copyCatalogLibs" || it.name == "copyAuthorizationLibs" }
       .configureEach {
+        // The plugin's packaged libs are only usable with the group's jars in place.
+        groupPaths.forEach { dependsOn("$it:copyLibs") }
         exclude { details ->
-          groupPaths.any { isJarOfArtifacts(details.name, sharedLibGroupArtifactNames(it)) }
+          groupPaths.any { groupPath ->
+            isJarOfArtifacts(details.name, sharedLibGroupArtifactNames(groupPath)) &&
+              checkSameJarAsSharedLibGroup(pluginPath, details.name, groupPath)
+          }
         }
         doLast {
           destinationDir.resolve("shared-libs.txt")

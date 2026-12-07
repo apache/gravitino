@@ -22,6 +22,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
 import java.io.Closeable;
 import java.io.File;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
@@ -30,11 +31,13 @@ import java.net.URLClassLoader;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.WeakHashMap;
 import javax.annotation.Nullable;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.JavaVersion;
@@ -249,6 +252,14 @@ public class IsolatedClassLoader implements Closeable {
   class CustomURLClassLoader extends URLClassLoader {
     private final ClassLoader baseClassLoader;
 
+    // The resource streams this loader opened without the JarFile cache and the caller has not
+    // closed yet, closed together with this loader. Weak, so an abandoned stream can still be
+    // garbage collected.
+    private final Set<InputStream> openResourceStreams =
+        Collections.newSetFromMap(new WeakHashMap<>());
+
+    private boolean closed = false;
+
     public CustomURLClassLoader(URL[] urls, ClassLoader parent, ClassLoader baseClassLoader) {
       super(urls, parent);
       this.baseClassLoader = baseClassLoader;
@@ -265,15 +276,59 @@ public class IsolatedClassLoader implements Closeable {
         // Jars in a shared directory are opened by several class loaders. URLClassLoader reads
         // resources through the JVM-wide JarFile cache and closes those cached JarFiles in close(),
         // so closing one catalog's loader could break a resource read of another one. Read the
-        // resource without the cache; the JarFile is then closed together with the stream.
-        // Trade-offs: each call opens the jar again, and a stream that the caller never closes
-        // keeps its file open until it is garbage collected instead of being closed with this
-        // loader. Class loading itself does not go through this method.
+        // resource without the cache: the JarFile is then closed together with the stream, and
+        // this loader closes the streams it opened when it is closed itself. Each call opens the
+        // jar again; class loading itself does not go through this method.
         URLConnection connection = url.openConnection();
         connection.setUseCaches(false);
-        return connection.getInputStream();
-      } catch (IOException e) {
+        InputStream stream = new ResourceStream(connection.getInputStream());
+        synchronized (openResourceStreams) {
+          if (!closed) {
+            openResourceStreams.add(stream);
+            return stream;
+          }
+        }
+        stream.close();
         return null;
+      } catch (IOException e) {
+        LOG.debug("Failed to read resource {} from {}", name, url, e);
+        return null;
+      }
+    }
+
+    @Override
+    public void close() throws IOException {
+      List<InputStream> streams;
+      synchronized (openResourceStreams) {
+        closed = true;
+        streams = new ArrayList<>(openResourceStreams);
+        openResourceStreams.clear();
+      }
+      for (InputStream stream : streams) {
+        try {
+          stream.close();
+        } catch (IOException e) {
+          LOG.warn("Failed to close a resource stream of the class loader", e);
+        }
+      }
+      super.close();
+    }
+
+    /** A resource stream that this loader stops tracking once the caller closes it. */
+    private class ResourceStream extends FilterInputStream {
+      private ResourceStream(InputStream in) {
+        super(in);
+      }
+
+      @Override
+      public void close() throws IOException {
+        try {
+          super.close();
+        } finally {
+          synchronized (openResourceStreams) {
+            openResourceStreams.remove(this);
+          }
+        }
       }
     }
 
