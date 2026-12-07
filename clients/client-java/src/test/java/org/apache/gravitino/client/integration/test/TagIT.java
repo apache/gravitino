@@ -310,6 +310,24 @@ public class TagIT extends BaseIT {
     Tag tag = metalake.createTag(tagName, "comment", Collections.emptyMap(), constraint);
     Assertions.assertEquals(constraint, tag.valueConstraint());
 
+    table.supportsTags().associateTags(new TagValue[] {TagValue.of(tagName, "finance")}, null);
+    table.supportsTags().associateTags(new TagValue[] {TagValue.of(tagName, "risk")}, null);
+    Assertions.assertArrayEquals(
+        new String[] {"risk"},
+        table.supportsTags().getTag(tagName).assignment().orElseThrow().values());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            table
+                .supportsTags()
+                .associateTags(
+                    new TagValue[] {TagValue.of(tagName, "finance"), TagValue.of(tagName, "risk")},
+                    null));
+    metalake.alterTag(tagName, TagChange.setProperty(Tag.PROPERTY_MULTI_VALUE, "true"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> metalake.alterTag(tagName, TagChange.removeProperty(Tag.PROPERTY_MULTI_VALUE)));
+
     TagValue[] values =
         new TagValue[] {TagValue.of(tagName, "finance"), TagValue.of(tagName, "risk")};
     Assertions.assertArrayEquals(
@@ -318,7 +336,12 @@ public class TagIT extends BaseIT {
     Tag assignedTag = table.supportsTags().getTag(tagName);
     Assertions.assertEquals(constraint, assignedTag.valueConstraint());
     Assertions.assertTrue(assignedTag.assignment().isPresent());
-    Assertions.assertArrayEquals(valuesToStrings(values), assignedTag.assignment().get().values());
+    // Storage backends may return assignment values in different orders.
+    String[] expectedValues = valuesToStrings(values);
+    String[] actualValues = assignedTag.assignment().orElseThrow().values();
+    Arrays.sort(expectedValues);
+    Arrays.sort(actualValues);
+    Assertions.assertArrayEquals(expectedValues, actualValues);
     Assertions.assertFalse(assignedTag.inherited().get());
 
     MetadataObject expectedTable =

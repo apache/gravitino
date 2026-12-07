@@ -23,6 +23,7 @@ import static org.apache.gravitino.SupportsDomainOperations.MEMBERSHIP_LOOKUP_BA
 import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATIONAL_STORE_METRIC_NAME;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
@@ -77,12 +78,17 @@ import org.apache.gravitino.storage.relational.po.TagRelationTagPO;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
+import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagAssignment;
+import org.apache.gravitino.tag.TagAssignmentMode;
 import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 
 public class TagMetaService {
+
+  private static final TypeReference<Map<String, String>> PROPERTY_MAP_TYPE =
+      new TypeReference<Map<String, String>>() {};
 
   // One domain batch can contribute many more object IDs than domains.
   private static final int NAME_LOOKUP_BATCH_SIZE = 10_000;
@@ -156,6 +162,7 @@ public class TagMetaService {
       TagPO tagPO = getTagPOByMetalakeAndName(metalakeName, identifier.name());
       TagEntity oldTagEntity = POConverters.fromTagPO(tagPO, identifier.namespace());
       TagEntity updatedTagEntity = (TagEntity) updater.apply((E) oldTagEntity);
+      TagAssignmentMode.validateChange(oldTagEntity.properties(), updatedTagEntity.properties());
       Preconditions.checkArgument(
           Objects.equals(oldTagEntity.id(), updatedTagEntity.id()),
           "The updated tag entity id: %s must have the same id as the old entity id %s",
@@ -647,6 +654,27 @@ public class TagMetaService {
         }
       }
 
+      Map<Long, Boolean> multiValueByTagId = new LinkedHashMap<>();
+      for (TagPO tagPO : tagPOsToUpdate) {
+        multiValueByTagId.put(
+            tagPO.getTagId(), TagAssignmentMode.isMultiValue(tagProperties(tagPO)));
+      }
+      Map<String, Set<String>> requestedValues = new LinkedHashMap<>();
+      for (TagValue tagValue : tagValuesToAdd) {
+        if (tagValue.value().isPresent() && tagPOsByName.containsKey(tagValue.name())) {
+          requestedValues
+              .computeIfAbsent(tagValue.name(), ignored -> new LinkedHashSet<>())
+              .add(tagValue.value().get());
+        }
+      }
+      for (Map.Entry<String, Set<String>> entry : requestedValues.entrySet()) {
+        TagPO tagPO = tagPOsByName.get(entry.getKey());
+        Preconditions.checkArgument(
+            multiValueByTagId.get(tagPO.getTagId()) || entry.getValue().size() <= 1,
+            "Single-value tag %s accepts at most one new assignment value per request",
+            entry.getKey());
+      }
+
       List<TagMetadataObjectRelPO> tagRelsToAdd = new ArrayList<>();
       for (TagValue tagValueToAdd : tagValuesToAdd) {
         TagPO tagPO = tagPOsByName.get(tagValueToAdd.name());
@@ -662,6 +690,19 @@ public class TagMetaService {
         }
         value.ifPresent(TagValue::validateValue);
         validateAllowedValue(tagPO, tagValueToAdd);
+        if (value.isPresent() && !multiValueByTagId.get(tagPO.getTagId())) {
+          for (Optional<String> previous : new ArrayList<>(activeValues)) {
+            if (previous.isPresent() && !previous.equals(value)) {
+              activeValues.remove(previous);
+              tagRelsToRemove.add(
+                  tagRelForValue(
+                      tagPO,
+                      metadataObjectId,
+                      metadataObject,
+                      TagValue.of(tagValueToAdd.name(), previous.get())));
+            }
+          }
+        }
         if (activeValues.contains(value)) {
           if (failOnDuplicateValuelessAssignment && !value.isPresent()) {
             throw new EntityAlreadyExistsException(
@@ -683,6 +724,12 @@ public class TagMetaService {
         }
 
         activeValues.add(value);
+        Preconditions.checkArgument(
+            !multiValueByTagId.get(tagPO.getTagId())
+                || activeValues.size() <= Tag.MAX_ASSIGNMENT_VALUES,
+            "Tag %s accepts at most %s assignment values per object",
+            tagValueToAdd.name(),
+            Tag.MAX_ASSIGNMENT_VALUES);
         tagRelsToAdd.add(
             POConverters.initializeTagMetadataObjectRelPOWithVersion(
                 tagPO.getTagId(),
@@ -806,6 +853,17 @@ public class TagMetaService {
     }
 
     return true;
+  }
+
+  private static Map<String, String> tagProperties(TagPO tagPO) {
+    if (tagPO.getProperties() == null) {
+      return Collections.emptyMap();
+    }
+    try {
+      return JsonUtils.anyFieldMapper().readValue(tagPO.getProperties(), PROPERTY_MAP_TYPE);
+    } catch (JsonProcessingException e) {
+      throw new UncheckedIOException("Failed to read tag properties", e);
+    }
   }
 
   private static List<TagEntity> tagPOsToTagEntities(List<TagPO> tagPOs, Namespace namespace) {
@@ -950,6 +1008,7 @@ public class TagMetaService {
   }
 
   private void insertNewTagWithoutCommit(TagPO tagPO) {
+    TagAssignmentMode.validateProperties(tagProperties(tagPO));
     SessionUtils.doWithoutCommit(TagMetaMapper.class, mapper -> mapper.insertTagMeta(tagPO));
   }
 
@@ -969,6 +1028,7 @@ public class TagMetaService {
   }
 
   private void updateTagRootWithVersion(NameIdentifier identifier, TagPO oldTagPO, TagPO newTagPO) {
+    TagAssignmentMode.validateChange(tagProperties(oldTagPO), tagProperties(newTagPO));
     Integer updated =
         SessionUtils.getWithoutCommit(
             TagMetaMapper.class, mapper -> mapper.updateTagMeta(newTagPO, oldTagPO));

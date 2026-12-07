@@ -737,7 +737,7 @@ components:
 
     TagValuesAssociateRequest:
       type: object
-      description: Adding a tag without a value to an existing valued assignment is a successful no-op that preserves its values, including when the tag requires values. New assignment values are validated strictly; removal values match the exact stored value and can include legacy values.
+      description: Adding a tag without a value to an existing valued assignment is a successful no-op that preserves its values, including when the tag requires values. New assignment values are validated strictly; removal values match the exact stored value and can include legacy values. Tags are single-value by default; one new value replaces the old value. With tag property multiValue=true, additions are incremental up to ten distinct values per object. Removals free slots before additions, and any failure rolls back the entire request.
       properties:
         tagsToAdd:
           type: array

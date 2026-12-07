@@ -1268,6 +1268,67 @@ public class TestTagManager {
     Assertions.assertEquals(ImmutableSet.of("tag3"), ImmutableSet.copyOf(tags9));
   }
 
+  /** Verifies the default is replacement and multiple new values require an explicit opt-in. */
+  @Test
+  public void testSingleValueAssignmentAndOptIn() {
+    Tag tag = tagManager.createTag(METALAKE, "single_value", null, null);
+    MetadataObject object =
+        NameIdentifierUtil.toMetadataObject(
+            NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE), Entity.EntityType.TABLE);
+    tagManager.associateTagValuesForMetadataObject(
+        METALAKE, object, new TagValue[] {TagValue.noValue(tag.name())}, null);
+    tagManager.associateTagValuesForMetadataObject(
+        METALAKE, object, new TagValue[] {TagValue.of(tag.name(), "finance")}, null);
+    tagManager.associateTagValuesForMetadataObject(
+        METALAKE, object, new TagValue[] {TagValue.of(tag.name(), "risk")}, null);
+    Assertions.assertArrayEquals(
+        new String[] {"risk"},
+        tagManager
+            .listTagsInfoForMetadataObject(METALAKE, object)[0]
+            .assignment()
+            .orElseThrow()
+            .values());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            tagManager.associateTagValuesForMetadataObject(
+                METALAKE,
+                object,
+                new TagValue[] {
+                  TagValue.of(tag.name(), "finance"), TagValue.of(tag.name(), "other")
+                },
+                null));
+    tagManager.alterTag(
+        METALAKE, tag.name(), TagChange.setProperty(Tag.PROPERTY_MULTI_VALUE, "true"));
+    tagManager.associateTagValuesForMetadataObject(
+        METALAKE, object, new TagValue[] {TagValue.of(tag.name(), "finance")}, null);
+    Assertions.assertEquals(
+        ImmutableSet.of("finance", "risk"),
+        ImmutableSet.copyOf(
+            tagManager
+                .listTagsInfoForMetadataObject(METALAKE, object)[0]
+                .assignment()
+                .orElseThrow()
+                .values()));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            tagManager.alterTag(
+                METALAKE, tag.name(), TagChange.setProperty(Tag.PROPERTY_MULTI_VALUE, "false")));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            tagManager.alterTag(
+                METALAKE, tag.name(), TagChange.removeProperty(Tag.PROPERTY_MULTI_VALUE)));
+    Assertions.assertEquals(
+        "true", tagManager.getTag(METALAKE, tag.name()).properties().get(Tag.PROPERTY_MULTI_VALUE));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            tagManager.createTag(
+                METALAKE, "invalid_mode", null, ImmutableMap.of(Tag.PROPERTY_MULTI_VALUE, "yes")));
+  }
+
   @Test
   public void testAssociateTagValuesForMetadataObject() {
     Tag tag =
@@ -1275,7 +1336,7 @@ public class TestTagManager {
             METALAKE,
             "data_domain",
             null,
-            null,
+            ImmutableMap.of(Tag.PROPERTY_MULTI_VALUE, "true"),
             TagValueConstraint.ofAllowedValues("finance", "risk", "finance"));
     MetadataObject tableObject =
         NameIdentifierUtil.toMetadataObject(

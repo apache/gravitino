@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -132,6 +133,7 @@ public class TagManager implements TagDispatcher {
     NameIdentifierUtil.checkMetadataObjectName(
         NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG);
     Map<String, String> tagProperties = properties == null ? Collections.emptyMap() : properties;
+    TagAssignmentMode.validateProperties(tagProperties);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
     TagEntity tagEntity =
         TagEntity.builder()
@@ -601,10 +603,16 @@ public class TagManager implements TagDispatcher {
         newComment = ((TagChange.UpdateTagComment) change).getNewComment();
       } else if (change instanceof TagChange.SetProperty) {
         TagChange.SetProperty setProperty = (TagChange.SetProperty) change;
-        props.put(setProperty.getProperty(), setProperty.getValue());
+        Map<String, String> updated = new LinkedHashMap<>(props);
+        updated.put(setProperty.getProperty(), setProperty.getValue());
+        TagAssignmentMode.validateChange(props, updated);
+        props = updated;
       } else if (change instanceof TagChange.RemoveProperty) {
         TagChange.RemoveProperty removeProperty = (TagChange.RemoveProperty) change;
-        props.remove(removeProperty.getProperty());
+        Map<String, String> updated = new LinkedHashMap<>(props);
+        updated.remove(removeProperty.getProperty());
+        TagAssignmentMode.validateChange(props, updated);
+        props = updated;
       } else {
         throw new IllegalArgumentException("Unsupported tag change: " + change);
       }

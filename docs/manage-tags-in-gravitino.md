@@ -76,6 +76,7 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
   -H "Content-Type: application/json" -d '{
   "name": "data_domain",
   "comment": "Business data domain",
+  "properties": {"multiValue": "true"},
   "allowedValues": ["finance", "risk", "ml"]
 }' http://localhost:8090/api/metalakes/test/tags
 ```
@@ -87,7 +88,7 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
 Tag tag = client.createTag(
     "data_domain",
     "Business data domain",
-    ImmutableMap.of(),
+    ImmutableMap.of(Tag.PROPERTY_MULTI_VALUE, "true"),
     TagValueConstraint.ofAllowedValues("finance", "risk", "ml"));
 ```
 
@@ -101,12 +102,35 @@ Use `TagValueConstraint.anyValue()` for an unrestricted tag and
 tag = client.create_tag(
     tag_name="data_domain",
     comment="Business data domain",
-    properties={},
+    properties={"multiValue": "true"},
     allowed_values=["finance", "risk", "ml"])
 ```
 
 </TabItem>
 </Tabs>
+
+### Single-Value and Multi-Value Assignments
+
+Tags accept one assignment value per object by default. Assigning a new value replaces the old
+value atomically. A request with several distinct new values for a single-value tag is rejected.
+Assigning the same value again is a no-op.
+
+To opt in to several values, create the tag with `"properties": {"multiValue": "true"}`, or set
+the property on an existing tag. For example, Java uses
+`TagChange.setProperty(Tag.PROPERTY_MULTI_VALUE, "true")`; Python uses
+`TagChange.set_property(Tag.PROPERTY_MULTI_VALUE, "true")`.
+The property accepts the strings `true` and `false` (case-insensitive) and defaults to false.
+Once true, it cannot be set to false or removed. Other tag properties remain editable.
+
+A multi-value tag permits at most **10 distinct values per object**. Additions are incremental;
+duplicates do not consume extra slots. In a combined remove/add request, removals free slots first.
+If the final assignment would exceed the limit, the whole request fails without changing any tag.
+The limit is enforced across concurrent requests. Each object has its own limit, and nearest-ancestor
+inheritance continues to replace the whole assignment rather than merging levels.
+
+Key-only assignments remain supported where the value constraint permits them. Adding a value to a
+key-only assignment converts it to a valued assignment. A key-only add over an existing valued
+assignment preserves its values and succeeds.
 
 ### List Tags
 
