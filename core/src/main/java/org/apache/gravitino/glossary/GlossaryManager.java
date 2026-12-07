@@ -366,7 +366,7 @@ public final class GlossaryManager {
    * @throws ForbiddenException if the caller lacks effective create access
    * @throws NoSuchTermException if the proposed term is hidden or a referenced term is missing or
    *     hidden
-   * @throws IllegalArgumentException if the proposed hierarchy or related terms are invalid
+   * @throws IllegalArgumentException if the proposed relationships are invalid
    * @throws NoSuchEntityException if the required creator is missing
    * @throws TermAlreadyExistsException if the term name or source reference is already in use
    */
@@ -392,6 +392,9 @@ public final class GlossaryManager {
           }
           for (String name : spec.related()) {
             edits.add(new TermRelations.Edit(RelationType.RELATED, name, true));
+          }
+          for (String name : spec.contains()) {
+            edits.add(new TermRelations.Edit(RelationType.CONTAINS, name, true));
           }
           List<TermDomains.Edit> domainEdits = new ArrayList<>();
           for (String domain :
@@ -426,7 +429,9 @@ public final class GlossaryManager {
                         created,
                         domains.ids(),
                         plan == null ? Set.of() : plan.broader(),
-                        plan == null ? Set.of() : plan.related());
+                        plan == null ? Set.of() : plan.related(),
+                        plan == null ? Set.of() : plan.targets(RelationType.CONTAINS),
+                        null);
                 if (state != State.PUBLISHED) {
                   Long creatorId =
                       authorizationEnabled

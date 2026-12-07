@@ -129,19 +129,19 @@ public interface GlossaryOperations {
    * With approval enabled, DRAFT saves without submitting and explicit APPROVED is rejected.
    *
    * <p>The caller needs effective {@code VIEW_DEFINITION} and {@code CREATE_DEFINITION} on the
-   * governing domain, which defaults to {@code General}. Referenced broader or related terms must
-   * be readable. Selecting a domain other than {@code General} also requires domain read access
-   * ({@code USE_DOMAIN} for published domains or {@code MANAGE_DOMAIN} for drafts). Explicitly
-   * setting {@code APPROVED} or {@code DEPRECATED} requires effective {@code MANAGE_DEFINITIONS}
-   * under immediate publication. Returned domains and relations follow the same visibility rules as
-   * reads.
+   * governing domain, which defaults to {@code General}. Referenced broader, related and contained
+   * terms must be readable. Selecting a domain other than {@code General} also requires domain read
+   * access ({@code USE_DOMAIN} for published domains or {@code MANAGE_DOMAIN} for drafts).
+   * Explicitly setting {@code APPROVED} or {@code DEPRECATED} requires effective {@code
+   * MANAGE_DEFINITIONS} under immediate publication. Returned domains and relations follow the same
+   * visibility rules as reads.
    *
    * @param spec The content of the term.
    * @return The published term or candidate with its actual publication outcome.
    * @throws TermAlreadyExistsException If a term with the same name or the same source reference
    *     already exists.
-   * @throws NoSuchTermException If a broader or related term does not exist or is not visible to
-   *     the caller.
+   * @throws NoSuchTermException If a referenced term does not exist or is not visible to the
+   *     caller.
    * @throws NotFoundException If a requested domain is missing or is a draft hidden from the
    *     caller.
    * @throws ForbiddenException If the caller lacks the required creation or domain privilege.
