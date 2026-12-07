@@ -21,6 +21,7 @@ package org.apache.gravitino.server.web.rest;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import com.google.common.base.Preconditions;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
@@ -62,6 +63,7 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.GlossaryOperations.RelationDirection;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.glossary.TermBinding;
@@ -338,6 +340,30 @@ public class TermOperations {
         });
   }
 
+  /** Lists the visible direct neighbors of the root in the requested direction. */
+  @GET
+  @Path("{term}/relations")
+  @Timed(name = "list-term-relations." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-term-relations", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listTermRelations(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("term") String term,
+      @QueryParam("direction") @Nullable String direction,
+      @QueryParam("status") @Nullable String status) {
+    return execute(
+        OperationType.LIST,
+        metalake,
+        term,
+        () -> {
+          RelationDirection relation = parseRelationDirection(direction);
+          return Response.ok(
+                  new TermListResponse(
+                      views.listTermRelations(metalake, term, relation, parseStatus(status))))
+              .build();
+        });
+  }
+
   /** Lists all visible objects or metrics bound to the requested term. */
   @GET
   @Path("{term}/objects")
@@ -542,6 +568,19 @@ public class TermOperations {
     long version = Long.parseLong(value);
     Preconditions.checkArgument(version > 0, "version must be positive");
     return version;
+  }
+
+  private static RelationDirection parseRelationDirection(@Nullable String value) {
+    Preconditions.checkArgument(value != null, "direction is required");
+    for (RelationDirection direction : RelationDirection.values()) {
+      if (direction.name().equalsIgnoreCase(value)) {
+        return direction;
+      }
+    }
+    throw new IllegalArgumentException(
+        String.format(
+            "Invalid relation direction '%s', expected one of %s",
+            value, Arrays.toString(RelationDirection.values())));
   }
 
   private static GlossaryManager.Direction parseDirection(@Nullable String direction) {

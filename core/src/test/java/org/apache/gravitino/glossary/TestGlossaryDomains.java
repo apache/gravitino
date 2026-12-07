@@ -359,6 +359,123 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testPublicationRequiresReadAccessOnlyToChangedRelationEndpoints() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage", "useSales");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity root = create("Root", "Sales");
+    create("Part", "Finance");
+    create("Peer", "Finance");
+    as(
+        "lakeOwner",
+        () ->
+            manager.alterTerm(
+                LAKE,
+                root.name(),
+                TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+                TermChange.addContains("Part"),
+                TermChange.setReplacement("Part"),
+                TermChange.addBroader("Part"),
+                TermChange.addRelated("Peer")));
+
+    long edit =
+        as(
+                "lakeOwner",
+                () ->
+                    gated.alterTerm(
+                        LAKE, root.name(), TermChange.updateDefinition("New definition")))
+            .publication()
+            .revisionId();
+    as("salesSteward", () -> gated.publishCandidate(LAKE, root.id(), edit));
+    assertEquals(
+        "New definition", as("lakeOwner", () -> manager.getTerm(LAKE, root.name())).definition());
+
+    record Removal(GlossaryManager.Direction direction, String target, TermChange change) {}
+    for (Removal removal :
+        List.of(
+            new Removal(
+                GlossaryManager.Direction.CONTAINS, "Part", TermChange.removeContains("Part")),
+            new Removal(
+                GlossaryManager.Direction.REPLACED_BY, "Part", TermChange.clearReplacement("Part")),
+            new Removal(
+                GlossaryManager.Direction.BROADER, "Part", TermChange.removeBroader("Part")),
+            new Removal(
+                GlossaryManager.Direction.RELATED, "Peer", TermChange.removeRelated("Peer")))) {
+      String liveToken = as("lakeOwner", () -> manager.getTerm(LAKE, root.name())).revisionToken();
+      long version =
+          as("lakeOwner", () -> gated.alterTerm(LAKE, root.name(), removal.change()))
+              .publication()
+              .revisionId();
+      assertThrows(
+          NoSuchTermException.class,
+          () -> as("salesSteward", () -> gated.publishCandidate(LAKE, root.id(), version)));
+      assertEquals(
+          liveToken, as("lakeOwner", () -> manager.getTerm(LAKE, root.name())).revisionToken());
+      assertEquals(
+          TermPublication.State.SUBMITTED,
+          as("lakeOwner", () -> gated.getTermRevision(LAKE, root.id(), version))
+              .term()
+              .publication()
+              .state());
+      assertEquals(
+          List.of(removal.target()),
+          names(
+              as(
+                  "lakeOwner",
+                  () ->
+                      manager.listRelations(LAKE, root.name(), removal.direction(), false, null))));
+
+      as("lakeOwner", () -> gated.publishCandidate(LAKE, root.id(), version));
+      assertTrue(
+          as(
+                  "lakeOwner",
+                  () -> manager.listRelations(LAKE, root.name(), removal.direction(), false, null))
+              .isEmpty());
+    }
+  }
+
+  @TestTemplate
+  void testReplacementEndpointsAreReadInOneBatch() throws Exception {
+    create("Old");
+    long previous = create("Previous").id();
+    long intermediate = create("Intermediate").id();
+    long successor = create("Successor").id();
+    as(
+        "lakeOwner",
+        () ->
+            manager.alterTerm(
+                LAKE,
+                "Old",
+                TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+                TermChange.setReplacement("Previous")));
+    Set<Long> endpoints = Set.of(previous, intermediate, successor);
+    List<Set<Long>> batches = new ArrayList<>();
+    try (MockedStatic<SqlSessions> ignored =
+        observeMapper(
+            GlossaryTermMetaMapper.class,
+            call -> {
+              if (call.getMethod().getName().equals("selectTermSnapshotsByIds")) {
+                Set<Long> batch = Set.copyOf(call.<List<Long>>getArgument(2));
+                if (!Collections.disjoint(batch, endpoints)) batches.add(batch);
+              }
+            })) {
+      as(
+          "lakeOwner",
+          () ->
+              manager.alterTerm(
+                  LAKE,
+                  "Old",
+                  TermChange.setReplacement("Intermediate"),
+                  TermChange.setReplacement("Successor")));
+    }
+    assertEquals(List.of(endpoints), batches);
+    assertEquals(
+        "Successor",
+        as("lakeOwner", () -> new GlossaryTermViews(manager).getTerm(LAKE, "Old", null))
+            .getReplacedBy());
+  }
+
+  @TestTemplate
   void testReviewedMoveUsesOnlyDestinationForDecision() throws Exception {
     domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
     domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());

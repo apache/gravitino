@@ -120,8 +120,6 @@ import org.apache.gravitino.storage.relational.service.GlossaryTermBindingServic
 import org.apache.gravitino.storage.relational.service.GlossaryTermBindingService.LostBinding;
 import org.apache.gravitino.storage.relational.service.GlossaryTermBindingService.TargetType;
 import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
-import org.apache.gravitino.storage.relational.service.GlossaryTermRelService;
-import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
 import org.apache.gravitino.storage.relational.service.MetadataObjectService;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
@@ -1000,14 +998,14 @@ class TestGlossaryBindings extends TestJDBCBackend {
     String[] names = {old.name()};
     glossary.associateTerms(LAKE, table, names, null);
     glossary.associateMetricTerms(LAKE, model, "net_revenue", names, null);
-    glossary.alterTerm(LAKE, old.name(), TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
-    GlossaryTermRelService.getInstance()
-        .add(
-            GlossaryManager.resolveMetalakeId(LAKE),
-            old.id(),
-            successor.id(),
-            RelationType.REPLACED_BY);
-    assertEquals(2, glossary.listTermBindings(LAKE, old.name(), null, null, null).size());
+    glossary.alterTerm(
+        LAKE,
+        old.name(),
+        TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+        TermChange.setReplacement(successor.name()));
+    assertEquals(
+        Set.of(TermBinding.implementedBy(table), TermBinding.usedBy(model, "net_revenue")),
+        Set.copyOf(glossary.listTermBindings(LAKE, old.name(), null, null, null)));
     assertTrue(glossary.listTermBindings(LAKE, successor.name(), null, null, null).isEmpty());
   }
 

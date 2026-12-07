@@ -181,9 +181,9 @@ TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 busine
   endpoint names; inverse links are derived from live rows. The relation store and manager
   support typed reads in both directions. Extensions that edit these edges must check edit access,
   lock the source and endpoints under the hierarchy mutex, and advance the source revision and
-  business version in the same transaction. Public mutation and traversal APIs for these two
-  relation types are deferred. The REST hierarchy endpoint traverses only broader and narrower
-  terms.
+  business version in the same transaction. Term updates support `addContains`, `removeContains`,
+  `setReplacement` and `clearReplacement`. The relations endpoint lists direct neighbors in
+  either direction. The hierarchy endpoint traverses broader or narrower links transitively.
 - **Relation cleanup**: term deletion retires touching edges under the hierarchy mutex, and metalake
   deletion retires its edges and removes its mutex row under the exclusive parent fence. Relation
   deletion timestamps advance beyond retained timestamps in that metalake, avoiding primary-key
@@ -575,9 +575,10 @@ pending-content rules are specified separately below.
 - **Decisions** target the stable ID and exact submitted version. Further proposals against the
   live term supersede the previous candidate. A conditional edit with the current candidate token
   continues from that candidate. Until a proposed rename is published, edits to an already
-  published term use its live name. Unpublished ownership follows the registered creator ID. Publication checks the base revision and referenced
-  identities under lock, then updates the definition, relationships and published pointer in
-  one transaction. Rejection keeps the previous published version. Existing definitions acquire
+  published term use its live name. Unpublished ownership follows the registered creator ID.
+  Publication checks the base revision, referenced identities and reviewer read access to every
+  added or removed relationship endpoint under lock. It updates the definition, relationships
+  and published pointer in one transaction. Rejection keeps the previous published version. Existing definitions acquire
   a baseline snapshot on first history access or mutation. Existing audit describes creation;
   a baseline does not imply a reviewer decision. The extension supplies reviewer authorization.
 - The server discovers a single `TermPublicationPolicy` using `ServiceLoader`. With no provider
@@ -783,6 +784,7 @@ All paths are under `/api/metalakes/{metalake}`. They follow the Tag, Policy and
 | Drop                   | `DELETE /terms/{term}`                                                           | -> `DropResponse`                                                        |
 | List Domain members    | `GET /domains/{domain}/definition-members`                                       | `limit`, `offset` -> `members`, `hasMore`                                |
 | Hierarchy              | `GET /terms/{term}/hierarchy?direction=BROADER\|NARROWER&status=`                | -> `TermTreeResponse`                                                    |
+| Direct relations       | `GET /terms/{term}/relations?direction=&status=`                                 | -> `TermListResponse`                                                    |
 | Bindings of a term     | `GET /terms/{term}/objects?kind=&types=&status=`                                 | -> `TermBindingListResponse`                                             |
 | Terms of an object     | `GET /objects/{type}/{fullName}/terms?details=&children=&status=`                | -> `NameListResponse` / `ObjectTermsResponse`                            |
 | Bind / unbind          | `POST /objects/{type}/{fullName}/terms`                                          | `TermsAssociateRequest{termsToAdd, termsToRemove}` -> `NameListResponse` |
@@ -810,10 +812,11 @@ TermCreateRequest     { name, definition, synonyms, status?, domains, broader, r
                         sourceRef, properties }
 TermUpdatesRequest    { expectedRevision?, updates: [rename, updateDefinition, setStatus, addSynonym, removeSynonym,
                         addDomain, removeDomain, addBroader, removeBroader, addRelated,
-                        removeRelated, updateLinks, setSourceRef, setProperty, removeProperty] }
+                        removeRelated, addContains, removeContains, setReplacement, clearReplacement,
+                        updateLinks, setSourceRef, setProperty, removeProperty] }
 TermDTO               { name, definition, synonyms, status, domains, broader, narrower, related,
-                        links, owner, sourceRef, properties, version, revisionToken, audit,
-                        matchedBy?: [{word, field: NAME | SYNONYM}],
+                        contains?, replacedBy?, links, owner, sourceRef, properties, version,
+                        revisionToken, audit, matchedBy?: [{word, field: NAME | SYNONYM}],
                         bindings?: [TermBindingDTO], bindingsTruncated? }
 TermBindingListResponse { bindings: [TermBindingDTO] }
 TermBindingDTO        { kind: implemented_by | used_by, object: MetadataObjectDTO, metric? }
@@ -822,10 +825,10 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
 ```
 
 - **Status filtering on reads**: `status` is optional on the term collection, get, hierarchy,
-  term-binding and reverse object/metric GET endpoints. With no filter, return any term the
-  caller is allowed to read. With a filter, apply both
-  authorization and that status to all terms: roots, list items, `broader`, `narrower`, `related`,
-  hierarchy nodes and terms inside object/metric responses. A named root that is hidden, missing
+  direct relations, term-binding and reverse object/metric GET endpoints. With no filter, return
+  any term the caller is allowed to read. With a filter, apply both authorization and that status
+  to roots, list items, `broader`, `narrower`, `related`, `contains`, `replacedBy`, hierarchy nodes
+  and terms inside object/metric responses. A named root that is hidden, missing
   or in another status returns 404, including on `/terms/{term}/objects`, even though that
   response contains only bindings. A list omits nonmatching terms; a hierarchy stops at each
   nonmatching or hidden node and does not traverse through it. An invalid status returns 400.
@@ -1833,8 +1836,8 @@ The users for these cases:
 
 **T19. User documentation**
 
-- T19.1 Every request and response example in `docs/glossary.md` comes from a run of the
-  integration tests, not from hand writing.
+- T19.1 The request and response examples in `docs/manage-glossary-terms-in-gravitino.md` come
+  from running the integration tests.
 - T19.2 `./gradlew :docs:build` passes.
 
 ### Critical user journeys
