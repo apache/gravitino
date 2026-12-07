@@ -311,6 +311,7 @@ association has a selector:
 |--------------|------------------------------------------------------------------------|
 | `ALL_VALUES` | The effective tag is present, with or without assignment values.       |
 | `TAG_VALUE`  | One effective tag assignment value equals the specified value.         |
+| `TAG_VALUES` | Any effective tag assignment value equals any listed value (OR).      |
 
 The selector belongs to the association, not to the policy or the tag. An existing association
 cannot be replaced by another add request. Remove it and add it again to change its selector.
@@ -332,6 +333,16 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
 ```
 
 Use `{"selector": {"type": "ALL_VALUES"}}` to match any assignment of `data_domain`.
+To match either `finance` or `risk`, use
+`{"selector": {"type": "TAG_VALUES", "values": ["finance", "risk"]}}`.
+Matching is case-sensitive and uses the nearest effective assignment, including inherited values.
+A named-values selector does not match a valueless assignment. Repeated values are deduplicated;
+each matching policy is returned once, even if several values match. The existing `ALL_VALUES` and
+`TAG_VALUE` request and stored JSON formats remain valid.
+
+Java clients can pass `TagValuesSelector.of("finance", "risk")` to `addPolicyForTag`.
+Python clients can pass `TagValuesSelector.of("finance", "risk")` to `add_policy_for_tag`, importing
+it from `gravitino.api.policy.policy_association_selector`.
 
 </TabItem>
 <TabItem value="java" label="Java">

@@ -368,12 +368,21 @@ components:
         type:
           type: string
           description: The selector type used to match tag assignments
-          enum: ["ALL_VALUES", "TAG_VALUE"]
+          enum: ["ALL_VALUES", "TAG_VALUE", "TAG_VALUES"]
         value:
           type: string
-          description: The assignment value required by a TAG_VALUE selector
+          description: The assignment value required by TAG_VALUE; omit for other selector types
           nullable: true
           maxLength: 256
+
+        values:
+          type: array
+          minItems: 1
+          description: Required only for TAG_VALUES. Exact, case-sensitive values matched as OR against effective assignments. New values must contain 1 to 256 UTF-16 code units without surrounding whitespace. Duplicates are ignored.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
 
     TagForPolicyAssociation:
       type: object

@@ -33,12 +33,14 @@ import java.io.IOException;
 import org.apache.gravitino.policy.AllValuesSelector;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 
 /** JSON serializer and deserializer for policy-to-tag selectors. */
 public final class PolicyAssociationSelectorSerde {
 
   private static final String TYPE = "type";
   private static final String VALUE = "value";
+  private static final String VALUES = "values";
 
   private static final ObjectMapper MAPPER =
       JsonUtils.anyFieldMapper()
@@ -92,7 +94,9 @@ public final class PolicyAssociationSelectorSerde {
         JsonGenerator generator,
         SerializerProvider serializerProvider)
         throws IOException {
-      if (!(selector instanceof AllValuesSelector) && !(selector instanceof TagValueSelector)) {
+      if (!(selector instanceof AllValuesSelector)
+          && !(selector instanceof TagValueSelector)
+          && !(selector instanceof TagValuesSelector)) {
         throw JsonMappingException.from(
             generator, "Unsupported policy association selector: " + selector);
       }
@@ -101,6 +105,12 @@ public final class PolicyAssociationSelectorSerde {
       generator.writeStringField(TYPE, selector.type());
       if (selector instanceof TagValueSelector) {
         generator.writeStringField(VALUE, ((TagValueSelector) selector).value());
+      } else if (selector instanceof TagValuesSelector) {
+        generator.writeArrayFieldStart(VALUES);
+        for (String value : ((TagValuesSelector) selector).values()) {
+          generator.writeString(value);
+        }
+        generator.writeEndArray();
       }
       generator.writeEndObject();
     }
@@ -119,6 +129,20 @@ public final class PolicyAssociationSelectorSerde {
       }
       if (TagValueSelector.TYPE.equals(type)) {
         return TagValueSelector.of(requiredTextField(parser, node, VALUE));
+      }
+      if (TagValuesSelector.TYPE.equals(type)) {
+        JsonNode valuesNode = node.get(VALUES);
+        if (valuesNode == null || !valuesNode.isArray() || valuesNode.isEmpty()) {
+          throw JsonMappingException.from(parser, "Selector values must be a nonempty array");
+        }
+        String[] values = new String[valuesNode.size()];
+        for (int i = 0; i < values.length; i++) {
+          if (!valuesNode.get(i).isTextual()) {
+            throw JsonMappingException.from(parser, "Selector values must be strings");
+          }
+          values[i] = valuesNode.get(i).asText();
+        }
+        return TagValuesSelector.of(values);
       }
       throw JsonMappingException.from(
           parser, "Unsupported policy association selector type: " + type);

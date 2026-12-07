@@ -21,6 +21,7 @@ package org.apache.gravitino.dto.policy;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
+import java.util.Arrays;
 import javax.annotation.Nullable;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -29,6 +30,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.policy.AllValuesSelector;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.apache.gravitino.tag.TagValue;
 
 /** Data transfer object for a policy-to-tag selector. */
@@ -45,6 +47,11 @@ public class PolicyAssociationSelectorDTO {
   @Nullable
   private String value;
 
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @JsonProperty("values")
+  @Nullable
+  private String[] values;
+
   private PolicyAssociationSelectorDTO() {}
 
   /**
@@ -54,8 +61,21 @@ public class PolicyAssociationSelectorDTO {
    * @param value The selector value, or null for {@link AllValuesSelector}.
    */
   public PolicyAssociationSelectorDTO(String type, @Nullable String value) {
+    this(type, value, null);
+  }
+
+  /**
+   * Creates a selector DTO with either a single value or a list of values.
+   *
+   * @param type The selector type.
+   * @param value The value for TAG_VALUE, otherwise null.
+   * @param values The values for TAG_VALUES, otherwise null.
+   */
+  public PolicyAssociationSelectorDTO(
+      String type, @Nullable String value, @Nullable String[] values) {
     this.type = type;
     this.value = value;
+    this.values = values == null ? null : values.clone();
   }
 
   /**
@@ -73,12 +93,26 @@ public class PolicyAssociationSelectorDTO {
       return new PolicyAssociationSelectorDTO(
           TagValueSelector.TYPE, ((TagValueSelector) selector).value());
     }
+    if (selector instanceof TagValuesSelector) {
+      return new PolicyAssociationSelectorDTO(
+          TagValuesSelector.TYPE, null, ((TagValuesSelector) selector).values());
+    }
     throw new IllegalArgumentException("Unsupported selector type: " + selector.type());
   }
 
   /** Validates the selector structure while preserving legacy values in responses. */
   public void validate() {
     Preconditions.checkArgument(StringUtils.isNotBlank(type), "Selector type cannot be blank");
+    if (TagValuesSelector.TYPE.equals(type)) {
+      Preconditions.checkArgument(value == null, "TAG_VALUES selector must not define a value");
+      Preconditions.checkArgument(
+          values != null && values.length > 0, "Selector values cannot be empty");
+      Preconditions.checkArgument(
+          Arrays.stream(values).allMatch(StringUtils::isNotBlank),
+          "Selector value cannot be blank");
+      return;
+    }
+    Preconditions.checkArgument(values == null, "%s selector must not define values", type);
     if (AllValuesSelector.TYPE.equals(type)) {
       Preconditions.checkArgument(value == null, "ALL_VALUES selector must not define a value");
       return;
@@ -93,6 +127,8 @@ public class PolicyAssociationSelectorDTO {
     validate();
     if (TagValueSelector.TYPE.equals(type)) {
       TagValue.validateValue(value);
+    } else if (TagValuesSelector.TYPE.equals(type)) {
+      Arrays.stream(values).forEach(TagValue::validateValue);
     }
   }
 
@@ -105,6 +141,9 @@ public class PolicyAssociationSelectorDTO {
     validate();
     if (AllValuesSelector.TYPE.equals(type)) {
       return AllValuesSelector.get();
+    }
+    if (TagValuesSelector.TYPE.equals(type)) {
+      return TagValuesSelector.of(values);
     }
     return TagValueSelector.of(value);
   }

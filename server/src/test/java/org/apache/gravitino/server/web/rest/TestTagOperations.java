@@ -77,6 +77,7 @@ import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.apache.gravitino.rest.RESTUtils;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
@@ -394,6 +395,26 @@ public class TestTagOperations extends BaseOperationsTest {
       Assertions.assertEquals(selector, association.getSelector().toSelector());
     }
     Mockito.verify(tagManager).addPolicyForTag(metalake, "tag1", "policy1", selector);
+  }
+
+  @Test
+  void testAddPolicyForTagNamedValues() {
+    PolicyAssociationSelector selector = TagValuesSelector.of("finance", "risk");
+    try (Response response = addPolicyForTag(selector)) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      PolicyTagAssociationResponse association =
+          response.readEntity(PolicyTagAssociationResponse.class);
+      association.validate();
+      Assertions.assertEquals(selector, association.getSelector().toSelector());
+    }
+    Mockito.verify(tagManager).addPolicyForTag(metalake, "tag1", "policy1", selector);
+    for (String value : new String[] {"finance ", "x".repeat(257)}) {
+      try (Response response = addPolicyForTag(TagValuesSelector.of("risk", value))) {
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      }
+      Mockito.verify(tagManager, Mockito.never())
+          .addPolicyForTag(metalake, "tag1", "policy1", TagValuesSelector.of("risk", value));
+    }
   }
 
   @Test

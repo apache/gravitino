@@ -69,6 +69,30 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
   private static final String FINANCE_SELECTOR = "{\"type\":\"TAG_VALUE\",\"value\":\"finance\"}";
   private static final String RISK_SELECTOR = "{\"type\":\"TAG_VALUE\",\"value\":\"risk\"}";
 
+  /** Verifies every named value is validated before a policy relation is persisted. */
+  @TestTemplate
+  public void testNamedValuesSelectorConstraints() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints =
+        createEndpoints(METALAKE, "domain", "retention", new String[] {"finance", "risk"});
+    String valid = "{\"type\":\"TAG_VALUES\",\"values\":[\"finance\",\"risk\"]}";
+    backend.updateEntityRelations(relationUpdate(endpoints, valid, true));
+    Assertions.assertEquals(valid, getRelation(endpoints).getSelector());
+    backend.updateEntityRelations(relationUpdate(endpoints, valid, false));
+    for (String value : new String[] {"engineering", "Finance", "finance ", "x".repeat(257)}) {
+      String invalid = "{\"type\":\"TAG_VALUES\",\"values\":[\"finance\",\"" + value + "\"]}";
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> backend.updateEntityRelations(relationUpdate(endpoints, invalid, true)));
+      Assertions.assertNull(getRelation(endpoints));
+    }
+    RelationEndpoints noValue = createEndpoints(METALAKE, "no_value", "other", new String[0]);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> backend.updateEntityRelations(relationUpdate(noValue, valid, true)));
+    Assertions.assertNull(getRelation(noValue));
+  }
+
   /** Verifies selector constraints for direct storage callers and rolls back rejected updates. */
   @TestTemplate
   public void testSelectorValueConstraints() throws IOException {

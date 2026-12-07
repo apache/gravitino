@@ -48,6 +48,7 @@ import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.apache.gravitino.storage.relational.mapper.PolicyMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
@@ -233,10 +234,17 @@ public class PolicyTagRelService {
       return;
     }
     PolicyAssociationSelector selector = PolicyAssociationSelectorSerde.deserialize(selectorJson);
+    String[] values;
     if (selector instanceof TagValueSelector) {
-      TagValue.validateValue(((TagValueSelector) selector).value());
-      TagMetaService.validateAllowedValue(
-          tagPO, TagValue.of(tagPO.getTagName(), ((TagValueSelector) selector).value()));
+      values = new String[] {((TagValueSelector) selector).value()};
+    } else if (selector instanceof TagValuesSelector) {
+      values = ((TagValuesSelector) selector).values();
+    } else {
+      return;
+    }
+    for (String value : values) {
+      TagValue.validateValue(value);
+      TagMetaService.validateAllowedValue(tagPO, TagValue.of(tagPO.getTagName(), value));
     }
   }
 
