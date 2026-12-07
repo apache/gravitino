@@ -64,6 +64,7 @@ public class ArticleRevisionResponse extends BaseResponse implements ArticleRevi
     Preconditions.checkArgument(revision > 0, "revision must be positive");
     Preconditions.checkArgument(article != null, "article is required");
     Preconditions.checkArgument(body != null, "body is required");
+    body.toBody();
   }
 
   /** {@inheritDoc} */

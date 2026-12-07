@@ -31,10 +31,10 @@ public class ArticleRevisionPage {
   private final boolean hasMore;
 
   /**
-   * Creates an article page.
+   * Creates a page of visible Article revisions.
    *
    * @param revisions the summaries on this page
-   * @param hasMore whether another matching article is visible after this page
+   * @param hasMore whether another visible revision follows this page
    * @return the page
    */
   public static ArticleRevisionPage of(List<ArticleRevisionSummary> revisions, boolean hasMore) {
@@ -54,7 +54,7 @@ public class ArticleRevisionPage {
   }
 
   /**
-   * @return whether another visible match follows this page
+   * @return whether another visible revision follows this page
    */
   public boolean hasMore() {
     return hasMore;

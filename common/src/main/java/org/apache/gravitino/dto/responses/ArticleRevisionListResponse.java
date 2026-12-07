@@ -23,6 +23,8 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import lombok.Getter;
 import org.apache.gravitino.dto.kb.ArticleRevisionSummaryDTO;
@@ -44,7 +46,8 @@ public class ArticleRevisionListResponse extends BaseResponse {
       @JsonProperty("revisions") List<ArticleRevisionSummaryDTO> revisions,
       @JsonProperty("hasMore") boolean hasMore) {
     super(0);
-    this.revisions = revisions == null ? null : ImmutableList.copyOf(revisions);
+    this.revisions =
+        revisions == null ? null : Collections.unmodifiableList(new ArrayList<>(revisions));
     this.hasMore = hasMore;
   }
 
@@ -53,6 +56,13 @@ public class ArticleRevisionListResponse extends BaseResponse {
   public void validate() {
     super.validate();
     Preconditions.checkArgument(revisions != null, "revisions is required");
+    for (ArticleRevisionSummaryDTO summary : revisions) {
+      Preconditions.checkArgument(summary != null, "revision summary is required");
+      Preconditions.checkArgument(summary.revision() > 0, "revision must be positive");
+      Preconditions.checkArgument(summary.title() != null, "revision title is required");
+      Preconditions.checkArgument(summary.status() != null, "revision status is required");
+      Preconditions.checkArgument(summary.auditInfo() != null, "revision audit info is required");
+    }
   }
 
   /**

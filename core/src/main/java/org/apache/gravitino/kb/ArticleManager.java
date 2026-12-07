@@ -316,8 +316,15 @@ public final class ArticleManager {
    */
   public ArticleRevisionPage listArticleRevisions(
       String metalake, String name, int limit, int offset) {
+    return list(
+        OperationType.LIST_ARTICLE_REVISIONS,
+        requested(metalake, name),
+        () -> listArticleRevisions(ident(metalake, name), limit, offset),
+        page -> page.revisions().size());
+  }
+
+  private ArticleRevisionPage listArticleRevisions(NameIdentifier id, int limit, int offset) {
     ArticleTerms.checkPage(limit, offset);
-    NameIdentifier id = ident(metalake, name);
     return readArticle(
         id,
         () -> articles.getForPreview(id),
@@ -343,15 +350,22 @@ public final class ArticleManager {
    * @return the committed snapshot
    */
   public Revision getArticleRevision(String metalake, String name, long revision) {
+    return load(
+        OperationType.LOAD_ARTICLE_REVISION,
+        requested(metalake, name),
+        () -> getArticleRevision(metalake, ident(metalake, name), revision));
+  }
+
+  private Revision getArticleRevision(String metalake, NameIdentifier id, long revision) {
     Preconditions.checkArgument(revision > 0, "revision must be positive");
     return SqlSessions.readSnapshotOrJoin(
         () -> {
-          var row = loadArticle(metalake, name).article();
+          var row = loadArticle(metalake, id, ArticleListFilter.DEFAULT_LIMIT, 0).article();
           if (row.revision() != revision) {
             throw new NoSuchKnowledgeBaseArticleException(
-                "Article %s has no visible revision %s", name, revision);
+                "Article %s has no visible revision %s", id.name(), revision);
           }
-          return new Revision(row, articles.getContent(ident(metalake, name)).body());
+          return new Revision(row, articles.getContent(id).body());
         });
   }
 

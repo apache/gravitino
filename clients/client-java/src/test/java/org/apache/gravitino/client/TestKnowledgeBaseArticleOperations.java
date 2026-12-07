@@ -183,6 +183,47 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
   }
 
   @Test
+  void rejectsMalformedBodiesWhenReadingARevision() {
+    var ops = articles();
+    var get = request(ITEM + "/revisions/7").withMethod("GET");
+    for (String body :
+        List.of(
+            "{\"format\":null,\"content\":\"text\"}",
+            "{\"format\":\"UNKNOWN\",\"content\":\"text\"}",
+            "{\"format\":\"MARKDOWN\",\"content\":null}")) {
+      respond(
+          get,
+          """
+          {"code":0,"revision":7,"article":%s,"body":%s}"""
+              .formatted(REVISION_ARTICLE, body));
+      assertThrows(IllegalArgumentException.class, () -> ops.getArticleRevision(NAME, 7));
+    }
+  }
+
+  @Test
+  void rejectsMalformedRevisionSummaries() {
+    var ops = articles();
+    var list = request(ITEM + "/revisions").withMethod("GET");
+    String summary = """
+        {"revision":%d,"title":%s,"status":%s,"audit_info":%s}""";
+    String title = "\"Saved\"";
+    String status = "\"PUBLISHED\"";
+    String audit = """
+        {"creator":"alice","createTime":"2026-01-01T00:00:00Z"}""";
+    for (String entry :
+        List.of(
+            "null",
+            summary.formatted(0, title, status, audit),
+            summary.formatted(7, "null", status, audit),
+            summary.formatted(7, title, "null", audit),
+            summary.formatted(7, title, status, "null"))) {
+      respond(list, """
+          {"code":0,"revisions":[%s],"hasMore":false}""".formatted(entry));
+      assertThrows(IllegalArgumentException.class, () -> ops.listArticleRevisions(NAME, 1, 0));
+    }
+  }
+
+  @Test
   void distinguishesMissingRevisionsFromAnEmptyPage() {
     var ops = articles();
     var list = request(ITEM + "/revisions").withMethod("GET");
