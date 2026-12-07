@@ -34,8 +34,7 @@ Gravitino's metadata workload.
 
 This design lets users ask which datasets read or write a table, view, fileset, topic or model
 through the Gravitino API. An external backend owns event ingestion, graph storage and retention.
-Gravitino resolves graph nodes against its metadata, applies access checks and handles metadata
-renames and drops in the query view.
+Gravitino resolves graph nodes against current metadata and applies access checks.
 
 Related discussions: [#12835](https://github.com/apache/gravitino/discussions/12835) and
 [#10850](https://github.com/apache/gravitino/discussions/10850).
@@ -43,12 +42,12 @@ Related discussions: [#12835](https://github.com/apache/gravitino/discussions/12
 ## Goals and scope
 
 - Serve bounded upstream and downstream dataset lineage through an opt-in read adapter.
-- Apply Gravitino authorization to every dataset in the graph and support renames and drops made
-  through Gravitino, even when the backend cannot change its dataset keys.
+- Apply Gravitino authorization to every resolved dataset in the graph using current metadata.
+  Reconnecting lineage across renames and tracking drops and name reuse are follow-ups.
 - Report coverage explicitly so callers can distinguish a covered empty result, a result with
   incomplete or unknown coverage, and an unavailable backend.
 - Leave `POST /api/lineage`, the existing sinks and their default configuration unchanged.
-  Backend storage and lifecycle state use their own deployment and resources. The core
+  Backend storage uses its own deployment and resources. The core
   `schema-2.0.0` and upgrade scripts, `EntityStore` and its connection pool are outside this design.
 - Start with dataset-level lineage and the REST API. Column and run history, native write support,
   client and MCP bindings, and a graph UI are follow-ups. Server-side lineage inference and
@@ -65,57 +64,78 @@ are `gravitino.lineage.query.storeClass` (unset by default), backend-specific se
 backend scope and producer inventory. The adapter uses a service identity with access to that
 scope.
 
-An adapter can read from an external OpenLineage system, such as Marquez, while the system
-continues receiving events through its existing ingestion path. The first implementation should
-validate one adapter against the following contract, including how it signals unknown coverage.
+Marquez is the Phase 1 reference backend. It receives events through its own ingestion path.
+A deployment with Kafka producers provides the Kafka-to-Marquez ingestion route independently
+of Gravitino.
 
 | Interface | Operations | Responsibility |
 |-----------|------------|----------------|
-| `LineageStore` | `neighbors(metalake, frontier, direction, limit, cursor)` | Read one dataset hop per frontier member, with an optional job on each relationship. Return a bounded page, a continuation cursor when applicable, and coverage for that lookup, including empty and final pages. |
+| `LineageStore` | `neighbors(metalake, dataset, direction, budget)` | Read one dataset hop from a dataset, with an optional job on each relationship. Return bounded results, lookup coverage and whether the adapter stopped at a work limit. |
 | `LineageWriter` (optional follow-up) | `record(metalake, event)` | Acknowledge durable processing of an OpenLineage event under the streaming policy below. Deployments with their own ingestion path have no writer in Gravitino. |
 
 A one-hop relationship has an input and output dataset. A backend that provides job information
 must associate both sides with evidence of the same run or an equivalent recorded dependency.
 Combining unrelated inputs and outputs from separate runs of a job can create false edges. Job
 information is optional so adapters can also read backends that store direct dataset relationships.
-The adapter must provide stable keys for paging and deduplication within a query. It owns graph
-storage, indexes and retention. Retention and replay are backend operations outside the read SPI.
+The adapter must provide stable keys for deduplication within a query. Paging within a backend
+is an adapter detail. Graph storage, retention and replay are backend operations.
 
 The backend performs adjacency lookups. The lineage module issues bounded breadth-first queries
 only to assemble the API response and apply Gravitino policy. It keeps visited sets (per direction
 for `both`), checks the depth, node and work limits, and applies a request deadline. A separate
 frontier for each direction prevents an upstream hop followed by a downstream hop from being
-returned as downstream of the root. Backend cursors are internal to the request.
+returned as downstream of the root.
+
+#### Marquez adapter
+
+Use the [Marquez lineage API](https://github.com/MarquezProject/marquez/blob/main/spec/openapi.yml)
+at the smallest depth that returns jobs adjacent to the requested dataset. Treat those jobs as
+candidates. For each candidate, use the
+[job runs API](https://github.com/MarquezProject/marquez/blob/main/docs/docs/api/get-runs.api.mdx)
+with its own limit and offset, and match input and output dataset versions within the same
+run. Emit only pairs containing the requested dataset on the side required by the direction.
+If a run lacks either side, the adapter has no evidence of a relationship from that run.
+
+The lineage endpoint takes a node ID and depth. It has no cursor, page size or ingestion
+watermark. The adapter enforces an HTTP response-size cap and a shared work budget across graph
+lookups and run pages. Discard any oversized response and
+return previously verified relationships with `truncated: true` when a cap prevents further
+work. A timeout, invalid response or other backend failure returns `503`. The
+reference adapter reports `UNKNOWN` even for successful empty lookups, including when it has
+exhausted all candidate pages. Marquez cannot attest through these endpoints that it discovered
+every relevant job, received every producer's events or caught up with ingestion.
+
+The implementation must verify the selected Marquez release exposes run-level inputs and
+outputs for a Flink 2 run that has emitted only `START`. This is an acceptance check for
+showing running Flink jobs. The adapter only serves relationships supported by the run data
+it actually receives.
 
 ### Dataset identity and lifecycle
 
 Scope each dataset by metalake. Producers that emit Gravitino identifiers use the dataset
-namespace for the metalake and the name for the qualified object path. The adapter maps those
-identifiers to the Gravitino object type and name using the existing dataset conventions. Mapping
-foreign producer identifiers is a separate concern tracked in #10850. Preserve unmapped keys
-internally so they can connect graph paths. The adapter must distinguish an out-of-scope record
-from an in-scope record that cannot be mapped to a Gravitino object.
+namespace for the metalake and the name for the qualified object path. Resolve backend keys
+against current Gravitino metadata by namespace, type and qualified name. Mapping foreign
+producer identifiers is tracked in #10850. Exclude out-of-scope records before traversal.
+Unresolved in-scope keys can remain masked intermediates.
 
-Gravitino owns a lifecycle resolver above the reader. It uses successful metadata operations to
-maintain aliases from backend keys to the current object and tombstones for dropped objects. The
-resolver queries old and current keys after a rename and coalesces their results under the
-current object. Renames and drops of a catalog or schema apply to its descendants. Dropping a
-metalake removes its query binding and retires its aliases, without deleting another system's
-event history.
+Phase 1 has no alias or tombstone store and does not subscribe to lifecycle events. After a
+rename, lineage recorded under the old name does not follow the object. A dropped object's key
+no longer resolves. A key previously used by a different object cannot be distinguished from
+the current object by name alone. Enable the Marquez adapter only for scopes that reserve
+retired dataset names until the backend has removed the old relationships, or use a fresh
+backend scope before reusing those names. Current load authorization checks apply to the
+current object. The name reservation prevents those checks from exposing the history of an
+earlier object under the same key.
 
-Aliases and tombstones must be durable and shared by Gravitino instances. Their persistence
-belongs to the configured lineage integration outside the core schema, and is separate from event
-ingestion. The reader requires no rename or delete operation on the external graph. The lifecycle
-implementation must make updates idempotent and recover from missed notifications, using an
-authoritative history or a durable change feed. In-memory event listener delivery alone cannot
-provide that guarantee. A deployment that cannot verify lifecycle state for the queried scope
-must fail closed with `503` until the state is reconciled.
-
-Reusing a name starts a new object generation. Bind an edge to the old or new generation only
-when its backend identity or provenance establishes which generation it belongs to. An ambiguous
-relationship is omitted and the result is marked `PARTIAL`. This prevents lineage for a dropped
-object from being attached to its replacement. Direct changes in an underlying catalog are
-outside the lifecycle guarantee unless the catalog integration can reconcile them.
+A follow-up can put aliases and tombstones in a shared, durable store owned by the lineage
+integration, outside the Gravitino core schema and connection pool. All Gravitino nodes use
+the same store. Apply changes idempotently in authoritative metadata revision order per
+metalake, carrying object generation through rename chains and giving each recreation a new
+generation. The change feed must be durable and replayable. The in-process listener bus
+cannot establish revision order across nodes or recover missed updates. If the shared store
+is unavailable or behind the authoritative revision, return `503` for the affected scope
+on every node while lifecycle-aware resolution is enabled. Phase 1 has no dependency on
+that store or its availability.
 
 ### REST API
 
@@ -128,7 +148,7 @@ outside the lifecycle guarantee unless the catalog integration can reconcile the
 | `direction` | query | `upstream`, `downstream` or `both`. Default `both`. |
 | `depth` | query | Number of dataset hops. Default 3, range 1 through the configured maximum. A dataset-to-job-to-dataset relationship counts as one hop. |
 
-Example `200 OK` response:
+Example `200 OK` response from an adapter that has detected a coverage gap:
 
 ```json
 {
@@ -167,19 +187,19 @@ lookup lacks evidence, and `COMPLETE` only when every lookup can attest coverage
 response with `COMPLETE` means no dependencies were observed in that scope. With `PARTIAL` or
 `UNKNOWN`, the same graph does not establish that the dataset has no dependencies.
 `truncated` separately indicates that a traversal limit prevented exploring all requested hops.
-Depth itself defines the requested scope.
+Depth defines the requested scope. When truncated, coverage describes only the work completed.
 
 Return `400` for invalid query parameters or an unsupported object type, the standard `403` for
 an unauthorized root, `501` if no reader is configured for the metalake, and `503` if the backend
-cannot serve the request or lifecycle state cannot be verified. Backend errors must never produce
+cannot serve the request. Backend errors must never produce
 an empty successful response.
 
 ### Authorization on read
 
 Check the root with the existing load authorization for its object type before querying the
 backend. Apply the same load check to every resolved dataset against its current identity.
-Unresolved or dropped datasets can be named only for the metalake owner. Continue through masked
-datasets within the same bounds so callers can see downstream objects they are authorized to
+In Phase 1 unresolved datasets are always masked, including keys for renamed or dropped objects.
+Continue through masked datasets within the same bounds so callers can see objects they can
 load. This exposes the existence of intermediate dependencies, a deliberate trade-off for
 impact analysis.
 
@@ -198,31 +218,35 @@ equivalent durable receiver. The existing Gravitino HTTP forwarder can still be 
 best-effort delivery is acceptable. A forwarder with no end-to-end acknowledgement or gap
 tracking cannot claim complete coverage on its own.
 
+| Gravitino Flink plugin | Events that carry datasets | Consequence |
+|------------------------|----------------------------|-------------|
+| Flink 2 (FLIP-314) | Only `START`, built from the job's lineage graph. Checkpoint `RUNNING` and terminal `COMPLETE`, `FAIL` and `ABORT` carry job and run information only. | Record edges from `START`. If it lacks either side, later events from that run cannot fill the gap. A known missing relationship makes coverage `PARTIAL` for the affected scope. Dataset deduplication does not apply to checkpoint events. |
+| Flink 1 | `START` and `RUNNING` can carry inputs and outputs. | A later `RUNNING` can add relationships omitted at startup. Deduplicate repeated observations. |
+
 If a follow-up supplies an optional writer, it must apply this policy:
 
-1. **Record relationships from `START` when the event contains both inputs and outputs.** This
-   makes a long-running Flink job visible when `openlineage.flink.disableCheckpointTracking=true`.
-   Treat these as reported dependencies, with no implication that the job completed or committed
-   output. If `START` lacks relationship data, wait for an event carrying that evidence.
-2. **Use `RUNNING` and terminal events to add newly reported relationships.** `COMPLETE` can
-   provide edges omitted at startup. Failure and abort do not certify output, erase earlier
-   observations or imply a successfully completed data flow. Keep run state separate from graph
-   presence if the writer tracks it.
-3. **Deduplicate checkpoint traffic.** Key relationships by metalake, job namespace and name, run
-   ID, and the normalized input and output dataset keys. Persist new relationships promptly.
-   Repeated `RUNNING` observations of the same relationship may advance freshness at most once
-   per configured refresh interval, using the maximum event timestamp. An unchanged replay
-   cannot advance freshness. Serialize or atomically compare and update deduplication state and
-   graph changes so concurrent consumers and retries converge. Choose a refresh interval below
-   the retention window. Retain deduplication state for the replay horizon. Keep relationships
-   for active runs exempt from age-based expiration until a terminal event or an authoritative
-   engine status confirms the run has ended. If the backend cannot verify the status of a run
-   beyond its configured retention window, coverage is unknown for the affected scope unless
-   it can establish a known gap.
+1. **Record relationships whenever an event supplies both sides.** For Flink 2 this makes
+   `START` essential, including with `openlineage.flink.disableCheckpointTracking=true`.
+   For other producers a later event may provide evidence if that producer emits datasets
+   there. Treat these relationships as observed lineage. Terminal events update run status.
+2. **Deduplicate events carrying relationships.** Key relationships by metalake, job namespace
+   and name, run ID, and normalized input and output dataset keys. Persist new relationships
+   promptly. Repeated observations may advance freshness at most once per configured refresh
+   interval, using the maximum event timestamp. Keep heartbeat state separately and coalesce
+   updates, including Flink 2's dataset-free checkpoints. Replaying an unchanged event never
+   renews graph freshness or the run's idle timer. Use atomic updates for retries and
+   concurrent consumers, and retain deduplication state for the replay horizon.
+3. **Expire stale active runs.** An active run protects its relationships from age-based
+   expiration only until a terminal event or a finite, configurable idle TTL measured from
+   its last non-replayed activity. At the TTL, renew the protection only if an authoritative
+   engine status check confirms it is still running. Otherwise reclaim its active state
+   and let normal relationship retention apply. This includes a JobManager crash or
+   cluster teardown with no terminal event. A healthy run without checkpoints also reaches
+   the TTL if status checks are unavailable. If this prevents the backend from establishing
+   coverage, report `UNKNOWN`, or `PARTIAL` when the backend can identify a gap.
 4. **Acknowledge after durable processing.** Consume from a replayable source and commit its
-   offset only after the graph and deduplication changes are durable. Retry transient failures.
-   Unrecoverable events need a replayable quarantine and a coverage signal. An in-memory queue
-   followed by logging and dropping failed writes cannot provide that contract.
+   offset only after graph and deduplication changes are durable. Retry transient failures.
+   Quarantine unrecoverable events for replay and signal the coverage gap.
 
 These write rules belong to an optional writer or the corresponding external ingestion
 integration. The read adapter reports the coverage it can verify from the deployed pipeline.
@@ -231,20 +255,21 @@ integration. The read adapter reports the coverage it can verify from the deploy
 
 ### Phase 1: Dataset-level query
 
-- [ ] Define the read SPI with coverage and bounded paging, and validate it against one external
-      backend with an independent ingestion path.
-- [ ] Implement bounded traversal, read authorization and masking in the lineage module. Cover
-      cycles, both directions, masked intermediates, covered empty results, incomplete coverage,
-      truncation and backend failure.
-- [ ] Implement the lifecycle resolver and validate recovery from missed notifications, parent
-      renames and drops, and drop followed by recreation under the same name.
-- [ ] Add the REST endpoint and OpenAPI documentation. Verify a Kafka-fed Flink `START` can be
-      queried through the chosen backend with checkpoints disabled when the event has both
-      sides of the relationship. Verify that a missing route does not look like covered emptiness.
+- [ ] Implement the Marquez reader with bounded work, same-run evidence and `UNKNOWN` coverage.
+      Verify pagination of candidate job runs, high fan-out truncation and backend errors.
+- [ ] Implement bounded traversal and current-metadata authorization in the lineage module.
+      Cover cycles, both directions, masked intermediates, and a renamed or dropped key that
+      no longer resolves. Verify the API distinguishes uncovered emptiness from covered
+      emptiness using a test adapter that can attest coverage.
+- [ ] Add the REST endpoint and OpenAPI documentation. Validate whether a Kafka-fed Flink 2
+      `START` with inputs and outputs is queryable in the selected Marquez release before
+      claiming support for checkpoint-disabled runs.
 
 ### Follow-ups
 
-- [ ] Evaluate a writable integration only after validating durable delivery, replay, repeated
-      checkpoints, late relationship data and retention for long-running jobs.
+- [ ] Design lifecycle-aware resolution and verify shared-store ordering across nodes,
+      recovery after missed changes, and a drop followed by recreation under the same name.
+- [ ] Validate an optional writer against Flink 1 and Flink 2 event sequences, replay,
+      checkpoint deduplication, idle expiry after silent failure, and status-based renewal.
 - [ ] Design column-level lineage, including transformation semantics and column rename/drop.
 - [ ] Add Java, Python and MCP bindings once the REST contract is stable.
