@@ -49,7 +49,7 @@ version comparisons and grants on domains. Implementation Steps lists what each 
 2. **Hierarchy**: a term can have several broader (parent) terms, in any domain. Narrower (child)
    terms come from the other side. `RELATED` links two terms both ways. The server rejects cycles.
 3. **Bindings**: a term can be linked to catalogs, schemas, tables, views, columns, filesets,
-   topics and models (where the data is), and to semantic-model metrics (what is computed from it).
+   topics, models and semantic models. Individual metrics use terms independently of the model.
    Column bindings in Step 1 support table columns only; views themselves can be bound. A term
    lists its objects, and an object lists its terms. A binding never gives access to data.
 4. **Domains**: each term belongs to one governing domain. Omitting it at creation selects General. Domains group and filter terms. Definition privileges on a domain apply to its terms.
@@ -379,7 +379,7 @@ itself remains supported, but `children=true` on a view returns 400.
 
 Both kinds are stored in `glossary_term_binding`, using the target's own stable ID:
 
-- `target_type` identifies one of the eight Implemented by asset types, or `METRIC` for Used by.
+- `target_type` identifies the asset type for Implemented by, or `METRIC` for Used by.
   This is a binding-specific type; it does not add `METRIC` to `MetadataObject.Type`.
 - `target_id` is the asset's ID, the stable column ID for `COLUMN` (not a version-row ID), or the
   existing `semantic_model_metric_meta.metric_id` for `METRIC`. It is never the containing
@@ -920,9 +920,11 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
     without binding expansion. It is also usable by agents that do not use MCP.
   - On a `Term`: `broader()`, `narrower()`, and `listBindings(kind)` for all visible bindings.
   - `SupportsTerms` (`listTerms()`, `associateTerms(add, remove)`) on catalogs, schemas, tables,
-    views, table columns, filesets, topics and models. Tables also have `listColumnTerms()`;
-    views do not support column-term operations in Step 1.
-    `SemanticModel` has `listMetricTerms` and `associateMetricTerms`.
+    views, table columns, filesets, topics, models and semantic models. Tables also have
+    `listColumnTerms()`; views do not support column-term operations in Step 1.
+    `SemanticModel.supportsMetricTerms()` exposes metric-level operations. For direct model
+    bindings, Java applications use the object terms REST endpoint until
+    [Java client glossary support](https://github.com/apache/gravitino/issues/15549) is implemented.
 
 ### Web UI support
 
@@ -1631,7 +1633,8 @@ The users for these cases:
 
 **T11. Bindings**
 
-- T11.1 Bind and unbind a term on each of the 8 object types and on a metric.
+- T11.1 Bind and unbind a term on each supported object type, including a semantic model, and on
+  a metric.
 - T11.2 Binding a tag, a role or a term fails with 400. Binding a missing object or metric fails
   with 404.
 - T11.3 An object admin with VIEW but without term edit access binds an `APPROVED` term: it
@@ -2071,7 +2074,7 @@ publication. Public request/response shapes remain reusable; write behavior inte
 | Relations            | Several broader terms, related terms, cycle check, cleanup                                                                | Relation changes are reviewed                                                            |
 | Domain membership    | Explicit relations (Option A); one optional governing domain; filters and cleanup                                         | Same membership source; changes are reviewed and domains become the scope of grants      |
 | Tags                 | Ordinary tags on terms through the existing tag APIs                                                                      | Same                                                                                     |
-| Bindings             | Catalogs, schemas, tables, views, table columns, filesets, topics, models and metrics; both privilege paths               | Binding changes are reviewed, on both paths                                              |
+| Bindings             | Catalogs, schemas, tables, views, table columns, filesets, topics, models, semantic models and metrics; both grant paths  | Binding changes are reviewed, on both paths                                              |
 | Privileges           | Metalake grants; CREATE maintains own terms; MANAGE reads, edits and deletes any term; private drafts, deny and filtering | MANAGE retains scoped administration and adds approval/rejection; grants also on domains |
 | Status               | Default `APPROVED`, immediately readable with VIEW; ordinary status edits; no approval decision                           | Submitted by default; explicit approval required, including for MANAGE submissions       |
 | Changes              | Take effect at once; `TermChangeHandler` is the write hook                                                                | Always reviewed; proposed changes are kept apart; nobody approves their own change       |
