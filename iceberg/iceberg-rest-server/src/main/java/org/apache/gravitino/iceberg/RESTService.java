@@ -20,6 +20,7 @@ package org.apache.gravitino.iceberg;
 
 import com.google.common.collect.Lists;
 import java.security.CodeSource;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -40,6 +41,7 @@ import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerConte
 import org.apache.gravitino.iceberg.service.cleanup.IcebergCleanupJobStore;
 import org.apache.gravitino.iceberg.service.cleanup.IcebergCleanupManager;
 import org.apache.gravitino.iceberg.service.dispatcher.IcebergNamespaceEventDispatcher;
+import org.apache.gravitino.iceberg.service.dispatcher.IcebergNamespaceFence;
 import org.apache.gravitino.iceberg.service.dispatcher.IcebergNamespaceHookDispatcher;
 import org.apache.gravitino.iceberg.service.dispatcher.IcebergNamespaceOperationDispatcher;
 import org.apache.gravitino.iceberg.service.dispatcher.IcebergNamespaceOperationExecutor;
@@ -69,6 +71,7 @@ import org.apache.gravitino.server.web.JettyServerConfig;
 import org.apache.gravitino.server.web.OutOfMemoryErrorListener;
 import org.apache.gravitino.server.web.RequestContextFilter;
 import org.apache.gravitino.server.web.filter.IcebergRESTAuthInterceptionService;
+import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.iceberg.IcebergBuild;
 import org.glassfish.hk2.api.InterceptionService;
 import org.glassfish.hk2.utilities.binding.AbstractBinder;
@@ -95,6 +98,7 @@ public class RESTService implements GravitinoAuxiliaryService {
   private Optional<IcebergCleanupManager> cleanupManager;
   private IcebergConfigProvider configProvider;
   private boolean auxMode;
+  private Optional<IcebergNamespaceFence> namespaceFence = Optional.empty();
 
   private void initServer(IcebergConfig icebergConfig) {
     boolean enableAuth = GravitinoEnv.getInstance().config().get(Configs.ENABLE_AUTHORIZATION);
@@ -172,12 +176,20 @@ public class RESTService implements GravitinoAuxiliaryService {
 
     // The raw namespace operation executor is shared with the table and view hook dispatchers so
     // their orphan-schema cleanup can probe namespace existence without firing namespace events.
+    namespaceFence =
+        auxMode
+            ? Optional.of(
+                new IcebergNamespaceFence(
+                    SqlSessionFactoryHelper.getInstance().getSqlSessionFactory()))
+            : Optional.empty();
     IcebergNamespaceOperationDispatcher namespaceOperationDispatcher =
-        new IcebergNamespaceOperationExecutor(icebergCatalogWrapperManager, cleanupManager);
+        new IcebergNamespaceOperationExecutor(
+            icebergCatalogWrapperManager, cleanupManager, namespaceFence);
 
     // Table: EventDispatcher -> HookDispatcher -> OperationExecutor
     IcebergTableOperationDispatcher icebergTableOperationDispatcher =
-        new IcebergTableOperationExecutor(icebergCatalogWrapperManager, cleanupManager);
+        new IcebergTableOperationExecutor(
+            icebergCatalogWrapperManager, cleanupManager, namespaceFence);
     if (authorizationContext.isAuthorizationEnabled()) {
       icebergTableOperationDispatcher =
           new IcebergTableHookDispatcher(
@@ -311,6 +323,7 @@ public class RESTService implements GravitinoAuxiliaryService {
         cleanupManager.ifPresent(IcebergCleanupManager::close);
         icebergMetricsManager.close();
         icebergIdempotencyManager.close();
+        closeNamespaceFence();
         throw new RuntimeException(e);
       }
     }
@@ -335,6 +348,18 @@ public class RESTService implements GravitinoAuxiliaryService {
       icebergIdempotencyManager.close();
     }
     cleanupManager.ifPresent(IcebergCleanupManager::close);
+    closeNamespaceFence();
+  }
+
+  private void closeNamespaceFence() {
+    namespaceFence.ifPresent(
+        fence -> {
+          try {
+            fence.close();
+          } catch (SQLException e) {
+            LOG.warn("Failed to close Iceberg namespace fence", e);
+          }
+        });
   }
 
   public void join() {
