@@ -20,10 +20,14 @@ package org.apache.gravitino.storage.relational.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
@@ -37,11 +41,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.gravitino.Config;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.NameIdentifier;
@@ -50,14 +57,24 @@ import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.Privileges;
 import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SecurableObjects;
+import org.apache.gravitino.cache.NoOpsCache;
+import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.FunctionOperationDispatcher;
+import org.apache.gravitino.catalog.SchemaOperationDispatcher;
+import org.apache.gravitino.exceptions.FunctionAlreadyExistsException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.function.FunctionChange;
 import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.meta.FunctionEntity;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.UserEntity;
+import org.apache.gravitino.secret.SecretManager;
+import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.RandomIdGenerator;
+import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.FunctionMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.FunctionVersionMetaMapper;
@@ -119,6 +136,132 @@ public class TestFunctionMetaService extends TestJDBCBackend {
     assertThrows(
         EntityAlreadyExistsException.class,
         () -> FunctionMetaService.getInstance().insertFunction(functionCopy, false));
+  }
+
+  @TestTemplate
+  void concurrentRegistrationsPublishOneFunctionAndVersion() throws Exception {
+    FunctionEntity definition = functionForRace();
+    CountDownLatch allocating = new CountDownLatch(2);
+    long firstId = RandomIdGenerator.INSTANCE.nextId();
+    long secondId = RandomIdGenerator.INSTANCE.nextId();
+    SchemaOperationDispatcher schemas = mock(SchemaOperationDispatcher.class);
+    FunctionOperationDispatcher first =
+        dispatcher(
+            schemas,
+            () -> {
+              allocating.countDown();
+              await(allocating);
+              return firstId;
+            });
+    FunctionOperationDispatcher second =
+        dispatcher(
+            schemas,
+            () -> {
+              allocating.countDown();
+              await(allocating);
+              return secondId;
+            });
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> a = executor.submit(() -> register(first, definition, "first"));
+      Future<?> b = executor.submit(() -> register(second, definition, "second"));
+      int successes = 0;
+      for (Future<?> registration : List.of(a, b)) {
+        try {
+          registration.get(30, TimeUnit.SECONDS);
+          successes++;
+        } catch (ExecutionException e) {
+          assertInstanceOf(FunctionAlreadyExistsException.class, e.getCause());
+        }
+      }
+      assertEquals(1, successes);
+      FunctionEntity stored =
+          FunctionMetaService.getInstance().getFunctionByIdentifier(definition.nameIdentifier());
+      assertEquals(stored.id().equals(firstId) ? "first" : "second", stored.comment());
+      assertEquals(Map.of(1, 0L), listFunctionVersions(stored.id()));
+      assertTrue(listFunctionVersions(stored.id().equals(firstId) ? secondId : firstId).isEmpty());
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void staleAlterCannotModifyRecreatedFunction() throws Exception {
+    FunctionEntity original = functionForRace();
+    NameIdentifier name = original.nameIdentifier();
+    SchemaOperationDispatcher schemas = mock(SchemaOperationDispatcher.class);
+    when(schemas.schemaExists(NameIdentifier.of(name.namespace().levels()))).thenReturn(true);
+    FunctionOperationDispatcher first = dispatcher(schemas, RandomIdGenerator.INSTANCE);
+    FunctionOperationDispatcher second = dispatcher(schemas, RandomIdGenerator.INSTANCE);
+    register(first, original, "original");
+    FunctionPO observed = FunctionMetaService.getInstance().getFunctionPOByIdentifier(name);
+    FunctionChange.UpdateComment change = mock(FunctionChange.UpdateComment.class);
+    CountDownLatch readOld = new CountDownLatch(1);
+    CountDownLatch recreated = new CountDownLatch(1);
+    when(change.newComment())
+        .thenAnswer(
+            call -> {
+              readOld.countDown();
+              await(recreated);
+              return "stale";
+            });
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> alter = executor.submit(() -> first.alterFunction(name, change));
+      assertTrue(readOld.await(30, TimeUnit.SECONDS));
+      assertTrue(second.dropFunction(name));
+      register(second, original, "replacement");
+      recreated.countDown();
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> alter.get(30, TimeUnit.SECONDS));
+      assertInstanceOf(OptimisticLockException.class, failure.getCause());
+      // A drop with the same stale ID/version must also leave the replacement alone.
+      assertThrows(
+          OptimisticLockException.class,
+          () -> FunctionMetaService.getInstance().deleteFunctionWithVersion(name, observed));
+      FunctionEntity replacement = FunctionMetaService.getInstance().getFunctionByIdentifier(name);
+      assertNotEquals(observed.functionId(), replacement.id());
+      assertEquals("replacement", replacement.comment());
+      assertEquals(Map.of(1, 0L), listFunctionVersions(replacement.id()));
+      assertVersionSoftDeleted(listFunctionVersions(observed.functionId()), 1);
+    } finally {
+      recreated.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void schemaDropAfterExternalValidationRejectsRegistration() throws Exception {
+    FunctionEntity definition = functionForRace();
+    NameIdentifier schema = NameIdentifier.of(definition.namespace().levels());
+    SchemaOperationDispatcher schemas = mock(SchemaOperationDispatcher.class);
+    CountDownLatch validated = new CountDownLatch(1);
+    CountDownLatch dropped = new CountDownLatch(1);
+    FunctionOperationDispatcher first =
+        dispatcher(
+            schemas,
+            () -> {
+              validated.countDown();
+              await(dropped);
+              return definition.id();
+            });
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> create = executor.submit(() -> register(first, definition, "new"));
+      assertTrue(validated.await(30, TimeUnit.SECONDS));
+      assertTrue(backend.delete(schema, Entity.EntityType.SCHEMA, false));
+      dropped.countDown();
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> create.get(30, TimeUnit.SECONDS));
+      assertInstanceOf(NoSuchSchemaException.class, failure.getCause());
+      assertNull(
+          SessionUtils.getWithoutCommit(
+              FunctionMetaMapper.class, m -> m.selectFunctionMetaByIdForUpdate(definition.id())));
+      assertTrue(listFunctionVersions(definition.id()).isEmpty());
+    } finally {
+      dropped.countDown();
+      executor.shutdownNow();
+    }
   }
 
   @TestTemplate
@@ -1481,6 +1624,32 @@ public class TestFunctionMetaService extends TestJDBCBackend {
         .withDefinitions(function.definitions())
         .withAuditInfo(function.auditInfo())
         .build();
+  }
+
+  private FunctionEntity functionForRace() {
+    return createFunctionEntity(
+        RandomIdGenerator.INSTANCE.nextId(),
+        NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName),
+        "shared_function",
+        AUDIT_INFO);
+  }
+
+  private FunctionOperationDispatcher dispatcher(SchemaOperationDispatcher schemas, IdGenerator ids)
+      throws IllegalAccessException {
+    RelationalEntityStore store = new RelationalEntityStore();
+    FieldUtils.writeField(store, "backend", backend, true);
+    FieldUtils.writeField(store, "cache", new NoOpsCache(new Config(false) {}), true);
+    return new FunctionOperationDispatcher(
+        mock(CatalogManager.class), schemas, store, ids, mock(SecretManager.class));
+  }
+
+  private void register(FunctionOperationDispatcher node, FunctionEntity entity, String comment) {
+    node.registerFunction(
+        entity.nameIdentifier(),
+        comment,
+        entity.functionType(),
+        entity.deterministic(),
+        entity.definitions());
   }
 
   private void await(CountDownLatch latch) {

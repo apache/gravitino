@@ -32,8 +32,6 @@ import org.apache.gravitino.function.Function;
 import org.apache.gravitino.function.FunctionChange;
 import org.apache.gravitino.function.FunctionDefinition;
 import org.apache.gravitino.function.FunctionType;
-import org.apache.gravitino.lock.LockType;
-import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.WritableDataTypeValidator;
@@ -94,8 +92,7 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
     // Validate schema exists in the underlying catalog
     schemaOps.loadSchema(schemaIdent);
 
-    return TreeLockUtils.doWithTreeLock(
-        schemaIdent, LockType.READ, () -> managedFunctionOps.listFunctionInfos(namespace));
+    return managedFunctionOps.listFunctionInfos(namespace);
   }
 
   /**
@@ -113,8 +110,7 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
       throw new NoSuchFunctionException("Schema does not exist: %s", schemaIdent);
     }
 
-    return TreeLockUtils.doWithTreeLock(
-        ident, LockType.READ, () -> managedFunctionOps.getFunction(ident));
+    return managedFunctionOps.getFunction(ident);
   }
 
   /**
@@ -152,12 +148,8 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
     // Validate schema exists in the underlying catalog
     schemaOps.loadSchema(schemaIdent);
 
-    return TreeLockUtils.doWithTreeLock(
-        ident,
-        LockType.WRITE,
-        () ->
-            managedFunctionOps.registerFunction(
-                ident, comment, functionType, deterministic, definitions));
+    return managedFunctionOps.registerFunction(
+        ident, comment, functionType, deterministic, definitions);
   }
 
   /**
@@ -188,8 +180,7 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
       throw new NoSuchFunctionException("Schema does not exist: %s", schemaIdent);
     }
 
-    return TreeLockUtils.doWithTreeLock(
-        ident, LockType.WRITE, () -> managedFunctionOps.alterFunction(ident, changes));
+    return managedFunctionOps.alterFunction(ident, changes);
   }
 
   /**
@@ -207,8 +198,7 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
       return false;
     }
 
-    return TreeLockUtils.doWithTreeLock(
-        ident, LockType.WRITE, () -> managedFunctionOps.dropFunction(ident));
+    return managedFunctionOps.dropFunction(ident);
   }
 
   /**

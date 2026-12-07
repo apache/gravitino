@@ -497,18 +497,18 @@ public class FunctionMetaService {
 
   private RuntimeException functionWriteFailure(
       NameIdentifier identifier, FunctionPO observedFunctionPO) {
+    // The CAS uses the observed ID and version. On a miss, distinguish a vacant name from a
+    // concurrent registration that now owns it. Never retry the write against the new ID.
     return OccWriteSupport.writeFailure(
         identifier,
         Entity.EntityType.FUNCTION,
         () ->
             SessionUtils.getWithoutCommit(
                 FunctionMetaMapper.class,
-                mapper -> mapper.selectFunctionMetaByIdForUpdate(observedFunctionPO.functionId())),
+                mapper ->
+                    mapper.selectFunctionMetaBySchemaIdAndNameForUpdate(
+                        observedFunctionPO.schemaId(), observedFunctionPO.functionName())),
         null,
-        current ->
-            Objects.equals(current.functionName(), observedFunctionPO.functionName())
-                && Objects.equals(current.schemaId(), observedFunctionPO.schemaId())
-                && Objects.equals(current.catalogId(), observedFunctionPO.catalogId())
-                && Objects.equals(current.metalakeId(), observedFunctionPO.metalakeId()));
+        null);
   }
 }
