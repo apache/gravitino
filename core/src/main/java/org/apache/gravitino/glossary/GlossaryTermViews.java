@@ -305,10 +305,29 @@ public final class GlossaryTermViews {
         direction == GlossaryManager.Direction.BROADER
             || direction == GlossaryManager.Direction.NARROWER,
         "direction must be BROADER or NARROWER");
+    return projectRelations(metalake, name, direction, true, status);
+  }
+
+  /** Reads direct neighbors and their authorized projections in the same snapshot. */
+  public TermDTO[] listTermRelations(
+      String metalake,
+      String name,
+      GlossaryOperations.RelationDirection direction,
+      @Nullable GlossaryTerm.Status status) {
+    return projectRelations(
+        metalake, name, GlossaryManager.Direction.valueOf(direction.name()), false, status);
+  }
+
+  private TermDTO[] projectRelations(
+      String metalake,
+      String name,
+      GlossaryManager.Direction direction,
+      boolean transitive,
+      @Nullable GlossaryTerm.Status status) {
     return SqlSessions.readSnapshot(
         () -> {
           GlossaryManager.SnapshotTerms snapshot =
-              manager.listRelationsInSnapshot(metalake, name, direction, true, status);
+              manager.listRelationsInSnapshot(metalake, name, direction, transitive, status);
           return projectTermSnapshots(
               metalake, snapshot.metalakeId(), snapshot.access(), snapshot.terms(), status);
         });
@@ -433,6 +452,8 @@ public final class GlossaryTermViews {
     GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
     Map<Long, List<Long>> broader = new HashMap<>();
     Map<Long, List<Long>> narrower = new HashMap<>();
+    Map<Long, List<Long>> contains = new HashMap<>();
+    Map<Long, Long> replacements = new HashMap<>();
     Map<Long, List<Long>> related = new HashMap<>();
     Set<Long> endpoints = new HashSet<>();
     (lookup == null
@@ -456,6 +477,19 @@ public final class GlossaryTermViews {
               if (ids.contains(e.getToTermId())) {
                 recordRelationEndpoint(related, e.getToTermId(), e.getFromTermId(), endpoints);
               }
+            });
+    (lookup == null
+            ? edges.readEdges(lake, ids, RelationType.CONTAINS, false)
+            : lookup.edges(ids, RelationType.CONTAINS, false))
+        .forEach(
+            e -> recordRelationEndpoint(contains, e.getFromTermId(), e.getToTermId(), endpoints));
+    (lookup == null
+            ? edges.readEdges(lake, ids, RelationType.REPLACED_BY, false)
+            : lookup.edges(ids, RelationType.REPLACED_BY, false))
+        .forEach(
+            e -> {
+              replacements.put(e.getFromTermId(), e.getToTermId());
+              endpoints.add(e.getToTermId());
             });
     Map<Long, String> names = new HashMap<>();
     // Every result root has already passed the same read and status filters in this snapshot.
@@ -485,8 +519,8 @@ public final class GlossaryTermViews {
                     owners.get(term.name()),
                     lookup == null ? null : lookup.matches(term),
                     previews.get(term.id()),
-                    null,
-                    null))
+                    visibleRelationNames(contains.getOrDefault(term.id(), List.of()), names),
+                    names.get(replacements.get(term.id()))))
         .toArray(TermDTO[]::new);
   }
 

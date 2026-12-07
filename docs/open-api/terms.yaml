@@ -149,8 +149,8 @@ paths:
       tags:
         - glossary
       summary: Get a glossary term
-      description: Returns the definition and its visible direct broader, narrower and
-        related terms.
+      description: Returns the definition with its visible direct broader, narrower, related
+        and contained terms, and its visible designated successor.
       parameters:
         - in: query
           name: status
@@ -374,6 +374,52 @@ paths:
             application/vnd.gravitino.v1+json:
               schema:
                 $ref: "#/components/schemas/TermTreeResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
+        5XX:
+          $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
+  "/metalakes/{metalake}/terms/{term}/relations":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - name: term
+        in: path
+        required: true
+        description: Term name. Encode a slash in the name as %2F.
+        schema:
+          type: string
+    get:
+      operationId: listTermRelations
+      tags:
+        - glossary
+      summary: List direct term relationships
+      description: Returns visible direct neighbors in the requested direction.
+      parameters:
+        - in: query
+          name: direction
+          required: true
+          description: One of BROADER, NARROWER, RELATED, CONTAINS, CONTAINED_BY, REPLACED_BY or REPLACES, ignoring case.
+          schema:
+            type: string
+            example: CONTAINED_BY
+        - in: query
+          name: status
+          description: Apply this status to roots and nested terms. A named root excluded
+            by the filter returns 404.
+          schema:
+            $ref: "#/components/schemas/TermStatusInput"
+      responses:
+        "200":
+          description: Successful glossary operation.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/TermListResponse"
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -884,12 +930,12 @@ components:
           additionalProperties:
             type: string
         contains:
-          description: Visible whole-to-part targets in a version snapshot.
+          description: Visible direct parts of the term. Historical reads use the saved endpoint identities.
           type: array
           items:
             type: string
         replacedBy:
-          description: Visible successor recorded in a version snapshot, when assigned.
+          description: Visible designated successor, when assigned. Historical reads use the saved identity.
           type: string
         narrower:
           type: array
@@ -1140,6 +1186,50 @@ components:
                     enum:
                       - removeRelated
                   related:
+                    type: string
+              - type: object
+                required:
+                  - "@type"
+                  - contained
+                properties:
+                  "@type":
+                    type: string
+                    enum:
+                      - addContains
+                  contained:
+                    type: string
+              - type: object
+                required:
+                  - "@type"
+                  - contained
+                properties:
+                  "@type":
+                    type: string
+                    enum:
+                      - removeContains
+                  contained:
+                    type: string
+              - type: object
+                required:
+                  - "@type"
+                  - replacement
+                properties:
+                  "@type":
+                    type: string
+                    enum:
+                      - setReplacement
+                  replacement:
+                    type: string
+              - type: object
+                required:
+                  - "@type"
+                  - replacement
+                properties:
+                  "@type":
+                    type: string
+                    enum:
+                      - clearReplacement
+                  replacement:
                     type: string
               - type: object
                 required:

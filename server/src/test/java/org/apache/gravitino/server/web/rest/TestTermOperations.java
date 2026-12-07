@@ -71,6 +71,7 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
 import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.GlossaryOperations.RelationDirection;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.glossary.TermBinding;
@@ -640,6 +641,39 @@ public class TestTermOperations extends BaseOperationsTest {
       assertTrue(message.contains("expected BROADER or NARROWER"), message);
     }
     verifyNoInteractions(dispatcher);
+  }
+
+  @Test
+  void testDirectTermRelationsOverHttp() throws Exception {
+    TermDTO term =
+        JsonUtils.objectMapper()
+            .readValue(
+                "{\"name\":\"Whole\",\"status\":\"APPROVED\",\"version\":1,\"revisionToken\":\"v\"}",
+                TermDTO.class);
+    when(dispatcher.listTermRelations(
+            "test", "Part", RelationDirection.CONTAINED_BY, GlossaryTerm.Status.APPROVED))
+        .thenReturn(new TermDTO[] {term});
+    try (Response r =
+        target(BASE + "/Part/relations")
+            .queryParam("direction", "contained_by")
+            .queryParam("status", "approved")
+            .request()
+            .get()) {
+      assertEquals(200, r.getStatus());
+      TermDTO[] neighbors = r.readEntity(TermListResponse.class).getTerms();
+      assertEquals(1, neighbors.length);
+      assertEquals("Whole", neighbors[0].getName());
+    }
+    try (Response r = target(BASE + "/Part/relations").request().get()) {
+      assertEquals(400, r.getStatus());
+    }
+    try (Response r =
+        target(BASE + "/Part/relations").queryParam("direction", "unknown").request().get()) {
+      assertEquals(400, r.getStatus());
+      String message = r.readEntity(ErrorResponse.class).getMessage();
+      assertTrue(message.contains("unknown"), message);
+      assertTrue(message.contains(Arrays.toString(RelationDirection.values())), message);
+    }
   }
 
   @Test
