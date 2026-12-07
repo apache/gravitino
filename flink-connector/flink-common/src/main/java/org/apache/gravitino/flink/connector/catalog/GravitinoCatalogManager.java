@@ -27,6 +27,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.client.DefaultOAuth2TokenProvider;
@@ -42,6 +43,11 @@ import org.slf4j.LoggerFactory;
 public class GravitinoCatalogManager {
 
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogManager.class);
+  /**
+   * Guards the writes of the static field {@link #gravitinoCatalogManager} and {@link #holders}.
+   */
+  private static final Object LOCK = new Object();
+
   private static GravitinoCatalogManager gravitinoCatalogManager;
 
   private volatile boolean isClosed = false;
@@ -51,6 +57,11 @@ public class GravitinoCatalogManager {
   private final String gravitinoUri;
   private final String metalakeName;
   private final Map<String, String> gravitinoClientConfig;
+  /**
+   * The number of {@link #create} calls that got this manager and whose {@link #close} has not
+   * released it. Read and written with {@link #LOCK} held.
+   */
+  private int holders;
 
   private GravitinoCatalogManager(
       String gravitinoUri, String metalakeName, Map<String, String> gravitinoClientConfig) {
@@ -108,6 +119,9 @@ public class GravitinoCatalogManager {
    * Create GravitinoCatalogManager with Gravitino server uri, metalake name and client properties
    * map.
    *
+   * <p>One manager is registered in a JVM for one configuration, and every call of this method with
+   * that configuration takes one hold on it; see {@link #close()}.
+   *
    * @param gravitinoUri Gravitino server uri
    * @param metalakeName Metalake name
    * @param gravitinoClientConfig Gravitino client properties map
@@ -115,19 +129,29 @@ public class GravitinoCatalogManager {
    */
   public static GravitinoCatalogManager create(
       String gravitinoUri, String metalakeName, Map<String, String> gravitinoClientConfig) {
-    if (gravitinoCatalogManager == null) {
-      gravitinoCatalogManager =
-          new GravitinoCatalogManager(gravitinoUri, metalakeName, gravitinoClientConfig);
-    } else {
-      Preconditions.checkState(
-          checkEqual(gravitinoUri, metalakeName, gravitinoClientConfig),
-          String.format(
-              "Creating GravitinoCatalogManager with different configuration is not supported. "
-                  + "Current singleton %s. "
-                  + "Creating with gravitinoUri=%s, metalakeName=%s, gravitinoClientConfig=%s",
-              gravitinoCatalogManager, gravitinoUri, metalakeName, gravitinoClientConfig));
+    synchronized (LOCK) {
+      if (gravitinoCatalogManager != null) {
+        return gravitinoCatalogManager.hold(gravitinoUri, metalakeName, gravitinoClientConfig);
+      }
     }
-    return gravitinoCatalogManager;
+    // No manager is registered. This one is built without the lock, so that the requests of the
+    // constructor do not hold up create() and close() of other threads. Another thread may
+    // register a manager meanwhile.
+    GravitinoCatalogManager built =
+        new GravitinoCatalogManager(gravitinoUri, metalakeName, gravitinoClientConfig);
+    synchronized (LOCK) {
+      if (gravitinoCatalogManager == null) {
+        gravitinoCatalogManager = built;
+        built.holders = 1;
+        return built;
+      }
+      try {
+        return gravitinoCatalogManager.hold(gravitinoUri, metalakeName, gravitinoClientConfig);
+      } finally {
+        // Nobody uses the client of the manager that was built here.
+        built.gravitinoClient.close();
+      }
+    }
   }
 
   /**
@@ -146,10 +170,21 @@ public class GravitinoCatalogManager {
   /**
    * Close GravitinoCatalogManager.
    *
-   * <p>After close, GravitinoCatalogManager can not be used anymore.
+   * <p>Each call releases the hold that one {@link #create} call took on the manager. The Gravitino
+   * client is closed with the last hold, and from then on the manager can not be used any more. A
+   * call on a manager whose client is closed does nothing.
    */
   public void close() {
-    if (!isClosed) {
+    synchronized (LOCK) {
+      // A manager is unregistered only when its last hold was released. A call on such a manager
+      // has nothing left to release, whichever manager is registered now.
+      if (gravitinoCatalogManager != this) {
+        return;
+      }
+      if (holders > 1) {
+        holders--;
+        return;
+      }
       isClosed = true;
       gravitinoClient.close();
       gravitinoCatalogManager = null;
@@ -246,6 +281,31 @@ public class GravitinoCatalogManager {
         + ", gravitinoClientConfig="
         + gravitinoClientConfig
         + '}';
+  }
+
+  /**
+   * Takes one hold on this manager for a {@link #create} call with the given configuration. Must be
+   * called with {@link #LOCK} held and this manager registered.
+   *
+   * @param gravitinoUri Gravitino server uri of the call
+   * @param metalakeName Metalake name of the call
+   * @param gravitinoClientConfig Gravitino client properties map of the call
+   * @return this manager
+   * @throws IllegalStateException if the configuration is not the one of this manager
+   */
+  private GravitinoCatalogManager hold(
+      @Nullable String gravitinoUri,
+      @Nullable String metalakeName,
+      @Nullable Map<String, String> gravitinoClientConfig) {
+    Preconditions.checkState(
+        checkEqual(gravitinoUri, metalakeName, gravitinoClientConfig),
+        String.format(
+            "Creating GravitinoCatalogManager with different configuration is not supported. "
+                + "Current singleton %s. "
+                + "Creating with gravitinoUri=%s, metalakeName=%s, gravitinoClientConfig=%s",
+            gravitinoCatalogManager, gravitinoUri, metalakeName, gravitinoClientConfig));
+    holders++;
+    return this;
   }
 
   /**
