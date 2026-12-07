@@ -139,7 +139,7 @@ depend on the caller's access to each target. Draft privacy requires authorizati
 effective view and create privileges can read, edit, and delete their own drafts. Managers with
 effective view and `MANAGE_DEFINITIONS` can also maintain other authors' Articles.
 
-Article editors can use `GET /kb-articles/{article}/terms/names` to page through the names of
+Article editors can use `GET /api/metalakes/{metalake}/kb-articles/{article}/terms/names` to page through the names of
 all live Terms bound to the Article. Use `addTerms` with the exact name of an approved Term
 or `removeTerms` with a bound name. Opening a Term definition requires Glossary read access.
 
