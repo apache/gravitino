@@ -90,7 +90,7 @@ public class LanceHealthOperations {
   }
 
   /**
-   * Readiness probe. Returns 200 when the {@link NamespaceWrapper} is initialized, 503 otherwise.
+   * Readiness probe. Initializes the {@link NamespaceWrapper} on demand and returns 200 on success.
    *
    * @return 200 OK when ready, 503 Service Unavailable with a DOWN {@link HealthResponse} otherwise
    */
@@ -144,10 +144,13 @@ public class LanceHealthOperations {
     if (wrapper == null) {
       return down(CHECK_NAMESPACE_WRAPPER, "reason", "namespace wrapper not initialized");
     }
-    if (wrapper.isInitialized()) {
+    try {
+      // Use the same lazy initialization as data requests, even before traffic is routed here.
+      wrapper.asNamespaceOps();
       return up(CHECK_NAMESPACE_WRAPPER, Collections.emptyMap());
-    } else {
-      return down(CHECK_NAMESPACE_WRAPPER, "reason", "namespace wrapper not initialized");
+    } catch (RuntimeException | OutOfMemoryError failure) {
+      serverHealth.recordFailure(failure);
+      return down(CHECK_NAMESPACE_WRAPPER, "reason", "namespace wrapper initialization failed");
     }
   }
 
