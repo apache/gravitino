@@ -110,9 +110,15 @@ public interface SemanticModel extends SemanticModelRevision {
   }
 
   /**
-   * Returns the glossary term operations for this semantic model.
+   * Returns the glossary term operations for bindings on the model itself.
+   *
+   * <p>The Gravitino Java client currently inherits the default implementation, which throws {@link
+   * UnsupportedOperationException}. Use {@code GET} to list terms or {@code POST} to add or remove
+   * terms at {@code /api/metalakes/{metalake}/objects/semantic_model/{fullName}/terms}.
    *
    * @return Direct glossary term operations for this model.
+   * @throws UnsupportedOperationException If the implementation does not support direct term
+   *     bindings.
    */
   default SupportsTerms supportsTerms() {
     throw new UnsupportedOperationException("Semantic Model does not support glossary terms.");

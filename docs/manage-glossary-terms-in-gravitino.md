@@ -322,6 +322,10 @@ POST request to `$api/objects/semantic_model/dw.s.metrics/terms`. When listing b
 `types=SEMANTIC_MODEL`, use `kind=IMPLEMENTED_BY` for the model or `kind=USED_BY` for its
 metrics. Bind a view at the view level. A binding grants no access to its target.
 
+Java applications can use GET and POST on the same model endpoint to list, add or remove terms.
+The Java client's `SemanticModel.supportsTerms()` currently throws `UnsupportedOperationException`.
+Java client support is tracked in [#15549](https://github.com/apache/gravitino/issues/15549).
+
 ## Find a term or start from an object
 
 Use `match` for an exact name or synonym, or `nameContains` to browse by a literal name fragment.
