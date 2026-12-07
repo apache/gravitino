@@ -31,7 +31,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
-import javax.annotation.Nullable;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Config;
@@ -70,8 +69,6 @@ import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.EntityChangeLogPoller;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
-import org.apache.gravitino.storage.relational.TestJDBCBackend;
-import org.apache.gravitino.storage.relational.service.EntityIdService;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.rest.requests.CreateNamespaceRequest;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
@@ -79,37 +76,15 @@ import org.apache.iceberg.rest.requests.CreateViewRequest;
 import org.apache.iceberg.rest.responses.CreateNamespaceResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.responses.LoadViewResponse;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
 
 /** Exercises IRC hooks, core imports and real database writes together. */
-public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
+public class TestIcebergImportAuditPersistence extends IcebergDispatcherBackendTestBase {
   private static final String METALAKE = "audit_metalake";
   private static final String CATALOG = "audit_catalog";
   private static final AuditInfo ALICE =
       AuditInfo.builder().withCreator("alice").withCreateTime(Instant.EPOCH).build();
-
-  @Nullable private static Object previousConfig;
-  @Nullable private static Object previousIdGenerator;
-  @Nullable private static Object previousIdResolver;
-
-  @BeforeAll
-  static void saveBackendExtensionGlobals() throws IllegalAccessException {
-    previousConfig = FieldUtils.readField(GravitinoEnv.getInstance(), "config", true);
-    previousIdGenerator = FieldUtils.readField(GravitinoEnv.getInstance(), "idGenerator", true);
-    previousIdResolver =
-        FieldUtils.readStaticField(EntityIdService.class, "entityIdResolver", true);
-  }
-
-  @AfterAll
-  static void restoreBackendExtensionGlobals() throws IllegalAccessException {
-    FieldUtils.writeField(GravitinoEnv.getInstance(), "config", previousConfig, true);
-    FieldUtils.writeField(GravitinoEnv.getInstance(), "idGenerator", previousIdGenerator, true);
-    FieldUtils.writeStaticField(
-        EntityIdService.class, "entityIdResolver", previousIdResolver, true);
-  }
 
   @TestTemplate
   void testTableHookFillsAuditAfterOrdinaryLoad() throws Exception {

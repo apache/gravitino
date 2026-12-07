@@ -45,7 +45,6 @@ import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
 import org.apache.gravitino.iceberg.service.IcebergCatalogWrapperManager;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
-import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.apache.iceberg.Schema;
@@ -63,7 +62,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.stubbing.Answer;
 
 /** Exercises independent executors backed by the same Gravitino store and Iceberg warehouse. */
-class TestIcebergNamespaceFence extends TestJDBCBackend {
+class TestIcebergNamespaceFence extends IcebergDispatcherBackendTestBase {
   private static final Schema SCHEMA =
       new Schema(Types.NestedField.required(1, "id", Types.LongType.get()));
   @TempDir Path warehouse;
