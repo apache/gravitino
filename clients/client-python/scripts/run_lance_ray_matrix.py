@@ -54,6 +54,7 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -217,14 +218,62 @@ def run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=False, **kwargs)
 
 
+def python_minor_version(python: str) -> tuple[int, int] | None:
+    """Return ``(major, minor)`` for a Python executable, or ``None`` if unusable."""
+    try:
+        result = subprocess.run(
+            [
+                python,
+                "-c",
+                "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    parts = result.stdout.strip().split(".")
+    if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
+        return None
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+
+
 def ensure_venv(python: str, venv_dir: Path) -> Path:
-    """Create the venv if it doesn't already exist. Returns the venv python path."""
+    """Create the venv if missing or built with a different Python minor version."""
+    expected_version = python_minor_version(python)
+    if expected_version is None:
+        raise RuntimeError(f"Bootstrap Python interpreter is not runnable: {python}")
+
     venv_python = venv_dir / "bin" / "python"
-    if not venv_python.exists():
-        venv_dir.parent.mkdir(parents=True, exist_ok=True)
-        rc = run([python, "-m", "venv", str(venv_dir)]).returncode
-        if rc != 0:
-            raise RuntimeError(f"Failed to create venv at {venv_dir}")
+    if venv_python.exists():
+        existing_version = python_minor_version(str(venv_python))
+        if existing_version == expected_version:
+            return venv_python
+        existing_desc = (
+            f"{existing_version[0]}.{existing_version[1]}"
+            if existing_version is not None
+            else "unknown"
+        )
+        print(
+            f"[matrix] recreating {venv_dir}: existing venv Python "
+            f"{existing_desc} does not match bootstrap Python "
+            f"{expected_version[0]}.{expected_version[1]}"
+        )
+        shutil.rmtree(venv_dir)
+    elif venv_dir.exists():
+        print(f"[matrix] recreating {venv_dir}: missing or broken venv python")
+        shutil.rmtree(venv_dir)
+
+    venv_dir.parent.mkdir(parents=True, exist_ok=True)
+    rc = run([python, "-m", "venv", str(venv_dir)]).returncode
+    if rc != 0:
+        raise RuntimeError(f"Failed to create venv at {venv_dir}")
     return venv_python
 
 
@@ -429,6 +478,18 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
+
+    bootstrap_version = python_minor_version(args.python)
+    if bootstrap_version is None:
+        print(
+            f"Bootstrap Python interpreter is not runnable: {args.python}",
+            file=sys.stderr,
+        )
+        return 2
+    print(
+        f"[matrix] bootstrap python: {args.python} "
+        f"(Python {bootstrap_version[0]}.{bootstrap_version[1]})"
+    )
 
     conf_path = gravitino_home / LANCE_REST_CONF
     original_binding_count = count_lance_rest_binding(conf_path)

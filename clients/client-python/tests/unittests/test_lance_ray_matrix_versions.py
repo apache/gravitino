@@ -15,10 +15,17 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
+from scripts import run_lance_ray_matrix as matrix
 from scripts.run_lance_ray_matrix import (
     DEFAULT_VERSIONS,
+    ensure_venv,
     parse_version_specs,
 )
 
@@ -100,6 +107,131 @@ class TestLanceRayMatrixVersions(unittest.TestCase):
         # fallback pin, which cannot satisfy lance-ray 0.5.0.
         for entry in DEFAULT_VERSIONS:
             self.assertIn("=", entry, f"{entry} carries no lance-namespace pin")
+
+
+class TestLanceRayMatrixVenv(unittest.TestCase):
+    """Covers bootstrap Python probing and stale venv invalidation."""
+
+    def test_recreates_cached_venv_when_python_version_differs(self):
+        # Regression for issue 15656: on ubuntu-26.04 default python3 is 3.14,
+        # while lance-ray 0.3.0/0.4.2/0.5.0 require >=3.10,<3.14. Switching to
+        # another bootstrap Python must discard a cached venv from a different
+        # Python minor version and its deps sentinel.
+        other_minor = 14 if sys.version_info[:2] != (3, 14) else 12
+        with tempfile.TemporaryDirectory() as tmp:
+            venv_dir = Path(tmp) / ".venv-0.5.0"
+            venv_python = venv_dir / "bin" / "python"
+            venv_python.parent.mkdir(parents=True)
+            venv_python.write_text(
+                f"#!/bin/sh\necho 3.{other_minor}\n", encoding="utf-8"
+            )
+            venv_python.chmod(0o755)
+            sentinel = venv_dir / ".deps-installed-deadbeef"
+            sentinel.touch()
+
+            with patch.object(
+                matrix,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0),
+            ) as mock_run:
+                result = ensure_venv(sys.executable, venv_dir)
+
+            self.assertEqual(venv_python, result)
+            self.assertFalse(sentinel.exists())
+            mock_run.assert_called_once_with(
+                [sys.executable, "-m", "venv", str(venv_dir)]
+            )
+
+    def test_reuses_cached_venv_when_python_version_matches(self):
+        # Expected behavior: identical (major, minor) preserves cached venvs
+        # across repeated matrix runs without invoking `python -m venv`.
+        with tempfile.TemporaryDirectory() as tmp:
+            venv_dir = Path(tmp) / ".venv-0.5.0"
+            venv_python = venv_dir / "bin" / "python"
+            venv_python.parent.mkdir(parents=True)
+            venv_python.symlink_to(sys.executable)
+            sentinel = venv_dir / ".deps-installed-deadbeef"
+            sentinel.touch()
+
+            with patch.object(matrix, "run") as mock_run:
+                result = ensure_venv(sys.executable, venv_dir)
+
+            self.assertEqual(venv_python, result)
+            self.assertTrue(sentinel.exists())
+            mock_run.assert_not_called()
+
+    def test_recreates_venv_when_existing_dir_has_broken_python_symlink(self):
+        # Expected behavior: a partial venv or broken symlink (exists() == False
+        # while venv_dir still exists with a stale sentinel) must be wiped before
+        # recreating the venv.
+        with tempfile.TemporaryDirectory() as tmp:
+            venv_dir = Path(tmp) / ".venv-0.5.0"
+            venv_python = venv_dir / "bin" / "python"
+            venv_python.parent.mkdir(parents=True)
+            venv_python.symlink_to(Path(tmp) / "deleted-python")
+            sentinel = venv_dir / ".deps-installed-deadbeef"
+            sentinel.touch()
+
+            with patch.object(
+                matrix,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0),
+            ) as mock_run:
+                result = ensure_venv(sys.executable, venv_dir)
+
+            self.assertEqual(venv_python, result)
+            self.assertFalse(sentinel.exists())
+            mock_run.assert_called_once_with(
+                [sys.executable, "-m", "venv", str(venv_dir)]
+            )
+
+    def test_recreates_cached_venv_when_existing_python_is_unusable(self):
+        # Expected behavior: an existing venv binary that exits nonzero (even
+        # after printing a matching version) or prints malformed / non-ASCII
+        # version output must be treated as unknown and recreated.
+        matching = f"{sys.version_info[0]}.{sys.version_info[1]}"
+        cases = (
+            (
+                "nonzero_exit_with_matching_stdout",
+                f"#!/bin/sh\necho {matching}\nexit 1\n",
+            ),
+            ("malformed_stdout", "#!/bin/sh\necho not-a-version\n"),
+            ("non_ascii_digits", "#!/bin/sh\nprintf '٣.١٢\\n'\n"),
+        )
+        for label, script in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    venv_dir = Path(tmp) / ".venv-0.5.0"
+                    venv_python = venv_dir / "bin" / "python"
+                    venv_python.parent.mkdir(parents=True)
+                    venv_python.write_text(script, encoding="utf-8")
+                    venv_python.chmod(0o755)
+                    sentinel = venv_dir / ".deps-installed-deadbeef"
+                    sentinel.touch()
+
+                    self.assertIsNone(matrix.python_minor_version(str(venv_python)))
+                    with patch.object(
+                        matrix,
+                        "run",
+                        return_value=subprocess.CompletedProcess([], 0),
+                    ) as mock_run:
+                        result = ensure_venv(sys.executable, venv_dir)
+
+                    self.assertEqual(venv_python, result)
+                    self.assertFalse(sentinel.exists())
+                    mock_run.assert_called_once_with(
+                        [sys.executable, "-m", "venv", str(venv_dir)]
+                    )
+
+    def test_raises_when_bootstrap_python_is_unusable(self):
+        # Expected behavior: an unrunnable bootstrap interpreter fails fast
+        # without invoking `python -m venv`.
+        with tempfile.TemporaryDirectory() as tmp:
+            venv_dir = Path(tmp) / ".venv-0.5.0"
+            with patch.object(matrix, "run") as mock_run:
+                with self.assertRaisesRegex(RuntimeError, "not runnable"):
+                    ensure_venv("/nonexistent/gravitino-python-binary", venv_dir)
+            mock_run.assert_not_called()
 
 
 if __name__ == "__main__":
