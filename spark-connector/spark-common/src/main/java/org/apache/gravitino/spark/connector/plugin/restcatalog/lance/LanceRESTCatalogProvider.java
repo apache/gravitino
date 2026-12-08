@@ -37,6 +37,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.auth.AuthProperties;
 import org.apache.gravitino.spark.connector.plugin.restcatalog.LakehouseRESTCatalogProvider;
+import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import org.lance.namespace.client.apache.ApiClient;
 import org.lance.namespace.client.apache.ApiException;
 import org.lance.namespace.client.apache.api.NamespaceApi;
@@ -57,6 +58,12 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
   @Override
   public String format() {
     return FORMAT;
+  }
+
+  @Override
+  public boolean supportsExplicitCatalog(String catalogClassName, Map<String, String> properties) {
+    return catalogClassName().equals(catalogClassName)
+        && "rest".equals(new CaseInsensitiveStringMap(properties).get("impl"));
   }
 
   @Override

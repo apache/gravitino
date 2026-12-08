@@ -51,6 +51,17 @@ public interface LakehouseRESTCatalogProvider {
       Map<String, String> properties, String authType, @Nullable String sparkUser) {}
 
   /**
+   * Checks whether this provider can configure authentication for an explicit Spark catalog.
+   *
+   * @param catalogClassName configured Spark catalog class name
+   * @param properties explicit catalog properties
+   * @return whether the catalog uses this provider's REST implementation
+   */
+  default boolean supportsExplicitCatalog(String catalogClassName, Map<String, String> properties) {
+    return false;
+  }
+
+  /**
    * Lists the catalog names discovered from the format's REST server.
    *
    * @param uri the configured REST server URI

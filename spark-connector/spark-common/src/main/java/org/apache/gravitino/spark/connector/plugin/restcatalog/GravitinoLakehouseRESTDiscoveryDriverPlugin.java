@@ -96,6 +96,7 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
     validatePluginOrder(sparkConf);
     SparkConf userConf = sparkConf.clone();
     Map<String, String> activeFormats = findActiveFormats(userConf);
+    configureExplicitCatalogAuthentication(sparkConf, userConf, providerClassNames, sparkUser);
     if (activeFormats.isEmpty()) {
       warnNoActiveFormat(userConf);
       return;
@@ -144,6 +145,68 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
 
     applyRegistrations(sparkConf, registrations);
     registerSqlExtensions(sparkConf, extensions);
+  }
+
+  private static void configureExplicitCatalogAuthentication(
+      SparkConf sparkConf,
+      SparkConf userConf,
+      Map<String, String> providerClassNames,
+      @Nullable String sparkUser) {
+    String authType =
+        userConf.get(GravitinoSparkConfig.GRAVITINO_AUTH_TYPE, AuthProperties.SIMPLE_AUTH_TYPE);
+    if (!AuthProperties.isSimple(authType)) {
+      return;
+    }
+    boolean failFast = userConf.getBoolean(GravitinoSparkConfig.GRAVITINO_FAIL_FAST, false);
+    for (String format : providerClassNames.keySet()) {
+      String suffix = ".gravitino." + format + ".useSparkUser";
+      LakehouseRESTCatalogProvider provider = null;
+      for (Tuple2<String, String> entry : userConf.getAllWithPrefix(SPARK_CATALOG_PREFIX)) {
+        if (!entry._1().endsWith(suffix)) {
+          continue;
+        }
+        String catalogKey =
+            SPARK_CATALOG_PREFIX + entry._1().substring(0, entry._1().length() - suffix.length());
+        try {
+          if (!userConf.getBoolean(SPARK_CATALOG_PREFIX + entry._1(), false)) {
+            continue;
+          }
+          if (provider == null) {
+            provider = loadProvider(format, providerClassNames, contextClassLoader());
+          }
+          Map<String, String> options = new LinkedHashMap<>();
+          for (Tuple2<String, String> option : userConf.getAllWithPrefix(catalogKey + ".")) {
+            options.put(option._1(), option._2());
+          }
+          if (!provider.supportsExplicitCatalog(userConf.get(catalogKey, ""), options)) {
+            continue;
+          }
+          provider.normalizeCatalogProperties(options);
+          provider.applyCatalogDefaults(options, authType, sparkUser);
+          // Validate a catalog completely before changing any of its headers.
+          for (Tuple2<String, String> option : userConf.getAllWithPrefix(catalogKey + ".")) {
+            if (isHeaderProperty(option._1())) {
+              sparkConf.remove(catalogKey + "." + option._1());
+            }
+          }
+          options.forEach(
+              (name, value) -> {
+                if (isHeaderProperty(name)) {
+                  sparkConf.set(catalogKey + "." + name, value);
+                }
+              });
+        } catch (RuntimeException e) {
+          if (failFast) {
+            throw e;
+          }
+          LOG.warn("Skipping explicit REST authentication for catalog {}", catalogKey, e);
+        }
+      }
+    }
+  }
+
+  private static boolean isHeaderProperty(String key) {
+    return key.regionMatches(true, 0, "headers.", 0, "headers.".length());
   }
 
   private static void validatePluginOrder(SparkConf sparkConf) {

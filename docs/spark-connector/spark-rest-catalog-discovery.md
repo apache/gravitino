@@ -96,8 +96,8 @@ with identical values are collapsed and conflicting values are rejected.
 The plugin generates a header only when `authType` is `simple`. This setting selects the default
 for the Lance endpoint independently of Hadoop security, so a Kerberos-enabled Spark application
 can use it to access an independent simple-auth Lance REST server. Configure explicit credentials
-when the Lance endpoint uses a different authentication scheme. Manually registered catalogs
-require their own configuration.
+when the Lance endpoint uses a different authentication scheme. Manually registered catalogs can opt in to Spark identity propagation as described in
+[Spark identity for explicitly configured Lance catalogs](#spark-identity-for-explicitly-configured-lance-catalogs).
 
 #### Upgrading existing jobs
 
@@ -149,12 +149,30 @@ policy to rename it to an identifier Spark accepts.
 
 ## Spark identity for explicitly configured Lance catalogs
 
-With the regular `GravitinoSparkPlugin` enabled, set
+Enable `GravitinoLakehouseRESTDiscoveryPlugin` and set
 `spark.sql.catalog.<name>.gravitino.lance.useSparkUser=true` on an explicitly
 configured `org.lance.spark.LanceNamespaceSparkCatalog` with `impl=rest`.
 In Simple authentication mode, the driver derives the Authorization header from
-the Spark user unless an explicit header is present. The default is disabled.
+`SparkContext.sparkUser()` unless an explicit header is present. The default is disabled.
+Other authentication modes are unchanged. `GravitinoSparkPlugin` is not required for this feature;
+when both plugins are enabled, list the discovery plugin first.
 
-Configure the catalog URI, parent, and any required session extensions separately.
-The authentication setup does not list catalogs or contact Lance REST during
-driver initialization. Spark initializes the catalog when it is first used.
+To avoid contacting Lance REST during driver startup, omit
+`spark.sql.gravitino.lanceREST.uri`. The discovery plugin still configures opted-in explicit
+catalogs locally, without listing catalogs or loading Lance runtime classes. Spark initializes
+an explicit catalog when it is first used. Keeping the discovery URI enables startup discovery
+and its network requests.
+
+```properties
+spark.plugins=org.apache.gravitino.spark.connector.plugin.restcatalog.GravitinoLakehouseRESTDiscoveryPlugin
+spark.sql.catalog.sales=org.lance.spark.LanceNamespaceSparkCatalog
+spark.sql.catalog.sales.impl=rest
+spark.sql.catalog.sales.uri=http://localhost:9100/lance
+spark.sql.catalog.sales.parent=sales
+spark.sql.catalog.sales.gravitino.lance.useSparkUser=true
+```
+
+Configure any required Lance session extensions separately. This option only supplies authentication;
+it does not register catalogs or extensions. With `spark.sql.gravitino.failFast=false` (the default),
+an invalid opted-in catalog is logged and skipped without changing its headers or stopping other
+catalog initialization. With `failFast=true`, invalid configuration aborts initialization.
