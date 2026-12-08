@@ -43,6 +43,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationQuery;
 import org.apache.gravitino.RelationUpdate;
+import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.catalog.CapabilityHelpers;
@@ -460,17 +461,19 @@ public class TagManager implements TagDispatcher {
 
     try {
       List<TagEntity> tags;
+      RelationUpdateResult<TagEntity> updateResult = null;
       if (mode == TagAssociationMode.TAG_VALUES) {
-        tags =
+        updateResult =
             entityStore
                 .relationOperations()
-                .updateEntityRelations(
+                .<TagEntity>updateEntityRelationsWithResult(
                     RelationUpdate.of(
                         SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
                         entityIdent,
                         entityType,
                         toRelationEdgeTargets(metalake, tagValuesToAdd),
                         toRelationEdgeTargets(metalake, tagValuesToRemove)));
+        tags = updateResult.entities();
       } else {
         tags =
             entityStore
@@ -483,11 +486,13 @@ public class TagManager implements TagDispatcher {
                     toNameIdentifiers(metalake, tagValuesToRemove));
       }
       String[] names = tags.stream().map(Tag::name).distinct().toArray(String[]::new);
-      if (tags instanceof TagAssignmentUpdateResult) {
-        TagAssignmentUpdateResult result = (TagAssignmentUpdateResult) tags;
-        return new TagAssociationResult(names, result.added(), result.removed());
+      if (updateResult != null && updateResult.addedTargets().isPresent()) {
+        return new TagAssociationResult(
+            names,
+            tagValues(updateResult.addedTargets().orElseThrow()),
+            tagValues(updateResult.removedTargets().orElseThrow()));
       }
-      return new TagAssociationResult(names, tagValuesToAdd, tagValuesToRemove);
+      return TagAssociationResult.withoutActualDeltas(names);
     } catch (NoSuchEntityException e) {
       // Tags that do not exist, including ones dropped or renamed while this change ran, are
       // ignored by the store, so a missing entity here is the metadata object itself.
@@ -504,6 +509,17 @@ public class TagManager implements TagDispatcher {
       LOG.error("Failed to associate tags for metadata object {}", metadataObject, e);
       throw new RuntimeException(e);
     }
+  }
+
+  private static TagValue[] tagValues(RelationEdgeTarget[] targets) {
+    return Arrays.stream(targets)
+        .map(
+            target ->
+                target
+                    .relationValue()
+                    .map(value -> TagValue.of(target.nameIdentifier().name(), value))
+                    .orElseGet(() -> TagValue.noValue(target.nameIdentifier().name())))
+        .toArray(TagValue[]::new);
   }
 
   private NameIdentifier checkAndNormalizeMetadataObject(

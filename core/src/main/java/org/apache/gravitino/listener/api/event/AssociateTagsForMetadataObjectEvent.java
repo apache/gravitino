@@ -36,6 +36,7 @@ public final class AssociateTagsForMetadataObjectEvent extends TagEvent {
   private final String[] associatedTags;
   private final TagValue[] tagValuesToAdd;
   private final TagValue[] tagValuesToRemove;
+  private final boolean actualDeltasAvailable;
 
   /**
    * Constructs an instance of {@code AssociateTagsForMetadataObjectEvent}.
@@ -80,13 +81,48 @@ public final class AssociateTagsForMetadataObjectEvent extends TagEvent {
       TagValue[] tagsToAdd,
       TagValue[] tagsToRemove,
       String[] associatedTags) {
+    this(user, metalake, metadataObject, tagsToAdd, tagsToRemove, associatedTags, false);
+  }
+
+  /**
+   * Constructs an association event with explicit change attribution availability.
+   *
+   * @param user The initiating user.
+   * @param metalake The containing metalake.
+   * @param metadataObject The associated object.
+   * @param tagsToAdd The added pairs, or the legacy request additions.
+   * @param tagsToRemove The removed pairs, or the legacy request removals.
+   * @param associatedTags The final associated tag names.
+   * @param actualDeltasAvailable Whether the pair arrays describe actual transaction changes.
+   */
+  public AssociateTagsForMetadataObjectEvent(
+      String user,
+      String metalake,
+      MetadataObject metadataObject,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove,
+      String[] associatedTags,
+      boolean actualDeltasAvailable) {
     super(user, MetadataObjectUtil.toEntityIdent(metalake, metadataObject));
+    this.actualDeltasAvailable = actualDeltasAvailable;
     this.objectType = metadataObject.type();
     this.tagsToAdd = tagNames(tagsToAdd);
     this.tagsToRemove = tagNames(tagsToRemove);
     this.associatedTags = associatedTags != null ? associatedTags.clone() : new String[0];
     this.tagValuesToAdd = copyTagValues(tagsToAdd);
     this.tagValuesToRemove = copyTagValues(tagsToRemove);
+  }
+
+  /**
+   * Indicates whether the pair arrays describe actual changes.
+   *
+   * <p>V1 events retain the legacy request payload and return false. V2 events return true when the
+   * store provides explicit change attribution; an unavailable delta is not a known no-op.
+   *
+   * @return Whether actual additions and removals are available.
+   */
+  public boolean hasActualDeltas() {
+    return actualDeltasAvailable;
   }
 
   /**

@@ -56,6 +56,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -81,7 +82,10 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.RelationUpdate;
+import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
+import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.CatalogTestUtils;
@@ -1294,6 +1298,8 @@ public class TestTagManager {
         (AssociateTagsForMetadataObjectEvent) listener.popPostEvent();
     Assertions.assertArrayEquals(new TagValue[] {risk}, event.tagValuesToAdd());
     Assertions.assertArrayEquals(new TagValue[] {finance}, event.tagValuesToRemove());
+    Assertions.assertTrue(result.hasActualDeltas());
+    Assertions.assertTrue(event.hasActualDeltas());
     Assertions.assertArrayEquals(event.tagValuesToAdd(), result.added());
     Assertions.assertArrayEquals(event.tagValuesToRemove(), result.removed());
     Assertions.assertArrayEquals(event.associatedTags(), result.tagNames());
@@ -1310,6 +1316,156 @@ public class TestTagManager {
         (AssociateTagsForMetadataObjectEvent) listener.popPostEvent();
     Assertions.assertEquals(0, replay.tagValuesToAdd().length);
     Assertions.assertEquals(0, replay.tagValuesToRemove().length);
+  }
+
+  /** A nested v2 assignment publishes success only when its owning transaction commits. */
+  @Test
+  public void testReplacementEventFollowsOuterTransaction() {
+    MetadataObject object =
+        NameIdentifierUtil.toMetadataObject(
+            NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE), Entity.EntityType.TABLE);
+    for (boolean commit : new boolean[] {false, true}) {
+      Tag tag = tagManager.createTag(METALAKE, "outer_event_" + commit, null, null);
+      TagValue finance = TagValue.of(tag.name(), "finance");
+      TagValue risk = TagValue.of(tag.name(), "risk");
+      tagManager.associateTagValuesForMetadataObject(
+          METALAKE, object, new TagValue[] {finance}, null);
+      DummyEventListener listener = new DummyEventListener();
+      TagEventDispatcher dispatcher =
+          new TagEventDispatcher(
+              new EventBus(List.of(listener)), new TagHookDispatcher(tagManager));
+      SessionUtils.beginTransaction();
+      try {
+        TagAssociationResult result =
+            dispatcher.associateTagValuesWithResult(METALAKE, object, new TagValue[] {risk}, null);
+        Assertions.assertTrue(result.hasActualDeltas());
+        listener.popPreEvent();
+        Assertions.assertTrue(listener.getPostEvents().isEmpty());
+        if (commit) {
+          SessionUtils.commitTransaction();
+        } else {
+          SessionUtils.rollbackTransaction();
+        }
+      } finally {
+        if (SessionUtils.isInTransaction()) {
+          SessionUtils.rollbackTransaction();
+        }
+      }
+      Assertions.assertArrayEquals(
+          new String[] {commit ? "risk" : "finance"},
+          tagManager
+              .getTagForMetadataObject(METALAKE, object, tag.name())
+              .assignment()
+              .orElseThrow()
+              .values());
+      if (commit) {
+        AssociateTagsForMetadataObjectEvent event =
+            (AssociateTagsForMetadataObjectEvent) listener.popPostEvent();
+        Assertions.assertTrue(event.hasActualDeltas());
+        Assertions.assertArrayEquals(new TagValue[] {risk}, event.tagValuesToAdd());
+        Assertions.assertArrayEquals(new TagValue[] {finance}, event.tagValuesToRemove());
+      }
+      Assertions.assertTrue(listener.getPostEvents().isEmpty());
+    }
+  }
+
+  /** Explicit result forwarding preserves deltas even when the entity list is copied. */
+  @Test
+  public void testDelegatingStoreChangeAttribution() throws IOException {
+    MetadataObject object =
+        NameIdentifierUtil.toMetadataObject(
+            NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE), Entity.EntityType.TABLE);
+    SupportsRelationOperations delegate = entityStore.relationOperations();
+    for (boolean forwardResult : new boolean[] {true, false}) {
+      Tag tag = tagManager.createTag(METALAKE, "delegated_delta_" + forwardResult, null, null);
+      TagValue finance = TagValue.of(tag.name(), "finance");
+      TagValue risk = TagValue.of(tag.name(), "risk");
+      tagManager.associateTagValuesForMetadataObject(
+          METALAKE, object, new TagValue[] {finance}, null);
+      SupportsRelationOperations operations =
+          Mockito.mock(SupportsRelationOperations.class, Mockito.CALLS_REAL_METHODS);
+      Mockito.doAnswer(
+              invocation ->
+                  new ArrayList<>(
+                      delegate.<TagEntity>updateEntityRelations(invocation.getArgument(0))))
+          .when(operations)
+          .updateEntityRelations(Mockito.any(RelationUpdate.class));
+      if (forwardResult) {
+        Mockito.doAnswer(
+                invocation -> {
+                  RelationUpdateResult<TagEntity> result =
+                      delegate.updateEntityRelationsWithResult(invocation.getArgument(0));
+                  return RelationUpdateResult.withChanges(
+                      new ArrayList<>(result.entities()),
+                      result.addedTargets().orElseThrow(),
+                      result.removedTargets().orElseThrow());
+                })
+            .when(operations)
+            .updateEntityRelationsWithResult(Mockito.any(RelationUpdate.class));
+      }
+      EntityStore delegatingStore = Mockito.spy(entityStore);
+      Mockito.doReturn(operations).when(delegatingStore).relationOperations();
+      TagManager manager = new TagManager(idGenerator, delegatingStore);
+      DummyEventListener listener = new DummyEventListener();
+      TagEventDispatcher dispatcher =
+          new TagEventDispatcher(new EventBus(List.of(listener)), new TagHookDispatcher(manager));
+      TagAssociationResult result =
+          dispatcher.associateTagValuesWithResult(METALAKE, object, new TagValue[] {risk}, null);
+      listener.popPreEvent();
+      AssociateTagsForMetadataObjectEvent event =
+          (AssociateTagsForMetadataObjectEvent) listener.popPostEvent();
+      Assertions.assertEquals(forwardResult, result.hasActualDeltas());
+      Assertions.assertEquals(forwardResult, event.hasActualDeltas());
+      if (forwardResult) {
+        Assertions.assertArrayEquals(new TagValue[] {finance}, result.removed());
+        Assertions.assertArrayEquals(new TagValue[] {risk}, result.added());
+      } else {
+        Assertions.assertEquals(0, result.added().length);
+        Assertions.assertEquals(0, result.removed().length);
+      }
+      Assertions.assertArrayEquals(result.added(), event.tagValuesToAdd());
+      Assertions.assertArrayEquals(result.removed(), event.tagValuesToRemove());
+      Assertions.assertArrayEquals(
+          new String[] {"risk"},
+          tagManager
+              .getTagForMetadataObject(METALAKE, object, tag.name())
+              .assignment()
+              .orElseThrow()
+              .values());
+      TagAssociationResult replay =
+          dispatcher.associateTagValuesWithResult(METALAKE, object, new TagValue[] {risk}, null);
+      Assertions.assertEquals(forwardResult, replay.hasActualDeltas());
+      Assertions.assertEquals(0, replay.added().length);
+      Assertions.assertEquals(0, replay.removed().length);
+    }
+  }
+
+  /** V1 retains its historical request payload and explicitly does not claim actual deltas. */
+  @Test
+  public void testV1KeyOnlyRetryEventCompatibility() {
+    Tag tag = tagManager.createTag(METALAKE, "v1_event_compatibility", null, null);
+    MetadataObject object =
+        NameIdentifierUtil.toMetadataObject(
+            NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE), Entity.EntityType.TABLE);
+    tagManager.associateTagValuesForMetadataObject(
+        METALAKE, object, new TagValue[] {TagValue.of(tag.name(), "risk")}, null);
+    DummyEventListener listener = new DummyEventListener();
+    TagEventDispatcher dispatcher =
+        new TagEventDispatcher(new EventBus(List.of(listener)), new TagHookDispatcher(tagManager));
+    dispatcher.associateTagsForMetadataObject(METALAKE, object, new String[] {tag.name()}, null);
+    listener.popPreEvent();
+    AssociateTagsForMetadataObjectEvent event =
+        (AssociateTagsForMetadataObjectEvent) listener.popPostEvent();
+    Assertions.assertFalse(event.hasActualDeltas());
+    Assertions.assertArrayEquals(
+        new TagValue[] {TagValue.noValue(tag.name())}, event.tagValuesToAdd());
+    Assertions.assertArrayEquals(
+        new String[] {"risk"},
+        tagManager
+            .getTagForMetadataObject(METALAKE, object, tag.name())
+            .assignment()
+            .orElseThrow()
+            .values());
   }
 
   /** Verifies the default is replacement and multiple new values require an explicit opt-in. */

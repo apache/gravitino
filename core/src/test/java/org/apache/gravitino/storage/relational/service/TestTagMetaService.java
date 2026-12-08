@@ -46,6 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
@@ -55,6 +56,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationQuery;
 import org.apache.gravitino.RelationUpdate;
+import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.authorization.AuthorizationUtils;
@@ -91,11 +93,18 @@ import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.Tag;
-import org.apache.gravitino.tag.TagAssignmentUpdateResult;
 import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.tag.TagValueConstraint;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
+import org.apache.ibatis.executor.Executor;
+import org.apache.ibatis.mapping.MappedStatement;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
+import org.apache.ibatis.session.ResultHandler;
+import org.apache.ibatis.session.RowBounds;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
@@ -123,16 +132,16 @@ public class TestTagMetaService extends TestJDBCBackend {
         catalog.type(),
         new TagValue[] {TagValue.of(tag.name(), "old")},
         null);
-    List<TagEntity> tags =
-        service.associateTagValuesWithMetadataObject(
+    RelationUpdateResult<TagEntity> result =
+        service.associateTagValuesWithMetadataObjectWithResult(
             catalog.nameIdentifier(),
             catalog.type(),
             new TagValue[] {TagValue.of(tag.name(), "new"), TagValue.of(tag.name(), "new")},
+            null,
             null);
-    assertAssignmentValues(tags.get(0), "new");
-    TagAssignmentUpdateResult result = (TagAssignmentUpdateResult) tags;
-    Assertions.assertArrayEquals(new TagValue[] {TagValue.of(tag.name(), "new")}, result.added());
-    Assertions.assertArrayEquals(new TagValue[] {TagValue.of(tag.name(), "old")}, result.removed());
+    assertAssignmentValues(result.entities().get(0), "new");
+    assertChangedValues(result.addedTargets().orElseThrow(), "new");
+    assertChangedValues(result.removedTargets().orElseThrow(), "old");
     Assertions.assertEquals(1, countActiveTagRel(tag.id()));
     Assertions.assertThrows(
         IllegalArgumentException.class,
@@ -189,21 +198,226 @@ public class TestTagMetaService extends TestJDBCBackend {
     for (TagValue value : new TagValue[] {finance, risk}) {
       TagValue[] request = {value};
       for (int attempt = 0; attempt < 2; attempt++) {
-        TagAssignmentUpdateResult result =
-            (TagAssignmentUpdateResult)
-                service.associateTagValuesWithMetadataObject(
-                    catalog.nameIdentifier(), catalog.type(), request, null);
-        assertAssignmentValues(result.get(0), value.value().orElseThrow());
+        RelationUpdateResult<TagEntity> result =
+            service.associateTagValuesWithMetadataObjectWithResult(
+                catalog.nameIdentifier(), catalog.type(), request, null, null);
+        assertAssignmentValues(result.entities().get(0), value.value().orElseThrow());
         assertAssignmentValues(
             service.getTagForMetadataObject(
                 catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
             value.value().orElseThrow());
         if (attempt == 1) {
-          Assertions.assertEquals(0, result.added().length);
-          Assertions.assertEquals(0, result.removed().length);
+          Assertions.assertEquals(0, result.addedTargets().orElseThrow().length);
+          Assertions.assertEquals(0, result.removedTargets().orElseThrow().length);
         }
       }
     }
+  }
+
+  /** Each concurrent request reports only changes made under its own tag locks. */
+  @TestTemplate
+  public void testConcurrentAssignmentChangeAttribution() throws Exception {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "delta_catalog");
+    TagEntity first = createAssignmentModeTag("delta_first", false);
+    TagEntity second = createAssignmentModeTag("delta_second", false);
+    installAssignmentProbe();
+    CountDownLatch beforeInsert = new CountDownLatch(1);
+    CountDownLatch continueInsert = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<RelationUpdateResult<TagEntity>> a =
+          executor.submit(
+              () -> {
+                AssignmentProbe.BEFORE.set(
+                    id -> {
+                      if (id.endsWith(".batchInsertTagMetadataObjectRels")) {
+                        beforeInsert.countDown();
+                        await(continueInsert);
+                      }
+                    });
+                try {
+                  return TagMetaService.getInstance()
+                      .associateTagValuesWithMetadataObjectWithResult(
+                          catalog.nameIdentifier(),
+                          catalog.type(),
+                          new TagValue[] {TagValue.of(first.name(), "a")},
+                          null,
+                          null);
+                } finally {
+                  AssignmentProbe.BEFORE.remove();
+                }
+              });
+      Assertions.assertTrue(beforeInsert.await(30, TimeUnit.SECONDS));
+      Future<RelationUpdateResult<TagEntity>> b =
+          executor.submit(
+              () ->
+                  TagMetaService.getInstance()
+                      .associateTagValuesWithMetadataObjectWithResult(
+                          catalog.nameIdentifier(),
+                          catalog.type(),
+                          new TagValue[] {TagValue.of(second.name(), "b")},
+                          null,
+                          null));
+      RelationUpdateResult<TagEntity> bResult = null;
+      if ("h2".equals(backendType)) {
+        try {
+          bResult = b.get(500, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException ignored) {
+          // H2 can serialize endpoint share locks; MySQL/PostgreSQL must exercise the overlap.
+        }
+      } else {
+        bResult = b.get(30, TimeUnit.SECONDS);
+      }
+      continueInsert.countDown();
+      RelationUpdateResult<TagEntity> aResult = a.get(30, TimeUnit.SECONDS);
+      if (bResult == null) {
+        bResult = b.get(30, TimeUnit.SECONDS);
+      }
+      assertChangedValues(bResult.addedTargets().orElseThrow(), "b");
+      Assertions.assertEquals(
+          second.nameIdentifier(), bResult.addedTargets().orElseThrow()[0].nameIdentifier());
+      assertChangedValues(aResult.addedTargets().orElseThrow(), "a");
+      Assertions.assertEquals(
+          first.nameIdentifier(), aResult.addedTargets().orElseThrow()[0].nameIdentifier());
+      Assertions.assertEquals(0, aResult.removedTargets().orElseThrow().length);
+      Assertions.assertEquals(0, bResult.removedTargets().orElseThrow().length);
+      TagMetaService service = TagMetaService.getInstance();
+      assertAssignmentValues(
+          service.getTagForMetadataObject(
+              catalog.nameIdentifier(), catalog.type(), first.nameIdentifier()),
+          "a");
+      assertAssignmentValues(
+          service.getTagForMetadataObject(
+              catalog.nameIdentifier(), catalog.type(), second.nameIdentifier()),
+          "b");
+      if (!"h2".equals(backendType)) {
+        Assertions.assertEquals(2, aResult.entities().size());
+      }
+    } finally {
+      continueInsert.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  /** Retirement times remain unique when tag or object deletion follows a restored assignment. */
+  @TestTemplate
+  public void testReplacementThenCascadeInOneTransaction() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    for (boolean deleteTag : new boolean[] {true, false}) {
+      CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "cascade_" + deleteTag);
+      TagEntity tag = createAssignmentModeTag("cascade_tag_" + deleteTag, false);
+      TagMetaService service = TagMetaService.getInstance();
+      service.associateTagValuesWithMetadataObject(
+          catalog.nameIdentifier(),
+          catalog.type(),
+          new TagValue[] {TagValue.of(tag.name(), "A")},
+          null);
+      SessionUtils.doMultipleWithCommit(
+          () -> {
+            try {
+              for (String value : new String[] {"B", "A"}) {
+                service.associateTagValuesWithMetadataObject(
+                    catalog.nameIdentifier(),
+                    catalog.type(),
+                    new TagValue[] {TagValue.of(tag.name(), value)},
+                    null);
+              }
+              Assertions.assertTrue(
+                  deleteTag
+                      ? service.deleteTag(tag.nameIdentifier())
+                      : backend.delete(catalog.nameIdentifier(), catalog.type(), true));
+            } catch (IOException e) {
+              throw new UncheckedIOException(e);
+            }
+          });
+      Assertions.assertEquals(0, countActiveTagRel(tag.id()));
+      if (deleteTag) {
+        Assertions.assertThrows(
+            NoSuchEntityException.class, () -> service.getTagByIdentifier(tag.nameIdentifier()));
+      } else {
+        Assertions.assertEquals(tag.id(), service.getTagByIdentifier(tag.nameIdentifier()).id());
+      }
+    }
+  }
+
+  /**
+   * Pins the upgrade rule: valued replay above the cap fails, but singleton replacement repairs it.
+   */
+  @TestTemplate
+  public void testLegacySingleValueOverLimitReplacement() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "over_limit_catalog");
+    TagEntity tag = createAssignmentModeTag("over_limit_single", false);
+    List<TagMetadataObjectRelPO> rows = new ArrayList<>();
+    for (int i = 0; i < 11; i++) {
+      rows.add(
+          POConverters.initializeTagMetadataObjectRelPOWithVersion(
+              tag.id(), catalog.id(), catalog.type().toString(), "old_" + i, AUDIT_INFO));
+    }
+    SessionUtils.doWithCommit(
+        TagMetadataObjectRelMapper.class, mapper -> mapper.batchInsertTagMetadataObjectRels(rows));
+    TagMetaService service = TagMetaService.getInstance();
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            service.associateTagValuesWithMetadataObject(
+                catalog.nameIdentifier(),
+                catalog.type(),
+                new TagValue[] {TagValue.of(tag.name(), "old_0")},
+                null));
+    Assertions.assertEquals(11, countActiveTagRel(tag.id()));
+    for (int attempt = 0; attempt < 2; attempt++) {
+      service.associateTagValuesWithMetadataObject(
+          catalog.nameIdentifier(),
+          catalog.type(),
+          new TagValue[] {TagValue.of(tag.name(), "replacement")},
+          null);
+      assertAssignmentValues(
+          service.getTagForMetadataObject(
+              catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+          "replacement");
+    }
+    Assertions.assertEquals(1, countActiveTagRel(tag.id()));
+  }
+
+  /** Ordinary edits avoid the mode-transition lock while in-place updates remain validated. */
+  @TestTemplate
+  public void testOrdinaryTagEditAvoidsModeLock() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    TagEntity tag = createAssignmentModeTag("ordinary_edit", false);
+    installAssignmentProbe();
+    List<String> queries = new ArrayList<>();
+    AssignmentProbe.BEFORE.set(queries::add);
+    try {
+      TagMetaService.getInstance()
+          .updateTag(
+              tag.nameIdentifier(),
+              (TagEntity old) -> {
+                old.properties().put("owner", "team");
+                return old;
+              });
+      Assertions.assertTrue(
+          queries.stream().noneMatch(id -> id.endsWith(".selectTagByTagIdForUpdate")));
+      queries.clear();
+      TagMetaService.getInstance()
+          .updateTag(
+              tag.nameIdentifier(),
+              (TagEntity old) -> {
+                old.properties().put(Tag.PROPERTY_MULTI_VALUE, "true");
+                return old;
+              });
+      Assertions.assertEquals(
+          1, queries.stream().filter(id -> id.endsWith(".selectTagByTagIdForUpdate")).count());
+    } finally {
+      AssignmentProbe.BEFORE.remove();
+    }
+    Assertions.assertEquals(
+        "team",
+        TagMetaService.getInstance()
+            .getTagByIdentifier(tag.nameIdentifier())
+            .properties()
+            .get("owner"));
   }
 
   /** Preserves upgrade replays and requires excess historical values to be removed first. */
@@ -3080,6 +3294,50 @@ public class TestTagMetaService extends TestJDBCBackend {
                   + "FROM tag_relation_meta WHERE tag_id = %d AND deleted_at = 0",
               tagId));
     }
+  }
+
+  private void installAssignmentProbe() {
+    var configuration =
+        SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().getConfiguration();
+    if (configuration.getInterceptors().stream().noneMatch(i -> i instanceof AssignmentProbe)) {
+      configuration.addInterceptor(new AssignmentProbe());
+    }
+  }
+
+  /** Provides deterministic two-connection interleavings without changing production mappers. */
+  @Intercepts({
+    @Signature(
+        type = Executor.class,
+        method = "update",
+        args = {MappedStatement.class, Object.class}),
+    @Signature(
+        type = Executor.class,
+        method = "query",
+        args = {MappedStatement.class, Object.class, RowBounds.class, ResultHandler.class})
+  })
+  public static class AssignmentProbe implements Interceptor {
+    private static final ThreadLocal<Consumer<String>> BEFORE = new ThreadLocal<>();
+
+    /** Creates an inactive probe. */
+    public AssignmentProbe() {}
+
+    /** {@inheritDoc} */
+    @Override
+    public Object intercept(Invocation invocation) throws Throwable {
+      Consumer<String> before = BEFORE.get();
+      if (before != null) {
+        before.accept(((MappedStatement) invocation.getArgs()[0]).getId());
+      }
+      return invocation.proceed();
+    }
+  }
+
+  private void assertChangedValues(RelationEdgeTarget[] changes, String... expected) {
+    Assertions.assertArrayEquals(
+        expected,
+        Arrays.stream(changes)
+            .map(change -> change.relationValue().orElse(null))
+            .toArray(String[]::new));
   }
 
   private Integer countActiveTagRel(Long tagId) {

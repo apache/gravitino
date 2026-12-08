@@ -183,14 +183,16 @@ A null `tag_value` is the valueless pair. Non-null values are normal indexed val
 
 The update semantics are:
 
-1. Adding a non-null pair inserts that value row if it is not already active. Existing active values
-   for the same tag remain active.
+1. Adding a non-null pair inserts that value row if it is not already active. In default single-value
+   mode, a new value replaces the old valued rows atomically. With `multiValue=true`, additions
+   preserve the other active values. A default-mode batch with several distinct values is accepted
+   only when all requested values already exist.
 2. Adding an already active pair is an idempotent no-op and does not create another physical row.
 3. Adding a non-null pair when the same tag has an active valueless row converts the assignment to
    valued form by soft-deleting the null row and inserting the requested value row.
 4. Adding a valueless pair inserts one null row only when the tag has no active values after the
-   request's removals are applied. If active non-null values remain, the request fails with
-   `409 Conflict` because the request is ambiguous.
+   request's removals are applied. If active non-null values remain, adding just the tag name succeeds
+   as a no-op and preserves those values in both v1 and v2.
 5. Removing a pair soft-deletes only the matching active row. Removing a missing pair is an
    idempotent no-op.
 6. Removing the last active non-null pair leaves no direct assignment for that tag unless the same
@@ -803,17 +805,25 @@ Tag create events should include allowed values through the tag metadata payload
 replicate tag definitions. Existing tag alter events remain unchanged because allowed value mutation
 is not supported in the first implementation.
 
-The tag association events should expose the incremental pair deltas so listeners can replicate tag
-assignment state without interpreting a full replacement list. Because this design does not require
-backward compatibility, the event model can replace string-array assignment accessors with pair
-arrays.
+V2 tag association success events expose actual pair deltas when the store supplies explicit change
+attribution. Those deltas are computed from the assignments changed under the request's tag locks,
+and the success event is published only after the owning transaction commits. Rollback publishes no
+success event. The final associated-tag list may include concurrent changes by other writers, but
+those changes are not attributed to this request.
+
+Listeners must check `hasActualDeltas()`. A false result means attribution is unavailable, rather
+than a known empty delta; a v2 listener can reload the object's assignments in that case. The storage
+SPI carries final entities and optional actual changes in an explicit result. Delegating stores must
+forward that result even when copying its entity list. V1 events retain their legacy request payload
+and do not claim actual-delta semantics.
 
 For example:
 
 ```java
 Optional<String[]> allowedValues();
-TagValuePair[] tagsToAdd();
-TagValuePair[] tagsToRemove();
+boolean hasActualDeltas();
+TagValue[] tagValuesToAdd();
+TagValue[] tagValuesToRemove();
 ```
 
 ### Error Handling

@@ -19,11 +19,14 @@
 
 package org.apache.gravitino.tag;
 
+import javax.annotation.Nullable;
+
 /** Resulting tag names and actual assignment deltas for success listeners. */
 public final class TagAssociationResult {
   private final String[] tagNames;
   private final TagValue[] added;
   private final TagValue[] removed;
+  private final boolean actualDeltasAvailable;
 
   /**
    * Creates an association result.
@@ -32,10 +35,37 @@ public final class TagAssociationResult {
    * @param added The added pairs.
    * @param removed The removed pairs.
    */
-  public TagAssociationResult(String[] tagNames, TagValue[] added, TagValue[] removed) {
+  public TagAssociationResult(
+      String[] tagNames, @Nullable TagValue[] added, @Nullable TagValue[] removed) {
+    this(tagNames, added, removed, true);
+  }
+
+  private TagAssociationResult(
+      String[] tagNames,
+      @Nullable TagValue[] added,
+      @Nullable TagValue[] removed,
+      boolean actualDeltasAvailable) {
+    this.actualDeltasAvailable = actualDeltasAvailable;
     this.tagNames = tagNames.clone();
     this.added = added == null ? new TagValue[0] : added.clone();
     this.removed = removed == null ? new TagValue[0] : removed.clone();
+  }
+
+  /**
+   * Creates a compatibility result whose actual changes are unavailable.
+   *
+   * @param tagNames The resulting associated tag names.
+   * @return A result with unavailable attribution, distinct from a known empty delta.
+   */
+  public static TagAssociationResult withoutActualDeltas(String[] tagNames) {
+    return new TagAssociationResult(tagNames, null, null, false);
+  }
+
+  /**
+   * @return Whether additions and removals are known actual changes.
+   */
+  public boolean hasActualDeltas() {
+    return actualDeltasAvailable;
   }
 
   /**
@@ -46,14 +76,16 @@ public final class TagAssociationResult {
   }
 
   /**
-   * @return The added pairs, as a defensive copy.
+   * @return The added pairs as a defensive copy. Consult {@link #hasActualDeltas()} before treating
+   *     an empty array as a known no-op.
    */
   public TagValue[] added() {
     return added.clone();
   }
 
   /**
-   * @return The removed pairs, as a defensive copy.
+   * @return The removed pairs as a defensive copy. Consult {@link #hasActualDeltas()} before
+   *     treating an empty array as a known no-op.
    */
   public TagValue[] removed() {
     return removed.clone();

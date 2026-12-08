@@ -53,6 +53,8 @@ import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.RelationEdgeTarget;
+import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
@@ -81,7 +83,6 @@ import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagAssignment;
 import org.apache.gravitino.tag.TagAssignmentMode;
-import org.apache.gravitino.tag.TagAssignmentUpdateResult;
 import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
@@ -163,7 +164,8 @@ public class TagMetaService {
       TagPO tagPO = getTagPOByMetalakeAndName(metalakeName, identifier.name());
       TagEntity oldTagEntity = POConverters.fromTagPO(tagPO, identifier.namespace());
       TagEntity updatedTagEntity = (TagEntity) updater.apply((E) oldTagEntity);
-      TagAssignmentMode.validateChange(tagProperties(tagPO), updatedTagEntity.properties());
+      TagPO updatedTagPO = POConverters.updateTagPOWithVersion(tagPO, updatedTagEntity);
+      boolean enablingMultiValue = validateAssignmentModeChange(tagPO, updatedTagPO);
       Preconditions.checkArgument(
           Objects.equals(oldTagEntity.id(), updatedTagEntity.id()),
           "The updated tag entity id: %s must have the same id as the old entity id %s",
@@ -174,9 +176,10 @@ public class TagMetaService {
           SessionUtils.doWithCommitAndFetchResult(
               TagMetaMapper.class,
               mapper -> {
-                mapper.selectTagByTagIdForUpdate(tagPO.getTagId());
-                TagPO updatedTagPO = POConverters.updateTagPOWithVersion(tagPO, updatedTagEntity);
-                validateAssignmentModeChange(tagPO, updatedTagPO);
+                if (enablingMultiValue) {
+                  mapper.selectTagByTagIdForUpdate(tagPO.getTagId());
+                  validateAssignmentLimit(tagPO);
+                }
                 return mapper.updateTagMeta(updatedTagPO, tagPO);
               });
 
@@ -491,12 +494,13 @@ public class TagMetaService {
       NameIdentifier[] tagsToRemove)
       throws NoSuchEntityException, EntityAlreadyExistsException, IOException {
     return associateTagValuesWithMetadataObject(
-        objectIdent,
-        objectType,
-        toValuelessTagValues(tagsToAdd),
-        toValuelessTagValues(tagsToRemove),
-        true /* failOnDuplicateValuelessAssignment */,
-        null);
+            objectIdent,
+            objectType,
+            toValuelessTagValues(tagsToAdd),
+            toValuelessTagValues(tagsToRemove),
+            true /* failOnDuplicateValuelessAssignment */,
+            null)
+        .entities();
   }
 
   @Monitored(
@@ -509,12 +513,13 @@ public class TagMetaService {
       TagValue[] tagsToRemove)
       throws NoSuchEntityException, EntityAlreadyExistsException, IOException {
     return associateTagValuesWithMetadataObject(
-        objectIdent,
-        objectType,
-        tagsToAdd,
-        tagsToRemove,
-        false /* failOnDuplicateValuelessAssignment */,
-        null);
+            objectIdent,
+            objectType,
+            tagsToAdd,
+            tagsToRemove,
+            false /* failOnDuplicateValuelessAssignment */,
+            null)
+        .entities();
   }
 
   /**
@@ -536,6 +541,29 @@ public class TagMetaService {
       @Nullable Audit auditInfo)
       throws IOException {
     return associateTagValuesWithMetadataObject(
+            objectIdent, objectType, tagsToAdd, tagsToRemove, false, auditInfo)
+        .entities();
+  }
+
+  /**
+   * Updates tag values and returns explicit transaction-local change attribution.
+   *
+   * @param objectIdent The metadata object identifier.
+   * @param objectType The metadata object type.
+   * @param tagsToAdd The requested additions.
+   * @param tagsToRemove The requested removals.
+   * @param auditInfo Optional creation audit metadata.
+   * @return The final assignments and actual changed pairs.
+   * @throws IOException If storage fails.
+   */
+  public RelationUpdateResult<TagEntity> associateTagValuesWithMetadataObjectWithResult(
+      NameIdentifier objectIdent,
+      Entity.EntityType objectType,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove,
+      @Nullable Audit auditInfo)
+      throws IOException {
+    return associateTagValuesWithMetadataObject(
         objectIdent, objectType, tagsToAdd, tagsToRemove, false, auditInfo);
   }
 
@@ -547,7 +575,7 @@ public class TagMetaService {
    * <p>The mapper handed to the callback is unused: the call is only here to open and close the
    * transaction around work that talks to several mappers.
    */
-  private List<TagEntity> associateTagValuesWithMetadataObject(
+  private RelationUpdateResult<TagEntity> associateTagValuesWithMetadataObject(
       NameIdentifier objectIdent,
       Entity.EntityType objectType,
       TagValue[] tagsToAdd,
@@ -578,7 +606,7 @@ public class TagMetaService {
     }
   }
 
-  private List<TagEntity> associateTagValuesWithMetadataObjectWithoutCommit(
+  private RelationUpdateResult<TagEntity> associateTagValuesWithMetadataObjectWithoutCommit(
       NameIdentifier objectIdent,
       Entity.EntityType objectType,
       TagValue[] tagsToAdd,
@@ -632,7 +660,7 @@ public class TagMetaService {
         trackExistingAssignment(currentTagPO, activeValuesByTagId);
       }
 
-      Set<TagValue> previousAssignments = assignmentPairs(currentTagPOs);
+      Set<TagValue> previousAssignments = assignmentPairs(activeValuesByTagId, tagPOsToUpdate);
       List<Long> tagIdsToRemove = new ArrayList<>();
       List<TagMetadataObjectRelPO> tagRelsToRemove = new ArrayList<>();
       for (TagValue tagValueToRemove : tagValuesToRemove) {
@@ -796,14 +824,14 @@ public class TagMetaService {
                   mapper.listTagPOsByMetadataObjectIdAndType(
                       metadataObjectId, metadataObject.type().toString()));
 
-      Set<TagValue> added = assignmentPairs(tagPOs);
+      Set<TagValue> added = assignmentPairs(activeValuesByTagId, tagPOsToUpdate);
       Set<TagValue> removed = new LinkedHashSet<>(previousAssignments);
       removed.removeAll(added);
       added.removeAll(previousAssignments);
-      return new TagAssignmentUpdateResult(
+      return RelationUpdateResult.withChanges(
           tagPOsToTagEntities(tagPOs, NamespaceUtil.ofTag(metalake)),
-          added.toArray(new TagValue[0]),
-          removed.toArray(new TagValue[0]));
+          assignmentTargets(metalake, added),
+          assignmentTargets(metalake, removed));
 
     } catch (RuntimeException e) {
       ExceptionUtils.throwIfLockWaitTimeout(
@@ -974,16 +1002,30 @@ public class TagMetaService {
         tagValue.value().orElse(null));
   }
 
-  private static Set<TagValue> assignmentPairs(List<TagPO> assignments) {
+  private static Set<TagValue> assignmentPairs(
+      Map<Long, Set<Optional<String>>> valuesByTagId, List<TagPO> lockedTags) {
     Set<TagValue> pairs = new LinkedHashSet<>();
-    for (TagPO assignment : assignments) {
-      String value = assignment.getAssignmentValue();
-      pairs.add(
-          value == null || value.isEmpty()
-              ? TagValue.noValue(assignment.getTagName())
-              : TagValue.of(assignment.getTagName(), value));
+    for (TagPO tag : lockedTags) {
+      for (Optional<String> value :
+          valuesByTagId.getOrDefault(tag.getTagId(), Collections.emptySet())) {
+        pairs.add(
+            value
+                .map(v -> TagValue.of(tag.getTagName(), v))
+                .orElseGet(() -> TagValue.noValue(tag.getTagName())));
+      }
     }
     return pairs;
+  }
+
+  private static RelationEdgeTarget[] assignmentTargets(String metalake, Set<TagValue> pairs) {
+    return pairs.stream()
+        .map(
+            pair ->
+                RelationEdgeTarget.of(
+                    NameIdentifierUtil.ofTag(metalake, pair.name()),
+                    Entity.EntityType.TAG,
+                    pair.value().orElse(null)))
+        .toArray(RelationEdgeTarget[]::new);
   }
 
   static void validateAllowedValue(TagPO tagPO, TagValue tagValue) throws JsonProcessingException {
@@ -1077,7 +1119,9 @@ public class TagMetaService {
   }
 
   private void updateTagRootWithVersion(NameIdentifier identifier, TagPO oldTagPO, TagPO newTagPO) {
-    validateAssignmentModeChange(oldTagPO, newTagPO);
+    if (validateAssignmentModeChange(oldTagPO, newTagPO)) {
+      validateAssignmentLimit(oldTagPO);
+    }
     Integer updated =
         SessionUtils.getWithoutCommit(
             TagMetaMapper.class, mapper -> mapper.updateTagMeta(newTagPO, oldTagPO));
@@ -1086,25 +1130,27 @@ public class TagMetaService {
     }
   }
 
-  private void validateAssignmentModeChange(TagPO oldTagPO, TagPO newTagPO) {
+  private boolean validateAssignmentModeChange(TagPO oldTagPO, TagPO newTagPO) {
     Map<String, String> oldProperties = tagProperties(oldTagPO);
     Map<String, String> newProperties = tagProperties(newTagPO);
     TagAssignmentMode.validateChange(oldProperties, newProperties);
-    if (!TagAssignmentMode.isMultiValue(oldProperties)
-        && TagAssignmentMode.isMultiValue(newProperties)) {
-      int oversizedObjects =
-          SessionUtils.getWithoutCommit(
-              TagMetadataObjectRelMapper.class,
-              mapper ->
-                  mapper.countObjectsOverAssignmentLimit(
-                      oldTagPO.getTagId(), Tag.MAX_ASSIGNMENT_VALUES));
-      Preconditions.checkArgument(
-          oversizedObjects == 0,
-          "Tag %s has objects with more than %s assignment values; remove excess values before enabling %s",
-          oldTagPO.getTagName(),
-          Tag.MAX_ASSIGNMENT_VALUES,
-          Tag.PROPERTY_MULTI_VALUE);
-    }
+    return !TagAssignmentMode.isMultiValue(oldProperties)
+        && TagAssignmentMode.isMultiValue(newProperties);
+  }
+
+  private void validateAssignmentLimit(TagPO tagPO) {
+    int oversizedObjects =
+        SessionUtils.getWithoutCommit(
+            TagMetadataObjectRelMapper.class,
+            mapper ->
+                mapper.countObjectsOverAssignmentLimit(
+                    tagPO.getTagId(), Tag.MAX_ASSIGNMENT_VALUES));
+    Preconditions.checkArgument(
+        oversizedObjects == 0,
+        "Tag %s has objects with more than %s assignment values; remove excess values before enabling %s",
+        tagPO.getTagName(),
+        Tag.MAX_ASSIGNMENT_VALUES,
+        Tag.PROPERTY_MULTI_VALUE);
   }
 
   private void deleteTagWithVersion(NameIdentifier identifier, TagPO observedTagPO) {

@@ -256,10 +256,8 @@ public interface TagDispatcher {
       MetadataObject metadataObject,
       TagValue[] tagsToAdd,
       TagValue[] tagsToRemove) {
-    return new TagAssociationResult(
-        associateTagValuesForMetadataObject(metalake, metadataObject, tagsToAdd, tagsToRemove),
-        tagsToAdd,
-        tagsToRemove);
+    return TagAssociationResult.withoutActualDeltas(
+        associateTagValuesForMetadataObject(metalake, metadataObject, tagsToAdd, tagsToRemove));
   }
 
   /**
