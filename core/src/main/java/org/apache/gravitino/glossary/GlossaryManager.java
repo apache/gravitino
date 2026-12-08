@@ -886,7 +886,9 @@ public final class GlossaryManager {
             || (metricName == null && (model || targetObject.type() == MetadataObject.Type.TABLE)),
         "Only tables and semantic models support children");
     TargetType targetType =
-        model ? TargetType.METRIC : TargetType.fromMetadataObjectType(targetObject.type());
+        metricName != null
+            ? TargetType.METRIC
+            : TargetType.fromMetadataObjectType(targetObject.type());
     Preconditions.checkState(
         !SqlSessions.hasActiveSession(),
         "A snapshot read must start outside an active SQL session");
@@ -920,7 +922,7 @@ public final class GlossaryManager {
                   ? ids.entityId()
                   : resolveTargetId(ids.entityId(), targetObject, targetType, metricName);
           GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
-          if (access.lakeViewDenied() || (model && metricName == null && !children)) {
+          if (access.lakeViewDenied()) {
             return project.apply(new BoundTerms(metalakeId, access, List.of(), Map.of()));
           }
           BoundTerms bound =
@@ -953,11 +955,11 @@ public final class GlossaryManager {
           SessionUtils.getWithoutCommit(
               GlossaryTermBindingMapper.class,
               mapper ->
-                  targetType == TargetType.METRIC
+                  targetType == TargetType.SEMANTIC_MODEL
                       ? mapper.listBySemanticModel(metalakeId, targetId)
                       : mapper.listByTable(metalakeId, targetId));
       for (GlossaryTermBindingPO row : rows) {
-        if (TargetType.TABLE.name().equals(row.getTargetType())) {
+        if (targetType.name().equals(row.getTargetType())) {
           direct.add(row.getTermId());
         } else {
           byChild
@@ -997,7 +999,7 @@ public final class GlossaryManager {
         });
     for (List<Long> batch :
         Lists.partition(List.copyOf(visibleChildren.keySet()), TARGET_ID_BATCH_SIZE)) {
-      if (targetType == TargetType.METRIC) {
+      if (targetType == TargetType.SEMANTIC_MODEL) {
         SessionUtils.getWithoutCommit(
                 SemanticModelMetricMapper.class,
                 mapper -> mapper.listSemanticModelMetricsByMetricIds(batch))
@@ -1043,10 +1045,9 @@ public final class GlossaryManager {
     if (types != null && !types.isEmpty()) {
       Set<TargetType> requested = EnumSet.noneOf(TargetType.class);
       for (MetadataObject.Type type : types) {
+        requested.add(TargetType.fromMetadataObjectType(type));
         if (type == MetadataObject.Type.SEMANTIC_MODEL) {
           requested.add(TargetType.METRIC);
-        } else {
-          requested.add(TargetType.fromMetadataObjectType(type));
         }
       }
       allowed.retainAll(requested);

@@ -320,9 +320,15 @@ request "$term_url/objects?kind=USED_BY&types=SEMANTIC_MODEL" | jq -c '.bindings
 </TabItem>
 </Tabs>
 
-`IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table columns, filesets, topics and
-models. Bind a view at the view level. For `USED_BY`, address the metric through its semantic
-model and use `SEMANTIC_MODEL` as the type filter. A binding grants no access to its target.
+`IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table columns, filesets, topics,
+models and semantic models. To bind the semantic model `dw.s.metrics` itself, send the same
+POST request to `$api/objects/semantic_model/dw.s.metrics/terms`. When listing bindings with
+`types=SEMANTIC_MODEL`, use `kind=IMPLEMENTED_BY` for the model or `kind=USED_BY` for its
+metrics. Bind a view at the view level. A binding grants no access to its target.
+
+Java applications can use GET and POST on the same model endpoint to list, add or remove terms.
+The Java client's `SemanticModel.supportsTerms()` currently throws `UnsupportedOperationException`.
+Java client support is tracked in [#15549](https://github.com/apache/gravitino/issues/15549).
 
 ## Find a term or start from an object
 
