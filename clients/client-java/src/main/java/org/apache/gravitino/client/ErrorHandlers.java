@@ -49,6 +49,7 @@ import org.apache.gravitino.exceptions.IllegalStatisticNameException;
 import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.JobTemplateAlreadyExistsException;
 import org.apache.gravitino.exceptions.KnowledgeBaseArticleAlreadyExistsException;
+import org.apache.gravitino.exceptions.LookupTooBroadException;
 import org.apache.gravitino.exceptions.MetalakeAlreadyExistsException;
 import org.apache.gravitino.exceptions.MetalakeInUseException;
 import org.apache.gravitino.exceptions.MetalakeNotInUseException;
@@ -103,6 +104,8 @@ import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
+import org.apache.gravitino.exceptions.TermAlreadyExistsException;
+import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.exceptions.TopicAlreadyExistsException;
 import org.apache.gravitino.exceptions.UnapprovedTermException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
@@ -351,6 +354,15 @@ public class ErrorHandlers {
    */
   public static Consumer<ErrorResponse> ontologyErrorHandler() {
     return OntologyErrorHandler.INSTANCE;
+  }
+
+  /**
+   * Creates an error handler specific to glossary term operations.
+   *
+   * @return A Consumer representing the glossary error handler.
+   */
+  public static Consumer<ErrorResponse> glossaryErrorHandler() {
+    return GlossaryErrorHandler.INSTANCE;
   }
 
   private ErrorHandlers() {}
@@ -1768,6 +1780,91 @@ public class ErrorHandlers {
             default:
               super.accept(response);
           }
+      }
+    }
+  }
+
+  /** Error handler specific to Glossary term and binding operations. */
+  private static final class GlossaryErrorHandler extends RestErrorHandler {
+    private static final GlossaryErrorHandler INSTANCE = new GlossaryErrorHandler();
+
+    @Override
+    public void accept(ErrorResponse errorResponse) {
+      String message = formatErrorMessage(errorResponse);
+      String type = errorResponse.getType();
+
+      switch (errorResponse.getCode()) {
+        case ErrorConstants.ILLEGAL_ARGUMENTS_CODE:
+          if (LookupTooBroadException.class.getSimpleName().equals(type)) {
+            throw new LookupTooBroadException("%s", message);
+          }
+          throw new IllegalArgumentException(message);
+
+        case ErrorConstants.NOT_FOUND_CODE:
+          if (NoSuchTermException.class.getSimpleName().equals(type)) {
+            throw new NoSuchTermException("%s", message);
+          } else if (NoSuchDomainException.class.getSimpleName().equals(type)) {
+            throw new NoSuchDomainException("%s", message);
+          } else if (NoSuchMetalakeException.class.getSimpleName().equals(type)) {
+            throw new NoSuchMetalakeException("%s", message);
+          } else if (NoSuchMetadataObjectException.class.getSimpleName().equals(type)) {
+            throw new NoSuchMetadataObjectException("%s", message);
+          } else if (NoSuchCatalogException.class.getSimpleName().equals(type)) {
+            throw new NoSuchCatalogException("%s", message);
+          } else if (NoSuchSchemaException.class.getSimpleName().equals(type)) {
+            throw new NoSuchSchemaException("%s", message);
+          } else if (NoSuchTableException.class.getSimpleName().equals(type)) {
+            throw new NoSuchTableException("%s", message);
+          } else if (NoSuchViewException.class.getSimpleName().equals(type)) {
+            throw new NoSuchViewException("%s", message);
+          } else if (NoSuchFilesetException.class.getSimpleName().equals(type)) {
+            throw new NoSuchFilesetException("%s", message);
+          } else if (NoSuchTopicException.class.getSimpleName().equals(type)) {
+            throw new NoSuchTopicException("%s", message);
+          } else if (NoSuchModelException.class.getSimpleName().equals(type)) {
+            throw new NoSuchModelException("%s", message);
+          } else if (NoSuchSemanticModelException.class.getSimpleName().equals(type)) {
+            throw new NoSuchSemanticModelException("%s", message);
+          }
+          throw new NotFoundException("%s", message);
+
+        case ErrorConstants.ALREADY_EXISTS_CODE:
+          if (TermAlreadyExistsException.class.getSimpleName().equals(type)) {
+            throw new TermAlreadyExistsException("%s", message);
+          }
+          throw new AlreadyExistsException("%s", message);
+
+        case ErrorConstants.OPTIMISTIC_LOCK_CONFLICT_CODE:
+          if (TermVersionConflictException.class.getSimpleName().equals(type)) {
+            throw new TermVersionConflictException("%s", message);
+          }
+          throw new OptimisticLockException("%s", message);
+
+        case ErrorConstants.UNSUPPORTED_OPERATION_CODE:
+          if (UnapprovedTermException.class.getSimpleName().equals(type)) {
+            throw new UnapprovedTermException("%s", message);
+          }
+          throw new UnsupportedOperationException(message);
+
+        case ErrorConstants.FORBIDDEN_CODE:
+          throw new ForbiddenException("%s", message);
+
+        case ErrorConstants.NOT_IN_USE_CODE:
+          if (CatalogNotInUseException.class.getSimpleName().equals(type)) {
+            throw new CatalogNotInUseException("%s", message);
+          } else if (MetalakeNotInUseException.class.getSimpleName().equals(type)) {
+            throw new MetalakeNotInUseException("%s", message);
+          }
+          throw new NotInUseException("%s", message);
+
+        case ErrorConstants.IN_USE_CODE:
+          throw new InUseException("%s", message);
+
+        case ErrorConstants.INTERNAL_ERROR_CODE:
+          throw new RuntimeException(message);
+
+        default:
+          super.accept(errorResponse);
       }
     }
   }

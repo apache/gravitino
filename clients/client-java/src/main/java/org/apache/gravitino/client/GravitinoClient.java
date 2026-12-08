@@ -47,6 +47,7 @@ import org.apache.gravitino.exceptions.IllegalPrivilegeException;
 import org.apache.gravitino.exceptions.IllegalRoleException;
 import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.JobTemplateAlreadyExistsException;
+import org.apache.gravitino.exceptions.LookupTooBroadException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchGroupException;
 import org.apache.gravitino.exceptions.NoSuchJobException;
@@ -56,13 +57,20 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.NoSuchRoleException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.exceptions.RoleAlreadyExistsException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
+import org.apache.gravitino.exceptions.TermAlreadyExistsException;
+import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.exceptions.UserAlreadyExistsException;
+import org.apache.gravitino.glossary.GlossaryOperations;
+import org.apache.gravitino.glossary.GlossaryTerm;
+import org.apache.gravitino.glossary.TermChange;
+import org.apache.gravitino.glossary.TermSpec;
 import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.job.JobTemplateChange;
@@ -94,7 +102,12 @@ import org.apache.gravitino.tag.TagValueConstraint;
  * API.
  */
 public class GravitinoClient extends GravitinoClientBase
-    implements SupportsCatalogs, TagOperations, SupportsJobs, PolicyOperations, SupportsOntologies {
+    implements SupportsCatalogs,
+        TagOperations,
+        SupportsJobs,
+        PolicyOperations,
+        SupportsOntologies,
+        GlossaryOperations {
 
   private final String metalakeName;
 
@@ -852,6 +865,87 @@ public class GravitinoClient extends GravitinoClientBase
   @Override
   public PolicyTagAssociation[] listTagAssociationsForPolicy(String policyName) {
     return getMetalake().listTagAssociationsForPolicy(policyName);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm[] listTermRelations(
+      String name, RelationDirection direction, @Nullable GlossaryTerm.Status status) {
+    return getMetalake().listTermRelations(name, direction, status);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public String[] listTerms() throws NoSuchMetalakeException {
+    return getMetalake().listTerms();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm[] listTermsInfo() throws NoSuchMetalakeException {
+    return getMetalake().listTermsInfo();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm getTerm(String name) throws NoSuchTermException {
+    return getMetalake().getTerm(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm createTerm(TermSpec spec)
+      throws TermAlreadyExistsException, NoSuchTermException, NotFoundException, ForbiddenException,
+          IllegalArgumentException {
+    return getMetalake().createTerm(spec);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm alterTerm(String name, TermChange... changes)
+      throws NoSuchTermException, TermAlreadyExistsException, NotFoundException, ForbiddenException,
+          IllegalArgumentException {
+    return getMetalake().alterTerm(name, changes);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm alterTerm(String name, String expectedRevision, TermChange... changes)
+      throws NoSuchTermException, TermAlreadyExistsException, NotFoundException, ForbiddenException,
+          IllegalArgumentException, TermVersionConflictException {
+    return getMetalake().alterTerm(name, expectedRevision, changes);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean dropTerm(String name) throws ForbiddenException {
+    return getMetalake().dropTerm(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm[] matchTerms(String[] words, @Nullable String domain)
+      throws NotFoundException, IllegalArgumentException, LookupTooBroadException {
+    return getMetalake().matchTerms(words, domain);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm[] matchTerms(String[] words, @Nullable String domain, boolean includeBindings)
+      throws NotFoundException, IllegalArgumentException, LookupTooBroadException {
+    return getMetalake().matchTerms(words, domain, includeBindings);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public long[] listTermRevisions(String name, @Nullable Long beforeRevisionId, int limit) {
+    return getMetalake().listTermRevisions(name, beforeRevisionId, limit);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm getTermRevision(String name, long revisionId) {
+    return getMetalake().getTermRevision(name, revisionId);
   }
 
   /** Builder class for constructing a GravitinoClient. */

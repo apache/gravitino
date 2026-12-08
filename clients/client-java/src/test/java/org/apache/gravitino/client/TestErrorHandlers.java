@@ -25,9 +25,16 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.apache.gravitino.dto.responses.ErrorResponse;
+import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.IllegalRoleException;
+import org.apache.gravitino.exceptions.LookupTooBroadException;
+import org.apache.gravitino.exceptions.MetalakeNotInUseException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.ServiceUnavailableException;
+import org.apache.gravitino.exceptions.TermAlreadyExistsException;
+import org.apache.gravitino.exceptions.TermVersionConflictException;
+import org.apache.gravitino.exceptions.UnapprovedTermException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -52,6 +59,53 @@ public class TestErrorHandlers {
             IllegalArgumentException.class,
             () -> handler.accept(ErrorResponse.illegalArguments("bad content")));
     Assertions.assertEquals(IllegalArgumentException.class, other.getClass());
+  }
+
+  @Test
+  public void testGlossaryErrorHandler() {
+    Consumer<ErrorResponse> handler = ErrorHandlers.glossaryErrorHandler();
+
+    Assertions.assertThrows(
+        LookupTooBroadException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.illegalArguments(
+                    LookupTooBroadException.class.getSimpleName(), "too broad %s", null)));
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchTermException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        TermAlreadyExistsException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.alreadyExists(
+                    TermAlreadyExistsException.class.getSimpleName(), "exists")));
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.optimisticLockConflict(
+                    TermVersionConflictException.class.getSimpleName(), "conflict", null)));
+    Assertions.assertThrows(
+        UnapprovedTermException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.unsupportedOperation(
+                    "unapproved", new UnapprovedTermException("term1"))));
+    Assertions.assertThrows(
+        CatalogNotInUseException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notInUse(
+                    CatalogNotInUseException.class.getSimpleName(), "catalog not in use", null)));
+    Assertions.assertThrows(
+        MetalakeNotInUseException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notInUse(
+                    MetalakeNotInUseException.class.getSimpleName(), "metalake not in use", null)));
   }
 
   @Test
