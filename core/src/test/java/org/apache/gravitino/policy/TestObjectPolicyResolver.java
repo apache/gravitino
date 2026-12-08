@@ -77,6 +77,34 @@ public class TestObjectPolicyResolver {
     resolver = new ObjectPolicyResolver(entityStore, effectiveTagResolver);
   }
 
+  /** Verifies OR, case-sensitive, valueless and inherited matching without duplicate policies. */
+  @Test
+  public void testResolveNamedValuesSelector() throws Exception {
+    PolicyEntity selected = policy(10L, "selected", true);
+    for (String[] values :
+        new String[][] {{"finance"}, {"misc", "risk"}, {"finance", "risk"}, {"Finance"}, {}}) {
+      TagAssignment assignment =
+          values.length == 0 ? TagAssignment.noValue() : TagAssignment.ofValues(values);
+      TagEntity tagged = tag(1L, "domain", assignment).copyWithInherited(true);
+      when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT))
+          .thenReturn(new ResolvedTag[] {new ResolvedTag(tagged, CATALOG)});
+      when(relationOperations.batchListEntitiesByRelation(
+              SupportsRelationOperations.Type.POLICY_TAG_REL,
+              List.of(tagged.nameIdentifier()),
+              Entity.EntityType.TAG))
+          .thenReturn(List.of(relation(tagged, selected, TagValuesSelector.of("finance", "risk"))));
+      ObjectPolicyResolver.Match[] matches = resolver.resolveMatches(METALAKE, OBJECT);
+      boolean expected =
+          Arrays.stream(values).anyMatch(value -> value.equals("finance") || value.equals("risk"));
+      Assertions.assertEquals(expected ? 1 : 0, matches.length);
+      if (expected) {
+        Assertions.assertEquals("selected", matches[0].policy().name());
+        Assertions.assertTrue(matches[0].policy().inherited().orElseThrow());
+        Assertions.assertEquals(List.of(CATALOG), matches[0].sources());
+      }
+    }
+  }
+
   @Test
   public void testResolveByPresenceAndValueSelector() throws Exception {
     TagEntity domain =

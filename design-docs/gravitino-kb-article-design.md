@@ -75,7 +75,7 @@ can search for an article, read it, and follow its bindings under their existing
 7. **Metric bindings and version pinning**: bind a Semantic Model as an object, not an individual
    metric. A binding points to the target's identity and resolves its current state.
 8. **Content history, comparison, rollback and article hierarchy**: only current content is stored
-   and exposed. There is no history table or history API. Articles form a flat list.
+   and exposed. The revisions API lists and reads the current revision. Articles form a flat list.
 
 ---
 
@@ -787,7 +787,7 @@ binding changes and let callers pass `expectedRevision` on any alter. On
 `ArticleRevisionConflictException`, reload the Article, reconcile the edit and explicitly resubmit
 with the new token.
 
-Both clients expose current Article content; content history is outside this API.
+The revisions collection lists the current revision and its audit summary. A numbered read returns the current metadata, visible relation previews and body in one snapshot. Earlier revisions return 404.
 
 ### Agent integration
 

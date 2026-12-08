@@ -61,6 +61,57 @@ class TestArticleManager extends TestJDBCBackend {
   private final ArticleManager manager = new ArticleManager(ids::incrementAndGet, 1024);
 
   @TestTemplate
+  void currentRevisionReads() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    manager.createArticle(LAKE, request().withName("guide").build());
+    var page = manager.listArticleRevisions(LAKE, "guide", 1, 0);
+    assertFalse(page.hasMore());
+    assertEquals(1, page.revisions().size());
+    assertEquals(1L, page.revisions().get(0).revision());
+    assertTrue(manager.listArticleRevisions(LAKE, "guide", 1, 1).revisions().isEmpty());
+    assertEquals(request().build().body(), manager.getArticleRevision(LAKE, "guide", 1).body());
+    manager.alterArticle(LAKE, "guide", null, KnowledgeBaseArticleChange.updateTitle("New"));
+    assertThrows(
+        NoSuchKnowledgeBaseArticleException.class,
+        () -> manager.getArticleRevision(LAKE, "guide", 1));
+    assertEquals("New", manager.getArticleRevision(LAKE, "guide", 2).article().title());
+    assertThrows(
+        IllegalArgumentException.class, () -> manager.getArticleRevision(LAKE, "guide", 0));
+    assertThrows(
+        IllegalArgumentException.class, () -> manager.listArticleRevisions(LAKE, "guide", 0, 0));
+  }
+
+  @TestTemplate
+  void revisionBodyAndDomainShareTheReadersSnapshot() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    insertDomain(LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    manager.createArticle(LAKE, request().addDomains("Sales").build());
+    var changed = ArticleBody.of(ArticleBody.Format.MARKDOWN, "New source");
+    SqlSessions.readSnapshot(
+        () -> {
+          var revision =
+              manager.listArticleRevisions(LAKE, "guide", 1, 0).revisions().get(0).revision();
+          CompletableFuture.runAsync(
+                  () ->
+                      manager.alterArticle(
+                          LAKE,
+                          "guide",
+                          null,
+                          KnowledgeBaseArticleChange.updateBody(changed),
+                          KnowledgeBaseArticleChange.updateDomains(new String[0])))
+              .orTimeout(15, TimeUnit.SECONDS)
+              .join();
+          var old = manager.getArticleRevision(LAKE, "guide", revision);
+          assertEquals(request().build().body(), old.body());
+          assertEquals(List.of("Sales"), old.article().domains());
+          return null;
+        });
+    var current = manager.getArticleRevision(LAKE, "guide", 2);
+    assertEquals(changed, current.body());
+    assertFalse(current.article().domains().contains("Sales"));
+  }
+
+  @TestTemplate
   void lifecycleAndConditionalEdits() throws IOException {
     assertThrows(NoSuchMetalakeException.class, () -> manager.listArticles(LAKE));
     assertThrows(
