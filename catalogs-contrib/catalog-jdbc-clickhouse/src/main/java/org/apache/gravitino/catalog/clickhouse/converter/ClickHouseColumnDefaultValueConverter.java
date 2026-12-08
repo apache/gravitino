@@ -141,7 +141,7 @@ public class ClickHouseColumnDefaultValueConverter extends JdbcColumnDefaultValu
       String rawDefaultValue,
       boolean isExpression,
       boolean nullable) {
-    // Since 25.x ClickHouse reports DEFAULT (rand()) as "(rand())", keeping the parentheses that
+    // Since 26.5 ClickHouse reports DEFAULT (rand()) as "(rand())", keeping the parentheses that
     // toClickHouse() writes. Tuples such as (1, 2) keep theirs.
     String columnDefaultValue =
         ClickHouseExpressionUtils.stripRedundantParentheses(rawDefaultValue);

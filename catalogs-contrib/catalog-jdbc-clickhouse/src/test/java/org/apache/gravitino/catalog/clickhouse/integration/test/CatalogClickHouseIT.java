@@ -3989,9 +3989,9 @@ public class CatalogClickHouseIT extends BaseIT {
   @Test
   @Tag("gravitino-docker-test")
   void testLoadNativeTableWithParenthesizedMetadata() {
-    // ClickHouse 25.x+ keeps the parentheses written in DDL when it stores primary keys, sorting
+    // ClickHouse 26.5+ keeps the parentheses written in DDL when it stores primary keys, sorting
     // keys, partition keys, index expressions and defaults. Loading must give the same metadata as
-    // on ClickHouse 24.8, which dropped them.
+    // on versions before 26.5, which dropped them.
     String tableName = GravitinoITUtils.genRandomName("ch_paren_meta_");
     NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);
     clickhouseService.executeQuery(
@@ -4037,6 +4037,29 @@ public class CatalogClickHouseIT extends BaseIT {
     Assertions.assertEquals(Literals.stringLiteral("x"), columns.get("label").defaultValue());
     Assertions.assertEquals(Literals.integerLiteral(-1), columns.get("delta").defaultValue());
     Assertions.assertEquals(UnparsedExpression.of("rand()"), columns.get("score").defaultValue());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
+  void testLoadNativeCompositePrimaryKeyWithQuotedComma() {
+    // system.tables.primary_key reports this key as "`x,y`, b" before ClickHouse 26.5 and as
+    // "(`x,y`), (b)" from 26.5. The comma inside the quoted name must not split the column.
+    String tableName = GravitinoITUtils.genRandomName("ch_pk_comma_");
+    NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`x,y` UInt32, `b` UInt32, `c` UInt32) ENGINE = MergeTree "
+                + "PRIMARY KEY ((`x,y`), (`b`)) ORDER BY ((`x,y`), (`b`), `c`)",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(tableIdentifier);
+
+    Index primaryKey =
+        Arrays.stream(loaded.index())
+            .filter(index -> index.type() == Index.IndexType.PRIMARY_KEY)
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertArrayEquals(new String[][] {{"x,y"}, {"b"}}, primaryKey.fieldNames());
   }
 
   @Test

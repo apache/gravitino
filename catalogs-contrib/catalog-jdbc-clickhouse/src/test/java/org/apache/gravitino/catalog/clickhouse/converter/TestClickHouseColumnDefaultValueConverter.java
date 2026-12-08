@@ -51,7 +51,7 @@ public class TestClickHouseColumnDefaultValueConverter {
 
   @Test
   void testParenthesizedDefaultsReportedByNewerClickHouse() {
-    // ClickHouse 25.x+ keeps the parentheses from DEFAULT (...) in system.columns.
+    // ClickHouse 26.5+ keeps the parentheses from DEFAULT (...) in system.columns.
     JdbcTypeConverter.JdbcTypeBean float64Type = new JdbcTypeConverter.JdbcTypeBean("Float64");
     JdbcTypeConverter.JdbcTypeBean int32Type = new JdbcTypeConverter.JdbcTypeBean("Int32");
     JdbcTypeConverter.JdbcTypeBean stringType = new JdbcTypeConverter.JdbcTypeBean("String");

@@ -25,7 +25,7 @@ import javax.annotation.Nullable;
 /**
  * Helpers for expressions that ClickHouse returns from its system tables.
  *
- * <p>Since 25.x, ClickHouse keeps the parentheses a user wrote around an expression when it stores
+ * <p>Since 26.5, ClickHouse keeps the parentheses a user wrote around an expression when it stores
  * table metadata. For example, {@code PRIMARY KEY (`id`)} is reported as {@code (id)} in {@code
  * system.tables.primary_key}, and {@code DEFAULT (rand())} as {@code (rand())} in {@code
  * system.columns.default_expression}. Earlier versions reported {@code id} and {@code rand()}.

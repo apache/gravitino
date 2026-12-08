@@ -467,7 +467,7 @@ final class ClickHouseTableSqlUtils {
   }
 
   static String normalizeIndexExpression(String expression) {
-    // Since 25.x ClickHouse reports INDEX idx (`a`) as "(a)", keeping the parentheses.
+    // Since 26.5 ClickHouse reports INDEX idx (`a`) as "(a)", keeping the parentheses.
     String current = ClickHouseExpressionUtils.stripEnclosingParentheses(expression);
 
     if (StringUtils.startsWithIgnoreCase(current, "tuple(") && StringUtils.endsWith(current, ")")) {

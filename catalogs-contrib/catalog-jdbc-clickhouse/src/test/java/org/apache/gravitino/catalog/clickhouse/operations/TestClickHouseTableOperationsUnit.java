@@ -436,21 +436,16 @@ public class TestClickHouseTableOperationsUnit {
     return connection;
   }
 
-  private void assertInvalidPrimaryKeySequence(int keySequence, boolean wasNull) throws Exception {
+  private List<Index> getPrimaryKeys(String primaryKey) throws Exception {
     ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
     ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
     Mockito.when(primaryKeyResultSet.next()).thenReturn(true, false);
     Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY");
-    Mockito.when(primaryKeyResultSet.getString("COLUMN_NAME")).thenReturn("id");
-    Mockito.when(primaryKeyResultSet.getInt("KEY_SEQ")).thenReturn(keySequence);
-    Mockito.when(primaryKeyResultSet.wasNull()).thenReturn(wasNull);
+    Mockito.when(primaryKeyResultSet.getString("PRIMARY_KEY")).thenReturn(primaryKey);
     Mockito.when(secondaryIndexResultSet.next()).thenReturn(false);
-
-    Connection connection = mockGetIndexesConnection(primaryKeyResultSet, secondaryIndexResultSet);
-    IllegalArgumentException exception =
-        Assertions.assertThrows(
-            IllegalArgumentException.class, () -> newOps().callGetIndexes(connection, "db", "tbl"));
-    Assertions.assertTrue(exception.getMessage().contains("invalid KEY_SEQ"));
+    return newOps()
+        .callGetIndexes(
+            mockGetIndexesConnection(primaryKeyResultSet, secondaryIndexResultSet), "db", "tbl");
   }
 
   // ---------------------------------------------------------------------------
@@ -483,26 +478,13 @@ public class TestClickHouseTableOperationsUnit {
     Assertions.assertTrue(
         primaryKeySql.contains("db''1"), "database single quote should be doubled");
     Assertions.assertTrue(primaryKeySql.contains("t''1"), "table single quote should be doubled");
-    Assertions.assertTrue(primaryKeySql.contains("ORDER BY PK_NAME, KEY_SEQ"));
+    Assertions.assertTrue(primaryKeySql.contains("primary_key AS PRIMARY_KEY"));
   }
 
   @Test
   void testGetIndexesStripsParenthesesFromSingleColumnPrimaryKey() throws Exception {
-    // ClickHouse 25.x+ reports PRIMARY KEY (`id`) as "(id)" in system.tables.primary_key.
-    ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
-    ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
-    Mockito.when(primaryKeyResultSet.next()).thenReturn(true, false);
-    Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY");
-    Mockito.when(primaryKeyResultSet.getString("COLUMN_NAME")).thenReturn("(`id`)");
-    Mockito.when(primaryKeyResultSet.getInt("KEY_SEQ")).thenReturn(1);
-    Mockito.when(secondaryIndexResultSet.next()).thenReturn(false);
-
-    List<Index> indexes =
-        newOps()
-            .callGetIndexes(
-                mockGetIndexesConnection(primaryKeyResultSet, secondaryIndexResultSet),
-                "db",
-                "tbl");
+    // ClickHouse 26.5+ reports PRIMARY KEY (`id`) as "(id)" in system.tables.primary_key.
+    List<Index> indexes = getPrimaryKeys("(`id`)");
 
     Assertions.assertEquals(1, indexes.size());
     Assertions.assertEquals(Index.IndexType.PRIMARY_KEY, indexes.get(0).type());
@@ -510,13 +492,12 @@ public class TestClickHouseTableOperationsUnit {
   }
 
   @Test
-  void testGetIndexesAggregatesCompositePrimaryKeyInSequenceOrder() throws Exception {
+  void testGetIndexesSplitsCompositePrimaryKeyInKeyOrder() throws Exception {
     ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
     ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
-    Mockito.when(primaryKeyResultSet.next()).thenReturn(true, true, false);
-    Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY", "PRIMARY");
-    Mockito.when(primaryKeyResultSet.getString("COLUMN_NAME")).thenReturn("ts", "id");
-    Mockito.when(primaryKeyResultSet.getInt("KEY_SEQ")).thenReturn(2, 1);
+    Mockito.when(primaryKeyResultSet.next()).thenReturn(true, false);
+    Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY");
+    Mockito.when(primaryKeyResultSet.getString("PRIMARY_KEY")).thenReturn("id, ts");
     Mockito.when(secondaryIndexResultSet.next()).thenReturn(true, false);
     Mockito.when(secondaryIndexResultSet.getString("name")).thenReturn("idx_value");
     Mockito.when(secondaryIndexResultSet.getString("type")).thenReturn("minmax");
@@ -542,20 +523,7 @@ public class TestClickHouseTableOperationsUnit {
 
   @Test
   void testGetIndexesPreservesSingleColumnPrimaryKey() throws Exception {
-    ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
-    ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
-    Mockito.when(primaryKeyResultSet.next()).thenReturn(true, false);
-    Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY");
-    Mockito.when(primaryKeyResultSet.getString("COLUMN_NAME")).thenReturn("id");
-    Mockito.when(primaryKeyResultSet.getInt("KEY_SEQ")).thenReturn(1);
-    Mockito.when(secondaryIndexResultSet.next()).thenReturn(false);
-
-    List<Index> indexes =
-        newOps()
-            .callGetIndexes(
-                mockGetIndexesConnection(primaryKeyResultSet, secondaryIndexResultSet),
-                "db",
-                "tbl");
+    List<Index> indexes = getPrimaryKeys("id");
 
     Assertions.assertEquals(1, indexes.size());
     Assertions.assertEquals(Index.IndexType.PRIMARY_KEY, indexes.get(0).type());
@@ -564,13 +532,31 @@ public class TestClickHouseTableOperationsUnit {
   }
 
   @Test
+  void testGetIndexesStripsParenthesesFromEachPrimaryKeyElement() throws Exception {
+    // ClickHouse 26.5+ reports PRIMARY KEY ((a), (b)) as "(a), (b)" and (a, (b)) as "a, (b)". It
+    // never encloses a composite key as a whole: (a, b) and ((a, b)) are both reported as "a, b".
+    Assertions.assertArrayEquals(
+        new String[][] {{"a"}, {"b"}}, getPrimaryKeys("(a), (b)").get(0).fieldNames());
+    Assertions.assertArrayEquals(
+        new String[][] {{"a"}, {"b"}}, getPrimaryKeys("a, (b)").get(0).fieldNames());
+  }
+
+  @Test
+  void testGetIndexesKeepsCommasInsideQuotedNamesAndFunctionCalls() throws Exception {
+    Assertions.assertArrayEquals(
+        new String[][] {{"x,y"}, {"b"}}, getPrimaryKeys("`x,y`, b").get(0).fieldNames());
+    Assertions.assertArrayEquals(
+        new String[][] {{"a"}, {"cityHash64(b, c)"}},
+        getPrimaryKeys("a, cityHash64(b, c)").get(0).fieldNames());
+  }
+
+  @Test
   void testGetIndexesKeepsDifferentPrimaryKeyNamesSeparate() throws Exception {
     ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
     ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
     Mockito.when(primaryKeyResultSet.next()).thenReturn(true, true, false);
     Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY_A", "PRIMARY_B");
-    Mockito.when(primaryKeyResultSet.getString("COLUMN_NAME")).thenReturn("id", "ts");
-    Mockito.when(primaryKeyResultSet.getInt("KEY_SEQ")).thenReturn(1, 1);
+    Mockito.when(primaryKeyResultSet.getString("PRIMARY_KEY")).thenReturn("id", "ts");
     Mockito.when(secondaryIndexResultSet.next()).thenReturn(false);
 
     List<Index> indexes =
@@ -585,52 +571,6 @@ public class TestClickHouseTableOperationsUnit {
     Assertions.assertArrayEquals(new String[][] {{"id"}}, indexes.get(0).fieldNames());
     Assertions.assertEquals("PRIMARY_B", indexes.get(1).name());
     Assertions.assertArrayEquals(new String[][] {{"ts"}}, indexes.get(1).fieldNames());
-  }
-
-  @Test
-  void testGetIndexesAllowsNonContiguousPositiveKeySequence() throws Exception {
-    ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
-    ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
-    Mockito.when(primaryKeyResultSet.next()).thenReturn(true, true, false);
-    Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY", "PRIMARY");
-    Mockito.when(primaryKeyResultSet.getString("COLUMN_NAME")).thenReturn("ts", "id");
-    Mockito.when(primaryKeyResultSet.getInt("KEY_SEQ")).thenReturn(3, 1);
-    Mockito.when(secondaryIndexResultSet.next()).thenReturn(false);
-
-    List<Index> indexes =
-        newOps()
-            .callGetIndexes(
-                mockGetIndexesConnection(primaryKeyResultSet, secondaryIndexResultSet),
-                "db",
-                "tbl");
-
-    Assertions.assertEquals(1, indexes.size());
-    Assertions.assertArrayEquals(new String[][] {{"id"}, {"ts"}}, indexes.get(0).fieldNames());
-  }
-
-  @Test
-  void testGetIndexesRejectsMissingOrNonPositiveKeySequence() throws Exception {
-    assertInvalidPrimaryKeySequence(0, true);
-    assertInvalidPrimaryKeySequence(0, false);
-    assertInvalidPrimaryKeySequence(-1, false);
-  }
-
-  @Test
-  void testGetIndexesRejectsDuplicateKeySequence() throws Exception {
-    ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
-    ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
-    Mockito.when(primaryKeyResultSet.next()).thenReturn(true, true, false);
-    Mockito.when(primaryKeyResultSet.getString("PK_NAME")).thenReturn("PRIMARY", "PRIMARY");
-    Mockito.when(primaryKeyResultSet.getString("COLUMN_NAME")).thenReturn("id", "ts");
-    Mockito.when(primaryKeyResultSet.getInt("KEY_SEQ")).thenReturn(1, 1);
-    Mockito.when(secondaryIndexResultSet.next()).thenReturn(false);
-
-    Connection connection = mockGetIndexesConnection(primaryKeyResultSet, secondaryIndexResultSet);
-    IllegalArgumentException exception =
-        Assertions.assertThrows(
-            IllegalArgumentException.class, () -> newOps().callGetIndexes(connection, "db", "tbl"));
-
-    Assertions.assertTrue(exception.getMessage().contains("duplicate KEY_SEQ 1"));
   }
 
   @Test
