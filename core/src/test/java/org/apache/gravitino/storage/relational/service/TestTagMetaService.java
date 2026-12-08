@@ -730,6 +730,84 @@ public class TestTagMetaService extends TestJDBCBackend {
             .get(Tag.PROPERTY_MULTI_VALUE));
   }
 
+  /** Removal matches exact stored strings, independently of database space-padding rules. */
+  @TestTemplate
+  public void testExactAssignmentRemovalAndDelta() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "exact_removal_catalog");
+    TagMetaService service = TagMetaService.getInstance();
+    for (boolean multiValue : new boolean[] {false, true}) {
+      TagEntity tag = createAssignmentModeTag("exact_removal_" + multiValue, multiValue);
+      service.associateTagValuesWithMetadataObject(
+          catalog.nameIdentifier(),
+          catalog.type(),
+          new TagValue[] {TagValue.of(tag.name(), "risk")},
+          null);
+      for (String missing : new String[] {"risk ", "risk  ", "risk\t", "Risk"}) {
+        RelationUpdateResult<TagEntity> result =
+            service.associateTagValuesWithMetadataObjectWithResult(
+                catalog.nameIdentifier(),
+                catalog.type(),
+                null,
+                new TagValue[] {TagValue.of(tag.name(), missing)},
+                null);
+        Assertions.assertEquals(0, result.addedTargets().orElseThrow().length);
+        Assertions.assertEquals(0, result.removedTargets().orElseThrow().length);
+        assertAssignmentValues(result.entities().get(0), "risk");
+        assertAssignmentValues(
+            service.getTagForMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+            "risk");
+        Assertions.assertEquals(1, countActiveTagRel(tag.id()));
+      }
+      RelationUpdateResult<TagEntity> removed =
+          service.associateTagValuesWithMetadataObjectWithResult(
+              catalog.nameIdentifier(),
+              catalog.type(),
+              null,
+              new TagValue[] {TagValue.of(tag.name(), "risk")},
+              null);
+      assertChangedValues(removed.removedTargets().orElseThrow(), "risk");
+      Assertions.assertTrue(removed.entities().isEmpty());
+      Assertions.assertEquals(0, countActiveTagRel(tag.id()));
+
+      // Legacy padded values remain readable and removable, but must match exactly too.
+      SessionUtils.doWithCommit(
+          TagMetadataObjectRelMapper.class,
+          mapper ->
+              mapper.batchInsertTagMetadataObjectRels(
+                  List.of(
+                      POConverters.initializeTagMetadataObjectRelPOWithVersion(
+                          tag.id(),
+                          catalog.id(),
+                          catalog.type().toString(),
+                          "risk ",
+                          AUDIT_INFO))));
+      RelationUpdateResult<TagEntity> noMatch =
+          service.associateTagValuesWithMetadataObjectWithResult(
+              catalog.nameIdentifier(),
+              catalog.type(),
+              null,
+              new TagValue[] {TagValue.of(tag.name(), "risk")},
+              null);
+      Assertions.assertEquals(0, noMatch.removedTargets().orElseThrow().length);
+      assertAssignmentValues(
+          service.getTagForMetadataObject(
+              catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+          "risk ");
+      RelationUpdateResult<TagEntity> legacyRemoved =
+          service.associateTagValuesWithMetadataObjectWithResult(
+              catalog.nameIdentifier(),
+              catalog.type(),
+              null,
+              new TagValue[] {TagValue.of(tag.name(), "risk ")},
+              null);
+      assertChangedValues(legacyRemoved.removedTargets().orElseThrow(), "risk ");
+      Assertions.assertTrue(legacyRemoved.entities().isEmpty());
+      Assertions.assertEquals(0, countActiveTagRel(tag.id()));
+    }
+  }
+
   /** Reads and removes a legacy stored assignment while rejecting the same value in new adds. */
   @TestTemplate
   public void testLegacyTagAssignmentCanBeRemoved() throws IOException {

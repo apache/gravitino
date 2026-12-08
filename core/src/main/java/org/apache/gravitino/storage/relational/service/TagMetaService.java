@@ -669,21 +669,18 @@ public class TagMetaService {
           continue;
         }
 
-        if (tagValueToRemove.value().isPresent()) {
-          activeValuesByTagId
-              .computeIfAbsent(tagPO.getTagId(), ignored -> new LinkedHashSet<>())
-              .remove(tagValueToRemove.value());
-          tagRelsToRemove.add(
-              tagRelForValue(tagPO, metadataObjectId, metadataObject, tagValueToRemove));
-        } else if (failOnDuplicateValuelessAssignment) {
+        if (!tagValueToRemove.value().isPresent() && failOnDuplicateValuelessAssignment) {
           activeValuesByTagId.remove(tagPO.getTagId());
           tagIdsToRemove.add(tagPO.getTagId());
         } else {
-          activeValuesByTagId
-              .computeIfAbsent(tagPO.getTagId(), ignored -> new LinkedHashSet<>())
-              .remove(Optional.empty());
-          tagRelsToRemove.add(
-              tagRelForValue(tagPO, metadataObjectId, metadataObject, tagValueToRemove));
+          boolean present =
+              activeValuesByTagId
+                  .computeIfAbsent(tagPO.getTagId(), ignored -> new LinkedHashSet<>())
+                  .remove(tagValueToRemove.value());
+          if (present) {
+            tagRelsToRemove.add(
+                tagRelForValue(tagPO, metadataObjectId, metadataObject, tagValueToRemove));
+          }
         }
       }
 
