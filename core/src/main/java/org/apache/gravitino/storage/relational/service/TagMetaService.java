@@ -654,10 +654,14 @@ public class TagMetaService {
           continue;
         }
 
-        validateAllowedValue(tagPO, tagValueToAdd);
         Set<Optional<String>> activeValues =
             activeValuesByTagId.computeIfAbsent(tagPO.getTagId(), ignored -> new LinkedHashSet<>());
         Optional<String> value = tagValueToAdd.value();
+        if (!value.isPresent() && activeValues.stream().anyMatch(Optional::isPresent)) {
+          continue;
+        }
+        value.ifPresent(TagValue::validateValue);
+        validateAllowedValue(tagPO, tagValueToAdd);
         if (activeValues.contains(value)) {
           if (failOnDuplicateValuelessAssignment && !value.isPresent()) {
             throw new EntityAlreadyExistsException(
@@ -676,12 +680,6 @@ public class TagMetaService {
                     metadataObject,
                     TagValue.noValue(tagValueToAdd.name())));
           }
-        } else {
-          Preconditions.checkArgument(
-              activeValues.isEmpty(),
-              "Cannot add a valueless assignment for tag %s on metadata object %s because valued assignments exist",
-              tagValueToAdd.name(),
-              metadataObject);
         }
 
         activeValues.add(value);

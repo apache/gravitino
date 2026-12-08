@@ -154,6 +154,27 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
     Assertions.assertEquals(FINANCE_SELECTOR, getRelation(endpoints).getSelector());
   }
 
+  /** Reads and removes stored legacy selectors without accepting them in new associations. */
+  @TestTemplate
+  public void testLegacySelectorCanBeListedAndRemoved() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints = createEndpoints(METALAKE, "legacy_domain", "legacy_policy");
+    String legacy = "{\"type\":\"TAG_VALUE\",\"value\":\"finance \"}";
+    SessionUtils.doWithCommit(
+        PolicyTagRelMapper.class, mapper -> mapper.insertIfAbsent(newRelation(endpoints, legacy)));
+    List<RelationalEntity<?>> relations =
+        PolicyTagRelService.getInstance()
+            .listRelations(List.of(endpoints.tag.nameIdentifier()), Entity.EntityType.TAG);
+    Assertions.assertEquals(1, relations.size());
+    Assertions.assertEquals(legacy, relations.get(0).relationValue().orElseThrow());
+    backend.updateEntityRelations(relationUpdate(endpoints, legacy, false));
+    Assertions.assertNull(getRelation(endpoints));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> backend.updateEntityRelations(relationUpdate(endpoints, legacy, true)));
+    Assertions.assertNull(getRelation(endpoints));
+  }
+
   /** Verifies validation uses the row locked for writing, including concurrent storage changes. */
   @TestTemplate
   public void testSelectorValidationUsesLockedTagConstraint() throws Exception {
