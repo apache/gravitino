@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.storage.relational.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -46,6 +47,7 @@ import org.apache.gravitino.RelationUpdate;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
@@ -61,6 +63,8 @@ import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 /** Tests policy-to-tag relation persistence and lifecycle behavior. */
 public class TestPolicyTagRelService extends TestJDBCBackend {
@@ -68,6 +72,83 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
   private static final String METALAKE = "policy_tag_relation_metalake";
   private static final String FINANCE_SELECTOR = "{\"type\":\"TAG_VALUE\",\"value\":\"finance\"}";
   private static final String RISK_SELECTOR = "{\"type\":\"TAG_VALUE\",\"value\":\"risk\"}";
+
+  /** Decodes the locked tag's allowed values once across all added policies and selected values. */
+  @TestTemplate
+  public void testAllowedValuesDecodedOncePerUpdate() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints =
+        createEndpoints(METALAKE, "domain", "retention", new String[] {"finance", "risk", "east"});
+    PolicyEntity other =
+        createPolicy(
+            RandomIdGenerator.INSTANCE.nextId(),
+            NamespaceUtil.ofPolicy(METALAKE),
+            "other",
+            AUDIT_INFO);
+    backend.insert(other, false);
+    String selector = "{\"type\":\"TAG_VALUES\",\"values\":[\"finance\",\"risk\",\"east\"]}";
+    ObjectMapper mapper = Mockito.spy(JsonUtils.anyFieldMapper());
+    try (MockedStatic<JsonUtils> json =
+        Mockito.mockStatic(JsonUtils.class, Mockito.CALLS_REAL_METHODS)) {
+      json.when(JsonUtils::anyFieldMapper).thenReturn(mapper);
+      backend.updateEntityRelations(
+          RelationUpdate.of(
+              SupportsRelationOperations.Type.POLICY_TAG_REL,
+              endpoints.tag.nameIdentifier(),
+              Entity.EntityType.TAG,
+              new RelationEdgeTarget[] {
+                RelationEdgeTarget.of(
+                    endpoints.policy.nameIdentifier(), Entity.EntityType.POLICY, selector),
+                RelationEdgeTarget.of(other.nameIdentifier(), Entity.EntityType.POLICY, selector)
+              },
+              new RelationEdgeTarget[0]));
+      Mockito.verify(mapper, Mockito.times(1))
+          .readValue(Mockito.eq("[\"finance\",\"risk\",\"east\"]"), Mockito.eq(String[].class));
+    }
+  }
+
+  /** Verifies every named value is validated before a policy relation is persisted. */
+  @TestTemplate
+  public void testNamedValuesSelectorConstraints() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints =
+        createEndpoints(METALAKE, "domain", "retention", new String[] {"finance", "risk"});
+    String valid = "{\"type\":\"TAG_VALUES\",\"values\":[\"finance\",\"risk\"]}";
+    backend.updateEntityRelations(relationUpdate(endpoints, valid, true));
+    Assertions.assertEquals(valid, getRelation(endpoints).getSelector());
+    backend.updateEntityRelations(relationUpdate(endpoints, valid, false));
+    for (String value : new String[] {"engineering", "Finance", "finance ", "x".repeat(257)}) {
+      String invalid = "{\"type\":\"TAG_VALUES\",\"values\":[\"finance\",\"" + value + "\"]}";
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> backend.updateEntityRelations(relationUpdate(endpoints, invalid, true)));
+      Assertions.assertNull(getRelation(endpoints));
+    }
+    RelationEndpoints noValue = createEndpoints(METALAKE, "no_value", "other", new String[0]);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> backend.updateEntityRelations(relationUpdate(noValue, valid, true)));
+    Assertions.assertNull(getRelation(noValue));
+  }
+
+  /** Rejects contradictory selector fields before any relation row is inserted. */
+  @TestTemplate
+  public void testSelectorFieldExclusivityOnWrite() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints = createEndpoints(METALAKE, "domain", "retention", null);
+    for (String invalid :
+        new String[] {
+          "{\"type\":\"TAG_VALUES\",\"value\":\"west\",\"values\":[\"east\"]}",
+          "{\"type\":\"TAG_VALUE\",\"value\":\"west\",\"values\":[\"east\"]}",
+          "{\"type\":\"ALL_VALUES\",\"values\":[\"east\"]}",
+          "{\"type\":\"ALL_VALUES\",\"value\":\"west\"}"
+        }) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> backend.updateEntityRelations(relationUpdate(endpoints, invalid, true)));
+      Assertions.assertNull(getRelation(endpoints));
+    }
+  }
 
   /** Verifies selector constraints for direct storage callers and rolls back rejected updates. */
   @TestTemplate
