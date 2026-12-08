@@ -50,6 +50,7 @@ finished; Java file operations also require the calling method to handle or decl
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.function.Function;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
@@ -70,6 +71,7 @@ import org.apache.gravitino.semantic.SemanticModelCatalog;
 import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
+import org.apache.gravitino.semantic.SemanticModelRevision;
 
 try (GravitinoClient client = GravitinoClient.builder("http://localhost:8090")
     .withMetalake("example").build()) {
@@ -220,21 +222,20 @@ Expression amountExpression = Expression.builder()
 Field amount = Field.builder().withName("order_amount")
     .withExpression(amountExpression).withDatatype(DataType.DECIMAL).build();
 // Key and join fields only need a name and an expression over the source columns.
-private static Expression keyExpression(String column) {
-  return Expression.builder()
-      .withDialects(new DialectExpression[] {
-          DialectExpression.builder().withDialect(Dialects.ANSI_SQL)
-              .withExpression(column).build()
-      }).build();
-}
+Function<String, Expression> keyExpression = column ->
+    Expression.builder()
+        .withDialects(new DialectExpression[] {
+            DialectExpression.builder().withDialect(Dialects.ANSI_SQL)
+                .withExpression(column).build()
+        }).build();
 Field orderId = Field.builder().withName("order_id")
-    .withExpression(keyExpression("order_id")).build();
+    .withExpression(keyExpression.apply("order_id")).build();
 Field orderCustomer = Field.builder().withName("customer_id")
-    .withExpression(keyExpression("customer_id")).build();
+    .withExpression(keyExpression.apply("customer_id")).build();
 Field customerId = Field.builder().withName("customer_id")
-    .withExpression(keyExpression("customer_id")).build();
+    .withExpression(keyExpression.apply("customer_id")).build();
 Field customerCode = Field.builder().withName("customer_code")
-    .withExpression(keyExpression("customer_code")).build();
+    .withExpression(keyExpression.apply("customer_code")).build();
 Dataset orders = Dataset.builder().withName("orders")
     .withSource(NameIdentifier.of("sales", "mart", "orders"))
     .withPrimaryKey(new String[] {"order_id"})
@@ -586,8 +587,8 @@ includes metrics only from models the caller can discover through `USE_SEMANTIC_
 [Ownership and Privileges](#ownership-and-privileges). Discovery does not revalidate access to
 source tables or views and does not grant access to source data.
 
-Discovery reflects each model's current committed definition: renaming a model changes the
-namespace returned for its metrics, replacing its definition changes the discovered metrics,
+Discovery reflects each model's active revision: renaming a model changes the
+namespace returned for its metrics, publishing a definition changes the discovered metrics,
 and dropping it removes its metrics from discovery. Manage metric definitions through their
 containing Semantic Models; discovery does not provide a separate metric lifecycle or execute
 metric expressions.
@@ -600,12 +601,27 @@ for response and error details.
 
 ### Alter a Semantic Model
 
-Changes are applied in order in one request. If any change or the resulting model is invalid, none
-of the changes is persisted.
+Changes apply in order to the latest saved revision. A rename must be sent on its own, updates the
+model name immediately, and creates no revision. A rename with `newSchemaName` also moves the model
+to another schema in the same catalog. Like any rename, the move takes effect immediately and
+creates no revision: revisions, publication state, metrics, ontology mappings, ownership, and
+directly attached tags and policies stay with the model, and the publication policy is not
+consulted. Whatever is resolved by location follows the model to its new schema, including
+inherited tags and policies and who can see draft revisions. The target schema must exist and must
+not already contain a model with the new name. In Java, use
+`SemanticModelChange.rename(newName, newSchemaName)`; in Python, use
+`SemanticModelChange.rename(new_name, new_schema_name)`. Comment, property, and
+definition changes save a new revision.
+
+:::note
+Moving a model to another schema requires a Gravitino server that supports it. Older servers ignore
+`newSchemaName` and only rename the model.
+:::
 
 | Change | REST update |
 |--------|-------------|
 | Rename within the schema | `{"@type":"rename","newName":"renamed_model"}` |
+| Move to another schema in the same catalog | `{"@type":"rename","newName":"renamed_model","newSchemaName":"curated"}` |
 | Update or clear the comment | `{"@type":"updateComment","newComment":"Reviewed sales definitions"}`; use `null` to clear it. |
 | Set a property | `{"@type":"setProperty","property":"domain","value":"finance"}` |
 | Remove a property | `{"@type":"removeProperty","property":"domain"}` |
@@ -647,10 +663,49 @@ altered = models.alter_semantic_model(
 </TabItem>
 </Tabs>
 
-Definition replacement replaces all datasets, relationships, and metrics. Include everything you
-want to retain. In Java, use `SemanticModelChange.replaceDefinition(definition)`; in Python, use
-`SemanticModelChange.replace_definition(definition)`. Each replacement revalidates the complete
-definition and its source access. Comment and property changes do not revalidate sources.
+A definition replacement includes the complete definition and revalidates its sources. Load
+`latest` to prepare an edit, then send its revision as `expectedRevision`. Java passes this number
+before the change arguments, and Python uses the keyword `expected_revision`. On HTTP 409
+(`OptimisticLockException`), reload latest and reapply the edit. You can also supply this
+precondition for a comment, property, or rename request.
+
+### Read and Export Revision History
+
+A regular load or Ossie export uses the active revision. By default every save publishes
+immediately. A deployment with a deferred publication policy saves drafts and keeps the previous
+published revision active. With authorization enabled, only callers with modify access can see
+drafts in the revision history. If `latest` is a draft, `GET /revisions/latest` returns HTTP 404
+to a read-only caller. The regular model URL returns the active revision when one exists.
+Each model keeps its newest 100 revisions by default. The server setting
+`gravitino.entity.store.semanticModel.versionRetentionCount` accepts 1 through 1000.
+The active revision is always retained. Explicitly published revisions stay readable for the
+lifetime of the model.
+
+Relative to the Semantic Model URL, use `GET /revisions` to list summaries newest first,
+`GET /revisions/latest` to load the newest save, and `GET /revisions/7` to load revision 7.
+Append `/ossie?format=json` to export a selected revision as JSON. The response metadata
+includes `revision` and `status`, and published revisions report `publishedBy` and `publishedAt`.
+History also returns the writer's audit information. Use a previously retained definition in a
+conditional alter to restore it as a new revision.
+
+```java
+SemanticModel latest = models.loadSemanticModel(ident, SemanticModelCatalog.LATEST_REVISION);
+SemanticModelRevision[] history = models.listSemanticModelRevisions(ident);
+OssieDocument old = models.exportOssieDocument(ident, 1, OssieFormat.YAML);
+models.alterSemanticModel(
+    ident, latest.revision(), SemanticModelChange.replaceDefinition(definition));
+```
+
+```python
+latest = models.load_semantic_model(ident, revision="latest")
+history = models.list_semantic_model_revisions(ident)
+old = models.export_ossie_document(ident, revision=1)
+models.alter_semantic_model(
+    ident,
+    SemanticModelChange.replace_definition(definition),
+    expected_revision=latest.revision(),
+)
+```
 
 ## Apache Ossie Import and Export
 
@@ -810,6 +865,7 @@ privilege grants, access also requires `USE_CATALOG` and `USE_SCHEMA` on the par
 | Create or import | `CREATE_SEMANTIC_MODEL` on the containing schema or an ancestor. |
 | Discover, load, or export | `USE_SEMANTIC_MODEL`, `MODIFY_SEMANTIC_MODEL`, or ownership. |
 | Alter or rename | `MODIFY_SEMANTIC_MODEL` or ownership. |
+| Move to another schema | `MODIFY_SEMANTIC_MODEL` or ownership, plus `CREATE_SEMANTIC_MODEL` on the target schema or an ancestor. |
 | Drop | Ownership; `MODIFY_SEMANTIC_MODEL` alone is insufficient. |
 
 Parent owners can also operate on contained models under the
@@ -883,8 +939,9 @@ An authorized request for an absent model returns `false` (`dropped: false` in R
 
 The [Gravitino MCP server](./gravitino-mcp-server.md#semantic-models) provides
 `list_of_semantic_models`, `load_semantic_model`, `create_semantic_model`, `alter_semantic_model`,
-`drop_semantic_model`, `list_metrics`, `list_metric_infos`, and `list_semantic_model_datasets`.
+`drop_semantic_model`, `list_metrics`, `list_metric_infos`, `list_semantic_model_datasets`,
+and `list_semantic_model_revisions`.
 Enable the `semantic_model` tool tag when filtering tools. Metric discovery tools return the same
 full namespaces as REST.
 Create and alter use the native REST definition format. Use REST or the SDKs for Ossie import and
-export. The current Web UI does not provide Semantic Model workflows.
+export.

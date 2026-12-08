@@ -92,7 +92,7 @@ public class MaintenanceMetricsManager {
                 request.getMetricsJson());
     ACTION_SERVICE.recordBeforeMetrics(actionId, metricsId);
     if (finish) {
-      ACTION_SERVICE.markFinished(actionId, System.currentTimeMillis());
+      ACTION_SERVICE.markFinished(actionId);
       LOG.info(
           "before metrics reported and action finished for action_id {} metalake {} table {}"
               + " policy {} metricsId {}",
@@ -134,7 +134,7 @@ public class MaintenanceMetricsManager {
                 request.getMetricsJson());
     ACTION_SERVICE.recordAfterMetrics(actionId, metricsId);
     if (finish) {
-      ACTION_SERVICE.markFinished(actionId, System.currentTimeMillis());
+      ACTION_SERVICE.markFinished(actionId);
       LOG.info(
           "after metrics reported and action finished for action_id {} metalake {} table {}"
               + " policy {} metricsId {}",
@@ -164,7 +164,7 @@ public class MaintenanceMetricsManager {
   public void finishAction(String metalake, long actionId, MaintenanceActionFinishRequest request) {
     TableMaintenanceActionPO action =
         loadInFlight(metalake, actionId, request.getTableId(), request.getPolicyId());
-    ACTION_SERVICE.markFinished(actionId, System.currentTimeMillis());
+    ACTION_SERVICE.markFinished(actionId);
     LOG.info(
         "action finished for action_id {} metalake {} table {} policy {}",
         actionId,

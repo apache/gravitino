@@ -488,10 +488,11 @@ components:
     tagValue:
       name: value
       in: query
-      description: Exact assignment value used to filter objects associated with the tag
+      description: Exact, case-sensitive assignment value used to filter objects associated with the tag. Must be nonblank and at most 256 UTF-16 code units. Leading and trailing whitespace is preserved to allow querying legacy values.
       required: false
       schema:
         type: string
+        minLength: 1
         maxLength: 256
 
   schemas:
@@ -553,6 +554,7 @@ components:
             - "TABLE"
             - "VIEW"
             - "SEMANTIC_MODEL"
+            - "ONTOLOGY"
             - "FILESET"
             - "TOPIC"
             - "MODEL"
@@ -609,6 +611,7 @@ components:
 
     TagUpdateRequest:
       oneOf:
+        - $ref: "#/components/requests/AddAllowedValuesRequest"
         - $ref: "#/components/requests/RenameTagRequest"
         - $ref: "#/components/requests/UpdateTagCommentRequest"
         - $ref: "#/components/requests/SetTagPropertyRequest"
@@ -616,10 +619,27 @@ components:
       discriminator:
         propertyName: "@type"
         mapping:
+          addAllowedValues: "#/components/requests/AddAllowedValuesRequest"
           rename: "#/components/requests/RenameTagRequest"
           updateComment: "#/components/requests/UpdateTagCommentRequest"
           setProperty: "#/components/requests/SetTagPropertyRequest"
           removeProperty: "#/components/requests/RemoveTagPropertyRequest"
+
+    AddAllowedValuesRequest:
+      type: object
+      required: ["@type", values]
+      properties:
+        "@type":
+          type: string
+          enum: [addAllowedValues]
+        values:
+          type: array
+          minItems: 1
+          description: Values to append to an existing allowed-values list; existing assignments are unchanged.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
 
     RenameTagRequest:
       type: object
@@ -700,6 +720,7 @@ components:
 
     TagsAssociateRequest:
       type: object
+      description: Adding a tag name to an object that already has valued assignments for that tag succeeds without changing its values, including when the tag requires values. This case does not raise a duplicate-assignment conflict. Duplicate valueless assignments keep the v1 conflict behavior.
       properties:
         tagsToAdd:
           type: array
@@ -716,11 +737,21 @@ components:
 
     TagValuesAssociateRequest:
       type: object
+      description: Adding a tag without a value to an existing valued assignment is a successful no-op that preserves its values, including when the tag requires values. New assignment values are validated strictly; removal values match the exact stored value and can include legacy values.
       properties:
         tagsToAdd:
           type: array
           items:
-            $ref: "#/components/requests/TagValue"
+            allOf:
+              - $ref: "#/components/requests/TagValue"
+              - type: object
+                properties:
+                  value:
+                    type: string
+                    nullable: true
+                    minLength: 1
+                    maxLength: 256
+                    description: New values contain 1 to 256 UTF-16 code units with no leading or trailing whitespace.
           description: The tag values to add
           nullable: true
         tagsToRemove:
@@ -740,9 +771,8 @@ components:
           description: The tag name
         value:
           type: string
-          description: The optional assignment value
+          description: The optional exact assignment value. Legacy values are preserved for removal requests; strict limits apply to newly added values.
           nullable: true
-          maxLength: 256
 
   responses:
     PolicyForTagAssociationListResponse:

@@ -22,9 +22,11 @@ import java.util.Collections;
 import java.util.Map;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Audit;
-import org.apache.gravitino.Auditable;
 import org.apache.gravitino.annotation.Evolving;
 import org.apache.gravitino.domain.SupportsDomains;
+import org.apache.gravitino.glossary.SupportsMetricTerms;
+import org.apache.gravitino.glossary.SupportsTerms;
+import org.apache.gravitino.ontology.SupportsOntologyMappings;
 import org.apache.gravitino.policy.SupportsPolicies;
 import org.apache.gravitino.tag.SupportsTags;
 
@@ -33,7 +35,15 @@ import org.apache.gravitino.tag.SupportsTags;
  * Ossie-compatible definition with Gravitino properties and audit information.
  */
 @Evolving
-public interface SemanticModel extends Auditable {
+public interface SemanticModel extends SemanticModelRevision {
+
+  /** The publication status of a Semantic Model revision. */
+  enum Status {
+    /** Saved and awaiting publication. */
+    DRAFT,
+    /** Published as the active revision at least once. */
+    PUBLISHED
+  }
 
   /**
    * The property key for the Apache Ossie document version.
@@ -100,6 +110,34 @@ public interface SemanticModel extends Auditable {
   }
 
   /**
+   * Returns the glossary term operations for bindings on the model itself.
+   *
+   * <p>The Gravitino Java client currently inherits the default implementation, which throws {@link
+   * UnsupportedOperationException}. Use {@code GET} to list terms or {@code POST} to add or remove
+   * terms at {@code /api/metalakes/{metalake}/objects/semantic_model/{fullName}/terms}.
+   *
+   * @return Direct glossary term operations for this model.
+   * @throws UnsupportedOperationException If the implementation does not support direct term
+   *     bindings.
+   */
+  default SupportsTerms supportsTerms() {
+    throw new UnsupportedOperationException("Semantic Model does not support glossary terms.");
+  }
+
+  /**
+   * Returns the glossary term operations for the metrics of this Semantic Model.
+   *
+   * @return The {@link SupportsMetricTerms} if the Semantic Model supports glossary term
+   *     operations.
+   * @throws UnsupportedOperationException If the Semantic Model does not support glossary term
+   *     operations.
+   */
+  default SupportsMetricTerms supportsMetricTerms() {
+    throw new UnsupportedOperationException(
+        "Semantic Model does not support glossary term operations.");
+  }
+
+  /**
    * Returns the tag-derived policy lookup operations for this Semantic Model.
    *
    * @return The {@link SupportsPolicies} if the Semantic Model supports policy operations.
@@ -107,6 +145,13 @@ public interface SemanticModel extends Auditable {
    */
   default SupportsPolicies supportsPolicies() {
     throw new UnsupportedOperationException("Semantic Model does not support policy operations.");
+  }
+
+  /**
+   * @return The ontology mapping operations for this Semantic Model.
+   */
+  default SupportsOntologyMappings supportsOntologyMappings() {
+    throw new UnsupportedOperationException("Semantic Model does not support ontology mappings.");
   }
 
   /**

@@ -82,6 +82,8 @@ dependencies {
   // The RustFS fixture uses the S3 SDK v2; Hadoop's AWS bundle supplies the S3 SDK v1.
   testRuntimeOnly(libs.aws.s3)
   testRuntimeOnly(libs.junit.jupiter.engine)
+
+  "sharedLibGroup"(project(":catalogs:hadoop3-client-libs"))
 }
 
 tasks {
@@ -144,6 +146,13 @@ tasks.test {
   } else {
     dependsOn(tasks.jar)
   }
+
+  // hadoop-client-api also contains the AuthenticationFilter of hadoop-auth, built against the
+  // shaded servlet API. The MiniDFSCluster runs the unshaded hadoop-common, which needs the class of
+  // hadoop-auth, so put hadoop-auth first instead of relying on the resolution order.
+  val testClasspath = classpath
+  val isHadoopAuth = { file: File -> file.name.startsWith("hadoop-auth-") }
+  classpath = testClasspath.filter(isHadoopAuth) + testClasspath.filter { !isHadoopAuth(it) }
 
   // this task depends on :bundles:aws-bundle:jar
   dependsOn(":bundles:aws-bundle:jar")

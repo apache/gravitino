@@ -73,8 +73,9 @@ class Domain(Auditable):
     def backing_tag(self) -> Optional[str]:
         """Return the backing tag name, or None when removed or deleted.
 
-        Objects that carry the tag, with or without values, are members; any
-        value on an assignment is ignored. A tag backs at most one domain.
+        Objects that carry the tag without a value are members; an assignment
+        with a value does not make an object a member. A tag backs at most one
+        domain.
         """
         raise NotImplementedError
 
@@ -100,7 +101,7 @@ class Domain(Auditable):
 
     @abstractmethod
     def attach_to_parent(self, parent: str) -> Domain:
-        """Attach or move to a parent and return a new snapshot."""
+        """Set the parent and return a new snapshot. General stays top-level."""
         raise NotImplementedError
 
     @abstractmethod
@@ -110,7 +111,12 @@ class Domain(Auditable):
 
     @abstractmethod
     def update_backing_tag(self, backing_tag: Optional[str]) -> Domain:
-        """Bind an existing tag by name, or remove with None, returning a new snapshot."""
+        """Bind an existing tag by name, or remove with None, returning a new snapshot.
+
+        When the binding changes, the tag must accept an assignment without a
+        value; a tag with allowed values raises IllegalArgumentException.
+        Setting the current backing tag again is a no-op.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -122,7 +128,11 @@ class Domain(Auditable):
         backing_tag: str,
         create_backing_tag: bool,
     ) -> Domain:
-        """Create a draft subdomain with an explicit backing tag name."""
+        """Create a draft subdomain with an explicit backing tag name.
+
+        An existing tag must accept an assignment without a value; a tag with
+        allowed values raises IllegalArgumentException.
+        """
         raise NotImplementedError
 
     @abstractmethod

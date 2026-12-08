@@ -47,9 +47,9 @@ class DomainOperation(ABC):
     ) -> str:
         """List domain members and all applicable relations.
 
-        By default, lists objects directly assigned the backing tag of the domain
-        or a visible subdomain. A tagged catalog or schema appears once. Any value
-        on an assignment of the backing tag is ignored. Set expand=true to list
+        By default, lists objects directly assigned, without a value, the backing
+        tag of the domain or a visible subdomain. A tagged catalog or schema appears
+        once. An assignment with a value is not a member. Set expand=true to list
         accessible recorded leaves whose effective tags match, with INHERITED
         relations where applicable.
         types filters object types (for example TABLE, TOPIC, CATALOG or SCHEMA;

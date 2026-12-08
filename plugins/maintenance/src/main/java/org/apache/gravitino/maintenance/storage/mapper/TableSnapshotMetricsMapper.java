@@ -28,12 +28,24 @@ import org.apache.ibatis.annotations.SelectProvider;
 /** MyBatis mapper for {@code table_snapshot_metrics}. */
 public interface TableSnapshotMetricsMapper {
 
+  /** Name of the backing table. */
   String TABLE_NAME = "table_snapshot_metrics";
 
+  /**
+   * Inserts a snapshot metrics row and fills in the generated metrics id.
+   *
+   * @param metricsMeta row to insert
+   */
   @InsertProvider(type = TableSnapshotMetricsSQLProviderFactory.class, method = "insertMetrics")
   @Options(useGeneratedKeys = true, keyProperty = "metricsMeta.metricsId", keyColumn = "metrics_id")
   void insertMetrics(@Param("metricsMeta") TableSnapshotMetricsPO metricsMeta);
 
+  /**
+   * Returns the snapshot metrics row with the given id.
+   *
+   * @param metricsId metrics row id
+   * @return the metrics row, or null
+   */
   @Nullable
   @SelectProvider(type = TableSnapshotMetricsSQLProviderFactory.class, method = "selectById")
   TableSnapshotMetricsPO selectById(@Param("metricsId") long metricsId);

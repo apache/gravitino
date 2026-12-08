@@ -190,7 +190,6 @@ public class PolicyTagRelService {
     TagPO tagPO = lockTag(tagIdentifier);
     long tagId = tagPO.getTagId();
     Map<String, Long> policyIds = resolvePolicyIds(metalake, targetsToAdd, targetsToRemove);
-
     // Validate the locked row in the same transaction as the relation write. Do not carry a
     // constraint read by REST or a dispatcher across this transaction boundary.
     for (RelationEdgeTarget target : targetsToAdd) {
@@ -235,6 +234,7 @@ public class PolicyTagRelService {
     }
     PolicyAssociationSelector selector = PolicyAssociationSelectorSerde.deserialize(selectorJson);
     if (selector instanceof TagValueSelector) {
+      TagValue.validateValue(((TagValueSelector) selector).value());
       TagMetaService.validateAllowedValue(
           tagPO, TagValue.of(tagPO.getTagName(), ((TagValueSelector) selector).value()));
     }

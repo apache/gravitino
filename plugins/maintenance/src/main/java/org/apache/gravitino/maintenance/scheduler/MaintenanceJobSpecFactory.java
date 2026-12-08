@@ -38,6 +38,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.model.TableCandidate;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
+import org.apache.gravitino.maintenance.policy.MaintenanceMinIntervalConfigs;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Task;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
@@ -53,14 +54,15 @@ public final class MaintenanceJobSpecFactory {
   private static final Pattern MEMORY_VALUE =
       Pattern.compile("^(\\d+(?:\\.\\d+)?)\\s*([kmgt]?i?b?)$", Pattern.CASE_INSENSITIVE);
 
+  private final Config gravitinoConfig;
   private final MaintenanceJobConfBuilder jobConfBuilder;
 
   /**
-   * @param gravitinoConfig server config for auth overlay and gravitino URI
+   * @param gravitinoConfig server config for auth overlay, gravitino URI, and minIntervalMs
    */
   public MaintenanceJobSpecFactory(Config gravitinoConfig) {
-    this.jobConfBuilder =
-        new MaintenanceJobConfBuilder(Preconditions.checkNotNull(gravitinoConfig));
+    this.gravitinoConfig = Preconditions.checkNotNull(gravitinoConfig);
+    this.jobConfBuilder = new MaintenanceJobConfBuilder(this.gravitinoConfig);
   }
 
   /**
@@ -75,22 +77,22 @@ public final class MaintenanceJobSpecFactory {
    * @return spec ready for {@code task_data}
    */
   public MaintenanceJobSpec forCron(List<TableCandidate> tables) {
-    return build(tables);
+    return build(tables, /*withMinIntervalMs=*/ false);
   }
 
   /**
    * Commit schedule-time spec. Same shape as {@link #forCron}: typically one {@link TableCandidate}
    * whose {@code policies} are the onCommit chain. Caller filters cooldown and checks auth before
-   * this.
+   * this. Each task carries the effective {@code minIntervalMs} for submit-time cooldown.
    *
    * @param tables table + policies units
    * @return spec with one task per (table, policy)
    */
   public MaintenanceJobSpec forCommit(List<TableCandidate> tables) {
-    return build(tables);
+    return build(tables, /*withMinIntervalMs=*/ true);
   }
 
-  private MaintenanceJobSpec build(List<TableCandidate> tables) {
+  private MaintenanceJobSpec build(List<TableCandidate> tables, boolean withMinIntervalMs) {
     Preconditions.checkArgument(tables != null && !tables.isEmpty(), "tables must not be empty");
     String catalogName = tables.get(0).catalogName();
     for (TableCandidate table : tables) {
@@ -125,9 +127,18 @@ public final class MaintenanceJobSpecFactory {
         Map<String, String> parameters = new LinkedHashMap<>(built.parameters());
         parameters.put("catalog_name", table.catalogName());
         parameters.put("table_identifier", table.tableIdentifier());
+        Long minIntervalMs =
+            withMinIntervalMs
+                ? MaintenanceMinIntervalConfigs.minIntervalMs(gravitinoConfig, policy)
+                : null;
         Task task =
             new Task(
-                table.tableId(), policy.id(), policy.policyType().policyType(), null, parameters);
+                table.tableId(),
+                policy.id(),
+                policy.policyType().policyType(),
+                null,
+                parameters,
+                minIntervalMs);
         Preconditions.checkArgument(
             tasks.stream()
                 .noneMatch(

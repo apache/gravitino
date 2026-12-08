@@ -207,6 +207,12 @@ public final class MaintenanceJobSpec {
     @Nullable private Long actionId;
     private long policyId;
     private String policyType;
+    /**
+     * Commit schedule-time effective cooldown. Set by {@code forCommit}; null for cron tasks and
+     * legacy commit rows that predate this field.
+     */
+    @Nullable private Long minIntervalMs;
+
     private Map<String, String> parameters = new LinkedHashMap<>();
 
     /** Jackson constructor. */
@@ -225,6 +231,24 @@ public final class MaintenanceJobSpec {
         String policyType,
         @Nullable Long actionId,
         Map<String, String> parameters) {
+      this(tableId, policyId, policyType, actionId, parameters, null);
+    }
+
+    /**
+     * @param tableId table entity id
+     * @param policyId policy entity id
+     * @param policyType {@link org.apache.gravitino.policy.Policy.BuiltInType#policyType()}
+     * @param actionId soft-slot action id when known; null at schedule
+     * @param parameters flat template placeholders (old builtin jobConf keys)
+     * @param minIntervalMs schedule-time effective cooldown; null when unknown
+     */
+    public Task(
+        long tableId,
+        long policyId,
+        String policyType,
+        @Nullable Long actionId,
+        Map<String, String> parameters,
+        @Nullable Long minIntervalMs) {
       Preconditions.checkArgument(tableId > 0, "tableId must be positive");
       Preconditions.checkArgument(policyId > 0, "policyId must be positive");
       this.tableId = tableId;
@@ -232,6 +256,7 @@ public final class MaintenanceJobSpec {
       this.policyType = Preconditions.checkNotNull(policyType, "policyType");
       this.actionId = actionId;
       this.parameters = new LinkedHashMap<>(Preconditions.checkNotNull(parameters, "parameters"));
+      this.minIntervalMs = minIntervalMs;
     }
 
     /**
@@ -292,6 +317,21 @@ public final class MaintenanceJobSpec {
     }
 
     /**
+     * @return commit schedule-time effective {@code minIntervalMs}, or null for cron / legacy rows
+     */
+    @Nullable
+    public Long getMinIntervalMs() {
+      return minIntervalMs;
+    }
+
+    /**
+     * @param minIntervalMs commit schedule-time effective cooldown
+     */
+    public void setMinIntervalMs(@Nullable Long minIntervalMs) {
+      this.minIntervalMs = minIntervalMs;
+    }
+
+    /**
      * @return flat template placeholders
      */
     public Map<String, String> getParameters() {
@@ -348,12 +388,13 @@ public final class MaintenanceJobSpec {
           && policyId == that.policyId
           && Objects.equals(actionId, that.actionId)
           && Objects.equals(policyType, that.policyType)
+          && Objects.equals(minIntervalMs, that.minIntervalMs)
           && Objects.equals(parameters, that.parameters);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(tableId, actionId, policyId, policyType, parameters);
+      return Objects.hash(tableId, actionId, policyId, policyType, minIntervalMs, parameters);
     }
 
     private static @Nullable String blankToNull(@Nullable String value) {

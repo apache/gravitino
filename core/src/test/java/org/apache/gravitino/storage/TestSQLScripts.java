@@ -40,9 +40,16 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Namespace;
+import org.apache.gravitino.kb.ArticleBody;
+import org.apache.gravitino.kb.KnowledgeBaseArticleEntity;
+import org.apache.gravitino.kb.KnowledgeBaseArticleEntity.Binding;
 import org.apache.gravitino.storage.relational.DatabaseFixture;
 import org.apache.gravitino.storage.relational.ResetStrategy;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
+import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
+import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.NameConflictException;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Assertions;
@@ -51,6 +58,132 @@ import org.opentest4j.AssertionFailedError;
 
 @DatabaseFixture(resetStrategy = ResetStrategy.FRESH_DATABASE)
 public class TestSQLScripts extends TestJDBCBackend {
+
+  @TestTemplate
+  void testGlossaryRelationSchemasAndUpgrade() throws Exception {
+    Path scripts = upgradeScriptDirectory();
+    String suffix = "-" + backendType.toLowerCase(Locale.ROOT) + ".sql";
+    File upgrade = scripts.resolve("upgrade-1.3.0-to-2.0.0" + suffix).toFile();
+    for (String initialVersion : List.of("1.3.0", "2.0.0")) {
+      dropAllTables();
+      executeScript(scripts.resolve("schema-" + initialVersion + suffix).toFile());
+      if (initialVersion.equals("1.3.0")) {
+        executeScript(upgrade);
+        executeScript(upgrade);
+      }
+      try (SqlSession session =
+              SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+          Connection connection = session.getConnection();
+          Statement statement = connection.createStatement()) {
+        assertGeneralColumn(connection);
+        String table =
+            connection.getMetaData().storesUpperCaseIdentifiers()
+                ? "DOMAIN_MEMBER_REL"
+                : "domain_member_rel";
+        List<String> indexes =
+            readSchemaIndexes(Set.of(table)).stream()
+                .map(index -> index.toLowerCase(Locale.ROOT))
+                .toList();
+        Assertions.assertTrue(
+            indexes.contains("domain_member_rel:idx_domain_member_deleted:1:deleted_at:true"),
+            indexes.toString());
+        Assertions.assertTrue(
+            indexes.contains("domain_member_rel:idx_domain_member_deleted:2:id:true"),
+            indexes.toString());
+
+        statement.executeUpdate("INSERT INTO glossary_hierarchy_lock (metalake_id) VALUES (100)");
+        Assertions.assertThrows(
+            SQLException.class,
+            () ->
+                statement.executeUpdate(
+                    "INSERT INTO glossary_hierarchy_lock (metalake_id) VALUES (100)"));
+        String edge =
+            "INSERT INTO glossary_term_rel (metalake_id,from_term_id,to_term_id,rel_type,deleted_at) VALUES (100,101,102,'BROADER',0)";
+        statement.executeUpdate(edge);
+        Assertions.assertThrows(SQLException.class, () -> statement.executeUpdate(edge));
+        statement.executeUpdate("UPDATE glossary_term_rel SET deleted_at=123 WHERE deleted_at=0");
+        statement.executeUpdate(edge);
+        try (ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM glossary_term_rel")) {
+          Assertions.assertTrue(rows.next());
+          Assertions.assertEquals(2, rows.getInt(1));
+        }
+        String member =
+            "INSERT INTO domain_member_rel (metalake_id,member_type,member_id,domain_id,audit_info) VALUES (100,'GLOSSARY_TERM',101,201,'{}')";
+        statement.executeUpdate(member);
+        Assertions.assertThrows(SQLException.class, () -> statement.executeUpdate(member));
+        statement.executeUpdate(
+            "UPDATE domain_member_rel SET deleted_at=123 WHERE metalake_id=100 AND deleted_at=0");
+        statement.executeUpdate(member);
+        Assertions.assertThrows(
+            SQLException.class,
+            () ->
+                statement.executeUpdate(
+                    "INSERT INTO domain_member_rel (metalake_id,member_type,member_id,domain_id,audit_info,deleted_at) VALUES (100,'GLOSSARY_TERM',101,201,'{}',123)"));
+        try (ResultSet rows =
+            statement.executeQuery(
+                "SELECT COUNT(*) FROM domain_member_rel WHERE metalake_id=100")) {
+          Assertions.assertTrue(rows.next());
+          Assertions.assertEquals(2, rows.getInt(1));
+        }
+        assertBindingComments(statement);
+        String binding =
+            "INSERT INTO glossary_term_binding (metalake_id,term_id,target_type,target_id,deleted_at) VALUES (100,101,'TABLE',301,0)";
+        statement.executeUpdate(binding);
+        Assertions.assertThrows(SQLException.class, () -> statement.executeUpdate(binding));
+        statement.executeUpdate(
+            "UPDATE glossary_term_binding SET deleted_at=123 WHERE deleted_at=0");
+        statement.executeUpdate(binding);
+        try (ResultSet rows =
+            statement.executeQuery("SELECT COUNT(*) FROM glossary_term_binding")) {
+          Assertions.assertTrue(rows.next());
+          Assertions.assertEquals(2, rows.getInt(1));
+        }
+      }
+    }
+  }
+
+  @TestTemplate
+  void testGeneralBackfillPreservesExistingMembershipsOnRetry() throws Exception {
+    Path scripts = upgradeScriptDirectory();
+    String suffix = "-" + backendType.toLowerCase(Locale.ROOT) + ".sql";
+    File upgrade = scripts.resolve("upgrade-1.3.0-to-2.0.0" + suffix).toFile();
+    dropAllTables();
+    executeScript(scripts.resolve("schema-2.0.0" + suffix).toFile());
+    executeStatements(
+        List.of(
+            "ALTER TABLE domain_meta DROP COLUMN is_general",
+            "INSERT INTO metalake_meta (metalake_id,metalake_name,audit_info,schema_version) VALUES (17,'lake','{}','{}')",
+            "INSERT INTO domain_meta (domain_id,domain_name,metalake_id,domain_status,properties,audit_info) VALUES (20,'Sales',17,'PUBLISHED','{}','{}')",
+            "INSERT INTO glossary_term_meta (term_id,metalake_id,name,name_key,status,links,properties,audit_info) VALUES (1,17,'Shared','shared','APPROVED','[]','{}','{}'), (2,17,'Revenue','revenue','APPROVED','[]','{}','{}')",
+            "INSERT INTO kb_article_meta (article_id,metalake_id,article_name,title,body_format,body_content,status,synonyms,properties,audit_info) VALUES (1,17,'guide','Guide','MARKDOWN','Body','DRAFT','[]','{}','{}')",
+            "INSERT INTO domain_member_rel (metalake_id,domain_id,member_id,member_type,audit_info) VALUES (17,20,2,'GLOSSARY_TERM','{}')"),
+        "seed definitions from before General existed");
+    executeScript(upgrade);
+    // Earlier development schemas can already contain the marker without its column comment.
+    String clearComment =
+        "mysql".equals(backendType)
+            ? "ALTER TABLE domain_meta MODIFY COLUMN is_general BOOLEAN NOT NULL DEFAULT FALSE"
+            : "COMMENT ON COLUMN domain_meta.is_general IS NULL";
+    executeStatements(List.of(clearComment), "remove the General marker comment");
+    executeScript(upgrade);
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
+        Statement query = session.getConnection().createStatement();
+        ResultSet rows =
+            query.executeQuery(
+                "SELECT d.domain_name,r.member_type,r.member_id FROM domain_member_rel r JOIN domain_meta d ON d.domain_id = r.domain_id WHERE r.deleted_at = 0 ORDER BY r.member_type,r.member_id")) {
+      assertGeneralColumn(session.getConnection());
+      List<String> memberships = new ArrayList<>();
+      while (rows.next())
+        memberships.add(rows.getString(1) + "/" + rows.getString(2) + "/" + rows.getLong(3));
+      Assertions.assertEquals(
+          List.of(
+              "General/GLOSSARY_TERM/1",
+              "Sales/GLOSSARY_TERM/2",
+              "General/KNOWLEDGE_BASE_ARTICLE/1"),
+          memberships);
+    }
+  }
 
   @TestTemplate
   void testReimportedIdentifiersWithFreshAndUpgradedSchemas() throws SQLException, IOException {
@@ -231,8 +364,11 @@ public class TestSQLScripts extends TestJDBCBackend {
         executeScript(scriptFile);
       }
       if ("2.0.0".equals(versionScripts.getKey())) {
+        assertGlossarySchema();
+        assertGlossaryLiveUniqueness();
         assertCleanupIndexes("schema " + versionScripts.getKey());
         assertLiveRowIndexes("schema " + versionScripts.getKey());
+        assertOntologyMappingUniqueness("schema " + versionScripts.getKey());
         assertNameColumnWidths("schema " + versionScripts.getKey());
         assertIdempotencySchema("schema " + versionScripts.getKey());
       }
@@ -275,10 +411,14 @@ public class TestSQLScripts extends TestJDBCBackend {
       executeScript(sourceSchema);
       executeScript(upgradeScript);
       if ("2.0.0".equals(upgradeMatcher.group(2))) {
+        assertGlossarySchema();
+        assertGlossaryLiveUniqueness();
         assertCleanupIndexes(upgradeScript.getName());
         assertLiveRowIndexes(upgradeScript.getName());
+        assertOntologyMappingUniqueness(upgradeScript.getName());
         assertNameColumnWidths(upgradeScript.getName());
         assertIdempotencySchema(upgradeScript.getName());
+        assertUpgradedArticleStorage();
       }
     }
   }
@@ -602,6 +742,22 @@ public class TestSQLScripts extends TestJDBCBackend {
     Map<String, Set<String>> expectedColumns = readSchemaColumns();
     List<String> expectedIndexes = readSchemaIndexes(expectedColumns.keySet());
     Map<String, List<List<String>>> expectedData = readUpgradeData();
+    Assertions.assertEquals(
+        List.of(
+            "owner_meta:idx_owner_meta_metalake:1:metalake_id:true",
+            "owner_meta:idx_owner_meta_metalake:2:deleted_at:true"),
+        expectedIndexes.stream()
+            .map(index -> index.toLowerCase(Locale.ROOT))
+            .filter(index -> index.startsWith("owner_meta:idx_owner_meta_metalake:"))
+            .toList());
+    if ("mysql".equals(backendType)) {
+      // An earlier 2.0 SNAPSHOT used the same index name for metalake_id alone.
+      executeStatements(
+          List.of(
+              "ALTER TABLE owner_meta DROP INDEX idx_owner_meta_metalake,"
+                  + " ADD INDEX idx_owner_meta_metalake (metalake_id)"),
+          "earlier SNAPSHOT owner index");
+    }
     executeScript(upgrade);
     executeScript(upgrade);
     Assertions.assertEquals(expectedColumns, readSchemaColumns());
@@ -746,6 +902,47 @@ public class TestSQLScripts extends TestJDBCBackend {
     }
   }
 
+  private void assertBindingComments(Statement statement) throws SQLException {
+    String tableComment;
+    String columnComments;
+    switch (backendType.toLowerCase(Locale.ROOT)) {
+      case "mysql" -> {
+        tableComment =
+            "SELECT table_comment FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='glossary_term_binding'";
+        columnComments =
+            "SELECT column_name, column_comment FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='glossary_term_binding'";
+      }
+      case "postgresql" -> {
+        tableComment = "SELECT obj_description('glossary_term_binding'::regclass, 'pg_class')";
+        columnComments =
+            "SELECT attname, col_description(attrelid, attnum) FROM pg_attribute WHERE attrelid='glossary_term_binding'::regclass AND attnum>0 AND NOT attisdropped";
+      }
+      case "h2" -> {
+        tableComment =
+            "SELECT remarks FROM information_schema.tables WHERE table_schema=CURRENT_SCHEMA AND LOWER(table_name)='glossary_term_binding'";
+        columnComments =
+            "SELECT column_name, remarks FROM information_schema.columns WHERE table_schema=CURRENT_SCHEMA AND LOWER(table_name)='glossary_term_binding'";
+      }
+      default -> throw new AssertionError("Unknown backend " + backendType);
+    }
+    try (ResultSet rows = statement.executeQuery(tableComment)) {
+      Assertions.assertTrue(rows.next());
+      Assertions.assertTrue(
+          StringUtils.isNotBlank(rows.getString(1)), "Missing glossary_term_binding table comment");
+    }
+    Set<String> columns = new TreeSet<>();
+    try (ResultSet rows = statement.executeQuery(columnComments)) {
+      while (rows.next()) {
+        String name = rows.getString(1).toLowerCase(Locale.ROOT);
+        Assertions.assertTrue(
+            StringUtils.isNotBlank(rows.getString(2)), "Missing column comment for " + name);
+        columns.add(name);
+      }
+    }
+    Assertions.assertEquals(
+        Set.of("metalake_id", "term_id", "target_type", "target_id", "deleted_at"), columns);
+  }
+
   private void seedExternalGovernance(int generation) throws SQLException {
     try (SqlSession session =
             SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
@@ -861,17 +1058,6 @@ public class TestSQLScripts extends TestJDBCBackend {
 
   private void assertIdempotencySchema(String source) throws SQLException {
     Map<String, Set<String>> columns = readSchemaColumns();
-    String counterTable =
-        columns.keySet().stream()
-            .filter(name -> name.equalsIgnoreCase("iceberg_idempotency_generation_meta"))
-            .findFirst()
-            .orElseThrow(
-                () -> new AssertionFailedError("Missing idempotency counters after " + source));
-    Assertions.assertEquals(
-        Set.of("stripe", "generation"),
-        Set.copyOf(
-            columns.get(counterTable).stream().map(name -> name.toLowerCase(Locale.ROOT)).toList()),
-        "Idempotency counter columns after " + source);
     String table =
         columns.keySet().stream()
             .filter(name -> name.equalsIgnoreCase("iceberg_idempotency_meta"))
@@ -883,7 +1069,6 @@ public class TestSQLScripts extends TestJDBCBackend {
             "idempotency_key",
             "http_method",
             "request_uri",
-            "generation",
             "http_status",
             "response_summary",
             "audit_info",
@@ -974,6 +1159,23 @@ public class TestSQLScripts extends TestJDBCBackend {
         Assertions.assertEquals(expectedKeys, keys, index + " after " + source);
       }
     }
+  }
+
+  private void assertOntologyMappingUniqueness(String source) throws SQLException {
+    String table = "ontology_mapping_meta";
+    String databaseTable = "h2".equals(backendType) ? table.toUpperCase(Locale.ROOT) : table;
+    List<String> indexes =
+        readSchemaIndexes(Set.of(databaseTable)).stream()
+            .map(index -> index.toLowerCase(Locale.ROOT))
+            .toList();
+    String key = table + ":uk_onmm_smid_oid_del:";
+    Assertions.assertTrue(
+        indexes.containsAll(
+            List.of(
+                key + "1:semantic_model_id:false",
+                key + "2:ontology_id:false",
+                key + "3:deleted_at:false")),
+        "Missing unique model and ontology mapping key after " + source);
   }
 
   private void assertSchemaMatchesFreshInstall(
@@ -1218,5 +1420,145 @@ public class TestSQLScripts extends TestJDBCBackend {
     for (String table : tableList) {
       connection.createStatement().execute("DROP TABLE " + table);
     }
+  }
+
+  private void assertUpgradedArticleStorage() throws IOException {
+    createAndInsertMakeLake("article_lake");
+    var store = KnowledgeBaseArticleMetaService.getInstance();
+    var article =
+        KnowledgeBaseArticleEntity.builder()
+            .withNamespace(Namespace.of("article_lake"))
+            .withId(31L)
+            .withName("guide")
+            .withTitle("Guide")
+            .withBodyUpdate(ArticleBody.of(ArticleBody.Format.MARKDOWN, "# Guide"))
+            .withBindings(Set.of(new Binding("TABLE", 123L)))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    store.insert(article, false);
+    var stored = store.get(article.nameIdentifier());
+    Assertions.assertEquals(article.id(), stored.id());
+    Assertions.assertEquals(article.bindings(), stored.bindings());
+    Assertions.assertEquals(
+        article.bodyUpdate(), store.getContent(article.nameIdentifier()).body());
+    Assertions.assertThrows(
+        NameConflictException.class,
+        () -> store.insert(article.toBuilder().withId(32L).build(), false));
+  }
+
+  private void assertGlossaryLiveUniqueness() throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        Connection connection = session.getConnection();
+        Statement statement = connection.createStatement()) {
+      String insert =
+          "INSERT INTO glossary_term_meta (term_id, metalake_id, name, name_key, "
+              + "status, links, source_ref, properties, audit_info) VALUES (%d, 100, '%s', '%s', "
+              + "'DRAFT', '[]', '%s', '{}', '{}')";
+      for (int generation = 1; generation <= 3; generation++) {
+        String name = generation == 3 ? "other" : "churn";
+        statement.executeUpdate(String.format(insert, generation, name, name, "source"));
+        Assertions.assertThrows(
+            SQLException.class,
+            () -> statement.executeUpdate(String.format(insert, 10, name, name, "different")));
+        Assertions.assertThrows(
+            SQLException.class,
+            () -> statement.executeUpdate(String.format(insert, 11, "unused", "unused", "source")));
+        statement.executeUpdate(
+            "UPDATE glossary_term_meta SET deleted_at=123456 WHERE deleted_at=0");
+      }
+      try (ResultSet rows =
+          statement.executeQuery(
+              "SELECT COUNT(*) FROM glossary_term_meta WHERE deleted_at=123456")) {
+        Assertions.assertTrue(rows.next());
+        Assertions.assertEquals(3, rows.getInt(1));
+      }
+      // Multiple published/rejected rows with NULL reserved_name may coexist in the same metalake,
+      // while two unpublished candidates cannot reserve the same normalized name.
+      statement.executeUpdate(
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (101, 100, 1, NULL)");
+      statement.executeUpdate(
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (102, 100, 1, NULL)");
+      statement.executeUpdate(
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (103, 100, 1, 'pending')");
+      Assertions.assertThrows(
+          SQLException.class,
+          () ->
+              statement.executeUpdate(
+                  "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (104, 100, 1, 'pending')"));
+      statement.executeUpdate(
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (105, 101, 1, 'pending')");
+      statement.executeUpdate(
+          "DELETE FROM glossary_term_revision_head WHERE term_id BETWEEN 101 AND 105");
+    }
+  }
+
+  private void assertGlossarySchema() throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
+        Connection connection = session.getConnection();
+        Statement statement = connection.createStatement()) {
+      assertTableAndColumnComments(connection, "glossary_term_revision_head");
+      assertTableAndColumnComments(connection, "glossary_term_revision_info");
+      try (ResultSet rows =
+          statement.executeQuery(
+              "SELECT term_id, metalake_id, name, name_key, definition, status, links, source_ref, properties, audit_info, current_version, deleted_at FROM glossary_term_meta WHERE 1=0")) {
+        Assertions.assertEquals(12, rows.getMetaData().getColumnCount());
+      }
+      try (ResultSet rows =
+          statement.executeQuery(
+              "SELECT term_id, metalake_id, synonym, synonym_key, deleted_at FROM glossary_term_synonym WHERE 1=0")) {
+        Assertions.assertEquals(5, rows.getMetaData().getColumnCount());
+      }
+      try (ResultSet rows =
+          statement.executeQuery(
+              "SELECT term_id, revision_id, base_meta_version, lifecycle, snapshot FROM glossary_term_revision_info WHERE 1=0")) {
+        Assertions.assertEquals(5, rows.getMetaData().getColumnCount());
+      }
+      try (ResultSet rows =
+          statement.executeQuery(
+              "SELECT term_id, metalake_id, published_revision, candidate_revision, last_revision, reserved_name FROM glossary_term_revision_head WHERE 1=0")) {
+        Assertions.assertEquals(6, rows.getMetaData().getColumnCount());
+      }
+    }
+  }
+
+  private void assertGeneralColumn(Connection connection) throws SQLException {
+    DatabaseMetaData metadata = connection.getMetaData();
+    boolean upper = metadata.storesUpperCaseIdentifiers();
+    try (ResultSet columns =
+        metadata.getColumns(
+            connection.getCatalog(),
+            null,
+            upper ? "DOMAIN_META" : "domain_meta",
+            upper ? "IS_GENERAL" : "is_general")) {
+      Assertions.assertTrue(columns.next(), "Missing domain_meta.is_general");
+      Assertions.assertEquals(DatabaseMetaData.columnNoNulls, columns.getInt("NULLABLE"));
+      Assertions.assertEquals(
+          "whether this is the built-in General domain of the metalake",
+          columns.getString("REMARKS"));
+    }
+  }
+
+  private void assertTableAndColumnComments(Connection connection, String table)
+      throws SQLException {
+    DatabaseMetaData metadata = connection.getMetaData();
+    String name = metadata.storesUpperCaseIdentifiers() ? table.toUpperCase(Locale.ROOT) : table;
+    try (ResultSet tables = metadata.getTables(connection.getCatalog(), null, name, null)) {
+      Assertions.assertTrue(tables.next(), table);
+      Assertions.assertFalse(isMissingComment(tables), table + " needs a table comment");
+    }
+    try (ResultSet columns = metadata.getColumns(connection.getCatalog(), null, name, "%")) {
+      while (columns.next()) {
+        Assertions.assertFalse(
+            isMissingComment(columns),
+            table + "." + columns.getString("COLUMN_NAME") + " needs a column comment");
+      }
+    }
+  }
+
+  private boolean isMissingComment(ResultSet metadata) throws SQLException {
+    String comment = metadata.getString("REMARKS");
+    return comment == null || comment.isBlank();
   }
 }

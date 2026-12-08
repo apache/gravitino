@@ -29,6 +29,16 @@ public class CompatibilityUtils {
 
   private static final ImmutableMap<OperationType, Operation> OPERATION_TYPE_MAP =
       ImmutableMap.<OperationType, Operation>builder()
+          .put(OperationType.LIST_ARTICLES, Operation.LIST_ARTICLES)
+          .put(OperationType.LOAD_ARTICLE, Operation.LOAD_ARTICLE)
+          .put(OperationType.LOAD_ARTICLE_CONTENT, Operation.LOAD_ARTICLE_CONTENT)
+          .put(OperationType.LIST_ARTICLE_TERMS, Operation.LIST_ARTICLE_TERMS)
+          .put(OperationType.LIST_ARTICLE_ASSETS, Operation.LIST_ARTICLE_ASSETS)
+          .put(OperationType.CREATE_ARTICLE, Operation.CREATE_ARTICLE)
+          .put(OperationType.ALTER_ARTICLE, Operation.ALTER_ARTICLE)
+          .put(OperationType.DROP_ARTICLE, Operation.DROP_ARTICLE)
+          .put(OperationType.ALTER_ARTICLE_BINDINGS, Operation.ALTER_ARTICLE_BINDINGS)
+          .put(OperationType.DETACH_ARTICLE_DOMAIN, Operation.DETACH_ARTICLE_DOMAIN)
           .put(OperationType.LIST_DOMAIN, Operation.LIST_DOMAIN)
           .put(OperationType.LIST_DOMAINS_INFO, Operation.LIST_DOMAINS_INFO)
           .put(OperationType.GET_DOMAIN, Operation.GET_DOMAIN)
@@ -42,6 +52,9 @@ public class CompatibilityUtils {
           .put(OperationType.DETACH_DOMAIN, Operation.DETACH_DOMAIN)
           .put(OperationType.LIST_SUBDOMAINS, Operation.LIST_SUBDOMAINS)
           .put(OperationType.LIST_SUBDOMAINS_INFO, Operation.LIST_SUBDOMAINS_INFO)
+          .put(
+              OperationType.LIST_DOMAIN_DEFINITION_MEMBERS,
+              Operation.LIST_DOMAIN_DEFINITION_MEMBERS)
           .put(OperationType.LIST_DOMAIN_MEMBERS, Operation.LIST_DOMAIN_MEMBERS)
           .put(
               OperationType.LIST_DOMAINS_FOR_METADATA_OBJECT,
@@ -228,6 +241,24 @@ public class CompatibilityUtils {
               Operation.LIST_SEMANTIC_MODEL_METRIC_INFOS)
           .put(OperationType.IMPORT_SEMANTIC_MODEL, Operation.IMPORT_SEMANTIC_MODEL)
           .put(OperationType.EXPORT_SEMANTIC_MODEL, Operation.EXPORT_SEMANTIC_MODEL)
+          .put(
+              OperationType.PUBLISH_SEMANTIC_MODEL_REVISION,
+              Operation.PUBLISH_SEMANTIC_MODEL_REVISION)
+          .put(OperationType.CREATE_ONTOLOGY, Operation.CREATE_ONTOLOGY)
+          .put(OperationType.LOAD_ONTOLOGY, Operation.LOAD_ONTOLOGY)
+          .put(OperationType.ALTER_ONTOLOGY, Operation.ALTER_ONTOLOGY)
+          .put(OperationType.DROP_ONTOLOGY, Operation.DROP_ONTOLOGY)
+          .put(OperationType.LIST_ONTOLOGY, Operation.LIST_ONTOLOGY)
+          .put(OperationType.IMPORT_ONTOLOGY, Operation.IMPORT_ONTOLOGY)
+          .put(OperationType.EXPORT_ONTOLOGY, Operation.EXPORT_ONTOLOGY)
+          .put(OperationType.CREATE_ONTOLOGY_MAPPING, Operation.CREATE_ONTOLOGY_MAPPING)
+          .put(OperationType.LOAD_ONTOLOGY_MAPPING, Operation.LOAD_ONTOLOGY_MAPPING)
+          .put(OperationType.ALTER_ONTOLOGY_MAPPING, Operation.ALTER_ONTOLOGY_MAPPING)
+          .put(OperationType.DROP_ONTOLOGY_MAPPING, Operation.DROP_ONTOLOGY_MAPPING)
+          .put(OperationType.LIST_ONTOLOGY_MAPPING, Operation.LIST_ONTOLOGY_MAPPING)
+          .put(OperationType.IMPORT_ONTOLOGY_MAPPING, Operation.IMPORT_ONTOLOGY_MAPPING)
+          .put(OperationType.EXPORT_ONTOLOGY_MAPPING, Operation.EXPORT_ONTOLOGY_MAPPING)
+          .put(OperationType.LIST_MAPPINGS_BY_ONTOLOGY, Operation.LIST_MAPPINGS_BY_ONTOLOGY)
           .put(OperationType.REGISTER_FUNCTION, Operation.REGISTER_FUNCTION)
           .put(OperationType.GET_FUNCTION, Operation.GET_FUNCTION)
           .put(OperationType.ALTER_FUNCTION, Operation.ALTER_FUNCTION)

@@ -45,6 +45,7 @@ from gravitino.api.policy.policy_content import (
     RowFilterContent,
 )
 from gravitino.api.policy.policy_contents import PolicyContents
+from gravitino.api.tag.tag_value import TagValue
 from gravitino.dto.audit_dto import AuditDTO
 from gravitino.dto.tag_dto import TagDTO
 from gravitino.exceptions.base import IllegalArgumentException
@@ -680,17 +681,7 @@ class AccessControlContentDTO(PolicyContentDTO):
         return list(self._applicable_roles) if self._applicable_roles else []
 
     def supported_object_types(self) -> set:
-        return {
-            MetadataObject.Type.CATALOG,
-            MetadataObject.Type.SCHEMA,
-            MetadataObject.Type.TABLE,
-            MetadataObject.Type.VIEW,
-            MetadataObject.Type.FILESET,
-            MetadataObject.Type.TOPIC,
-            MetadataObject.Type.MODEL,
-            MetadataObject.Type.FUNCTION,
-            MetadataObject.Type.SEMANTIC_MODEL,
-        }
+        return self.to_domain_content().supported_object_types()
 
     def properties(self) -> dict:
         return {}
@@ -710,8 +701,6 @@ class AccessControlContentDTO(PolicyContentDTO):
 @dataclass
 class PolicyAssociationSelectorDTO(DataClassJsonMixin):
     """Data transfer object for a policy association selector."""
-
-    MAX_VALUE_LENGTH = 256
 
     _type: str | None = field(default=None, metadata=config(field_name="type"))
     _value: str | None = field(default=None, metadata=config(field_name="value"))
@@ -751,17 +740,20 @@ class PolicyAssociationSelectorDTO(DataClassJsonMixin):
                 f"{AllValuesSelector.TYPE} selector must not carry a value",
             )
         elif self._type == TagValueSelector.TYPE:
-            Precondition.check_string_not_empty(
-                self._value, "tag value cannot be blank"
-            )
             Precondition.check_argument(
-                len(self._value) <= self.MAX_VALUE_LENGTH,
-                f"tag value cannot exceed {self.MAX_VALUE_LENGTH} characters",
+                isinstance(self._value, str) and bool(self._value.strip()),
+                "tag value cannot be blank",
             )
         else:
             raise IllegalArgumentException(
                 f"Unknown policy association selector type: {self._type}"
             )
+
+    def validate_for_write(self) -> None:
+        """Validate a newly supplied selector without restricting legacy response values."""
+        self.validate()
+        if self._type == TagValueSelector.TYPE:
+            TagValue.validate_value(self._value)
 
 
 @dataclass

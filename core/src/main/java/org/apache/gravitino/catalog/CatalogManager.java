@@ -969,6 +969,32 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       String provider,
       String comment,
       Map<String, String> properties) {
+    testConnection(
+        ident, type, provider, comment, properties, Collections.emptyMap(), Collections.emptyMap());
+  }
+
+  /**
+   * Test whether a catalog can be created with the specified parameters, resolving secrets the same
+   * way {@link #createCatalog} does. Secret plaintext is resolved in memory and used only for this
+   * probe; nothing is staged, persisted, or logged.
+   *
+   * @param ident The identifier of the catalog to be tested.
+   * @param type the type of the catalog.
+   * @param provider the provider of the catalog.
+   * @param comment the comment of the catalog.
+   * @param properties the properties of the catalog.
+   * @param secretBindings optional property key → binding ({@code provider} + {@code plaintext}).
+   * @param secretReferences optional property key → secret locator.
+   */
+  @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences) {
     NameIdentifier metalakeIdent = NameIdentifier.of(ident.namespace().levels());
 
     checkMetalake(metalakeIdent, store);
@@ -976,8 +1002,36 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       if (store.exists(ident, EntityType.CATALOG)) {
         throw new CatalogAlreadyExistsException("Catalog %s already exists", ident);
       }
+      if (secretBindings != null) {
+        checkCredentialProvidersNotSecret(secretBindings.keySet());
+      }
+      if (secretReferences != null) {
+        checkCredentialProvidersNotSecret(secretReferences.keySet());
+      }
 
-      Map<String, String> mergedConfig = buildCatalogConf(provider, properties);
+      Map<String, String> mergedConfig =
+          SecretPropertyUtils.copyEntityProperties(
+              buildCatalogConf(provider, properties), secretBindings, secretReferences);
+      // Same assembly as createCatalog, but the test never stages or commits secret versions.
+      // Binding plaintext stays in memory: it is not written to the secret store and is never
+      // scanned as a secret URN, so a plaintext that happens to look like a URN is used literally.
+      Map<String, String> bindingPlaintexts =
+          secretManager.assembleSecretPlaintexts(
+              properties, mergedConfig, "catalog", DUMMY_ID.id(), secretBindings, secretReferences);
+      for (String plaintext : bindingPlaintexts.values()) {
+        SecretPropertyUtils.validateAlterSecretBindingPlaintext(plaintext);
+      }
+      // Resolve every secret URN except write-through bindings. A provider .conf file can add a
+      // reference that is not in the request maps, and create resolves that URN. Binding keys are
+      // left out so their plaintext, even when it looks like a URN, is used literally and is not
+      // read back as another credential. Each remaining URN is read once.
+      Map<String, String> urnsToResolve = new HashMap<>(mergedConfig);
+      urnsToResolve.keySet().removeAll(bindingPlaintexts.keySet());
+      Map<String, String> resolvedWithoutBindings =
+          secretManager.toPlaintextProperties(urnsToResolve);
+      Map<String, String> probeConfig = new HashMap<>(resolvedWithoutBindings);
+      probeConfig.putAll(bindingPlaintexts);
+
       Instant now = Instant.now();
       String creator = PrincipalUtils.getCurrentPrincipal().getName();
       CatalogEntity dummyEntity =
@@ -988,7 +1042,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
               .withType(type)
               .withProvider(provider)
               .withComment(comment)
-              .withProperties(StringIdentifier.newPropertiesWithId(DUMMY_ID, mergedConfig))
+              .withProperties(StringIdentifier.newPropertiesWithId(DUMMY_ID, probeConfig))
               .withAuditInfo(
                   AuditInfo.builder()
                       .withCreator(creator)
@@ -1000,13 +1054,17 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
 
       // Validate the properties (reserved/required/hidden-mask checks) but do NOT run the
       // create-time backend probe here: this standalone path performs its own explicit probe
-      // below, and letting the wrapper validate as well would probe the backend twice.
+      // below, and letting the wrapper validate as well would probe the backend twice. The
+      // properties validated are the same ones createCatalog validates (secrets as URNs), while
+      // the entity carries the resolved plaintext that the catalog and the probe use.
+      Map<String, String> resolvedConf = dummyEntity.getProperties();
       CatalogWrapper wrapper =
-          createCatalogWrapper(dummyEntity, mergedConfig, false /* validateBackend */);
+          createCatalogWrapper(
+              dummyEntity, mergedConfig, false /* validateBackend */, resolvedConf);
       try {
         wrapper.doWithCatalogOps(
             c -> {
-              c.testConnection(ident, type, provider, comment, mergedConfig);
+              c.testConnection(ident, type, provider, comment, probeConfig);
               return null;
             });
       } finally {
@@ -1863,15 +1921,47 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       CatalogEntity entity,
       @Nullable Map<String, String> propsToValidate,
       boolean validateBackend) {
+    return createCatalogWrapper(entity, propsToValidate, validateBackend, null);
+  }
+
+  /**
+   * Create a catalog wrapper, optionally using catalog conf that is already plaintext.
+   *
+   * <p>When {@code resolvedConf} is non-null, catalog initialization uses it as-is and does not
+   * scan its values for secret URNs. The pre-create {@code testConnection} path passes the probe
+   * config here so binding plaintext is not resolved again. A null value keeps the normal
+   * resolution of the entity properties.
+   *
+   * @param entity The catalog entity.
+   * @param propsToValidate The properties to validate; may be null to skip property validation.
+   * @param validateBackend Whether to run the create-time backend probe.
+   * @param resolvedConf Plaintext catalog conf, or null to resolve the entity properties.
+   * @return The created catalog wrapper.
+   */
+  CatalogWrapper createCatalogWrapper(
+      CatalogEntity entity,
+      @Nullable Map<String, String> propsToValidate,
+      boolean validateBackend,
+      @Nullable Map<String, String> resolvedConf) {
     Map<String, String> conf = entity.getProperties();
     String provider = entity.getProvider();
+    // The pre-create probe stores resolved plaintext on the entity. Build the pool key from the
+    // URN properties instead, so an isolation key that is itself a secret (jdbc-url, uri, ...) is
+    // not kept as plaintext in the pool. A secret on an isolation key cannot use that key. A
+    // binding URN always contains DUMMY_ID, and a reference URN stays the same when the value
+    // behind it changes, so either one would reuse a ClassLoader for a different URL. Those
+    // probes take the non-pooled path. A password binding or reference still shares a loader.
+    // The ClassLoader is still created from the plaintext conf, because the catalog package path
+    // is read from it.
+    Map<String, String> keyConf =
+        resolvedConf != null && propsToValidate != null ? propsToValidate : conf;
 
-    if (!classLoaderSharingEnabled) {
+    if (!classLoaderSharingEnabled || probeSecretsIsolationKey(propsToValidate, resolvedConf)) {
       return createNonPooledCatalogWrapper(
-          provider, conf, entity, propsToValidate, validateBackend);
+          provider, conf, entity, propsToValidate, validateBackend, resolvedConf);
     }
 
-    ClassLoaderKey key = buildClassLoaderKey(provider, conf);
+    ClassLoaderKey key = buildClassLoaderKey(provider, keyConf);
     PooledClassLoaderEntry poolEntry =
         classLoaderPool.acquire(key, () -> createClassLoader(provider, conf));
     try {
@@ -1880,7 +1970,8 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
               new CatalogWrapper(poolEntry.classLoader(), classLoaderPool, poolEntry),
               entity,
               propsToValidate,
-              validateBackend);
+              validateBackend,
+              resolvedConf);
       return wrapper;
     } catch (Exception e) {
       classLoaderPool.release(poolEntry);
@@ -1888,16 +1979,42 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     }
   }
 
+  /**
+   * Returns whether this pre-create probe puts a secret on a ClassLoader isolation key.
+   *
+   * <p>A write-through binding uses {@link org.apache.gravitino.StringIdentifier#DUMMY_ID}, so two
+   * different plaintexts share one URN. A reference keeps the same URN when the value behind that
+   * locator changes. Either case would reuse one ClassLoader for two different URLs. Password
+   * secrets are not isolation keys and still share a loader.
+   *
+   * @param propsToValidate properties used for the pool key, with secrets still as URNs
+   * @param resolvedConf plaintext catalog conf, or null when this is not the pre-create probe
+   * @return true when the probe must not share a ClassLoader
+   */
+  private boolean probeSecretsIsolationKey(
+      @Nullable Map<String, String> propsToValidate, @Nullable Map<String, String> resolvedConf) {
+    if (resolvedConf == null || propsToValidate == null) {
+      return false;
+    }
+    for (String key : DEFAULT_ISOLATION_PROPERTY_KEYS) {
+      if (SecretPropertyUtils.isSecretProperty(key, propsToValidate.get(key))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private CatalogWrapper createNonPooledCatalogWrapper(
       String provider,
       Map<String, String> conf,
       CatalogEntity entity,
       @Nullable Map<String, String> propsToValidate,
-      boolean validateBackend) {
+      boolean validateBackend,
+      @Nullable Map<String, String> resolvedConf) {
     IsolatedClassLoader classLoader = createClassLoader(provider, conf);
     try {
       return initCatalogWrapper(
-          new CatalogWrapper(classLoader), entity, propsToValidate, validateBackend);
+          new CatalogWrapper(classLoader), entity, propsToValidate, validateBackend, resolvedConf);
     } catch (Exception e) {
       ClassLoaderPool.cleanupClassLoader(classLoader);
       throw e;
@@ -1912,8 +2029,9 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       CatalogWrapper wrapper,
       CatalogEntity entity,
       @Nullable Map<String, String> propsToValidate,
-      boolean validateBackend) {
-    BaseCatalog<?> catalog = createBaseCatalog(wrapper.classLoader, entity);
+      boolean validateBackend,
+      @Nullable Map<String, String> resolvedConf) {
+    BaseCatalog<?> catalog = createBaseCatalog(wrapper.classLoader, entity, resolvedConf);
     wrapper.catalog = catalog;
     try {
       wrapper.classLoader.withClassLoader(
@@ -2037,7 +2155,10 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     Preconditions.checkState(!closed, "CatalogManager is already closed");
   }
 
-  private BaseCatalog<?> createBaseCatalog(IsolatedClassLoader classLoader, CatalogEntity entity) {
+  private BaseCatalog<?> createBaseCatalog(
+      IsolatedClassLoader classLoader,
+      CatalogEntity entity,
+      @Nullable Map<String, String> resolvedConf) {
     BaseMetalake metalakeEntity;
     try {
       metalakeEntity =
@@ -2054,10 +2175,19 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     BaseCatalog<?> catalog = createCatalogInstance(classLoader, entity.getProvider());
     // Resolve secret URNs to plaintext for connector init only; entity storage keeps URNs.
     // toPlaintextOrMasked: a deleted/rotated secret must not block disable, drop, re-bind or list.
-    catalog
-        .withCatalogConf(secretManager.toPlaintextOrMasked(entity.getProperties()))
-        .withCatalogEntity(entity)
-        .withSecretManager(secretManager);
+    // A caller that already resolved the conf (the pre-create probe) passes it through unchanged,
+    // so binding plaintext is not scanned for secret URNs a second time.
+    Map<String, String> catalogConf =
+        resolvedConf != null
+            ? resolvedConf
+            : secretManager.toPlaintextOrMasked(entity.getProperties());
+    catalog.withCatalogConf(catalogConf).withCatalogEntity(entity);
+    // A pre-resolved probe conf is already plaintext. Attaching the secret manager would make
+    // propertiesWithCredentialProviders scan those values and read a binding whose plaintext
+    // happens to look like a secret URN.
+    if (resolvedConf == null) {
+      catalog.withSecretManager(secretManager);
+    }
     catalog.initAuthorizationPluginInstance(classLoader, metalakeEntity.id());
     return catalog;
   }

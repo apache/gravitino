@@ -35,6 +35,7 @@ DRY_RUN=false
 INPUT_TAG=""
 DOCKER_VERSION=""
 TRINO_VER="478"
+WORKFLOW_REF="main"
 STATE_KEY="docker"
 
 while [[ $# -gt 0 ]]; do
@@ -67,9 +68,18 @@ while [[ $# -gt 0 ]]; do
       TRINO_VER="$2"
       shift 2
       ;;
+    --workflow-ref)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        echo "ERROR: --workflow-ref requires a non-empty value." >&2
+        exit 1
+      fi
+      WORKFLOW_REF="$2"
+      shift 2
+      ;;
     -h|--help)
       cat << 'EOF'
-Usage: publish-docker.sh <tag|branch> --docker-version <version> [--trino-version <version>] [--dry-run]
+Usage: publish-docker.sh <tag|branch> --docker-version <version> [--trino-version <version>]
+                         [--workflow-ref <branch>] [--dry-run]
 (MOCK VERSION — no workflows are actually triggered)
 
 Accepts identical arguments as the real publish-docker.sh.
@@ -127,15 +137,6 @@ if [[ "$DRY_RUN" == "false" ]]; then
     echo "Either export GH_TOKEN or run: gh auth login"
     exit 1
   fi
-  if [[ -z "${DOCKER_USERNAME:-}" ]]; then
-    echo "ERROR: DOCKER_USERNAME environment variable not set"
-    exit 1
-  fi
-  if [[ -z "${PUBLISH_DOCKER_TOKEN:-}" ]]; then
-    echo "ERROR: PUBLISH_DOCKER_TOKEN environment variable not set"
-    exit 1
-  fi
-  echo "Username: ${DOCKER_USERNAME}"
 fi
 echo ""
 
@@ -145,6 +146,7 @@ else
   echo "=== [MOCK] Simulating Gravitino Docker Image Build ==="
 fi
 echo "Input:          ${INPUT_TAG}"
+echo "Workflow Ref:   ${WORKFLOW_REF}"
 echo "Docker Version: ${DOCKER_VERSION}"
 echo "Trino Version:  ${TRINO_VERSION}"
 echo ""
@@ -159,11 +161,11 @@ declare -a images=(
 echo "=== [MOCK] Simulated Workflow Dispatches ==="
 
 for img in "${images[@]}"; do
-  echo "[MOCK] gh workflow run docker-image.yml -R apache/gravitino --ref ${INPUT_TAG} -f image=${img} -f version=${DOCKER_VERSION}"
+  echo "[MOCK] gh workflow run docker-image.yml -R apache/gravitino --ref ${WORKFLOW_REF} -f source_ref=${INPUT_TAG} -f image=${img} -f version=${DOCKER_VERSION}"
   sleep 0.2
 done
 
-echo "[MOCK] gh workflow run docker-image.yml -R apache/gravitino --ref ${INPUT_TAG} -f image=gravitino-playground:trino -f version=${TRINO_VERSION}"
+echo "[MOCK] gh workflow run docker-image.yml -R apache/gravitino --ref ${WORKFLOW_REF} -f source_ref=${INPUT_TAG} -f image=gravitino-playground:trino -f version=${TRINO_VERSION}"
 
 echo ""
 
