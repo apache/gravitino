@@ -166,6 +166,20 @@ public class TestClickHouseTableSqlUtils {
   }
 
   @Test
+  void testParsePartitioningParenthesizedTuple() {
+    // ClickHouse 26.5+ reports PARTITION BY (tuple(a, b)) as "(tuple(a, b))" and
+    // PARTITION BY (tuple()) as "(tuple())".
+    for (String key : new String[] {"tuple(a, b)", "(tuple(a, b))", "(a, b)", "((a, b))"}) {
+      Transform[] parsed = ClickHouseTableSqlUtils.parsePartitioning(key);
+      Assertions.assertEquals(2, parsed.length, key);
+      Assertions.assertEquals("identity", parsed[0].name(), key);
+      Assertions.assertEquals("a", ((NamedReference) parsed[0].arguments()[0]).fieldName()[0], key);
+      Assertions.assertEquals("b", ((NamedReference) parsed[1].arguments()[0]).fieldName()[0], key);
+    }
+    Assertions.assertEquals(0, ClickHouseTableSqlUtils.parsePartitioning("(tuple())").length);
+  }
+
+  @Test
   void testUnsupportedNestedExpressionsRemainUnsupported() {
     for (String expression :
         new String[] {

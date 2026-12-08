@@ -675,7 +675,10 @@ final class ClickHouseTableSqlUtils {
   }
 
   private static String normalizePartitionKey(String partitionKey) {
-    String trimmedKey = partitionKey.trim();
+    // Strip first, as normalizeIndexExpression does: since 26.5 ClickHouse reports
+    // PARTITION BY (tuple(a, b)) as "(tuple(a, b))". Only parentheses that enclose the whole key
+    // are removed, so "(a) + (b)" stays intact.
+    String trimmedKey = ClickHouseExpressionUtils.stripEnclosingParentheses(partitionKey);
     if (StringUtils.equalsIgnoreCase(trimmedKey, "tuple()")) {
       return "";
     }
@@ -683,8 +686,7 @@ final class ClickHouseTableSqlUtils {
         && StringUtils.endsWith(trimmedKey, ")")) {
       return trimmedKey.substring("tuple(".length(), trimmedKey.length() - 1).trim();
     }
-    // Only remove parentheses that enclose the whole key: "(a) + (b)" must stay intact.
-    return ClickHouseExpressionUtils.stripEnclosingParentheses(trimmedKey);
+    return trimmedKey;
   }
 
   private static String quoteIdentifier(String identifier) {

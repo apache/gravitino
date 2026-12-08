@@ -4064,6 +4064,26 @@ public class CatalogClickHouseIT extends BaseIT {
 
   @Test
   @Tag("gravitino-docker-test")
+  void testLoadNativeTableWithParenthesizedTuplePartitionKey() {
+    // ClickHouse 26.5+ reports PARTITION BY (tuple(a, b)) as "(tuple(a, b))"; earlier versions
+    // report "(a, b)". Both must load as two identity partitions.
+    String tableName = GravitinoITUtils.genRandomName("ch_tuple_part_");
+    NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`id` UInt32, `a` UInt32, `b` UInt32) ENGINE = MergeTree "
+                + "PARTITION BY (tuple(`a`, `b`)) ORDER BY `id`",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(tableIdentifier);
+
+    Assertions.assertEquals(2, loaded.partitioning().length);
+    Assertions.assertEquals(Transforms.identity("a"), loaded.partitioning()[0]);
+    Assertions.assertEquals(Transforms.identity("b"), loaded.partitioning()[1]);
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
   void testLoadNativeTextDataSkippingIndexes() {
     String tableName = GravitinoITUtils.genRandomName("ch_text_idx_");
     NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);

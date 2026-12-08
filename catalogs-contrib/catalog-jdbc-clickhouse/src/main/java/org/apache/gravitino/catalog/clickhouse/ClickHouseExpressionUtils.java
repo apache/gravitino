@@ -64,8 +64,8 @@ public final class ClickHouseExpressionUtils {
   }
 
   /**
-   * Splits an expression list on commas that are outside parentheses, brackets and quotes. Each
-   * part is trimmed. An empty or blank input gives an empty list.
+   * Splits an expression list on commas that are outside parentheses, brackets, braces and quotes.
+   * Each part is trimmed. An empty or blank input gives an empty list.
    *
    * @param expressionList the comma-separated expressions
    * @return the expressions in order
@@ -85,9 +85,9 @@ public final class ClickHouseExpressionUtils {
           break;
         }
         i = end;
-      } else if (current == '(' || current == '[') {
+      } else if (current == '(' || current == '[' || current == '{') {
         depth++;
-      } else if (current == ')' || current == ']') {
+      } else if (current == ')' || current == ']' || current == '}') {
         depth--;
       } else if (current == ',' && depth == 0) {
         parts.add(expressionList.substring(start, i).trim());

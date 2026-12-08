@@ -77,5 +77,15 @@ public class TestClickHouseExpressionUtils {
         ClickHouseExpressionUtils.splitTopLevel("a, toDate(b, 'UTC'), [1, 2], 'x,y'"));
     Assertions.assertEquals(
         Arrays.asList("`a,b`", "c"), ClickHouseExpressionUtils.splitTopLevel("`a,b`, c"));
+    Assertions.assertEquals(
+        Arrays.asList("{'a': 1, 'b': 2}", "c"),
+        ClickHouseExpressionUtils.splitTopLevel("{'a': 1, 'b': 2}, c"));
+  }
+
+  @Test
+  void testStripRedundantParenthesesKeepsBraceContent() {
+    Assertions.assertEquals(
+        "{'a': 1, 'b': 2}",
+        ClickHouseExpressionUtils.stripRedundantParentheses("({'a': 1, 'b': 2})"));
   }
 }
