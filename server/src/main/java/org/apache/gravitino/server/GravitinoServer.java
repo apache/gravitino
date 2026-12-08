@@ -41,7 +41,10 @@ import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.catalog.TopicDispatcher;
 import org.apache.gravitino.catalog.ViewDispatcher;
 import org.apache.gravitino.credential.CredentialOperationDispatcher;
+import org.apache.gravitino.domain.DomainDispatcher;
+import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.job.JobOperationDispatcher;
+import org.apache.gravitino.kb.ArticleManager;
 import org.apache.gravitino.lineage.LineageConfig;
 import org.apache.gravitino.lineage.LineageDispatcher;
 import org.apache.gravitino.lineage.LineageService;
@@ -49,13 +52,16 @@ import org.apache.gravitino.listener.api.event.EventSource;
 import org.apache.gravitino.metalake.MetalakeDispatcher;
 import org.apache.gravitino.metrics.MetricsSystem;
 import org.apache.gravitino.metrics.source.MetricsSource;
+import org.apache.gravitino.ontology.OntologyDispatcher;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.secret.SecretPropertyOperationDispatcher;
 import org.apache.gravitino.secret.SecretProviderRegistry;
 import org.apache.gravitino.server.authentication.ServerAuthenticator;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
+import org.apache.gravitino.server.web.ClientAddressResolver;
 import org.apache.gravitino.server.web.ConfigServlet;
 import org.apache.gravitino.server.web.HealthAliasServlet;
+import org.apache.gravitino.server.web.HealthCheckPathMatcher;
 import org.apache.gravitino.server.web.HttpAuditFilter;
 import org.apache.gravitino.server.web.HttpServerMetricsSource;
 import org.apache.gravitino.server.web.JettyServer;
@@ -73,6 +79,7 @@ import org.apache.gravitino.server.web.mapper.JsonProcessingExceptionMapper;
 import org.apache.gravitino.server.web.mapper.NotFoundExceptionMapper;
 import org.apache.gravitino.server.web.mapper.ParamExceptionMapper;
 import org.apache.gravitino.server.web.mapper.WebApplicationExceptionMapper;
+import org.apache.gravitino.server.web.rest.SemanticModelSourceValidator;
 import org.apache.gravitino.server.web.ui.WebUIFilter;
 import org.apache.gravitino.stats.StatisticDispatcher;
 import org.apache.gravitino.tag.TagDispatcher;
@@ -95,8 +102,8 @@ public class GravitinoServer extends ResourceConfig {
   // audit-on-failure coverage. VersioningFilter is intentionally not applied to these: it
   // negotiates Gravitino's "application/vnd.gravitino.vN+json" media type for the Jersey-managed
   // REST surface, and none of these servlets are part of it or read that header. /metrics and
-  // /prometheus/metrics are registered by JettyServer#initialize() itself (see server-common's
-  // JettyServer), outside GravitinoServer's own control entirely. See GH-12760.
+  // /prometheus/metrics are registered directly on JettyServer's servlet context, outside the
+  // Jersey-managed REST surface. See GH-12760.
   private static final ImmutableList<String> ROOT_MOUNTED_PATHS =
       ImmutableList.<String>builder()
           .add("/configs")
@@ -132,6 +139,7 @@ public class GravitinoServer extends ResourceConfig {
     JettyServerConfig jettyServerConfig =
         JettyServerConfig.fromConfig(serverConfig, WEBSERVER_CONF_PREFIX);
     server.initialize(jettyServerConfig, SERVER_NAME);
+    server.addMetricsServlets(gravitinoEnv.metricsSystem());
 
     ServerAuthenticator.getInstance().initialize(serverConfig);
 
@@ -168,12 +176,18 @@ public class GravitinoServer extends ResourceConfig {
             bind(gravitinoEnv.metalakeDispatcher()).to(MetalakeDispatcher.class).ranked(1);
             bind(gravitinoEnv.catalogDispatcher()).to(CatalogDispatcher.class).ranked(1);
             bind(gravitinoEnv.schemaDispatcher()).to(SchemaDispatcher.class).ranked(1);
+            bindAsContract(SemanticModelSourceValidator.class);
             bind(gravitinoEnv.tableDispatcher()).to(TableDispatcher.class).ranked(1);
             bind(gravitinoEnv.viewDispatcher()).to(ViewDispatcher.class).ranked(1);
             bind(gravitinoEnv.partitionDispatcher()).to(PartitionDispatcher.class).ranked(1);
             bind(gravitinoEnv.filesetDispatcher()).to(FilesetDispatcher.class).ranked(1);
             bind(gravitinoEnv.topicDispatcher()).to(TopicDispatcher.class).ranked(1);
             bind(gravitinoEnv.tagDispatcher()).to(TagDispatcher.class).ranked(1);
+            bind(gravitinoEnv.articleManager()).to(ArticleManager.class).ranked(1);
+            bind(new GlossaryTermViews(gravitinoEnv.glossaryManager()))
+                .to(GlossaryTermViews.class)
+                .ranked(1);
+            bind(gravitinoEnv.domainDispatcher()).to(DomainDispatcher.class).ranked(1);
             bind(gravitinoEnv.policyDispatcher()).to(PolicyDispatcher.class).ranked(1);
             bind(gravitinoEnv.credentialOperationDispatcher())
                 .to(CredentialOperationDispatcher.class)
@@ -184,6 +198,7 @@ public class GravitinoServer extends ResourceConfig {
             bind(gravitinoEnv.secretProviderRegistry()).to(SecretProviderRegistry.class).ranked(1);
             bind(gravitinoEnv.modelDispatcher()).to(ModelDispatcher.class).ranked(1);
             bind(gravitinoEnv.functionDispatcher()).to(FunctionDispatcher.class).ranked(1);
+            bind(new OntologyDispatcher(gravitinoEnv)).to(OntologyDispatcher.class).ranked(1);
             bind(gravitinoEnv.semanticModelDispatcher())
                 .to(SemanticModelDispatcher.class)
                 .ranked(1);
@@ -229,9 +244,14 @@ public class GravitinoServer extends ResourceConfig {
 
     // API_ANY_PATH keeps its original, unabridged filter set: this is the only pathspec that is
     // part of the Jersey-managed REST surface, so it's the only one VersioningFilter applies to.
-    server.addFilter(new RequestContextFilter(gravitinoEnv.eventBus()), API_ANY_PATH);
+    ClientAddressResolver clientAddressResolver = jettyServerConfig.getClientAddressResolver();
     server.addFilter(
-        new HttpAuditFilter(gravitinoEnv.eventBus(), EventSource.GRAVITINO_SERVER), API_ANY_PATH);
+        new RequestContextFilter(
+            gravitinoEnv.eventBus(),
+            clientAddressResolver,
+            jettyServerConfig.getRequestHeaderCapture()),
+        API_ANY_PATH);
+    server.addFilter(createHttpAuditFilter(clientAddressResolver), API_ANY_PATH);
     server.addFilter(
         new VersioningFilter(jettyServerConfig.isIncludeErrorStackTrace()), API_ANY_PATH);
 
@@ -244,9 +264,13 @@ public class GravitinoServer extends ResourceConfig {
     // given gravitinoEnv.eventBus() here too (not just API_ANY_PATH) so query-parameter capture
     // (see RequestContextFilter's class doc) applies uniformly, not only to the REST API.
     for (String pathSpec : ROOT_MOUNTED_PATHS) {
-      server.addFilter(new RequestContextFilter(gravitinoEnv.eventBus()), pathSpec);
       server.addFilter(
-          new HttpAuditFilter(gravitinoEnv.eventBus(), EventSource.GRAVITINO_SERVER), pathSpec);
+          new RequestContextFilter(
+              gravitinoEnv.eventBus(),
+              clientAddressResolver,
+              jettyServerConfig.getRequestHeaderCapture()),
+          pathSpec);
+      server.addFilter(createHttpAuditFilter(clientAddressResolver), pathSpec);
     }
 
     // Custom filters are registered once, across every filtered path in a single call, so a
@@ -266,6 +290,14 @@ public class GravitinoServer extends ResourceConfig {
     }
   }
 
+  private HttpAuditFilter createHttpAuditFilter(ClientAddressResolver clientAddressResolver) {
+    return new HttpAuditFilter(
+        gravitinoEnv.eventBus(),
+        EventSource.GRAVITINO_SERVER,
+        new HealthCheckPathMatcher(),
+        clientAddressResolver);
+  }
+
   public void start() throws Exception {
     gravitinoEnv.start();
     server.start();
@@ -276,8 +308,9 @@ public class GravitinoServer extends ResourceConfig {
   }
 
   public void stop() throws IOException {
-    GravitinoAuthorizerProvider.getInstance().close();
+    // Stop the web server first: it waits for in-flight requests, which still need the authorizer.
     server.stop();
+    GravitinoAuthorizerProvider.getInstance().close();
     gravitinoEnv.shutdown();
     if (lineageService != null) {
       lineageService.close();

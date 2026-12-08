@@ -19,19 +19,32 @@
 
 package org.apache.gravitino.authorization;
 
+import com.google.common.base.Preconditions;
 import java.security.Principal;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.Supplier;
+import javax.annotation.Nullable;
 import lombok.AllArgsConstructor;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.auth.ActiveRoles;
+import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.storage.relational.po.auth.GroupUpdatedAt;
 import org.apache.gravitino.storage.relational.po.auth.OwnerInfo;
 import org.apache.gravitino.storage.relational.po.auth.RoleUpdatedAt;
@@ -74,11 +87,32 @@ public class AuthorizationRequestContext {
   /** Per-request group identity cache. Key: {@code metalake::groupName}. */
   private final Map<String, Optional<GroupUpdatedAt>> groupInfoCache = new ConcurrentHashMap<>();
 
+  /** Per-request raw-name → canonical metadata object cache. */
+  private final Map<String, MetadataObject> normalizedMetadataObjects = new ConcurrentHashMap<>();
+
+  /** Serializes normalization per catalog and retains capability failures for this request. */
+  private final Map<NameIdentifier, CatalogNormalizationState> catalogNormalizationStates =
+      new ConcurrentHashMap<>();
+
   /** Per-request name→id cache. Deduplicates resolveMetadataId within a single request. */
   private final Map<String, Long> metadataIdCache = new ConcurrentHashMap<>();
 
   /** Per-request metadataId→owner cache. Deduplicates isOwner within a single request. */
   private final Map<Long, Optional<OwnerInfo>> ownerCache = new ConcurrentHashMap<>();
+
+  /** Matched policies and read failures are retained only for the exact target in this request. */
+  private final Map<TagPolicyKey, CachedTagData<PolicyEntity>> tagPolicyCache =
+      new ConcurrentHashMap<>();
+
+  /** Direct assignments and read failures shared by targets with common ancestors. */
+  private final Map<TagPolicyKey, CachedTagData<TagEntity>> directTagCache =
+      new ConcurrentHashMap<>();
+
+  /** Caches whether each metalake has an enabled access-control policy during this HTTP request. */
+  private final Map<String, Boolean> enabledAccessPolicies = new ConcurrentHashMap<>();
+
+  /** Caches policy-existence lookup failures by metalake during this HTTP request. */
+  private final Map<String, RuntimeException> accessPolicyFailures = new ConcurrentHashMap<>();
 
   /**
    * Per-request roleId → {@link RoleUpdatedAt} map populated by the fat-JOIN prefetch on the
@@ -87,7 +121,29 @@ public class AuthorizationRequestContext {
    */
   private volatile Map<Long, RoleUpdatedAt> prefetchedRoleVersions;
 
+  /** Completed auth-subject prefetch result, including a missing user, for this request only. */
+  @Nullable private volatile Optional<UserUpdatedAt> authSubjectPrefetchResult;
+
+  /** Failed prefetch attempts are shared by all workers of this request. */
+  @Nullable private volatile RuntimeException authSubjectPrefetchFailure;
+
   private volatile String originalAuthorizationExpression;
+
+  /**
+   * Ids of the roles bound to the caller when this request loaded role policies. The authorizer
+   * uses them to detect whether one of these roles lost its policies after the load.
+   */
+  private volatile List<Long> boundRoleIds = Collections.emptyList();
+
+  /**
+   * Authorizer-defined generation of the in-memory role policies this request last validated its
+   * bound roles against. A role cleared after this generation must be reloaded before the request
+   * evaluates it again.
+   */
+  private final AtomicLong rolePolicyGeneration = new AtomicLong();
+
+  /** Roles whose entities could not be read during this request's initial role load. */
+  private volatile Set<Long> unreadableRoleIds = Collections.emptySet();
 
   /**
    * The roles the caller has declared active for this request (role assumption). Read from the
@@ -95,6 +151,46 @@ public class AuthorizationRequestContext {
    * caller declared none.
    */
   private volatile ActiveRoles activeRoles = currentPrincipalActiveRoles();
+
+  private final Map<String, Map<MetadataObject, Long>> observedTargetIds =
+      new ConcurrentHashMap<>();
+  @Nullable private final String resolvedMetalake;
+  @Nullable private final Function<MetadataObject, Optional<Long>> targetIdResolver;
+
+  /** Creates a context for ordinary name-based authorization. */
+  public AuthorizationRequestContext() {
+    resolvedMetalake = null;
+    targetIdResolver = null;
+  }
+
+  /** Uses the operation's observed identities when authorizing targets in this metalake. */
+  public AuthorizationRequestContext(
+      String metalake, Function<MetadataObject, Optional<Long>> targetIdResolver) {
+    this.resolvedMetalake = Preconditions.checkNotNull(metalake, "metalake");
+    this.targetIdResolver = Preconditions.checkNotNull(targetIdResolver, "targetIdResolver");
+  }
+
+  /** Returns the operation's resolver for this metalake, or null for ordinary name resolution. */
+  @Nullable
+  public Function<MetadataObject, Optional<Long>> targetIdResolver(String metalake) {
+    return metalake.equals(resolvedMetalake) ? targetIdResolver : null;
+  }
+
+  /**
+   * Records an already loaded target for subsequent ownership and privilege checks in this request.
+   */
+  public void rememberTargetId(String metalake, MetadataObject target, long id) {
+    observedTargetIds
+        .computeIfAbsent(metalake, ignored -> new ConcurrentHashMap<>())
+        .put(target, id);
+  }
+
+  /** Returns a target ID observed by the calling operation in this request, if present. */
+  @Nullable
+  public Long observedTargetId(String metalake, MetadataObject target) {
+    Map<MetadataObject, Long> targets = observedTargetIds.get(metalake);
+    return targets == null ? null : targets.get(target);
+  }
 
   private static ActiveRoles currentPrincipalActiveRoles() {
     Principal principal = PrincipalUtils.getCurrentPrincipal();
@@ -166,6 +262,46 @@ public class AuthorizationRequestContext {
   }
 
   /**
+   * Runs auth-subject prefetch at most once for this request, sharing its result or failure.
+   *
+   * <p>The loader may populate the request's user, group and role-version caches before returning
+   * the user identity, or {@link Optional#empty()} when the user is absent. Waiting workers reuse
+   * the same outcome. A runtime failure is retained for the request so later checks cannot repeat
+   * the failed query; a fresh request can try again. Fatal {@link Error}s are not cached.
+   *
+   * @param loader the non-null prefetch operation, which must return a non-null optional
+   * @return the prefetched user identity, or empty when the user is absent
+   * @throws RuntimeException if the loader failed, including on subsequent calls in this request
+   */
+  public Optional<UserUpdatedAt> computeAuthSubjectPrefetchIfAbsent(
+      Supplier<Optional<UserUpdatedAt>> loader) {
+    Objects.requireNonNull(loader, "Prefetch loader must not be null");
+    RuntimeException failure = authSubjectPrefetchFailure;
+    if (failure != null) {
+      throw failure;
+    }
+    Optional<UserUpdatedAt> result = authSubjectPrefetchResult;
+    if (result != null) {
+      return result;
+    }
+    synchronized (this) {
+      if (authSubjectPrefetchFailure != null) {
+        throw authSubjectPrefetchFailure;
+      }
+      if (authSubjectPrefetchResult == null) {
+        try {
+          authSubjectPrefetchResult =
+              Objects.requireNonNull(loader.get(), "Prefetch loader must not return null");
+        } catch (RuntimeException e) {
+          authSubjectPrefetchFailure = e;
+          throw e;
+        }
+      }
+      return authSubjectPrefetchResult;
+    }
+  }
+
+  /**
    * Per-request {@link UserUpdatedAt} dedup. Loader may return {@link Optional#empty()} to cache
    * the "user not found" outcome and avoid repeated DB lookups within a single request.
    */
@@ -186,6 +322,59 @@ public class AuthorizationRequestContext {
         k -> Objects.requireNonNull(loader.apply(k), "Group info loader must not return null"));
   }
 
+  /**
+   * Normalizes each raw metadata name at most once per request.
+   *
+   * <p>The key must include the metalake, object type and raw name. Successful results are a
+   * request-local snapshot; failures are not cached, so a later lookup may retry. A fresh request
+   * must resolve current catalog rules again. This map must not be shared across mutations.
+   *
+   * @param key the raw metadata object's cache key
+   * @param loader the normalization function, which must return a non-null object or throw
+   * @return the canonical metadata object
+   */
+  public MetadataObject computeNormalizedMetadataObjectIfAbsent(
+      String key, Function<String, MetadataObject> loader) {
+    return normalizedMetadataObjects.computeIfAbsent(
+        key,
+        k -> Objects.requireNonNull(loader.apply(k), "Normalization loader must not return null"));
+  }
+
+  /**
+   * Normalizes a raw name while remembering normalization failures for its catalog in this request.
+   *
+   * <p>Catalog lookups are serialized so concurrent objects cannot retry a failed initialization.
+   * Any failure except not found is remembered for the whole catalog, including one that only
+   * concerns a single object, such as a physical table-name or stored-column read. Later objects in
+   * the same catalog then fail in this request, which denies them. Missing catalogs are not
+   * memoized; a fresh request retries every failure.
+   *
+   * @param key the raw metadata object's cache key
+   * @param catalogIdentifier the containing catalog, including its metalake
+   * @param loader the normalization function, which must return a non-null object or throw
+   * @return the canonical metadata object
+   * @throws RuntimeException if normalization failed for this catalog
+   */
+  public MetadataObject computeNormalizedMetadataObjectIfAbsent(
+      String key, NameIdentifier catalogIdentifier, Function<String, MetadataObject> loader) {
+    CatalogNormalizationState state =
+        catalogNormalizationStates.computeIfAbsent(
+            catalogIdentifier, ignored -> new CatalogNormalizationState());
+    synchronized (state) {
+      if (state.failure != null) {
+        throw state.failure;
+      }
+      try {
+        return computeNormalizedMetadataObjectIfAbsent(key, loader);
+      } catch (NotFoundException e) {
+        throw e;
+      } catch (RuntimeException e) {
+        state.failure = e;
+        throw e;
+      }
+    }
+  }
+
   /** Per-request name→id dedup. Loader must return a non-null id or throw. */
   public Long computeMetadataIdIfAbsent(String key, Function<String, Long> loader) {
     return metadataIdCache.computeIfAbsent(
@@ -204,8 +393,65 @@ public class AuthorizationRequestContext {
         id -> Objects.requireNonNull(loader.apply(id), "Owner loader must not return null"));
   }
 
+  /**
+   * Resolves tag-policy data at most once per target, independently of principal and privilege.
+   *
+   * @param metalake the containing metalake
+   * @param target the original canonical target, not an ancestor visited by the RBAC walk
+   * @param loader the resolver, returning a complete non-null list or throwing
+   * @return the immutable matched policies
+   * @throws RuntimeException if resolution fails
+   */
+  public List<PolicyEntity> computeTagPoliciesIfAbsent(
+      String metalake, MetadataObject target, Supplier<List<PolicyEntity>> loader) {
+    return tagPolicyCache
+        .computeIfAbsent(new TagPolicyKey(metalake, target), ignored -> new CachedTagData<>())
+        .get(loader);
+  }
+
+  /**
+   * Loads an object's direct tag assignments at most once across all targets in this request.
+   *
+   * @param metalake the containing metalake
+   * @param object the canonical object whose direct assignments are requested
+   * @param loader the reader, returning a complete non-null list or throwing
+   * @return the immutable direct assignments
+   * @throws RuntimeException if the read fails; the failure is retained for this request
+   */
+  public List<TagEntity> computeDirectTagsIfAbsent(
+      String metalake, MetadataObject object, Supplier<List<TagEntity>> loader) {
+    return directTagCache
+        .computeIfAbsent(new TagPolicyKey(metalake, object), ignored -> new CachedTagData<>())
+        .get(loader);
+  }
+
   public String getOriginalAuthorizationExpression() {
     return originalAuthorizationExpression;
+  }
+
+  /**
+   * Checks once per metalake and request whether any enabled access-control policy exists.
+   *
+   * <p>Privilege checks and list workers share the result, including {@code false}. A failed lookup
+   * is rethrown on subsequent calls; it is never treated as an absence of policies. A new request
+   * creates a new context and may retry the lookup.
+   *
+   * @param metalake the containing metalake
+   * @param loader the current policy-existence query
+   * @return whether the metalake contains an enabled access-control policy
+   * @throws RuntimeException if the query failed, including on subsequent calls in this request
+   */
+  public synchronized boolean hasEnabledAccessPolicies(String metalake, Supplier<Boolean> loader) {
+    if (accessPolicyFailures.containsKey(metalake)) {
+      throw accessPolicyFailures.get(metalake);
+    }
+    try {
+      return enabledAccessPolicies.computeIfAbsent(
+          metalake, ignored -> Objects.requireNonNull(loader.get()));
+    } catch (RuntimeException e) {
+      accessPolicyFailures.put(metalake, e);
+      throw e;
+    }
   }
 
   public void setOriginalAuthorizationExpression(String originalAuthorizationExpression) {
@@ -230,6 +476,66 @@ public class AuthorizationRequestContext {
    */
   public void setPrefetchedRoleVersions(Map<Long, RoleUpdatedAt> prefetchedRoleVersions) {
     this.prefetchedRoleVersions = prefetchedRoleVersions;
+  }
+
+  /**
+   * Returns the ids of the roles bound to the caller when this request loaded role policies.
+   *
+   * @return the bound role ids; empty when no role has been loaded yet
+   */
+  public List<Long> getBoundRoleIds() {
+    return boundRoleIds;
+  }
+
+  /**
+   * Records the ids of the roles bound to the caller by this request's role load.
+   *
+   * @param boundRoleIds the bound role ids; must not be {@code null}
+   */
+  public void setBoundRoleIds(List<Long> boundRoleIds) {
+    this.boundRoleIds =
+        Collections.unmodifiableList(
+            new ArrayList<>(Objects.requireNonNull(boundRoleIds, "boundRoleIds must not be null")));
+  }
+
+  /**
+   * Returns the role policy generation this request last validated its bound roles against.
+   *
+   * @return the role policy generation
+   */
+  public long getRolePolicyGeneration() {
+    return rolePolicyGeneration.get();
+  }
+
+  /**
+   * Advances the role policy generation this request validated its bound roles against. Concurrent
+   * workers cannot move the recorded generation backwards.
+   *
+   * @param rolePolicyGeneration the role policy generation
+   */
+  public void setRolePolicyGeneration(long rolePolicyGeneration) {
+    this.rolePolicyGeneration.accumulateAndGet(rolePolicyGeneration, Math::max);
+  }
+
+  /**
+   * Returns the roles whose entities could not be read during the initial role load.
+   *
+   * @return the unreadable role ids; empty when all role entities were readable
+   */
+  public Set<Long> getUnreadableRoleIds() {
+    return unreadableRoleIds;
+  }
+
+  /**
+   * Records unreadable roles during the initial load so every check of this request fails closed.
+   *
+   * @param unreadableRoleIds the unreadable role ids; must not be {@code null}
+   */
+  public void setUnreadableRoleIds(Set<Long> unreadableRoleIds) {
+    this.unreadableRoleIds =
+        Collections.unmodifiableSet(
+            new HashSet<>(
+                Objects.requireNonNull(unreadableRoleIds, "unreadableRoleIds must not be null")));
   }
 
   /**
@@ -265,5 +571,36 @@ public class AuthorizationRequestContext {
     private final String metalake;
     private final MetadataObject metadataObject;
     private final Privilege.Name privilege;
+  }
+
+  private static class CatalogNormalizationState {
+    @Nullable private RuntimeException failure;
+  }
+
+  @AllArgsConstructor
+  @EqualsAndHashCode
+  private static class TagPolicyKey {
+    private final String metalake;
+    private final MetadataObject target;
+  }
+
+  private static class CachedTagData<T> {
+    @Nullable private List<T> values;
+    @Nullable private RuntimeException failure;
+
+    private synchronized List<T> get(Supplier<List<T>> loader) {
+      if (failure != null) {
+        throw failure;
+      }
+      if (values == null) {
+        try {
+          values = List.copyOf(loader.get());
+        } catch (RuntimeException e) {
+          failure = e;
+          throw e;
+        }
+      }
+      return values;
+    }
   }
 }

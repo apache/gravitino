@@ -41,8 +41,23 @@ public class AuthorizeExecutorFactory {
     return switch (requestType) {
       case COMMON -> new CommonAuthorizerExecutor(
           expression, metadataContext, pathParams, entityType);
+      case GET_CREDENTIALS -> new CredentialAuthorizationExecutor(
+          expression,
+          metadataContext,
+          pathParams,
+          entityType,
+          secondaryExpression,
+          secondaryExpressionCondition);
       case ASSOCIATE_TAG -> new AssociateTagAuthorizationExecutor(
           expression, parameters, args, metadataContext, pathParams, entityType);
+      case BIND_TAG_POLICY -> new BindTagPolicyAuthorizationExecutor(
+          expression, metadataContext, pathParams, entityType, parameters, args, true);
+      case UNBIND_TAG_POLICY -> new BindTagPolicyAuthorizationExecutor(
+          expression, metadataContext, pathParams, entityType, parameters, args, false);
+      case CREATE_POLICY -> new CreatePolicyAuthorizationExecutor(
+          expression, metadataContext, pathParams, entityType, parameters, args);
+      case ALTER_POLICY -> new AlterPolicyAuthorizationExecutor(
+          expression, metadataContext, pathParams, entityType, parameters, args);
       case RUN_JOB -> new RunJobAuthorizationExecutor(
           parameters, args, expression, metadataContext, pathParams, entityType);
       case LINEAGE -> new LineageAuthorizationExecutor(parameters, args, expression);
@@ -56,8 +71,12 @@ public class AuthorizeExecutorFactory {
           secondaryExpression,
           secondaryExpressionCondition,
           allowCheckExistenceExpression);
+      case LOAD_VIEW -> new LoadViewAuthorizationExecutor(
+          expression, metadataContext, pathParams, entityType, allowCheckExistenceExpression);
       case CREATE_SCHEMA -> new CreateSchemaAuthorizationExecutor(
           parameters, args, expression, metadataContext, pathParams, entityType);
+      case ALTER_SEMANTIC_MODEL -> new AlterSemanticModelAuthorizationExecutor(
+          expression, metadataContext, pathParams, entityType, parameters, args);
       case TEST_CATALOG_CONNECTION -> new CatalogConnectionTestAuthorizationExecutor(
           parameters,
           args,

@@ -49,19 +49,20 @@ attached to directly.
 ### What Can Carry a Tag
 
 A metadata object is identified by a type and a name, with each level below the catalog separated by
-a dot. Nine object types can carry a tag.
+a dot. Ten object types can carry a tag.
 
-| Object type | Name form                                                 |
-|-------------|-----------------------------------------------------------|
-| `CATALOG`   | `{catalog_name}`                                          |
-| `SCHEMA`    | `{catalog_name}.{schema_name}`                            |
-| `TABLE`     | `{catalog_name}.{schema_name}.{table_name}`               |
-| `VIEW`      | `{catalog_name}.{schema_name}.{view_name}`                |
-| `COLUMN`    | `{catalog_name}.{schema_name}.{table_name}.{column_name}` |
-| `FILESET`   | `{catalog_name}.{schema_name}.{fileset_name}`             |
-| `TOPIC`     | `{catalog_name}.{schema_name}.{topic_name}`               |
-| `MODEL`     | `{catalog_name}.{schema_name}.{model_name}`               |
-| `FUNCTION`  | `{catalog_name}.{schema_name}.{function_name}`            |
+| Object type      | Name form                                                 |
+|------------------|-----------------------------------------------------------|
+| `CATALOG`        | `{catalog_name}`                                          |
+| `SCHEMA`         | `{catalog_name}.{schema_name}`                            |
+| `TABLE`          | `{catalog_name}.{schema_name}.{table_name}`               |
+| `VIEW`           | `{catalog_name}.{schema_name}.{view_name}`                |
+| `SEMANTIC_MODEL` | `{catalog_name}.{schema_name}.{semantic_model_name}`      |
+| `COLUMN`         | `{catalog_name}.{schema_name}.{table_name}.{column_name}` |
+| `FILESET`        | `{catalog_name}.{schema_name}.{fileset_name}`             |
+| `TOPIC`          | `{catalog_name}.{schema_name}.{topic_name}`               |
+| `MODEL`          | `{catalog_name}.{schema_name}.{model_name}`               |
+| `FUNCTION`       | `{catalog_name}.{schema_name}.{function_name}`            |
 
 A metalake cannot carry a tag, so there is no single attachment point that covers everything at
 once. To reach every object in a catalog, attach the tag to the catalog.
@@ -74,8 +75,29 @@ REST API described at the end of this page.
 A tag name is unique within its metalake and is the identifier used everywhere else, so renaming a
 tag changes what every stored request has to ask for.
 
-A name is up to 64 characters of letters, digits, underscores, slashes, equals signs, and hyphens.
+The server accepts any characters in a name, with these exceptions. Creating or renaming a tag fails
+with a 400 error if the name:
+
+- is blank;
+- is longer than 128 characters;
+- contains a `.`, which is reserved as the qualified-name separator;
+- starts with `gravitino_hidden_` in any letter case, which is reserved for internal use.
+
+The server keeps the name exactly as sent, so leading and trailing whitespace is part of the name.
+The 128-character limit counts Unicode code points. The default H2 store counts UTF-16 code units
+instead, so on H2 a character outside the Basic Multilingual Plane, such as an emoji, uses two of
+the 128 units.
+
+The UI create and edit form is stricter. It rejects whitespace and accepts up to 64 characters: the
+first an ASCII letter, digit, or underscore, and the rest may also include slashes, equals signs,
+and hyphens. A tag whose name breaks this rule, such as one created over the
+REST API, cannot be saved from the UI edit form.
+
 A separator convention such as `pii/email` keeps a growing set readable.
+
+In REST paths, percent-encode the raw name as a single path segment, including spaces and `%`
+signs. For example, use `pii%2Femail` for `pii/email` and `completion%2050%25` for
+`completion 50%`. An unencoded `/` is read as an extra path segment.
 
 Properties are free-form key and value pairs on the tag itself rather than on the attachment, so
 every object carrying the tag sees the same values. Properties suit facts about the tag, such as
@@ -174,3 +196,8 @@ user is allowed to read.
 Tags can be created, attached, and read over REST and through the Java and Python clients, which is
 also the only way to tag views, filesets, topics, models, and functions today. Endpoints, payload
 shapes, and worked examples are in [Manage Tags](./manage-tags-in-gravitino.md).
+
+[Domains](./domains.md) use explicit backing tags to derive business membership from these same
+assignments, including catalog/schema inheritance. See
+[Manage domains](./manage-domains-in-gravitino.md#backing-tag-operations) for binding conflicts,
+tag identity and the separation of Domain and tag permissions.

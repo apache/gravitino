@@ -23,6 +23,7 @@ from collections.abc import Collection
 from gravitino.api.authorization.privileges import Privilege
 from gravitino.api.metadata_object import MetadataObject
 from gravitino.api.metadata_objects import MetadataObjects
+from gravitino.utils.precondition import Precondition
 
 
 class SecurableObject(MetadataObject, ABC):
@@ -41,6 +42,7 @@ class SecurableObject(MetadataObject, ABC):
         - FILESET
         - TOPIC
         - FUNCTION
+        - SEMANTIC_MODEL
         - METALAKE
 
     Use the helper class `SecurableObjects` to construct the securable object you need.
@@ -128,6 +130,10 @@ class SecurableObjects:
             type_: MetadataObject.Type,
             privileges: list[Privilege],
         ) -> None:
+            Precondition.check_argument(
+                type_ != MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
+                "Grant Article privileges on the governing domain or the metalake",
+            )
             super().__init__(name, type_, parent)
             self._privileges = list(set(privileges))
 
@@ -348,6 +354,34 @@ class SecurableObjects:
         names = [*schema.full_name().split("."), model]
         return SecurableObjects.of(
             MetadataObject.Type.MODEL,
+            names,
+            privileges,
+        )
+
+    @staticmethod
+    def of_ontology(name: str, privileges: list[Privilege]) -> SecurableObject:
+        """Binds privileges to the named ontology."""
+        return SecurableObjects.of(MetadataObject.Type.ONTOLOGY, [name], privileges)
+
+    @staticmethod
+    def of_semantic_model(
+        schema: SecurableObject,
+        semantic_model: str,
+        privileges: list[Privilege],
+    ) -> SecurableObjectImpl:
+        """Create a Semantic Model securable object.
+
+        Args:
+            schema (SecurableObject): The schema securable object.
+            semantic_model (str): The Semantic Model name.
+            privileges (list[Privilege]): The privileges of the Semantic Model.
+
+        Returns:
+            SecurableObjectImpl: The created Semantic Model securable object.
+        """
+        names = [*schema.full_name().split("."), semantic_model]
+        return SecurableObjects.of(
+            MetadataObject.Type.SEMANTIC_MODEL,
             names,
             privileges,
         )

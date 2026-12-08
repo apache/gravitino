@@ -16,6 +16,9 @@ resolves, and how to work with tags in the UI, see [Tags](./tags.md).
 Policies can be associated with tags to govern objects carrying those tags. See
 [Policy-to-Tag Associations](./manage-policies-in-gravitino.md#policy-to-tag-associations).
 
+Domains derive membership from explicit backing tags and existing assignments. See
+[Manage domains](./manage-domains-in-gravitino.md) for binding, ownership and conflict rules.
+
 ## Tag Operations
 
 ### Create a Tag
@@ -60,8 +63,9 @@ tag = client.create_tag(
 
 ### Create a Tag With a Value Constraint
 
-A tag can accept any value, no value, or only a fixed set of values. The constraint is set at
-creation time and cannot be altered later. Omitting `allowedValues` over REST or Python creates an
+A tag can accept any value, no value, or only values from an allowed list. The constraint mode is
+set at creation time; an existing allowed list can be extended with the append-only update.
+Omitting `allowedValues` over REST or Python creates an
 unrestricted tag; an empty list creates a tag that can only be assigned without a value.
 
 <Tabs groupId='language' queryString>
@@ -167,14 +171,32 @@ tag = client.get_tag("pii")
 
 ### Alter a Tag
 
+Append allowed values using `TagChange.addAllowedValues("risk", "ml")` in Java or
+`TagChange.add_allowed_values("risk", "ml")` in Python. The tag must already have an
+allowed-values list. Existing values and assignments are preserved, and duplicate additions
+are ignored. Removing allowed values is not supported.
+
+The REST update is `{"@type":"addAllowedValues","values":["risk","ml"]}` in `updates`.
+New assignment values, newly added allowed values, and newly supplied policy selector values are
+case-sensitive strings of 1 to 256 UTF-16 code units with no leading or trailing whitespace.
+Both clients use Unicode White_Space plus control separators U+001C through U+001F as whitespace,
+including nonbreaking spaces. Existing definitions, assignments and selectors retain their original
+values when read. Strict validation applies to newly supplied values when creating or adding data.
+Legacy assignment values can be removed by their exact stored value, without trimming or normalizing them.
+
+Object query value filters match exact, case-sensitive, nonblank values of up to 256 UTF-16 code
+units. Leading and trailing whitespace is preserved, so `"finance "` matches a legacy assignment
+with that exact value.
+
 Changes are applied as a list in one request.
 
-| Change             | JSON                                                         | Java                                      | Python                                       |
-|--------------------|--------------------------------------------------------------|-------------------------------------------|----------------------------------------------|
-| Rename             | `{"@type":"rename","newName":"tag_renamed"}`                 | `TagChange.rename("tag_renamed")`         | `TagChange.rename("tag_renamed")`            |
-| Update the comment | `{"@type":"updateComment","newComment":"new_comment"}`       | `TagChange.updateComment("new_comment")`  | `TagChange.update_comment("new_comment")`    |
-| Set a property     | `{"@type":"setProperty","property":"key1","value":"value1"}` | `TagChange.setProperty("key1", "value1")` | `TagChange.set_property("key1", "value1")`   |
-| Remove a property  | `{"@type":"removeProperty","property":"key1"}`               | `TagChange.removeProperty("key1")`        | `TagChange.remove_property("key1")`          |
+| Change             | JSON                                                         | Java                                       | Python                                       |
+| ------------------ | ------------------------------------------------------------ | ------------------------------------------ | -------------------------------------------- |
+| Rename             | `{"@type":"rename","newName":"tag_renamed"}`                 | `TagChange.rename("tag_renamed")`          | `TagChange.rename("tag_renamed")`            |
+| Update the comment | `{"@type":"updateComment","newComment":"new_comment"}`       | `TagChange.updateComment("new_comment")`   | `TagChange.update_comment("new_comment")`    |
+| Set a property     | `{"@type":"setProperty","property":"key1","value":"value1"}` | `TagChange.setProperty("key1", "value1")`  | `TagChange.set_property("key1", "value1")`   |
+| Remove a property  | `{"@type":"removeProperty","property":"key1"}`               | `TagChange.removeProperty("key1")`         | `TagChange.remove_property("key1")`          |
+| Add allowed values | `{"@type":"addAllowedValues","values":["risk","ml"]}`        | `TagChange.addAllowedValues("risk", "ml")` | `TagChange.add_allowed_values("risk", "ml")` |
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -247,7 +269,11 @@ client.delete_tag("pii")
 
 Both happen in one request, and either list can be omitted. The object type and full name go in the
 path, so the same call covers catalogs, schemas, tables, views, columns, filesets, topics, models,
-and functions.
+functions, and [Semantic Models](./manage-semantic-model-metadata-using-gravitino.md#tags-and-policies).
+
+Tag names that do not exist in the metalake are ignored instead of failing the request, in either
+list. The call returns the tags attached to the object after the change, so compare it with the
+names you sent to catch a typo or a tag that was dropped in the meantime.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -292,7 +318,21 @@ raw_events.supports_tags().associate_tags(["pii"], None)
 </TabItem>
 </Tabs>
 
+:::note
+Column tags follow the column's internal id. For tables whose metadata is kept by an external
+catalog, such as Hive, Iceberg or JDBC catalogs, a column rename that runs concurrently with a load
+or another alter of the same table, on any Gravitino server, can be stored as a dropped column plus
+a new one. The renamed column then loses its tags. Avoid loading or altering a table while one of
+its columns is being renamed, and check the column's tags after the rename.
+:::
+
 ### Assign and Remove Tag Values
+
+Adding a tag without a value when the object already carries values succeeds and preserves
+those values, even when the tag requires assignment values. This is a successful no-op in both
+the v1 tag-name API and the v2 tag-value API; it bypasses the v1 duplicate-assignment check for this
+case. Duplicate valueless assignments keep their existing v1 conflict behavior. Adding a value
+to an assignment without a value converts it into a valued assignment.
 
 Tag values are updated as pairs of tag name and value. Adding a pair preserves the tag's other
 values; removing a pair removes only that value. Omit `value` to represent an assignment without a
@@ -357,6 +397,10 @@ The response includes tags inherited from ancestors. With `details=true` each ta
 `inherited` field and its `assignmentValues`, which a plain name listing does not. An empty
 `assignmentValues` array means the tag is assigned without a value. `allowedValues` is null for an
 unrestricted tag, empty for a valueless-only tag, and otherwise contains the tag's allowed values.
+Both response modes include `hasInaccessibleTags`. Gravitino resolves direct and inherited tag
+assignments before authorization filtering, so the flag also covers inaccessible inherited tags.
+The flag reveals only that at least one tag was omitted; it does not reveal the tag's name, count,
+details, or inheritance source.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -380,7 +424,18 @@ The response includes each tag's definition and assignment details:
       "assignmentValues": ["finance", "risk"],
       "inherited": false
     }
-  ]
+  ],
+  "hasInaccessibleTags": false
+}
+```
+
+If every effective tag is inaccessible, the response contains an empty list and sets the flag:
+
+```json
+{
+  "code": 0,
+  "tags": [],
+  "hasInaccessibleTags": true
 }
 ```
 
@@ -389,24 +444,47 @@ The response includes each tag's definition and assignment details:
 
 ```java
 Table customers = ...
-String[] tagNames = customers.supportsTags().listTags();
-Tag[] tags = customers.supportsTags().listTagsInfo();
+TagList<String> nameList = customers.supportsTags().listTagsWithVisibility();
+String[] tagNames = nameList.tags();
+boolean omittedTags = nameList.hasInaccessibleTags();
+
+TagList<Tag> detailList = customers.supportsTags().listTagsInfoWithVisibility();
+Tag[] tags = detailList.tags();
+boolean omittedTagDetails = detailList.hasInaccessibleTags();
 String[] values =
     tags[0].assignment().map(assignment -> assignment.values()).orElse(new String[0]);
 ```
+
+The existing `listTags()` and `listTagsInfo()` methods continue to return only the visible arrays.
 
 </TabItem>
 <TabItem value="python" label="Python">
 
 ```python
 customers = ...
-tag_names = customers.supports_tags().list_tags()
-tags = customers.supports_tags().list_tags_info()
+name_list = customers.supports_tags().list_tags_with_visibility()
+tag_names = name_list.tags()
+omitted_tags = name_list.has_inaccessible_tags()
+
+detail_list = customers.supports_tags().list_tags_info_with_visibility()
+tags = detail_list.tags()
+omitted_tag_details = detail_list.has_inaccessible_tags()
 values = tags[0].assignment_values()
 ```
 
+The existing `list_tags()` and `list_tags_info()` methods continue to return only the visible lists.
+
 </TabItem>
 </Tabs>
+
+Interpret the visible list and `hasInaccessibleTags` together:
+
+| Visible list | `hasInaccessibleTags` | Meaning |
+|---|---:|---|
+| Empty | `false` | The object has no effective tag assignments. |
+| Empty | `true` | All effective tag assignments are inaccessible. |
+| Non-empty | `true` | The response includes visible tags and omits at least one inaccessible tag. |
+| Non-empty | `false` | All effective tag assignments are visible. |
 
 ### Get One Tag on an Object
 

@@ -25,12 +25,59 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.apache.gravitino.dto.responses.ErrorResponse;
+import org.apache.gravitino.exceptions.IllegalRoleException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-/** Tests REST error handling for optimistic-lock conflicts. */
+/** Tests REST error handling for cross-cutting error codes. */
 public class TestErrorHandlers {
+
+  @Test
+  public void testPolicyErrorHandlerKeepsIllegalRoleException() {
+    Consumer<ErrorResponse> handler = ErrorHandlers.policyErrorHandler();
+
+    IllegalRoleException missingRole =
+        Assertions.assertThrows(
+            IllegalRoleException.class,
+            () ->
+                handler.accept(
+                    ErrorResponse.illegalArguments(
+                        IllegalRoleException.class.getSimpleName(), "no role analyst", null)));
+    Assertions.assertTrue(missingRole.getMessage().contains("no role analyst"));
+
+    IllegalArgumentException other =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> handler.accept(ErrorResponse.illegalArguments("bad content")));
+    Assertions.assertEquals(IllegalArgumentException.class, other.getClass());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testServiceUnavailableAcrossHandlers() throws ReflectiveOperationException {
+    ErrorResponse response =
+        ErrorResponse.serviceUnavailable("secret provider 'vault' is unavailable");
+    List<Method> factories =
+        Arrays.stream(ErrorHandlers.class.getDeclaredMethods())
+            .filter(method -> Modifier.isPublic(method.getModifiers()))
+            .filter(method -> Modifier.isStatic(method.getModifiers()))
+            .filter(method -> method.getName().endsWith("ErrorHandler"))
+            .filter(method -> method.getParameterCount() == 0)
+            .filter(method -> Consumer.class.isAssignableFrom(method.getReturnType()))
+            .collect(Collectors.toList());
+    Assertions.assertFalse(factories.isEmpty());
+
+    for (Method factory : factories) {
+      Consumer<ErrorResponse> handler = (Consumer<ErrorResponse>) factory.invoke(null);
+      ServiceUnavailableException exception =
+          Assertions.assertThrows(
+              ServiceUnavailableException.class, () -> handler.accept(response), factory.getName());
+      Assertions.assertEquals(
+          "secret provider 'vault' is unavailable", exception.getMessage(), factory.getName());
+    }
+  }
 
   @Test
   @SuppressWarnings("unchecked")

@@ -71,6 +71,24 @@ The current implementation materializes all view results on the Spark driver usi
 SELECT * FROM employee_view;
 ```
 
+## Dynamic Partition Pruning
+
+Dynamic partition pruning (DPP) is supported for partitioned Hive tables that are read through the Hive SerDe reader.
+
+| Table storage format                      | Supports DPP                                                                               |
+|-------------------------------------------|--------------------------------------------------------------------------------------------|
+| Text, Avro, CSV, JSON, SequenceFile, etc. | Yes                                                                                        |
+| Parquet                                   | Only when `spark.sql.kyuubi.hive.connector.read.convertMetastoreParquet` is set to `false` |
+| ORC                                       | Only when `spark.sql.kyuubi.hive.connector.read.convertMetastoreOrc` is set to `false`     |
+
+Both `convertMetastore*` options default to `true`, which reads Parquet and ORC tables with Spark's native readers. The native readers are faster but don't support DPP. Setting an option to `false` enables DPP for that format, but reads the data with the Hive SerDe reader instead.
+
+```sql
+SET spark.sql.kyuubi.hive.connector.read.convertMetastoreParquet=false;
+```
+
+DPP only prunes partitions, and the query must also meet Spark's own conditions for dynamic partition pruning, see `spark.sql.optimizer.dynamicPartitionPruning.enabled` in [Spark configuration](https://spark.apache.org/docs/latest/configuration.html#runtime-sql-configuration).
+
 ## Catalog Properties
 
 Gravitino spark connector will transform below property names which are defined in catalog properties to Spark Hive connector configuration.
@@ -91,4 +109,4 @@ When using the `spark-sql` shell client, you must explicitly set the `spark.bypa
 
 ### S3
 
-Refer to [Hive catalog with s3](../hive-catalog-with-cloud-storage.md) to set up a Hive catalog with s3 storage. To query the data stored in s3, you need to add s3 secret to the Spark configuration using `spark.sql.catalog.${hive_catalog_name}.fs.s3a.access.key` and `spark.sql.catalog.${hive_catalog_name}.fs.s3a.secret.key`. Additionally, download [hadoop aws jar](https://mvnrepository.com/artifact/org.apache.hadoop/hadoop-aws), [aws java sdk jar](https://mvnrepository.com/artifact/com.amazonaws/aws-java-sdk-bundle) and place them in the classpath of Spark.
+Refer to [Hive catalog with s3](../hive-catalog-with-cloud-storage.md) to set up a Hive catalog with s3 storage. To query the data stored in s3, you need to add s3 secret to the Spark configuration using `spark.sql.catalog.${hive_catalog_name}.fs.s3a.access.key` and `spark.sql.catalog.${hive_catalog_name}.fs.s3a.secret.key`. Additionally, download [hadoop aws jar](https://mvnrepository.com/artifact/org.apache.hadoop/hadoop-aws), the AWS SDK jar that matches the Hadoop version of Spark ([aws java sdk v1 jar](https://mvnrepository.com/artifact/com.amazonaws/aws-java-sdk-bundle) for Hadoop 3.3, [aws java sdk v2 jar](https://mvnrepository.com/artifact/software.amazon.awssdk/bundle) for Hadoop 3.4 and later) and place them in the classpath of Spark.

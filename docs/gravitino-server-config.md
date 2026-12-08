@@ -142,9 +142,11 @@ it recognizes.
 
 Servers behind a load balancer share the entity store but keep local caches. Each server polls the
 entity change log and invalidates entries that another server has modified. The default poll
-interval is three seconds. The poller delivers each batch to every registered listener once and
-then advances its cursor; a listener that cannot invalidate a key must clear its local cache. The
-poller logs query and listener failures and continues polling. Monitor the
+interval is three seconds. The poller delivers each incremental batch to registered listeners
+and advances its cursor. Bounded recent-history replay is enabled by default and can repeat event
+IDs for listeners opting into replay, including the built-in cache listeners. A listener that
+cannot invalidate a key must clear its local cache. The poller logs query and listener failures
+and continues polling. Monitor the
 [entity change log metrics](metrics.md#entity-change-log-metrics), especially record lag, time
 since the last successful poll, listener failures, and fallback clears. Point the load balancer's
 health check at `GET /health/ready` so a server that has lost its database stops receiving traffic.
@@ -152,7 +154,9 @@ health check at `GET /health/ready` so a server that has lost its database stops
 Jobs run by the default `local` job executor keep their output in `gravitino.job.stagingDir`. Put
 that directory on storage shared by all servers, for example an NFS mount, so that a request for a
 job's output can be served by any server. Otherwise only the server that ran the job can return
-it, and the others return empty output. See [Manage Jobs](manage-jobs-in-gravitino.md).
+it, and the others return empty output. See [Local Job Executor](local-job-executor.md). The
+[Kubernetes job executor](k8s-job-executor.md) keeps no job state on the servers, so any server can
+return a job's output.
 
 ## Server Configuration
 
@@ -165,33 +169,75 @@ empty string or list; `(none)` means it has no default at all.
 
 #### HTTP Server
 
-| Configuration Item                                   | Description                                                                                                                                                                                  | Default Value                           |
-|------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|
-| `gravitino.server.webserver.host`                    | The address the server binds to.                                                                                                                                                             | `0.0.0.0`                               |
-| `gravitino.server.webserver.httpPort`                | The port the server listens on.                                                                                                                                                              | `8090`                                  |
-| `gravitino.server.webserver.minThreads`              | Minimum threads in the Jetty thread pool. Values below 8 are raised to 8.                                                                                                                    | Twice the processor count, 8 to 100     |
-| `gravitino.server.webserver.maxThreads`              | Maximum threads in the Jetty thread pool. Values below 8 are raised to 8, and the value must be at least `minThreads`.                                                                       | Four times the processor count, min 400 |
-| `gravitino.server.webserver.threadPoolWorkQueueSize` | Size of the Jetty thread pool work queue.                                                                                                                                                    | `100`                                   |
-| `gravitino.server.webserver.idleTimeout`             | Timeout in milliseconds for idle connections.                                                                                                                                                | `30000`                                 |
-| `gravitino.server.webserver.stopTimeout`             | Time in milliseconds Jetty waits for a graceful shutdown. See `org.eclipse.jetty.server.Server#setStopTimeout`.                                                                              | `30000`                                 |
-| `gravitino.server.shutdown.timeout`                  | Time in milliseconds for the Gravitino server itself to shut down gracefully.                                                                                                                | `3000`                                  |
-| `gravitino.server.webserver.requestHeaderSize`       | Maximum size in bytes of an HTTP request header.                                                                                                                                             | `131072`                                |
-| `gravitino.server.webserver.responseHeaderSize`      | Maximum size in bytes of an HTTP response header.                                                                                                                                            | `131072`                                |
-| `gravitino.server.webserver.customFilters`           | Comma-separated list of servlet filter class names to apply to the API.                                                                                                                      | (empty)                                 |
-| `gravitino.server.rest.extensionPackages`            | Comma-separated list of packages to scan for additional REST resources.                                                                                                                      | (empty)                                 |
-| `gravitino.server.visibleConfigs`                    | Comma-separated list of extra properties to expose on the unauthenticated `GET /configs` endpoint, on top of the fixed set it always returns. Additive, so each entry widens what is public. | (empty)                                 |
-| `gravitino.server.bulk.maxItems`                     | Maximum number of items allowed in a single bulk request.                                                                                                                                    | `100`                                   |
-| `gravitino.server.webserver.includeErrorStackTrace`  | Whether HTTP error responses include server-side stack traces. Set this to `false` in new deployments because responses can expose internal implementation details. It remains `true` by default only to avoid breaking legacy clients that expect the `stack` field. See [OWASP REST Security: Error handling](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html#error-handling) and [CWE-209](https://cwe.mitre.org/data/definitions/209.html). | `true`                                  |
+| Configuration Item                                     | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Default Value                             |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `gravitino.server.webserver.host`                      | The address the server binds to.                                                                                                                                                                                                                                                                                                                                                                                                                                              | `0.0.0.0`                                 |
+| `gravitino.server.webserver.httpPort`                  | The port the server listens on.                                                                                                                                                                                                                                                                                                                                                                                                                                               | `8090`                                    |
+| `gravitino.server.webserver.minThreads`                | Minimum threads in the Jetty thread pool. Values below 8 are raised to 8.                                                                                                                                                                                                                                                                                                                                                                                                     | Twice the processor count, 8 to 100       |
+| `gravitino.server.webserver.maxThreads`                | Maximum threads in the Jetty thread pool. Values below 8 are raised to 8, and the value must be at least `minThreads`.                                                                                                                                                                                                                                                                                                                                                        | Four times the processor count, min 400   |
+| `gravitino.server.webserver.threadPoolWorkQueueSize`   | Size of the Jetty thread pool work queue.                                                                                                                                                                                                                                                                                                                                                                                                                                     | `100`                                     |
+| `gravitino.server.webserver.idleTimeout`               | Timeout in milliseconds for idle connections.                                                                                                                                                                                                                                                                                                                                                                                                                                 | `30000`                                   |
+| `gravitino.server.webserver.stopTimeout`               | Time in milliseconds Jetty waits for a graceful shutdown. See `org.eclipse.jetty.server.Server#setStopTimeout`.                                                                                                                                                                                                                                                                                                                                                               | `30000`                                   |
+| `gravitino.server.shutdown.timeout`                    | Time in milliseconds for the Gravitino server itself to shut down gracefully.                                                                                                                                                                                                                                                                                                                                                                                                 | `3000`                                    |
+| `gravitino.server.webserver.requestHeaderSize`         | Maximum size in bytes of an HTTP request header.                                                                                                                                                                                                                                                                                                                                                                                                                              | `131072`                                  |
+| `gravitino.server.webserver.responseHeaderSize`        | Maximum size in bytes of an HTTP response header.                                                                                                                                                                                                                                                                                                                                                                                                                             | `131072`                                  |
+| `gravitino.server.webserver.customFilters`             | Comma-separated list of servlet filter class names to apply to the API.                                                                                                                                                                                                                                                                                                                                                                                                       | (empty)                                   |
+| `gravitino.server.webserver.trustedProxies`            | Comma-separated list of IP addresses or CIDR blocks (IPv4 or IPv6) of reverse proxies whose `X-Forwarded-For` header is trusted when recording the client address. Host names are not allowed.                                                                                                                                                                                                                                                                                | (empty)                                   |
+| `gravitino.server.webserver.requestHeaderAllowlist`    | Comma-separated literal HTTP header names to capture in logging context and audit events. Sensitive names are rejected; see [Request correlation headers](#request-correlation-headers).                                                                                                                                                                                                                                                                                      | (empty)                                   |
+| `gravitino.server.rest.extensionPackages`              | Comma-separated list of packages to scan for additional REST resources.                                                                                                                                                                                                                                                                                                                                                                                                       | (empty)                                   |
+| `gravitino.server.visibleConfigs`                      | Comma-separated list of extra properties to expose on the unauthenticated `GET /configs` endpoint, on top of the fixed set it always returns. Additive, so each entry widens what is public.                                                                                                                                                                                                                                                                                  | (empty)                                   |
+| `gravitino.server.bulk.maxItems`                       | Maximum number of items allowed in a single bulk request.                                                                                                                                                                                                                                                                                                                                                                                                                     | `100`                                     |
+| `gravitino.server.webserver.includeErrorStackTrace`    | Whether HTTP error responses include server-side stack traces. Set this to `false` in new deployments because responses can expose internal implementation details. It remains `true` by default only to avoid breaking legacy clients that expect the `stack` field. See [OWASP REST Security: Error handling](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html#error-handling) and [CWE-209](https://cwe.mitre.org/data/definitions/209.html). | `true`                                    |
 
 Filters named in `customFilters` must be standard `javax.servlet` filters. Pass parameters to a
 filter with properties of the form
 `gravitino.server.webserver.{filter_class_name}.param.{param_name} = {value}`.
+
+`trustedProxies` controls the client address recorded in audit events. A caller can set
+`X-Forwarded-For` to any value, so the server honors it only when the TCP peer is a trusted proxy.
+In that case the server reads every `X-Forwarded-For` header from right to left, skips trusted
+proxies, and records the first address that is not one. Entries to the left of that address were
+supplied by the client and are ignored. Empty list elements are skipped. If an entry is not an IP address, the server
+stops and records the last trusted hop. When `trustedProxies` is empty, the default, `X-Forwarded-For` is
+ignored and the TCP peer address is recorded. Recorded addresses are in canonical form, with IPv6
+compressed and without brackets, for example `::1`. An entry that is not an IP address or CIDR
+block fails server startup. IPv6 link-local addresses (`fe80::/10`) cannot be trusted proxies: the
+same link-local address can name different hosts on different network links, so an entry inside
+`fe80::/10` also fails startup, and a link-local peer is never trusted even when a wider entry such
+as `::/0` covers it. Use a global or unique local address (for example `fd00::/8`) for the proxy.
+
+If Gravitino runs behind a load balancer, ingress controller, or other reverse proxy, list their
+addresses here. Otherwise the audit log records the proxy address for every request. List only
+the proxies themselves: trusting a range that untrusted clients can connect from, such as a whole
+Kubernetes pod CIDR, lets those clients choose the recorded address again.
+
+```properties
+gravitino.server.webserver.trustedProxies = 10.0.0.10, 10.0.1.0/24, fd00:10::/64
+```
 
 `GET /configs` backs the Web UI, so it answers without authentication and always returns
 `gravitino.authenticators`, `gravitino.authorization.enable`, and `gravitino.schema.separator`.
 It adds the OAuth client settings when `oauth` is among the authenticators. Treat anything you add
 through `visibleConfigs` as public, and only add properties that a client needs before it can
 authenticate.
+
+Set `gravitino.server.visibleConfigs` when a Web UI or another client needs extra server
+configuration, for example to use the server's session timeout settings rather than local UI
+defaults. Set both the property values and the comma-separated list of keys in
+`conf/gravitino.conf`, then restart the server:
+
+```properties
+gravitino.ui.sessionIdleTimeoutMs = 1800000
+gravitino.ui.sessionMaxDurationMs = 28800000
+gravitino.server.visibleConfigs = gravitino.ui.sessionIdleTimeoutMs,gravitino.ui.sessionMaxDurationMs
+```
+
+Clients can then read those values from `GET http://localhost:8090/configs`. A key with no
+explicitly configured value is omitted. Leave the list empty when clients do not need additional
+settings; the fixed configuration keys are still returned. This setting controls configuration
+visibility, not access to catalogs or other metadata. Never include passwords, tokens, client
+secrets, or administrator lists. See [Web UI session settings](webui-v2.md#session-timeout-configuration) for the
+UI's configuration lookup order.
 
 Two further groups of `gravitino.server.webserver.*` properties are documented elsewhere, because
 they belong to features rather than to the web server itself. TLS, key stores, trust stores, and
@@ -279,20 +325,22 @@ PostgreSQL, and the setup procedure for both is in
 
 The driver, user, and password properties are required whenever the URL is not `jdbc:h2`.
 
-| Configuration Item                                 | Description                                                                                                                                                                                                          | Default Value                 |
-|----------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------|
-| `gravitino.entity.store`                           | Entity storage implementation. `relational` is the only supported value.                                                                                                                                             | `relational`                  |
-| `gravitino.entity.store.relational`                | Relational storage implementation. `JDBCBackend` is the only supported value, and it covers H2, MySQL, and PostgreSQL.                                                                                               | `JDBCBackend`                 |
-| `gravitino.entity.store.relational.jdbcUrl`        | Database URL the backend connects to.                                                                                                                                                                                | `jdbc:h2`                     |
-| `gravitino.entity.store.relational.jdbcDriver`     | Driver class name. Place the driver jar in `${GRAVITINO_HOME}/libs/`.                                                                                                                                                | `org.h2.Driver`               |
-| `gravitino.entity.store.relational.jdbcUser`       | Database username.                                                                                                                                                                                                   | `gravitino`                   |
-| `gravitino.entity.store.relational.jdbcPassword`   | Database password.                                                                                                                                                                                                   | `gravitino`                   |
-| `gravitino.entity.store.relational.storagePath`    | Where embedded H2 keeps its files. A relative value resolves against `${GRAVITINO_HOME}`. The default sits inside the deployment directory, so an upgrade that replaces that directory discards the data. Change it. | `${GRAVITINO_HOME}/data/jdbc` |
-| `gravitino.entity.store.relational.maxConnections` | Maximum size of the JDBC connection pool.                                                                                                                                                                            | `100`                         |
-| `gravitino.entity.store.relational.maxWaitMillis`  | Maximum wait in milliseconds for a connection from the pool.                                                                                                                                                         | `1000`                        |
-| `gravitino.entity.store.maxTransactionSkewTimeMs`  | Maximum transaction skew in milliseconds.                                                                                                                                                                            | `2000`                        |
-| `gravitino.entity.store.deleteAfterTimeMs`         | How long in milliseconds deleted and superseded rows are kept. Accepts 10 minutes to 30 days.                                                                                                                        | `604800000` (7 days)          |
-| `gravitino.entity.store.versionRetentionCount`     | Number of entity versions kept, including the current one. Accepts 1 to 10.                                                                                                                                          | `1`                           |
+| Configuration Item                                     | Description                                                                                                                                                                                                          | Default Value                 |
+|--------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------|
+| `gravitino.entity.store`                               | Entity storage implementation. `relational` is the only supported value.                                                                                                                                             | `relational`                  |
+| `gravitino.entity.store.relational`                    | Relational storage implementation. `JDBCBackend` is the only supported value, and it covers H2, MySQL, and PostgreSQL.                                                                                               | `JDBCBackend`                 |
+| `gravitino.entity.store.relational.jdbcUrl`            | Database URL the backend connects to.                                                                                                                                                                                | `jdbc:h2`                     |
+| `gravitino.entity.store.relational.jdbcDriver`         | Driver class name. Place the driver jar in `${GRAVITINO_HOME}/libs/`.                                                                                                                                                | `org.h2.Driver`               |
+| `gravitino.entity.store.relational.jdbcUser`           | Database username.                                                                                                                                                                                                   | `gravitino`                   |
+| `gravitino.entity.store.relational.jdbcPassword`       | Database password.                                                                                                                                                                                                   | `gravitino`                   |
+| `gravitino.entity.store.relational.storagePath`        | Where embedded H2 keeps its files. A relative value resolves against `${GRAVITINO_HOME}`. The default sits inside the deployment directory, so an upgrade that replaces that directory discards the data. Change it. | `${GRAVITINO_HOME}/data/jdbc` |
+| `gravitino.entity.store.relational.maxConnections`     | Maximum size of the JDBC connection pool.                                                                                                                                                                            | `100`                         |
+| `gravitino.entity.store.relational.maxIdleConnections` | Maximum idle connections retained per server; capped by `maxConnections`. Budget for it on every server, plus any JDBC catalog pools that use the same database instance.                                            | `10`                          |
+| `gravitino.entity.store.relational.maxWaitMillis`      | Maximum wait in milliseconds for a connection from the pool.                                                                                                                                                         | `1000`                        |
+| `gravitino.entity.store.maxTransactionSkewTimeMs`      | Maximum transaction skew in milliseconds.                                                                                                                                                                            | `2000`                        |
+| `gravitino.entity.store.deleteAfterTimeMs`             | How long in milliseconds deleted and superseded rows are kept. Accepts 10 minutes to 30 days.                                                                                                                        | `604800000` (7 days)          |
+| `gravitino.entity.store.versionRetentionCount`         | Number of entity versions kept, including the current one. Accepts 1 to 10. Semantic Models use their own setting.                                                                                                                                          | `1`                           |
+| `gravitino.entity.store.semanticModel.versionRetentionCount` | Number of newest Semantic Model revisions kept per model. Accepts 1 to 1000. Active and explicitly published revisions are kept independently. | `100` |
 
 #### Caching
 
@@ -326,16 +374,91 @@ Caches are local to each server, so a metalake modified on one server would othe
 its neighbors. Every server writes its changes to an entity change log table and polls that table
 to invalidate what other servers have touched. A separate cleaner trims old rows.
 
-| Configuration Item                              | Description                                                                                                                                         | Default Value       |
-|-------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|---------------------|
-| `gravitino.entityChangeLog.pollIntervalSecs`    | Interval in seconds between polls. Must be positive.                                                                                                | `3`                 |
-| `gravitino.entityChangeLog.retentionSecs`       | How long in seconds change log rows are kept, measured by database time. `0` disables cleanup; otherwise use at least ten times `pollIntervalSecs`. | `2592000` (30 days) |
-| `gravitino.entityChangeLog.cleanupIntervalSecs` | Interval in seconds between cleaner runs. Must be positive.                                                                                         | `86400` (1 day)     |
+Each poll reads at most `pollBatchSize` incremental records and, when a replay sweep is in
+progress or due, one additional recent-history page of at most `pollBatchSize` records. If either query returns a
+full page, the next poll starts immediately instead of waiting `pollIntervalSecs`, so a backlog is drained as fast as the
+server can read and apply batches rather than at a fixed `pollBatchSize / pollIntervalSecs`
+records per second. Once both queries return fewer records than the batch size, or the cycle
+fails, the server waits `pollIntervalSecs` again. A change written on one server therefore normally becomes visible
+on the others within about `pollIntervalSecs`, plus the time needed to drain any backlog ahead of
+it. Continuous draining deliberately has no minimum delay between batches; a sustained backlog
+can therefore keep the data query running at the rate the database and listeners support. The
+observability-only database-tail query is sampled at most once per `pollIntervalSecs` during a
+full incremental-batch drain; partial and empty incremental queries still sample the tail,
+including each cycle of a replay-only drain. Each poll holds its whole batch
+in memory, so raise `pollBatchSize` in moderate steps.
+
+| Configuration Item                              | Description                                                                                                                                                                                   | Default Value       |
+|-------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------|
+| `gravitino.entityChangeLog.pollIntervalSecs`    | Interval in seconds between polls once a server has caught up. Must be positive.                                                                                                              | `3`                 |
+| `gravitino.entityChangeLog.pollBatchSize`       | Maximum number of change log records read per poll. A full batch is followed by another poll right away. Must be positive.                                                                    | `2000`              |
+| `gravitino.entityChangeLog.replayWindowSecs`    | Recent-history recorded-age window in seconds, using database time. Replay sweeps start at most once per `max(pollIntervalSecs, replayWindowSecs / 4)`. `0` disables replay; maximum `86400`. | `60`                |
+| `gravitino.entityChangeLog.replayMaxEntries`    | Maximum event IDs remembered locally for deduplication. Must be positive. Capacity eviction permits duplicate invalidations.                                                                  | `100000`            |
+| `gravitino.entityChangeLog.retentionSecs`       | How long in seconds change log rows are kept, measured by database time. `0` disables cleanup; otherwise use at least ten times `pollIntervalSecs`.                                           | `2592000` (30 days) |
+| `gravitino.entityChangeLog.cleanupIntervalSecs` | Interval in seconds between cleaner runs. Must be positive.                                                                                                                                   | `86400` (1 day)     |
+
+The built-in entity, catalog, and authorization listeners opt into replay. Third-party
+`EntityChangeLogListener` implementations keep incremental-only delivery by default. Override
+`supportsReplay()` to return `true` only when callbacks tolerate duplicate event IDs.
+
+All valid catalog events invalidate their cache entry, including locally originated events.
+Name-based local mutation markers are not used because polling can race marker registration and
+replay can repeat rows. This may add a local catalog reload; existing operation leases defer
+connection-pool/classloader cleanup until in-flight operations finish. Point reads and insert
+publications also check the entity-cache invalidation epoch so an ancestor invalidation cannot
+leave an old value cached after a concurrent load. An overlapping read can still return its
+original snapshot; this does not introduce linearizable reads.
+
+Auto-increment ID allocation order is not commit order. A transaction can commit a lower ID after
+another row has advanced the incremental cursor. Recent-history replay scans at or behind that
+cursor, ordered by `(created_at, id)` with a fixed ID ceiling per sweep. Each query uses the database
+clock, and the existing `created_at` index supports the time filter; repeated IDs are suppressed
+by a process-local bounded set.
+Full replay pages continue immediately, but every cycle delivers its incremental batch first.
+A new sweep starts at most once per `max(pollIntervalSecs, replayWindowSecs / 4)`, 15 seconds by
+default; the first sweep after startup runs at once. A row that becomes visible behind an already
+scanned replay page, or between sweeps, is considered on the next sweep. Late-commit recovery can
+therefore take up to one extra sweep interval, and a row is guaranteed to be replayed only if it
+becomes visible before its recorded age exceeds the window minus one sweep interval (45 seconds by
+default).
+
+The window measures age of the stored **`created_at`**, not time since commit. PostgreSQL's
+existing writer uses `CURRENT_TIMESTAMP`, which is the transaction start timestamp; a long
+transaction can therefore consume replay headroom even before inserting its log row. Transactions
+that commit outside it, records deleted by retention cleanup, and an overloaded replay sweep can still lose
+invalidations. Keep retention longer than the replay window and allow enough headroom for polling
+and backlog. This is bounded compensation, not a lossless delivery protocol. Replay does not change
+cache TTLs. Each sweep rereads every row in the window; deduplication avoids repeated listener work,
+not the SQL reads. With the sweep interval at a quarter of the window, each row is read by about
+four sweeps per server, so replay reads grow with write rate and server count but not with the
+poll interval. More recent rows than
+`replayMaxEntries` can cause repeated invalidations, including catalog reloads; increase capacity or reduce the window based on measured traffic and memory.
+
+At startup, INFO logs report the window and dedup capacity. A WARN containing
+`Entity change log replay found` reports previously unseen rows behind the cursor, with cursor,
+startup cursor, window, approximate oldest recorded age, and up to 20 event summaries
+(`id:type:operation:name`). DEBUG logs include every replayed row's timestamp and age, and page/sweep
+progress. This is evidence of a **possible** late commit: dedup eviction can also produce unseen
+IDs. The first sweep after startup replays recent history into an empty dedup set, so it logs
+`Entity change log startup replay delivered` at INFO instead. Ages compare JVM and database clocks and are not commit latency.
+`replay failed` logs include page cursors and the exception; incremental delivery is preserved,
+and replay retries are limited to one attempt per polling interval during a failure.
+`replay dedup capacity reached` reports accumulated eviction and possible repeated invalidations,
+at most once per polling interval. The `entity-change-log` metrics `replay-records-total`,
+`replay-failures-total`, and `dedup-evictions-total` count the same events for monitoring. An event never observed because it committed outside the window
+cannot be diagnosed from replay logs alone.
+The `record-lag` gauge compares maximum ID and cursor, so a value of zero does not rule out a
+late lower-ID commit; inspect the replay diagnostics as well.
 
 #### Tree Lock
 
-Gravitino serializes conflicting metadata operations with an in-memory tree lock. It is the only
-lock implementation available, and it is per-server.
+Gravitino serializes some conflicting metadata operations with an in-memory tree lock. It is the
+only lock implementation available, and it is per-server. Partition, tag, policy, owner, model and
+table-level statistic operations do not take it. Partition operations delegate consistency to the
+catalog implementation; the other operations rely on the entity store's transaction and concurrency
+controls. Conflicting writes may return HTTP 409, while an idempotent delete may return `false` if
+another delete or rename wins. Partition statistics still take the tree lock, because a partition
+statistic storage need not update atomically.
 
 | Configuration Item                   | Description                                          | Default Value |
 |--------------------------------------|------------------------------------------------------|---------------|
@@ -365,7 +488,9 @@ Gravitino masks credential-like property keys on list/get responses and can reco
 inline values via `getSecrets`. By default, a key matches when its name contains `secret`,
 `password`, `token`, `credential`, `access`, or `account` (case-insensitive).
 
-`gravitino.secret.sensitiveKeyKeywords` **replaces** that default list. Use it to drop a default
+`gravitino.secret.sensitiveKeyKeywords` **replaces** that default list. It does not store
+values in the secret manager. Provider registration, bindings, references, and the secrets API
+are in [Secret Manager](security/secret-manager.md). Use it to drop a default
 keyword that masks unrelated properties (for example omit `access` and `account`), to add a typo
 or extra word (for example `passwrod` or `private`), or set it to empty to disable name-based
 matching. The value is a comma-separated list. Each entry is a case-insensitive literal substring
@@ -400,12 +525,13 @@ membership in Gravitino's own relational store rather than an external provider,
 Authorization decides what an authenticated caller may do. It is also off by default, and turning
 it on requires naming the service admins, since that property has no default of its own.
 
-| Configuration Item                       | Description                                                                                | Default Value                                                         |
-|------------------------------------------|--------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|
-| `gravitino.authorization.enable`         | Whether to enforce privileges on metadata operations.                                      | `false`                                                               |
-| `gravitino.authorization.serviceAdmins`  | Comma-separated users who administer the service. Metalake creation is restricted to them. | (none)                                                                |
-| `gravitino.authorization.impl`           | Authorizer implementation.                                                                 | `org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer` |
-| `gravitino.authorization.threadPoolSize` | Threads serving authorization checks.                                                      | `100`                                                                 |
+| Configuration Item                                      | Description                                                                                                                                 | Default Value                                                         |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `gravitino.authorization.enable`                        | Whether to enforce privileges on metadata operations.                                                                                       | `false`                                                               |
+| `gravitino.authorization.serviceAdmins`                 | Comma-separated users who administer the service. Metalake creation is restricted to them.                                                  | (none)                                                                |
+| `gravitino.authorization.impl`                          | Authorizer implementation.                                                                                                                  | `org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer` |
+| `gravitino.authorization.tagBasedAuthorization.enabled` | Enable [tag-based access control](./policies.md#tag-based-access-control) in the built-in authorizer. Requires authorization to be enabled. | `false`                                                               |
+| `gravitino.authorization.threadPoolSize`                | Threads serving authorization checks.                                                                                                       | `100`                                                                 |
 
 The privilege model these properties switch on, roles, grants, ownership, and the
 `gravitino.authorization.jcasbin.*` tuning of the default authorizer, is described in
@@ -450,6 +576,53 @@ either exactly matches `authorization`, `cookie`, `x-amz-security-token`, `s3.ac
 fixed list of keys the server itself always uses (e.g. `http.method`, `http.status`, `auth.method`)
 is exempt from that substring check, since otherwise `auth.method` would be masked for merely
 containing "auth".
+
+#### Request correlation headers
+
+To correlate server requests with an external scheduler, explicitly allowlist the header names:
+
+```properties
+gravitino.server.webserver.requestHeaderAllowlist = X-Job-Id,X-Execution-Id
+```
+
+The default is empty (capture disabled). Names are case-insensitive and normalized to lowercase.
+Only the first value of each present allowlisted header is captured; absent headers are omitted.
+The allowlist supports at most 32 distinct literal names, each at most 128 characters. Invalid
+names, `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `WWW-Authenticate`,
+`Proxy-Authenticate`, and names matched by the audit formatter's sensitive-key rules are rejected
+at startup, even when explicitly configured. Do not allowlist other headers that carry credentials
+or personal data.
+
+Values are limited to 256 UTF-16 code units plus `...(truncated)` when truncated, without splitting
+surrogate pairs. Control characters, Unicode format characters (including bidi controls), and
+unpaired surrogates are replaced with spaces. Captured values appear in audit `customInfo` as
+`request.header.x-job-id` and `request.header.x-execution-id`, including operation failures and
+HTTP failures such as authentication rejection. Auditing must be enabled to write audit events.
+The existing audit formatter redaction rules also apply to these fields. Events retain a snapshot
+for asynchronous listeners; no listener needs to read the request thread's context.
+
+The same keys are available in SLF4J MDC during request processing even when auditing is disabled.
+To include them in server logs, add explicit MDC fields to the applicable Log4j2 layout in
+`conf/log4j2.properties`, for example:
+
+```properties
+appender.rolling.layout.pattern = %d{yyyy-MM-dd HH:mm:ss.SSS} %level [%t] job=%X{request.header.x-job-id} execution=%X{request.header.x-execution-id} - %msg%n
+```
+
+MDC enriches log entries that are already emitted; changing the layout does not create a log entry
+for every request. In particular, `AuthenticationFilter` does not log normal 401/403 rejections.
+Those requests are recorded through HTTP fallback audit events when auditing is enabled.
+
+Request MDC keys are restored and captured headers are cleared when processing exits, including
+when an exception escapes. MDC is scoped to the request thread; it is not automatically propagated
+to arbitrary background tasks. Header values are caller-supplied correlation hints, not verified
+identities and must not be used for authorization. The `request.header.` audit namespace is
+reserved; query parameters with that prefix are excluded so they cannot impersonate captured
+headers. Jetty-level rejections that occur before the servlet filter chain cannot be captured.
+The setting applies to the main server and, with their respective service prefixes, the Iceberg
+and Lance REST servers.
+
+#### HTTP audit coverage
 
 Every request that reaches the server produces at least one audit entry, even one whose operation
 has no dedicated `Event` subclass: `HttpAuditFilter` dispatches a generic fallback event (method,
@@ -512,9 +685,11 @@ Each operation emits up to three events: a pre-event before it runs, a post-even
 succeeds, and a failure event after it throws. The names follow the operation, so `createTable`
 produces `CreateTablePreEvent`, `CreateTableEvent`, and `CreateTableFailureEvent`. Operations
 served by the Gravitino IRC endpoint carry an `Iceberg` prefix, as in `IcebergCreateTableEvent`.
-Not every operation defines all three. The full set of classes lives in the
+Not every operation defines all three. Core metadata events live in the
 [`org.apache.gravitino.listener.api.event`](https://github.com/apache/gravitino/tree/main/core/src/main/java/org/apache/gravitino/listener/api/event)
-package.
+package. Built-in IdP (`idp-basic`) user and group mutations additionally emit events from
+`org.apache.gravitino.idp.listener.event`, with object identifiers `basic.user.<name>` /
+`basic.group.<name>`; see [Local Users and Groups](./security/local-users-and-groups.md#audit-and-events).
 
 Throwing a `ForbiddenException` from a pre-event handler stops the operation before it runs, which
 makes pre-events a veto point rather than a notification.
@@ -551,12 +726,25 @@ server, are documented with those services. See
 
 | Configuration Item                     | Description                                                                                                                                                    | Default Value                 |
 |----------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------|
-| `gravitino.job.executor`               | Executor that runs jobs. Implement your own and name it here to replace the built-in one.                                                                      | `local`                       |
+| `gravitino.job.executor`               | Executor that runs jobs: the built-in `local` or `k8s`, or the name of a custom executor whose class is set by `gravitino.jobExecutor.<name>.class`.            | `local`                       |
 | `gravitino.job.stagingDir`             | Directory holding staging files for running jobs. With multiple servers, put it on storage shared by all servers so that any server can return a job's output. | `/tmp/gravitino/jobs/staging` |
 | `gravitino.job.stagingDirKeepTimeInMs` | How long in milliseconds a finished job's staging files are kept. Use at least 10 minutes outside testing.                                                     | `604800000` (7 days)          |
 | `gravitino.job.statusPullIntervalInMs` | Interval in milliseconds between job status polls. Use at least 1 minute outside testing.                                                                      | `300000` (5 minutes)          |
 | `gravitino.job.outputMaxLines`         | Maximum number of lines returned when fetching a job's stdout/stderr output.                                                                                   | `1000`                        |
-| `gravitino.job.outputMaxBytes`         | Maximum number of bytes read from the tail of a job's stdout/stderr when fetching its output.                                                                  | `262144` (256KB)              |
+| `gravitino.job.outputMaxBytes`         | Maximum number of bytes returned from the tail of a job's stdout/stderr when fetching its output.                                                              | `262144` (256KB)              |
+
+#### Table maintenance cooldowns
+
+For `commitTrigger=true` policies that omit `minIntervalMs`, the server uses these
+per-type keys, then the code defaults below. Policy content always wins when set. Scheduled
+(`timeTrigger`) runs do not apply this cooldown. Orphan cleanup is timeTrigger-only and has no
+cooldown config.
+
+| Configuration Item                                     | Description                                              | Default Value  |
+|--------------------------------------------------------|----------------------------------------------------------|----------------|
+| `gravitino.maintenance.compaction.minIntervalMs`       | Cooldown between finished compaction runs when `commitTrigger=true` | `3600000` (1h) |
+| `gravitino.maintenance.manifest-rewrite.minIntervalMs` | Cooldown between finished manifest-rewrite runs when `commitTrigger=true` | `3600000` (1h) |
+| `gravitino.maintenance.snapshot-expiry.minIntervalMs`  | Cooldown between finished snapshot-expiry runs when `commitTrigger=true` | `3600000` (1h) |
 
 ### Key Management
 
@@ -605,8 +793,10 @@ catalog configuration file supplies defaults for every catalog of that provider,
 wins. Neither affects schema or table properties.
 
 A catalog property is one of three kinds. Gravitino defines some itself, as the settings a catalog
-needs to work. Anything prefixed `gravitino.bypass.` passes straight through to the underlying
-system untouched. Anything else Gravitino simply stores for you to use as you like.
+needs to work. Gravitino forwards `gravitino.bypass.` properties to the underlying system unless
+the catalog rejects them. Anything else Gravitino simply stores for you to use as you like. For
+example, the Kafka catalog rejects the Kafka config provider properties, see
+[Kafka catalog properties](kafka-catalog.md#catalog-properties).
 
 Passing credentials, tokens, or access keys through `gravitino.bypass.` exposes them: bypassed
 properties are not managed by Gravitino and can come back in plaintext from the REST API. Where an
@@ -773,6 +963,8 @@ in `conf/gravitino-env.sh`.
   into the underlying systems through Apache Ranger or a native permission model
 - [Credential Vending](security/credential-vending.md), for issuing temporary storage credentials to
   engines instead of distributing long-lived keys
+- [Secret Manager](security/secret-manager.md), for storing connection secrets as URNs and reading
+  them back through `getSecrets`
 - [HTTPS](security/how-to-use-https.md), for the `gravitino.server.webserver.*` key store, trust
   store, and client certificate properties
 - [CORS](security/how-to-use-cors.md), for letting browser clients served from another origin call

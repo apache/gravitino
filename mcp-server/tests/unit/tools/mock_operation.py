@@ -15,8 +15,13 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from typing import Optional
+from unittest.mock import create_autospec
+
 from mcp_server.client import (
     CatalogOperation,
+    DomainOperation,
+    GlossaryOperation,
     GravitinoOperation,
     ModelOperation,
     PolicyOperation,
@@ -27,15 +32,22 @@ from mcp_server.client import (
 )
 from mcp_server.client.fileset_operation import FilesetOperation
 from mcp_server.client.job_operation import JobOperation
+from mcp_server.client.kb_article_operation import KBArticleOperation
 from mcp_server.client.metalake_operation import MetalakeOperation
 from mcp_server.client.partition_operation import PartitionOperation
+from mcp_server.client.semantic_model_operation import SemanticModelOperation
 from mcp_server.client.statistic_operation import StatisticOperation
 from mcp_server.client.view_operation import ViewOperation
 
 
 class MockOperation(GravitinoOperation):
-    def __init__(self, metalake, uri, authorization="", *, auth=None):
+    def __init__(
+        self, metalake, uri, authorization="", *, auth=None, read_timeout=60.0
+    ):
         pass
+
+    def as_ontology_operation(self):
+        raise NotImplementedError
 
     def as_table_operation(self) -> TableOperation:
         return MockTableOperation()
@@ -55,6 +67,15 @@ class MockOperation(GravitinoOperation):
     def as_model_operation(self) -> ModelOperation:
         return MockModelOperation()
 
+    def as_domain_operation(self) -> DomainOperation:
+        return MockDomainOperation()
+
+    def as_glossary_operation(self) -> GlossaryOperation:
+        return create_autospec(GlossaryOperation, instance=True)
+
+    def as_kb_article_operation(self) -> KBArticleOperation:
+        return create_autospec(KBArticleOperation, instance=True)
+
     def as_tag_operation(self) -> TagOperation:
         return MockTagOperation()
 
@@ -72,6 +93,9 @@ class MockOperation(GravitinoOperation):
 
     def as_view_operation(self) -> ViewOperation:
         return MockViewOperation()
+
+    def as_semantic_model_operation(self) -> SemanticModelOperation:
+        return MockSemanticModelOperation()
 
     def as_metalake_operation(self) -> MetalakeOperation:
         return MockMetalakeOperation()
@@ -483,3 +507,98 @@ class MockViewOperation(ViewOperation):
         self, catalog_name: str, schema_name: str, view_name: str
     ) -> str:
         return f"mock_view: {catalog_name}, {schema_name}, {view_name}"
+
+
+class MockSemanticModelOperation(SemanticModelOperation):
+    async def list_semantic_model_datasets(
+        self,
+        source_type: str,
+        catalog_name: str,
+        schema_name: str,
+        source_name: str,
+    ) -> str:
+        return "[]"
+
+    async def list_metrics(self, catalog_name: str, schema_name: str) -> str:
+        return "[]"
+
+    async def list_metric_infos(
+        self, catalog_name: str, schema_name: str
+    ) -> str:
+        return "[]"
+
+    async def list_of_semantic_models(
+        self, catalog_name: str, schema_name: str
+    ) -> str:
+        return "[]"
+
+    async def load_semantic_model(
+        self,
+        catalog_name: str,
+        schema_name: str,
+        semantic_model_name: str,
+        revision=None,
+    ) -> str:
+        return '{"name": "mock_semantic_model"}'
+
+    async def list_semantic_model_revisions(
+        self, catalog_name: str, schema_name: str, semantic_model_name: str
+    ) -> str:
+        return "[]"
+
+    # pylint: disable=too-many-positional-arguments
+    async def create_semantic_model(
+        self,
+        catalog_name: str,
+        schema_name: str,
+        name: str,
+        definition: dict,
+        comment: Optional[str] = None,
+        properties: Optional[dict[str, str]] = None,
+    ) -> str:
+        return '{"name": "mock_semantic_model"}'
+
+    async def alter_semantic_model(
+        self,
+        catalog_name: str,
+        schema_name: str,
+        semantic_model_name: str,
+        updates: list[dict],
+        *,
+        expected_revision: Optional[int] = None,
+    ) -> str:
+        return '{"name": "mock_semantic_model"}'
+
+    async def drop_semantic_model(
+        self, catalog_name: str, schema_name: str, semantic_model_name: str
+    ) -> str:
+        return "true"
+
+
+class MockDomainOperation(DomainOperation):
+    async def list_of_domains(self, details: bool = True) -> str:
+        return "[]"
+
+    async def get_domain_by_name(self, domain_name: str) -> str:
+        return "{}"
+
+    async def list_subdomains(
+        self, domain_name: str, details: bool = True
+    ) -> str:
+        return "[]"
+
+    async def list_domain_members(
+        self,
+        domain_name: str,
+        types: list[str] | None = None,
+        domains: list[str] | None = None,
+        name_contains: str | None = None,
+        *,
+        expand: bool = False,
+    ) -> str:
+        return "[]"
+
+    async def list_domains_for_metadata(
+        self, metadata_full_name: str, metadata_type: str, details: bool = True
+    ) -> str:
+        return "[]"

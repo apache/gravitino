@@ -18,12 +18,17 @@
  */
 package org.apache.gravitino.storage.relational.service;
 
+import static org.apache.gravitino.SupportsDomainOperations.JOINED_DOMAIN_BATCH_SIZE;
+import static org.apache.gravitino.SupportsDomainOperations.MEMBERSHIP_LOOKUP_BATCH_SIZE;
 import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATIONAL_STORE_METRIC_NAME;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Strings;
+import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Table;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
@@ -32,6 +37,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -39,16 +45,22 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
+import org.apache.gravitino.Audit;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.RelationalEntity;
+import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.meta.GenericEntity;
+import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
@@ -57,9 +69,11 @@ import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
 import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
+import org.apache.gravitino.storage.relational.po.DomainAssignmentPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.TagMetadataObjectRelPO;
 import org.apache.gravitino.storage.relational.po.TagPO;
+import org.apache.gravitino.storage.relational.po.TagRelationTagPO;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
@@ -70,6 +84,8 @@ import org.apache.gravitino.utils.NamespaceUtil;
 
 public class TagMetaService {
 
+  // One domain batch can contribute many more object IDs than domains.
+  private static final int NAME_LOOKUP_BATCH_SIZE = 10_000;
   private static final TagMetaService INSTANCE = new TagMetaService();
 
   public static TagMetaService getInstance() {
@@ -106,15 +122,7 @@ public class TagMetaService {
     String metalakeName = ns.level(0);
 
     try {
-      MetalakePO metalakePO =
-          SessionUtils.getWithoutCommit(
-              MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByName(metalakeName));
-      if (metalakePO == null) {
-        throw new NoSuchEntityException(
-            NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-            Entity.EntityType.METALAKE.name().toLowerCase(),
-            metalakeName);
-      }
+      MetalakePO metalakePO = MetalakeMetaService.getInstance().requireMetalakeByName(metalakeName);
 
       TagPO.Builder builder = TagPO.builder().withMetalakeId(metalakePO.getMetalakeId());
       TagPO tagPO = POConverters.initializeTagPOWithVersion(tagEntity, builder);
@@ -190,7 +198,8 @@ public class TagMetaService {
   public List<TagEntity> listTagsForMetadataObject(
       NameIdentifier objectIdent, Entity.EntityType objectType)
       throws NoSuchTagException, IOException {
-    MetadataObject metadataObject = NameIdentifierUtil.toMetadataObject(objectIdent, objectType);
+    MetadataObject metadataObject =
+        NameIdentifierUtil.toMetadataObjectForRead(objectIdent, objectType);
     String metalake = objectIdent.namespace().level(0);
 
     List<TagPO> tagPOs = null;
@@ -211,13 +220,169 @@ public class TagMetaService {
     return tagPOsToTagEntities(tagPOs, NamespaceUtil.ofTag(metalake));
   }
 
+  /**
+   * Lists direct tag assignments for metadata objects of one type in one metalake.
+   *
+   * @param objectIdentifiers source identifiers
+   * @param objectType source entity type
+   * @return tag relation edges with their source identifiers
+   */
+  public List<RelationalEntity<?>> listTagsForMetadataObjects(
+      List<NameIdentifier> objectIdentifiers, Entity.EntityType objectType) {
+    if (objectIdentifiers.isEmpty()) {
+      return new ArrayList<>();
+    }
+    String metalake = objectIdentifiers.get(0).namespace().level(0);
+    Map<Long, NameIdentifier> identifiersById = new LinkedHashMap<>();
+    Map<NameIdentifier, List<NameIdentifier>> columnsByTable = new LinkedHashMap<>();
+    for (NameIdentifier identifier : objectIdentifiers) {
+      Preconditions.checkArgument(
+          metalake.equals(identifier.namespace().level(0)),
+          "All metadata objects must belong to the same metalake");
+      if (objectType == Entity.EntityType.COLUMN) {
+        columnsByTable
+            .computeIfAbsent(
+                NameIdentifier.of(identifier.namespace().levels()), ignored -> new ArrayList<>())
+            .add(identifier);
+      } else {
+        identifiersById.put(EntityIdService.getEntityId(identifier, objectType), identifier);
+      }
+    }
+    columnsByTable.forEach(
+        (table, columns) -> {
+          Long tableId = EntityIdService.getEntityId(table, Entity.EntityType.TABLE);
+          Map<String, Long> ids =
+              TableColumnMetaService.getInstance()
+                  .getColumnIdsByTableIdAndNames(
+                      tableId,
+                      columns.stream().map(NameIdentifier::name).collect(Collectors.toList()));
+          columns.forEach(column -> identifiersById.put(ids.get(column.name()), column));
+        });
+    MetadataObject.Type type =
+        NameIdentifierUtil.toMetadataObjectForRead(objectIdentifiers.get(0), objectType).type();
+    List<RelationalEntity<?>> result = new ArrayList<>();
+    listDirectTagsByObjectIds(metalake, type, new ArrayList<>(identifiersById.keySet()))
+        .forEach(
+            (id, tags) ->
+                tags.forEach(
+                    tag ->
+                        result.add(
+                            new RelationalEntity<>(
+                                SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+                                identifiersById.get(id),
+                                objectType,
+                                tag))));
+    return result;
+  }
+
+  /**
+   * Lists live directly assigned objects for the selected domain bindings and object types.
+   *
+   * @param metalake The metalake containing the domains.
+   * @param domains Selected domains with backing tags.
+   * @param types The candidate metadata object types.
+   * @param selectedAssignments Previously resolved objects by selected domain ID. An empty map
+   *     resolves names; otherwise only these objects can match, and their names are reused.
+   * @return Assigned objects keyed by domain ID.
+   * @throws IOException If the assignments cannot be read.
+   */
+  public Map<Long, List<GenericEntity>> listDomainAssignments(
+      String metalake,
+      List<DomainEntity> domains,
+      Set<MetadataObject.Type> types,
+      Map<Long, List<GenericEntity>> selectedAssignments)
+      throws IOException {
+    Map<Long, List<GenericEntity>> result = new LinkedHashMap<>();
+    if (types.isEmpty()) {
+      return result;
+    }
+    Table<String, Long, GenericEntity> knownObjects = HashBasedTable.create();
+    for (List<GenericEntity> assignments : selectedAssignments.values()) {
+      for (GenericEntity object : assignments) {
+        knownObjects.put(object.type().name(), object.id(), object);
+      }
+    }
+    // The candidate semijoin limits the returned objects even for a wide domain batch.
+    int domainBatchSize =
+        selectedAssignments.isEmpty() ? MEMBERSHIP_LOOKUP_BATCH_SIZE : JOINED_DOMAIN_BATCH_SIZE;
+    for (List<DomainEntity> batch : Lists.partition(domains, domainBatchSize)) {
+      Map<Long, DomainEntity> selected =
+          batch.stream().collect(Collectors.toMap(DomainEntity::id, Function.identity()));
+      List<DomainAssignmentPO> rows =
+          SessionUtils.getWithoutCommit(
+              TagMetadataObjectRelMapper.class,
+              mapper ->
+                  mapper.listDomainAssignments(
+                      metalake, selected.keySet(), types, selectedAssignments.keySet()));
+      // Compare with the caller's stable binding and enforce case-sensitive value matching
+      // independently of the database collation. A binding without a value matches only
+      // assignments without a value, which are stored as an empty value.
+      List<DomainAssignmentPO> matching =
+          rows.stream()
+              .filter(
+                  row -> {
+                    DomainEntity domain = selected.get(row.getDomainId());
+                    return Objects.equals(domain.backingTagId(), row.getTagId())
+                        && Strings.nullToEmpty(domain.backingTagValue())
+                            .equals(Strings.nullToEmpty(row.getTagValue()));
+                  })
+              .collect(Collectors.toList());
+      Table<String, Long, GenericEntity> objects = knownObjects;
+      if (selectedAssignments.isEmpty()) {
+        objects = HashBasedTable.create();
+        for (GenericEntity object : metadataObjectsForRelations(matching)) {
+          objects.put(object.type().name(), object.id(), object);
+        }
+      }
+      Map<Long, Set<GenericEntity>> byDomain = new LinkedHashMap<>();
+      for (DomainAssignmentPO row : matching) {
+        GenericEntity object = objects.get(row.getMetadataObjectType(), row.getMetadataObjectId());
+        if (object != null) {
+          byDomain.computeIfAbsent(row.getDomainId(), ignored -> new LinkedHashSet<>()).add(object);
+        }
+      }
+      byDomain.forEach((id, assigned) -> result.put(id, new ArrayList<>(assigned)));
+    }
+    return result;
+  }
+
+  /**
+   * Reads direct tag assignments in bounded batches without resolving object names to IDs.
+   *
+   * @param metalake The metalake containing the objects.
+   * @param type The metadata object type.
+   * @param objectIds Stable metadata object IDs.
+   * @return Tags with assignment values keyed by object ID.
+   */
+  public Map<Long, List<TagEntity>> listDirectTagsByObjectIds(
+      String metalake, MetadataObject.Type type, List<Long> objectIds) {
+    Map<Long, List<TagEntity>> result = new LinkedHashMap<>();
+    for (List<Long> batch : Lists.partition(objectIds, MEMBERSHIP_LOOKUP_BATCH_SIZE)) {
+      List<TagRelationTagPO> rows =
+          SessionUtils.getWithoutCommit(
+              TagMetadataObjectRelMapper.class,
+              mapper -> mapper.listTagPOsByMetadataObjectIdsAndType(metalake, batch, type.name()));
+      Map<Long, List<TagPO>> rowsByObject = new LinkedHashMap<>();
+      rows.forEach(
+          row ->
+              rowsByObject
+                  .computeIfAbsent(row.getMetadataObjectId(), ignored -> new ArrayList<>())
+                  .add(row));
+      rowsByObject.forEach(
+          (id, tagRows) ->
+              result.put(id, tagPOsToTagEntities(tagRows, NamespaceUtil.ofTag(metalake))));
+    }
+    return result;
+  }
+
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "getTagForMetadataObject")
   public TagEntity getTagForMetadataObject(
       NameIdentifier objectIdent, Entity.EntityType objectType, NameIdentifier tagIdent)
       throws NoSuchEntityException, IOException {
-    MetadataObject metadataObject = NameIdentifierUtil.toMetadataObject(objectIdent, objectType);
+    MetadataObject metadataObject =
+        NameIdentifierUtil.toMetadataObjectForRead(objectIdent, objectType);
     String metalake = objectIdent.namespace().level(0);
 
     List<TagPO> tagPOs = null;
@@ -271,44 +436,36 @@ public class TagMetaService {
                       : mapper.listTagMetadataObjectRelsByMetalakeAndTagNameAndValue(
                           metalakeName, tagName, value));
 
-      List<GenericEntity> metadataObjects = Lists.newArrayList();
-      Map<String, List<TagMetadataObjectRelPO>> tagMetadataObjectRelPOsByType =
-          tagMetadataObjectRelPOs.stream()
-              .collect(Collectors.groupingBy(TagMetadataObjectRelPO::getMetadataObjectType));
-
-      for (Map.Entry<String, List<TagMetadataObjectRelPO>> entry :
-          tagMetadataObjectRelPOsByType.entrySet()) {
-        String metadataObjectType = entry.getKey();
-        List<TagMetadataObjectRelPO> rels = entry.getValue();
-
-        List<Long> metadataObjectIds =
-            rels.stream()
-                .map(TagMetadataObjectRelPO::getMetadataObjectId)
-                .collect(Collectors.toList());
-        Map<Long, String> metadataObjectNames =
-            MetadataObjectService.TYPE_TO_FULLNAME_FUNCTION_MAP
-                .get(MetadataObject.Type.valueOf(metadataObjectType))
-                .apply(metadataObjectIds);
-
-        for (Map.Entry<Long, String> metadataObjectName : metadataObjectNames.entrySet()) {
-          String fullName = metadataObjectName.getValue();
-
-          // Metadata object may be deleted asynchronously when we query the name, so it will
-          // return null, we should skip this metadata object.
-          if (fullName != null) {
-            metadataObjects.add(
-                GenericEntity.builder()
-                    .withName(fullName)
-                    .withEntityType(Entity.EntityType.valueOf(metadataObjectType))
-                    .withId(metadataObjectName.getKey())
-                    .build());
-          }
-        }
-      }
-
-      return metadataObjects;
+      return metadataObjectsForRelations(tagMetadataObjectRelPOs);
     } catch (RuntimeException e) {
       ExceptionUtils.checkSQLException(e, Entity.EntityType.TAG, tagIdent.toString());
+      throw e;
+    }
+  }
+
+  /**
+   * Lists live objects carrying a tag by its stable ID, without resolving a tag name.
+   *
+   * @param metalake The metalake name.
+   * @param tagId The stable tag ID.
+   * @param value The exact assignment value, or null for every value.
+   * @return The live assigned objects; an absent or deleted tag contributes none.
+   * @throws IOException If the objects cannot be read.
+   */
+  public List<GenericEntity> listAssociatedMetadataObjectsForTagId(
+      String metalake, long tagId, @Nullable String value) throws IOException {
+    try {
+      List<TagMetadataObjectRelPO> relations =
+          SessionUtils.doWithCommitAndFetchResult(
+              TagMetadataObjectRelMapper.class,
+              mapper -> mapper.listTagMetadataObjectRelsByTagId(metalake, tagId, value));
+      // Enforce exact value equality independently of the database collation.
+      return metadataObjectsForRelations(
+          relations.stream()
+              .filter(rel -> value == null || value.equals(rel.getTagValue()))
+              .collect(Collectors.toList()));
+    } catch (RuntimeException e) {
+      ExceptionUtils.checkSQLException(e, Entity.EntityType.TAG, metalake + "/tag-id/" + tagId);
       throw e;
     }
   }
@@ -327,7 +484,8 @@ public class TagMetaService {
         objectType,
         toValuelessTagValues(tagsToAdd),
         toValuelessTagValues(tagsToRemove),
-        true /* failOnDuplicateValuelessAssignment */);
+        true /* failOnDuplicateValuelessAssignment */,
+        null);
   }
 
   @Monitored(
@@ -344,7 +502,30 @@ public class TagMetaService {
         objectType,
         tagsToAdd,
         tagsToRemove,
-        false /* failOnDuplicateValuelessAssignment */);
+        false /* failOnDuplicateValuelessAssignment */,
+        null);
+  }
+
+  /**
+   * Associates tag values while preserving explicit relation creation audit metadata.
+   *
+   * @param objectIdent The metadata object identifier.
+   * @param objectType The metadata object entity type.
+   * @param tagsToAdd Assignments to add.
+   * @param tagsToRemove Assignments to remove.
+   * @param auditInfo Explicit audit metadata, or null to use the current principal and time.
+   * @return The resulting tag assignments.
+   * @throws IOException If storage or serialization fails.
+   */
+  public List<TagEntity> associateTagValuesWithMetadataObject(
+      NameIdentifier objectIdent,
+      Entity.EntityType objectType,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove,
+      @Nullable Audit auditInfo)
+      throws IOException {
+    return associateTagValuesWithMetadataObject(
+        objectIdent, objectType, tagsToAdd, tagsToRemove, false, auditInfo);
   }
 
   /**
@@ -360,7 +541,8 @@ public class TagMetaService {
       Entity.EntityType objectType,
       TagValue[] tagsToAdd,
       TagValue[] tagsToRemove,
-      boolean failOnDuplicateValuelessAssignment)
+      boolean failOnDuplicateValuelessAssignment,
+      @Nullable Audit auditInfo)
       throws NoSuchEntityException, EntityAlreadyExistsException, IOException {
     try {
       return SessionUtils.doWithCommitAndFetchResult(
@@ -372,7 +554,8 @@ public class TagMetaService {
                   objectType,
                   tagsToAdd,
                   tagsToRemove,
-                  failOnDuplicateValuelessAssignment);
+                  failOnDuplicateValuelessAssignment,
+                  auditInfo);
             } catch (IOException e) {
               // The callback cannot throw a checked exception, so the IOException raised while
               // reading a tag's allowed values is carried across the boundary and unwrapped below.
@@ -389,13 +572,15 @@ public class TagMetaService {
       Entity.EntityType objectType,
       TagValue[] tagsToAdd,
       TagValue[] tagsToRemove,
-      boolean failOnDuplicateValuelessAssignment)
+      boolean failOnDuplicateValuelessAssignment,
+      @Nullable Audit auditInfo)
       throws NoSuchEntityException, EntityAlreadyExistsException, IOException {
     MetadataObject metadataObject = NameIdentifierUtil.toMetadataObject(objectIdent, objectType);
     String metalake = objectIdent.namespace().level(0);
 
     try {
-      Long metadataObjectId = EntityIdService.getEntityId(objectIdent, objectType);
+      NamespacedEntityId observedEndpoint = EntityIdService.getEntityIds(objectIdent, objectType);
+      Long metadataObjectId = observedEndpoint.entityId();
       List<TagValue> tagValuesToAdd = new ArrayList<>(Arrays.asList(nullToEmpty(tagsToAdd)));
       List<TagValue> tagValuesToRemove = new ArrayList<>(Arrays.asList(nullToEmpty(tagsToRemove)));
       Set<TagValue> commonTagValues = new LinkedHashSet<>(tagValuesToAdd);
@@ -403,12 +588,26 @@ public class TagMetaService {
       tagValuesToAdd.removeAll(commonTagValues);
       tagValuesToRemove.removeAll(commonTagValues);
 
+      NameIdentifier metalakeIdent = NameIdentifier.of(metalake);
+      long metalakeId =
+          objectType == Entity.EntityType.METALAKE
+              ? observedEndpoint.entityId()
+              : observedEndpoint.namespaceIds()[0];
+      LiveEndpointService.lockLiveEndpoint(
+          metalakeIdent, Entity.EntityType.METALAKE, new NamespacedEntityId(metalakeId));
+      if (objectType != Entity.EntityType.POLICY) {
+        LiveEndpointService.lockLiveEndpoint(objectIdent, objectType, observedEndpoint);
+      }
+
       List<String> tagNamesToUpdate = tagNamesToUpdate(tagValuesToAdd, tagValuesToRemove);
       List<TagPO> tagPOsToUpdate =
           tagNamesToUpdate.isEmpty()
               ? Collections.emptyList()
               : getTagPOsByMetalakeAndNames(metalake, tagNamesToUpdate);
       tagPOsToUpdate = lockTagsForAssignment(tagPOsToUpdate);
+      if (objectType == Entity.EntityType.POLICY) {
+        LiveEndpointService.lockLiveEndpoint(objectIdent, objectType, observedEndpoint);
+      }
       Map<String, TagPO> tagPOsByName = tagPOsByName(tagPOsToUpdate);
 
       List<TagPO> currentTagPOs =
@@ -455,10 +654,14 @@ public class TagMetaService {
           continue;
         }
 
-        validateAllowedValue(tagPO, tagValueToAdd);
         Set<Optional<String>> activeValues =
             activeValuesByTagId.computeIfAbsent(tagPO.getTagId(), ignored -> new LinkedHashSet<>());
         Optional<String> value = tagValueToAdd.value();
+        if (!value.isPresent() && activeValues.stream().anyMatch(Optional::isPresent)) {
+          continue;
+        }
+        value.ifPresent(TagValue::validateValue);
+        validateAllowedValue(tagPO, tagValueToAdd);
         if (activeValues.contains(value)) {
           if (failOnDuplicateValuelessAssignment && !value.isPresent()) {
             throw new EntityAlreadyExistsException(
@@ -477,12 +680,6 @@ public class TagMetaService {
                     metadataObject,
                     TagValue.noValue(tagValueToAdd.name())));
           }
-        } else {
-          Preconditions.checkArgument(
-              activeValues.isEmpty(),
-              "Cannot add a valueless assignment for tag %s on metadata object %s because valued assignments exist",
-              tagValueToAdd.name(),
-              metadataObject);
         }
 
         activeValues.add(value);
@@ -491,7 +688,8 @@ public class TagMetaService {
                 tagPO.getTagId(),
                 metadataObjectId,
                 metadataObject.type().toString(),
-                tagValueToAdd.value().orElse(null)));
+                tagValueToAdd.value().orElse(null),
+                auditInfo));
       }
 
       if (!tagIdsToRemove.isEmpty()) {
@@ -524,6 +722,11 @@ public class TagMetaService {
       return tagPOsToTagEntities(tagPOs, NamespaceUtil.ofTag(metalake));
 
     } catch (RuntimeException e) {
+      ExceptionUtils.throwIfLockWaitTimeout(
+          e,
+          String.format(
+              "The tags of %s %s",
+              metadataObject.type().name().toLowerCase(Locale.ROOT), objectIdent));
       ExceptionUtils.checkSQLException(e, Entity.EntityType.TAG, objectIdent.toString());
       throw e;
     }
@@ -564,10 +767,9 @@ public class TagMetaService {
    * deletes or renames the observed tag first, this method returns {@code false}, preserving the
    * idempotent delete contract.
    *
-   * <p>The observed row is a parameter so that a test can hand in a stale one; production callers
-   * use {@link #deleteTag(NameIdentifier)}, which reads it first.
+   * <p>Callers that already hold the tag row lock can supply that row directly. Other callers use
+   * {@link #deleteTag(NameIdentifier)}, which reads it first.
    */
-  @VisibleForTesting
   boolean deleteTag(NameIdentifier identifier, TagPO tagPO) {
     long tagId = tagPO.getTagId();
 
@@ -677,31 +879,12 @@ public class TagMetaService {
         tagValue.value().orElse(null));
   }
 
-  private static void validateAllowedValue(TagPO tagPO, TagValue tagValue)
-      throws JsonProcessingException {
-    if (tagPO.getAllowedValues() == null) {
-      return;
-    }
-
-    String[] allowedValues =
-        JsonUtils.anyFieldMapper().readValue(tagPO.getAllowedValues(), String[].class);
-    if (!tagValue.value().isPresent()) {
-      Preconditions.checkArgument(
-          allowedValues.length == 0,
-          "Tag %s requires assignment values from allowed values %s",
-          tagValue.name(),
-          Arrays.toString(allowedValues));
-      return;
-    }
-
-    Preconditions.checkArgument(
-        allowedValues.length > 0, "Tag %s does not allow assignment values", tagValue.name());
-    Preconditions.checkArgument(
-        Arrays.asList(allowedValues).contains(tagValue.value().get()),
-        "Tag %s value %s is not in allowed values %s",
-        tagValue.name(),
-        tagValue.value().get(),
-        Arrays.toString(allowedValues));
+  static void validateAllowedValue(TagPO tagPO, TagValue tagValue) throws JsonProcessingException {
+    TagEntity.validateAllowedValue(
+        tagPO.getAllowedValues() == null
+            ? null
+            : JsonUtils.anyFieldMapper().readValue(tagPO.getAllowedValues(), String[].class),
+        tagValue);
   }
 
   /**
@@ -820,13 +1003,37 @@ public class TagMetaService {
   }
 
   /**
-   * Locks every tag taking part in an assignment change and returns the rows as they are now, so
-   * the assignment cannot be written against a tag that is being renamed or dropped.
+   * Locks every tag taking part in an assignment change and returns the rows that still carry the
+   * name the caller resolved, so the assignment cannot be written against a tag that is being
+   * renamed or dropped.
    *
-   * <p>See {@link #lockTags} for how the rows are locked and what counts as a missing tag.
+   * <p>The rows are locked by one statement in tag ID order, like {@link #lockTags}. Unlike that
+   * method, a tag that was dropped or renamed after it was resolved is left out instead of failing
+   * the change: an assignment ignores a tag name that does not exist, and whether that name
+   * disappeared before or after it was resolved must not change the outcome.
    */
-  private List<TagPO> lockTagsForAssignment(List<TagPO> observedTagPOs) {
-    return new ArrayList<>(lockTags(observedTagPOs).values());
+  @VisibleForTesting
+  static List<TagPO> lockTagsForAssignment(List<TagPO> observedTagPOs) {
+    if (observedTagPOs.isEmpty()) {
+      return new ArrayList<>();
+    }
+    List<Long> tagIds =
+        observedTagPOs.stream().map(TagPO::getTagId).distinct().collect(Collectors.toList());
+    Map<Long, TagPO> lockedById = new LinkedHashMap<>();
+    SessionUtils.getWithoutCommit(
+            TagMetaMapper.class, mapper -> mapper.listTagPOsByTagIdsForUpdate(tagIds))
+        .forEach(tagPO -> lockedById.put(tagPO.getTagId(), tagPO));
+
+    List<TagPO> liveTagPOs = new ArrayList<>();
+    for (TagPO observedTagPO : observedTagPOs) {
+      TagPO current = lockedById.get(observedTagPO.getTagId());
+      if (current != null
+          && Objects.equals(current.getTagName(), observedTagPO.getTagName())
+          && Objects.equals(current.getMetalakeId(), observedTagPO.getMetalakeId())) {
+        liveTagPOs.add(current);
+      }
+    }
+    return liveTagPOs;
   }
 
   /**
@@ -868,6 +1075,65 @@ public class TagMetaService {
       lockedTagPOs.put(lockedTagPO.getTagId(), lockedTagPO);
     }
     return lockedTagPOs;
+  }
+
+  /**
+   * Resolves a tag by name and locks it exclusively, in the caller's transaction, for a domain to
+   * bind it as its backing tag. The tag is re-checked after it is locked, so a tag dropped or
+   * renamed after it was resolved is reported as missing. The session cache is cleared before the
+   * tag is resolved, so neither the tag nor the reads that follow the lock are served from earlier
+   * reads in the session, such as those of a caller's outer transaction.
+   *
+   * @param metalakeId The metalake ID.
+   * @param namespace The tag namespace of the metalake.
+   * @param tagName The tag name.
+   * @return The locked tag.
+   * @throws NoSuchTagException If the tag does not exist.
+   */
+  TagEntity lockAndGetTagForDomainBinding(Long metalakeId, Namespace namespace, String tagName) {
+    // Earlier reads in the session, such as those of a caller's outer transaction, may be cached:
+    // the tag, which may since have been dropped and created again under a new ID, and the domains
+    // bound to it, which the caller reads after the lock. Both must be read as they are now.
+    SessionUtils.clearSessionCache();
+    TagPO observedTagPO =
+        SessionUtils.getWithoutCommit(
+            TagMetaMapper.class,
+            mapper -> mapper.selectTagMetaByMetalakeIdAndName(metalakeId, tagName));
+    List<TagPO> lockedTagPOs =
+        observedTagPO == null
+            ? Collections.emptyList()
+            : lockTagsForAssignment(Collections.singletonList(observedTagPO));
+    if (lockedTagPOs.isEmpty()) {
+      throw new NoSuchTagException(
+          "Tag with name %s under metalake %s does not exist", tagName, namespace.level(0));
+    }
+    return POConverters.fromTagPO(lockedTagPOs.get(0), namespace);
+  }
+
+  /**
+   * Inserts the new backing tag of a new domain, in the caller's transaction. The caller holds the
+   * shared lock on the metalake.
+   *
+   * @param tagEntity The new tag.
+   * @param metalakeId The metalake ID.
+   * @throws TagAlreadyExistsException If a tag with the same name exists.
+   */
+  void insertTagOfNewDomain(TagEntity tagEntity, Long metalakeId) {
+    TagPO tagPO =
+        POConverters.initializeTagPOWithVersion(
+            tagEntity, TagPO.builder().withMetalakeId(metalakeId));
+    try {
+      insertNewTagWithoutCommit(tagPO);
+    } catch (RuntimeException e) {
+      if (ExceptionUtils.isDuplicateKey(e)) {
+        throw new TagAlreadyExistsException(
+            e,
+            "Tag with name %s under metalake %s already exists",
+            tagEntity.name(),
+            tagEntity.namespace().level(0));
+      }
+      throw e;
+    }
   }
 
   private TagPO getTagPOByMetalakeAndName(String metalakeName, String tagName) {
@@ -921,5 +1187,48 @@ public class TagMetaService {
           List<TagPO> tagPOs = mapper.batchSelectTagByIdentifier(metalakeName, tagNames);
           return POConverters.fromTagPOs(tagPOs, firstIdent.namespace());
         });
+  }
+
+  private List<GenericEntity> metadataObjectsForRelations(
+      List<? extends TagMetadataObjectRelPO> tagMetadataObjectRelPOs) {
+    List<GenericEntity> metadataObjects = Lists.newArrayList();
+    Map<String, List<TagMetadataObjectRelPO>> tagMetadataObjectRelPOsByType =
+        tagMetadataObjectRelPOs.stream()
+            .collect(Collectors.groupingBy(TagMetadataObjectRelPO::getMetadataObjectType));
+
+    for (Map.Entry<String, List<TagMetadataObjectRelPO>> entry :
+        tagMetadataObjectRelPOsByType.entrySet()) {
+      String metadataObjectType = entry.getKey();
+      List<TagMetadataObjectRelPO> rels = entry.getValue();
+
+      List<Long> metadataObjectIds =
+          rels.stream()
+              .map(TagMetadataObjectRelPO::getMetadataObjectId)
+              .distinct()
+              .collect(Collectors.toList());
+      for (List<Long> batch : Lists.partition(metadataObjectIds, NAME_LOOKUP_BATCH_SIZE)) {
+        Map<Long, String> metadataObjectNames =
+            MetadataObjectService.TYPE_TO_FULLNAME_FUNCTION_MAP
+                .get(MetadataObject.Type.valueOf(metadataObjectType))
+                .apply(batch);
+
+        for (Map.Entry<Long, String> metadataObjectName : metadataObjectNames.entrySet()) {
+          String fullName = metadataObjectName.getValue();
+
+          // Metadata object may be deleted asynchronously when we query the name, so it will
+          // return null, we should skip this metadata object.
+          if (fullName != null) {
+            metadataObjects.add(
+                GenericEntity.builder()
+                    .withName(fullName)
+                    .withEntityType(Entity.EntityType.valueOf(metadataObjectType))
+                    .withId(metadataObjectName.getKey())
+                    .build());
+          }
+        }
+      }
+    }
+
+    return metadataObjects;
   }
 }

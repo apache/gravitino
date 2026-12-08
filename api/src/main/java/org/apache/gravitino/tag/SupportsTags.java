@@ -38,11 +38,37 @@ public interface SupportsTags {
   String[] listTags();
 
   /**
+   * List the visible tag names and whether authorization filtering omitted other tags.
+   *
+   * <p>The default implementation preserves compatibility with existing implementations but cannot
+   * detect omitted tags. Implementations that support authorization filtering should override this
+   * method.
+   *
+   * @return The visible tag names and authorization-filtering status.
+   */
+  default TagList<String> listTagsWithVisibility() {
+    return new TagList<>(listTags(), false);
+  }
+
+  /**
    * List all the tags with details for the specific object.
    *
    * @return The list of tags.
    */
   Tag[] listTagsInfo();
+
+  /**
+   * List the visible tags with details and whether authorization filtering omitted other tags.
+   *
+   * <p>The default implementation preserves compatibility with existing implementations but cannot
+   * detect omitted tags. Implementations that support authorization filtering should override this
+   * method.
+   *
+   * @return The visible tags and authorization-filtering status.
+   */
+  default TagList<Tag> listTagsInfoWithVisibility() {
+    return new TagList<>(listTagsInfo(), false);
+  }
 
   /**
    * Get a tag by its name for the specific object.
@@ -55,9 +81,13 @@ public interface SupportsTags {
 
   /**
    * Associate tags with no value to the specific object. The tagsToAdd will be added to the object,
-   * and the tagsToRemove will be removed from the object. Missing tags are ignored. If the same tag
-   * is in both tagsToAdd and tagsToRemove, it will be ignored. Repeated existing assignments are
-   * idempotent.
+   * and the tagsToRemove will be removed from the object. Missing tags are ignored, including tags
+   * dropped or renamed while the call runs. If the same tag is in both tagsToAdd and tagsToRemove,
+   * it will be ignored.
+   *
+   * <p>Adding a tag without a value when the object already has valued assignments for that tag is
+   * a successful no-op: existing values are preserved, including for tags that require values. This
+   * does not change conflict handling for duplicate valueless assignments in the v1 API.
    *
    * @param tagsToAdd The array of tag names to be added to the object.
    * @param tagsToRemove The array of tag names to be removed from the object.
@@ -69,6 +99,11 @@ public interface SupportsTags {
 
   /**
    * Associate tag values to the specific object.
+   *
+   * <p>New values in {@code tagsToAdd} use {@link TagValue#validateValue(String)}. Removal values
+   * match exactly and may contain legacy values that no longer satisfy the rules for new values.
+   * Adding a tag without a value to an existing valued assignment succeeds without changing its
+   * values, including for tags that require values.
    *
    * @param tagsToAdd The tag values to be added to the object.
    * @param tagsToRemove The tag values to be removed from the object.

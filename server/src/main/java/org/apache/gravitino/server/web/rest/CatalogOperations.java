@@ -92,7 +92,8 @@ public class CatalogOperations {
   public Response listCatalogs(
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,
-      @QueryParam("details") @DefaultValue("false") boolean verbose) {
+      @QueryParam("details") @DefaultValue("false") boolean verbose,
+      @QueryParam("includeProperties") @DefaultValue("true") boolean includeProperties) {
     LOG.info(
         "Received list catalog {} request for metalake: {}, ",
         verbose ? "infos" : "names",
@@ -104,7 +105,7 @@ public class CatalogOperations {
             Namespace catalogNS = NamespaceUtil.ofCatalog(metalake);
             // Lock the root and the metalake with WRITE lock to ensure the consistency of the list.
             if (verbose) {
-              Catalog[] catalogs = catalogDispatcher.listCatalogsInfo(catalogNS);
+              Catalog[] catalogs = catalogDispatcher.listCatalogsInfo(catalogNS, includeProperties);
               catalogs =
                   MetadataAuthzHelper.filterByExpression(
                       metalake,
@@ -214,7 +215,9 @@ public class CatalogOperations {
                 request.getType(),
                 request.getProvider(),
                 request.getComment(),
-                request.getProperties());
+                request.getProperties(),
+                SecretBindingDTO.toSecretBindings(request.getSecretBindings()),
+                SecretReferenceDTO.toSecretReferences(request.getSecretReferences()));
             Response response = Utils.ok(new BaseResponse());
             LOG.info(
                 "Successfully test connection for catalog: {}.{}", metalake, request.getName());
@@ -297,6 +300,12 @@ public class CatalogOperations {
     }
 
     LOG.info("Received set request for catalog: {}.{}", metalake, catalogName);
+    try {
+      request.validate();
+    } catch (IllegalArgumentException e) {
+      return ExceptionHandlers.handleCatalogException(OperationType.SET, catalogName, metalake, e);
+    }
+
     OperationType op = request.isInUse() ? OperationType.ENABLE : OperationType.DISABLE;
 
     try {
@@ -313,7 +322,7 @@ public class CatalogOperations {
             Response response = Utils.ok(new BaseResponse());
             LOG.info(
                 "Successfully {} catalog: {}.{}",
-                request.isInUse() ? "enable" : "disable",
+                op == OperationType.ENABLE ? "enable" : "disable",
                 metalake,
                 catalogName);
             return response;
@@ -322,7 +331,7 @@ public class CatalogOperations {
     } catch (Exception e) {
       LOG.info(
           "Failed to {} catalog: {}.{}",
-          request.isInUse() ? "enable" : "disable",
+          op == OperationType.ENABLE ? "enable" : "disable",
           metalake,
           catalogName);
       return ExceptionHandlers.handleCatalogException(op, catalogName, metalake, e);

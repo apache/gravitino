@@ -22,15 +22,40 @@ import java.util.Collections;
 import java.util.Map;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Audit;
-import org.apache.gravitino.Auditable;
 import org.apache.gravitino.annotation.Evolving;
+import org.apache.gravitino.domain.SupportsDomains;
+import org.apache.gravitino.glossary.SupportsMetricTerms;
+import org.apache.gravitino.glossary.SupportsTerms;
+import org.apache.gravitino.ontology.SupportsOntologyMappings;
+import org.apache.gravitino.policy.SupportsPolicies;
+import org.apache.gravitino.tag.SupportsTags;
 
 /**
  * A schema-scoped analytical Semantic Model managed by Gravitino. The entity composes its immutable
  * Ossie-compatible definition with Gravitino properties and audit information.
  */
 @Evolving
-public interface SemanticModel extends Auditable {
+public interface SemanticModel extends SemanticModelRevision {
+
+  /** The publication status of a Semantic Model revision. */
+  enum Status {
+    /** Saved and awaiting publication. */
+    DRAFT,
+    /** Published as the active revision at least once. */
+    PUBLISHED
+  }
+
+  /**
+   * The property key for the Apache Ossie document version.
+   *
+   * <p>For native Semantic Model creation, Gravitino persists {@link OssieVersion#DEFAULT_VERSION}
+   * when this property is omitted and preserves explicitly supplied non-blank values. The persisted
+   * value is retained if the server default changes later.
+   *
+   * <p>This property can be updated or removed. If it is absent, Ossie exports use the current
+   * default version.
+   */
+  String PROPERTY_OSSIE_VERSION = "ossie-version";
 
   /**
    * Returns the Semantic Model name.
@@ -62,6 +87,71 @@ public interface SemanticModel extends Auditable {
    */
   default Map<String, String> properties() {
     return Collections.emptyMap();
+  }
+
+  /**
+   * Returns the tag operations for this Semantic Model.
+   *
+   * @return The {@link SupportsTags} if the Semantic Model supports tag operations.
+   * @throws UnsupportedOperationException If the Semantic Model does not support tag operations.
+   */
+  default SupportsTags supportsTags() {
+    throw new UnsupportedOperationException("Semantic Model does not support tag operations.");
+  }
+
+  /**
+   * Returns the domain operations for this Semantic Model.
+   *
+   * @return The {@link SupportsDomains} if the Semantic Model supports domain operations.
+   * @throws UnsupportedOperationException If the Semantic Model does not support domain operations.
+   */
+  default SupportsDomains supportsDomains() {
+    throw new UnsupportedOperationException("Semantic Model does not support domain operations.");
+  }
+
+  /**
+   * Returns the glossary term operations for bindings on the model itself.
+   *
+   * <p>The Gravitino Java client currently inherits the default implementation, which throws {@link
+   * UnsupportedOperationException}. Use {@code GET} to list terms or {@code POST} to add or remove
+   * terms at {@code /api/metalakes/{metalake}/objects/semantic_model/{fullName}/terms}.
+   *
+   * @return Direct glossary term operations for this model.
+   * @throws UnsupportedOperationException If the implementation does not support direct term
+   *     bindings.
+   */
+  default SupportsTerms supportsTerms() {
+    throw new UnsupportedOperationException("Semantic Model does not support glossary terms.");
+  }
+
+  /**
+   * Returns the glossary term operations for the metrics of this Semantic Model.
+   *
+   * @return The {@link SupportsMetricTerms} if the Semantic Model supports glossary term
+   *     operations.
+   * @throws UnsupportedOperationException If the Semantic Model does not support glossary term
+   *     operations.
+   */
+  default SupportsMetricTerms supportsMetricTerms() {
+    throw new UnsupportedOperationException(
+        "Semantic Model does not support glossary term operations.");
+  }
+
+  /**
+   * Returns the tag-derived policy lookup operations for this Semantic Model.
+   *
+   * @return The {@link SupportsPolicies} if the Semantic Model supports policy operations.
+   * @throws UnsupportedOperationException If the Semantic Model does not support policy operations.
+   */
+  default SupportsPolicies supportsPolicies() {
+    throw new UnsupportedOperationException("Semantic Model does not support policy operations.");
+  }
+
+  /**
+   * @return The ontology mapping operations for this Semantic Model.
+   */
+  default SupportsOntologyMappings supportsOntologyMappings() {
+    throw new UnsupportedOperationException("Semantic Model does not support ontology mappings.");
   }
 
   /**

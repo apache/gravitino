@@ -75,8 +75,17 @@ class MetadataObject(ABC):
         MODEL = "model"
         """A model is mapped to the model artifact in ML."""
 
-        MODEL_VERSION = "model_version"
-        """A model version is a checkpoint / snapshot linked to a registered model."""
+        DOMAIN = "domain"
+        """A business grouping of leaf metadata objects."""
+
+        ONTOLOGY = "ontology"
+        """A metalake-level vocabulary of concepts and relationships."""
+
+        GLOSSARY_TERM = "glossary_term"
+        """A glossary term identified by its name within a metalake."""
+
+        KNOWLEDGE_BASE_ARTICLE = "knowledge_base_article"
+        """A Knowledge Base Article identified by its name within a metalake."""
 
         TAG = "tag"
         """A tag is used to help manage other metadata object."""
@@ -89,6 +98,9 @@ class MetadataObject(ABC):
 
         JOB_TEMPLATE = "job_template"
         """A job template represents a reusable template for creating jobs in Gravitino."""
+
+        SEMANTIC_MODEL = "semantic_model"
+        """A Semantic Model defines business semantics over catalog data."""
 
         FUNCTION = "function"
         """A function represents a user-defined function registered in Gravitino."""

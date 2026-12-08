@@ -127,4 +127,56 @@ public class RoleMetaSQLProviderFactory {
   public static String batchGetRoleUpdatedAt(@Param("roleIds") List<Long> roleIds) {
     return getProvider().batchGetRoleUpdatedAt(roleIds);
   }
+  /**
+   * Returns SQL for a role and privilege snapshot by name.
+   *
+   * @param metalakeId the metalake ID
+   * @param roleName the role name
+   * @return the aggregate select SQL
+   */
+  public static String selectRoleWithPrivilegesByMetalakeIdAndName(
+      @Param("metalakeId") Long metalakeId, @Param("roleName") String roleName) {
+    return getProvider().selectRoleWithPrivilegesByMetalakeIdAndName(metalakeId, roleName);
+  }
+
+  /**
+   * Returns SQL for matching roles and all their privileges.
+   *
+   * @param metadataObjectId the metadata object ID
+   * @param metadataObjectType the metadata object type
+   * @return the aggregate select SQL
+   */
+  public static String listRolesWithPrivilegesByMetadataObjectIdAndType(
+      @Param("metadataObjectId") Long metadataObjectId,
+      @Param("metadataObjectType") String metadataObjectType) {
+    return getProvider()
+        .listRolesWithPrivilegesByMetadataObjectIdAndType(metadataObjectId, metadataObjectType);
+  }
+  /**
+   * Returns SQL for role snapshots scoped to a resource.
+   *
+   * @param metadataObjectId the resource ID
+   * @param metadataObjectType the resource type
+   * @return the scoped snapshot query
+   */
+  public static String listRolesWithResourcePrivileges(
+      @Param("metadataObjectId") Long metadataObjectId,
+      @Param("metadataObjectType") String metadataObjectType) {
+    return getProvider().listRolesWithResourcePrivileges(metadataObjectId, metadataObjectType);
+  }
+  /**
+   * Returns the version-checked batch update for changed role privileges.
+   *
+   * @param roles the observed role snapshots
+   * @return the update statement
+   */
+  public static String batchCompareAndSetPrivileges(@Param("roles") List<RolePO> roles) {
+    return getProvider().batchCompareAndSetPrivileges(roles);
+  }
+
+  /** Returns SQL for reading complete snapshots by role name. */
+  public static String listRolePrivilegeSnapshots(
+      @Param("metalakeId") long metalakeId, @Param("names") List<String> names) {
+    return getProvider().listRolePrivilegeSnapshots(metalakeId, names);
+  }
 }

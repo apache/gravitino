@@ -18,13 +18,18 @@
 from abc import ABC, abstractmethod
 
 from mcp_server.client.catalog_operation import CatalogOperation
+from mcp_server.client.domain_operation import DomainOperation
 from mcp_server.client.fileset_operation import FilesetOperation
+from mcp_server.client.glossary_operation import GlossaryOperation
 from mcp_server.client.job_operation import JobOperation
+from mcp_server.client.kb_article_operation import KBArticleOperation
 from mcp_server.client.metalake_operation import MetalakeOperation
 from mcp_server.client.model_operation import ModelOperation
+from mcp_server.client.ontology_operation import OntologyOperation
 from mcp_server.client.partition_operation import PartitionOperation
 from mcp_server.client.policy_operation import PolicyOperation
 from mcp_server.client.schema_operation import SchemaOperation
+from mcp_server.client.semantic_model_operation import SemanticModelOperation
 from mcp_server.client.statistic_operation import StatisticOperation
 from mcp_server.client.table_operation import TableOperation
 from mcp_server.client.tag_operation import TagOperation
@@ -36,6 +41,10 @@ class GravitinoOperation(ABC):
     """
     Abstract base class for Gravitino operations with multiple operation facets.
     """
+
+    @abstractmethod
+    def as_ontology_operation(self) -> OntologyOperation:
+        """Access ontology and mapping operations."""
 
     @abstractmethod
     def as_table_operation(self) -> TableOperation:
@@ -157,6 +166,11 @@ class GravitinoOperation(ABC):
         pass
 
     @abstractmethod
+    def as_semantic_model_operation(self) -> SemanticModelOperation:
+        """Access the schema-scoped Semantic Model operation interface."""
+        pass
+
+    @abstractmethod
     def as_metalake_operation(self) -> MetalakeOperation:
         """
         Access the metalake operation interface of this Gravitino operation.
@@ -165,3 +179,16 @@ class GravitinoOperation(ABC):
             MetalakeOperation: Interface for metalake-level operations
         """
         pass
+
+    @abstractmethod
+    def as_domain_operation(self) -> DomainOperation:
+        """Access the read-only domain operation interface."""
+        pass
+
+    @abstractmethod
+    def as_glossary_operation(self) -> GlossaryOperation:
+        """Access the read-only glossary operation interface."""
+
+    @abstractmethod
+    def as_kb_article_operation(self) -> KBArticleOperation:
+        """Access the read-only Knowledge Base Article operations."""

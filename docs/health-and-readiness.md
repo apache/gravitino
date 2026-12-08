@@ -60,6 +60,11 @@ a status of `up` or `down`, and a details map that explains a failure. On the Gr
 normal check names are `httpServer` and `entityStore`. After an observed out-of-memory error, all
 three endpoints instead report the `jvm` failure described below.
 
+The top-level `status` and each `checks[].status` use lowercase `up`/`down` on Gravitino
+and Lance REST, and uppercase `UP`/`DOWN` on Iceberg REST. This applies to liveness, readiness,
+aggregate endpoints, and their root aliases, for all health results. Clients that inspect these
+fields must account for the casing used by the service they call.
+
 ## Out-of-memory Failures
 
 A Metaspace or heap `OutOfMemoryError` can leave already-loaded endpoints responding successfully
@@ -148,14 +153,10 @@ Readiness on the two REST services answers a narrower question than readiness on
 server, and neither service reaches past its own process to test the metadata behind it. The
 Iceberg REST service reports UP once its catalog wrapper manager exists, which happens during
 startup, so the check confirms that the service came up rather than that the catalog is reachable.
-The Lance REST service reports UP once its namespace wrapper is initialized, and that
-initialization is deferred until the first namespace or table request.
-
-Deferred initialization makes `/lance/health/ready` unsuitable as a Kubernetes readiness probe on
-its own. A readiness probe that fails keeps the pod out of the Service, so no namespace or table
-request reaches the server, the wrapper never initializes, and the pod never becomes ready. Probe
-the Lance REST service on `/lance/health/live` and leave readiness on a request path that exercises
-the namespace operations.
+The first Lance REST readiness or aggregate probe initializes the namespace wrapper if needed.
+The probe returns 200 once initialization succeeds. If initialization fails, the probe returns 503
+and the next probe retries. This lets Kubernetes use `/lance/health/ready` before routing data
+requests to the pod. Liveness only checks the HTTP server and the OOM marker.
 
 `gravitino.server.health.entityStore.probeTimeoutMs` applies to the Gravitino server only. Neither
 REST service issues a backend probe, so neither has a timeout to tune.
@@ -231,5 +232,4 @@ removes the servers that would otherwise recover when the store returns.
 The Iceberg REST and Lance REST charts default their probes to request paths rather than to `/`, so
 those probes carry no credentials and fail once authentication is enabled. Point the Iceberg REST
 probes at `/iceberg/health/live` and `/iceberg/health/ready`, which are exempt from authentication.
-Point the Lance REST liveness probe at `/lance/health/live` and leave its readiness probe on the
-request path, for the initialization reason given above.
+For Lance REST, use `/lance/health/live` for liveness and `/lance/health/ready` for readiness.

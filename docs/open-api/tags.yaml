@@ -197,13 +197,13 @@ paths:
             application/vnd.gravitino.v1+json:
               schema:
                 oneOf:
-                  - $ref: "./openapi.yaml#/components/schemas/NameListResponse"
-                  - $ref: "#/components/responses/TagListResponse"
+                  - $ref: "#/components/responses/TagNameListResponse"
+                  - $ref: "#/components/responses/MetadataObjectTagListResponse"
               examples:
-                NameListResponse:
-                  $ref: "#/components/examples/NameListResponse"
-                TagListResponse:
-                  $ref: "#/components/examples/TagListResponse"
+                TagNameListResponse:
+                  $ref: "#/components/examples/TagNameListResponse"
+                MetadataObjectTagListResponse:
+                  $ref: "#/components/examples/MetadataObjectTagListResponse"
         "400":
           $ref: "./openapi.yaml#/components/responses/BadRequestErrorResponse"
         "404":
@@ -222,7 +222,13 @@ paths:
       tags:
         - tag
       summary: Associate tags with metadata object
-      description: Associate and disassociate tags with metadata object, please be aware that supported metadata objects are CATALOG, SCHEMA, TABLE, VIEW, FILESET, TOPIC, COLUMN, MODEL, FUNCTION
+      description: >-
+        Associate and disassociate tags with metadata object, please be aware that supported
+        metadata objects are CATALOG, SCHEMA, TABLE, VIEW, SEMANTIC_MODEL, FILESET, TOPIC, COLUMN,
+        MODEL, FUNCTION. Tag names in `tagsToAdd` or `tagsToRemove` that do not exist in the
+        metalake are ignored instead of failing the request, including tags dropped or renamed
+        while the request runs. The response lists the tags associated with the object after the
+        change, so callers can compare it with the request to find names that took no effect.
       operationId: associateTags
       requestBody:
         content:
@@ -240,7 +246,7 @@ paths:
                 $ref: "#/components/examples/TagValuesAssociate"
       responses:
         "200":
-          description: Returns the list of tag names associated with the specified metadata object
+          description: Returns the list of tag names associated with the specified metadata object after the change; unknown tag names in the request are not included
           content:
             application/vnd.gravitino.v1+json:
               schema:
@@ -482,10 +488,11 @@ components:
     tagValue:
       name: value
       in: query
-      description: Exact assignment value used to filter objects associated with the tag
+      description: Exact, case-sensitive assignment value used to filter objects associated with the tag. Must be nonblank and at most 256 UTF-16 code units. Leading and trailing whitespace is preserved to allow querying legacy values.
       required: false
       schema:
         type: string
+        minLength: 1
         maxLength: 256
 
   schemas:
@@ -546,6 +553,8 @@ components:
             - "SCHEMA"
             - "TABLE"
             - "VIEW"
+            - "SEMANTIC_MODEL"
+            - "ONTOLOGY"
             - "FILESET"
             - "TOPIC"
             - "MODEL"
@@ -602,6 +611,7 @@ components:
 
     TagUpdateRequest:
       oneOf:
+        - $ref: "#/components/requests/AddAllowedValuesRequest"
         - $ref: "#/components/requests/RenameTagRequest"
         - $ref: "#/components/requests/UpdateTagCommentRequest"
         - $ref: "#/components/requests/SetTagPropertyRequest"
@@ -609,10 +619,27 @@ components:
       discriminator:
         propertyName: "@type"
         mapping:
+          addAllowedValues: "#/components/requests/AddAllowedValuesRequest"
           rename: "#/components/requests/RenameTagRequest"
           updateComment: "#/components/requests/UpdateTagCommentRequest"
           setProperty: "#/components/requests/SetTagPropertyRequest"
           removeProperty: "#/components/requests/RemoveTagPropertyRequest"
+
+    AddAllowedValuesRequest:
+      type: object
+      required: ["@type", values]
+      properties:
+        "@type":
+          type: string
+          enum: [addAllowedValues]
+        values:
+          type: array
+          minItems: 1
+          description: Values to append to an existing allowed-values list; existing assignments are unchanged.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
 
     RenameTagRequest:
       type: object
@@ -693,6 +720,7 @@ components:
 
     TagsAssociateRequest:
       type: object
+      description: Adding a tag name to an object that already has valued assignments for that tag succeeds without changing its values, including when the tag requires values. This case does not raise a duplicate-assignment conflict. Duplicate valueless assignments keep the v1 conflict behavior.
       properties:
         tagsToAdd:
           type: array
@@ -709,11 +737,21 @@ components:
 
     TagValuesAssociateRequest:
       type: object
+      description: Adding a tag without a value to an existing valued assignment is a successful no-op that preserves its values, including when the tag requires values. New assignment values are validated strictly; removal values match the exact stored value and can include legacy values.
       properties:
         tagsToAdd:
           type: array
           items:
-            $ref: "#/components/requests/TagValue"
+            allOf:
+              - $ref: "#/components/requests/TagValue"
+              - type: object
+                properties:
+                  value:
+                    type: string
+                    nullable: true
+                    minLength: 1
+                    maxLength: 256
+                    description: New values contain 1 to 256 UTF-16 code units with no leading or trailing whitespace.
           description: The tag values to add
           nullable: true
         tagsToRemove:
@@ -733,9 +771,8 @@ components:
           description: The tag name
         value:
           type: string
-          description: The optional assignment value
+          description: The optional exact assignment value. Legacy values are preserved for removal requests; strict limits apply to newly added values.
           nullable: true
-          maxLength: 256
 
   responses:
     PolicyForTagAssociationListResponse:
@@ -780,6 +817,18 @@ components:
         selector:
           $ref: "./policies.yaml#/components/schemas/PolicyAssociationSelector"
 
+    TagNameListResponse:
+      allOf:
+        - $ref: "./openapi.yaml#/components/schemas/NameListResponse"
+        - type: object
+          required:
+            - names
+            - hasInaccessibleTags
+          properties:
+            hasInaccessibleTags:
+              type: boolean
+              description: Whether one or more inaccessible tags were omitted from the response
+
     TagListResponse:
       type: object
       properties:
@@ -794,6 +843,18 @@ components:
           description: A list of tag objects
           items:
             $ref: "#/components/schemas/Tag"
+
+    MetadataObjectTagListResponse:
+      allOf:
+        - $ref: "#/components/responses/TagListResponse"
+        - type: object
+          required:
+            - tags
+            - hasInaccessibleTags
+          properties:
+            hasInaccessibleTags:
+              type: boolean
+              description: Whether one or more inaccessible tags were omitted from the response
 
     TagResponse:
       type: object
@@ -823,6 +884,13 @@ components:
             $ref: "#/components/schemas/MetadataObject"
 
   examples:
+    TagNameListResponse:
+      value: {
+        "code": 0,
+        "names": ["my_tag1"],
+        "hasInaccessibleTags": true
+      }
+
     NameListResponse:
       value: {
         "code": 0,
@@ -859,6 +927,13 @@ components:
             "inherited": null
           }
         ]
+      }
+
+    MetadataObjectTagListResponse:
+      value: {
+        "code": 0,
+        "tags": [],
+        "hasInaccessibleTags": true
       }
 
     TagCreate:

@@ -61,6 +61,11 @@ public class UserMetaSQLProviderFactory {
     return getProvider().selectUserMetaByMetalakeIdAndName(metalakeId, name);
   }
 
+  /** Returns SQL that selects an active user by ID. */
+  public static String selectUserMetaById(@Param("userId") Long userId) {
+    return getProvider().selectUserMetaById(userId);
+  }
+
   /** Returns SQL that selects and locks an active user by ID. */
   public static String selectUserMetaByIdForUpdate(@Param("userId") Long userId) {
     return getProvider().selectUserMetaByIdForUpdate(userId);
@@ -135,5 +140,16 @@ public class UserMetaSQLProviderFactory {
       @Param("userName") String userName,
       @Param("groupNames") List<String> groupNames) {
     return getProvider().batchGetAuthSubjectsForUser(metalakeName, userName, groupNames);
+  }
+  /**
+   * Returns SQL for a principal and membership snapshot.
+   *
+   * @param metalakeId the parent metalake ID
+   * @param userName the principal name
+   * @return the aggregate select SQL
+   */
+  public static String selectUserWithRolesByMetalakeIdAndName(
+      @Param("metalakeId") Long metalakeId, @Param("userName") String userName) {
+    return getProvider().selectUserWithRolesByMetalakeIdAndName(metalakeId, userName);
   }
 }

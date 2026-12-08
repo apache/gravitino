@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.kb.KnowledgeBaseArticle;
 
 /** The helper class for {@link MetadataObject}. */
 public class MetadataObjects {
@@ -48,7 +49,11 @@ public class MetadataObjects {
           MetadataObject.Type.TAG,
           MetadataObject.Type.JOB,
           MetadataObject.Type.JOB_TEMPLATE,
-          MetadataObject.Type.POLICY);
+          MetadataObject.Type.POLICY,
+          MetadataObject.Type.DOMAIN,
+          MetadataObject.Type.ONTOLOGY,
+          MetadataObject.Type.GLOSSARY_TERM,
+          MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE);
 
   private static final Set<MetadataObject.Type> VALID_TWO_LEVEL_NAME_TYPES =
       Sets.newHashSet(MetadataObject.Type.SCHEMA);
@@ -64,7 +69,7 @@ public class MetadataObjects {
           MetadataObject.Type.SEMANTIC_MODEL);
 
   private static final Set<MetadataObject.Type> VALID_FOUR_LEVEL_NAME_TYPES =
-      Sets.newHashSet(MetadataObject.Type.COLUMN, MetadataObject.Type.MODEL_VERSION);
+      Sets.newHashSet(MetadataObject.Type.COLUMN);
 
   private static final Map<Set<MetadataObject.Type>, Integer> TYPE_TO_EXPECT_LENGTH =
       ImmutableMap.of(
@@ -147,9 +152,6 @@ public class MetadataObjects {
     switch (object.type()) {
       case COLUMN:
         parentType = MetadataObject.Type.TABLE;
-        break;
-      case MODEL_VERSION:
-        parentType = MetadataObject.Type.MODEL;
         break;
       case TABLE:
       case VIEW:
@@ -234,7 +236,8 @@ public class MetadataObjects {
      */
     public MetadataObjectImpl(String parent, String name, Type type) {
       this.parent = parent;
-      this.name = name;
+      this.name =
+          type == Type.KNOWLEDGE_BASE_ARTICLE ? KnowledgeBaseArticle.normalizeName(name) : name;
       this.type = type;
     }
 

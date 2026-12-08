@@ -59,6 +59,11 @@ public class GroupMetaSQLProviderFactory {
     return getProvider().selectGroupMetaByMetalakeIdAndName(metalakeId, name);
   }
 
+  /** Returns SQL that selects an active group by ID. */
+  public static String selectGroupMetaById(@Param("groupId") Long groupId) {
+    return getProvider().selectGroupMetaById(groupId);
+  }
+
   /** Returns SQL that selects and locks an active group by ID. */
   public static String selectGroupMetaByIdForUpdate(@Param("groupId") Long groupId) {
     return getProvider().selectGroupMetaByIdForUpdate(groupId);
@@ -131,5 +136,16 @@ public class GroupMetaSQLProviderFactory {
   public static String getGroupUpdatedAt(
       @Param("metalakeName") String metalakeName, @Param("groupName") String groupName) {
     return getProvider().getGroupUpdatedAt(metalakeName, groupName);
+  }
+  /**
+   * Returns SQL for a principal and membership snapshot.
+   *
+   * @param metalakeId the parent metalake ID
+   * @param groupName the principal name
+   * @return the aggregate select SQL
+   */
+  public static String selectGroupWithRolesByMetalakeIdAndName(
+      @Param("metalakeId") Long metalakeId, @Param("groupName") String groupName) {
+    return getProvider().selectGroupWithRolesByMetalakeIdAndName(metalakeId, groupName);
   }
 }

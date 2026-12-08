@@ -54,6 +54,29 @@ public interface SupportsCatalogs {
   Catalog[] listCatalogsInfo() throws NoSuchMetalakeException;
 
   /**
+   * List all catalogs with their information in the metalake.
+   *
+   * <p>When {@code includeProperties} is {@code false}, catalog properties are omitted and {@link
+   * Catalog#properties()} contains only {@code in-use}, read directly from stored metadata and
+   * defaulting to {@code "true"} when absent. Other properties are omitted, and catalog wrappers
+   * are not initialized. Name, type, provider, comment, and audit information are still populated.
+   *
+   * <p>Use lightweight descriptors for discovery only. Call {@link #loadCatalog(String)} before
+   * reading, comparing, or altering catalog properties.
+   *
+   * <p>The default implementation throws {@link UnsupportedOperationException}.
+   *
+   * @param includeProperties whether to include resolved catalog properties
+   * @return The list of catalog's information.
+   * @throws NoSuchMetalakeException If the metalake does not exist.
+   * @throws UnsupportedOperationException If the implementation does not support this overload.
+   */
+  default Catalog[] listCatalogsInfo(boolean includeProperties) throws NoSuchMetalakeException {
+    throw new UnsupportedOperationException(
+        "Listing catalogs with includeProperties is unsupported");
+  }
+
+  /**
    * Load a catalog by its name.
    *
    * @param catalogName the name of the catalog.
@@ -172,10 +195,11 @@ public interface SupportsCatalogs {
    * @param changes the changes to apply to the catalog.
    * @return The altered catalog.
    * @throws NoSuchCatalogException If the catalog does not exist.
+   * @throws CatalogAlreadyExistsException If the new name is already used by another catalog.
    * @throws IllegalArgumentException If the changes cannot be applied to the catalog.
    */
   Catalog alterCatalog(String catalogName, CatalogChange... changes)
-      throws NoSuchCatalogException, IllegalArgumentException;
+      throws NoSuchCatalogException, CatalogAlreadyExistsException, IllegalArgumentException;
 
   /**
    * Drop a catalog with specified name. Please make sure:
@@ -261,6 +285,46 @@ public interface SupportsCatalogs {
       String comment,
       Map<String, String> properties)
       throws Exception;
+
+  /**
+   * Test whether the catalog with specified parameters can be connected to before creating it,
+   * resolving secrets the same way {@link #createCatalog(String, Catalog.Type, String, String, Map,
+   * Map, Map)} does.
+   *
+   * <p>When both secret maps are null or empty, this method delegates to {@link
+   * #testConnection(String, Catalog.Type, String, String, Map)} so an implementation that only
+   * supports the properties-only test keeps handling those requests. A non-empty secret map is
+   * rejected unless the implementation overrides this method.
+   *
+   * @param catalogName the name of the catalog.
+   * @param type the type of the catalog.
+   * @param provider the provider of the catalog.
+   * @param comment the comment of the catalog.
+   * @param properties the properties of the catalog.
+   * @param secretBindings optional property key → binding ({@code provider} + {@code plaintext}).
+   *     The plaintext is used only for this test and is never persisted.
+   * @param secretReferences optional property key → secret locator ({@code provider} plus
+   *     provider-specific attributes).
+   * @throws Exception if the test failed.
+   * @throws UnsupportedOperationException if create-time secrets are not supported.
+   */
+  default void testConnection(
+      String catalogName,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    if ((secretBindings == null || secretBindings.isEmpty())
+        && (secretReferences == null || secretReferences.isEmpty())) {
+      testConnection(catalogName, type, provider, comment, properties);
+      return;
+    }
+    throw new UnsupportedOperationException(
+        "Testing a catalog connection with secrets is not supported");
+  }
 
   /**
    * Test the connection of an existing catalog using its stored configuration.

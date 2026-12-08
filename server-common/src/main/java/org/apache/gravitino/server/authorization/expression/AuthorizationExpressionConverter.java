@@ -24,9 +24,11 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_METALAKE_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_MODEL_AUTHORIZATION_EXPRESSION;
+import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_ONTOLOGY_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_POLICY_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_ROLE_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_SCHEMA_AUTHORIZATION_EXPRESSION;
+import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_TABLE_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_TAG_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_TOPICS_AUTHORIZATION_EXPRESSION;
@@ -37,6 +39,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.gravitino.auth.AuthConstants;
+import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.policy.AccessControlContent;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 
 /**
@@ -89,6 +93,7 @@ public class AuthorizationExpressionConverter {
         authorizationExpression,
         (expression) -> {
           String replacedExpression = replaceCanAccessMetadataPrivilege(expression);
+          replacedExpression = replaceTagPrivilegeChecks(replacedExpression);
           replacedExpression = replaceAnyPrivilege(replacedExpression);
           replacedExpression = replaceAnyExpressions(replacedExpression);
           Matcher matcher = PATTERN.matcher(replacedExpression);
@@ -171,7 +176,7 @@ public class AuthorizationExpressionConverter {
     return expression.replaceAll(
         AuthorizationExpressionConstants.CAN_ACCESS_METADATA,
         """
-              ( entityType == 'CATALOG' && (%s)) ||
+              (( entityType == 'CATALOG' && (%s)) ||
               ( entityType == 'SCHEMA' && (%s)) ||
               ( entityType == 'TABLE' && (%s)) ||
               ( entityType == 'VIEW' && (%s)) ||
@@ -185,8 +190,12 @@ public class AuthorizationExpressionConverter {
               ( entityType == 'JOB' && (%s)) ||
               ( entityType == 'JOB_TEMPLATE' && (%s)) ||
               ( entityType == 'COLUMN' && (%s)) ||
-              ( entityType == 'MODEL_VERSION' && (%s)) ||
-              ( entityType == 'FUNCTION' && (%s))
+              ( entityType == 'FUNCTION' && (%s)) ||
+              ( entityType == 'SEMANTIC_MODEL' && (%s)) ||
+              ( entityType == 'ONTOLOGY' && (%s)) ||
+              ( entityType == 'KNOWLEDGE_BASE_ARTICLE' && (authorizer.canAccessArticle(principal,METALAKE_NAME,KNOWLEDGE_BASE_ARTICLE,authorizationContext))) ||
+              ( entityType == 'GLOSSARY_TERM' && (authorizer.canAccessGlossaryTerm(principal,METALAKE_NAME,GLOSSARY_TERM,authorizationContext))) ||
+              ( entityType == 'DOMAIN' && (authorizer.canAccessDomain(principal,METALAKE_NAME,DOMAIN,authorizationContext))))
               """
             .formatted(
                 LOAD_CATALOG_AUTHORIZATION_EXPRESSION,
@@ -203,8 +212,9 @@ public class AuthorizationExpressionConverter {
                 LOAD_JOB_AUTHORIZATION_EXPRESSION,
                 LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION,
                 LOAD_TABLE_AUTHORIZATION_EXPRESSION,
-                LOAD_MODEL_AUTHORIZATION_EXPRESSION,
-                LOAD_FUNCTION_AUTHORIZATION_EXPRESSION));
+                LOAD_FUNCTION_AUTHORIZATION_EXPRESSION,
+                LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION,
+                LOAD_ONTOLOGY_AUTHORIZATION_EXPRESSION));
   }
 
   /**
@@ -297,16 +307,15 @@ public class AuthorizationExpressionConverter {
     expression =
         expression.replaceAll(
             "ANY_USE_SECRETS",
-            "((ANY(USE_SECRETS, METALAKE, CATALOG, SCHEMA, TABLE, VIEW, TOPIC, FILESET, MODEL,"
-                + " MODEL_VERSION)) && !(ANY(DENY_USE_SECRETS, METALAKE, CATALOG, SCHEMA, TABLE,"
-                + " VIEW, TOPIC, FILESET, MODEL, MODEL_VERSION)))");
+            "((ANY(USE_SECRETS, METALAKE, CATALOG, SCHEMA, TABLE, VIEW, TOPIC, FILESET, MODEL))"
+                + " && !(ANY(DENY_USE_SECRETS, METALAKE, CATALOG, SCHEMA, TABLE, VIEW, TOPIC,"
+                + " FILESET, MODEL)))");
     expression =
         expression.replaceAll(
             "ANY_INCLUDE_CREDENTIAL_SECRETS",
             "((ANY(INCLUDE_CREDENTIAL_SECRETS, METALAKE, CATALOG, SCHEMA, TABLE, VIEW, TOPIC,"
-                + " FILESET, MODEL, MODEL_VERSION)) && !(ANY(DENY_INCLUDE_CREDENTIAL_SECRETS,"
-                + " METALAKE, CATALOG, SCHEMA, TABLE, VIEW, TOPIC, FILESET, MODEL,"
-                + " MODEL_VERSION)))");
+                + " FILESET, MODEL)) && !(ANY(DENY_INCLUDE_CREDENTIAL_SECRETS, METALAKE, CATALOG,"
+                + " SCHEMA, TABLE, VIEW, TOPIC, FILESET, MODEL)))");
     expression =
         expression.replaceAll(
             "ANY_LINK_MODEL_VERSION",
@@ -334,6 +343,21 @@ public class AuthorizationExpressionConverter {
                 + "&& !(ANY(DENY_MODIFY_FUNCTION, METALAKE, CATALOG, SCHEMA, FUNCTION)))");
     expression =
         expression.replaceAll(
+            "ANY_CREATE_SEMANTIC_MODEL",
+            "((ANY(CREATE_SEMANTIC_MODEL, METALAKE, CATALOG, SCHEMA)) "
+                + "&& !(ANY(DENY_CREATE_SEMANTIC_MODEL, METALAKE, CATALOG, SCHEMA)))");
+    expression =
+        expression.replaceAll(
+            "ANY_USE_SEMANTIC_MODEL",
+            "((ANY(USE_SEMANTIC_MODEL, METALAKE, CATALOG, SCHEMA, SEMANTIC_MODEL)) "
+                + "&& !(ANY(DENY_USE_SEMANTIC_MODEL, METALAKE, CATALOG, SCHEMA, SEMANTIC_MODEL)))");
+    expression =
+        expression.replaceAll(
+            "ANY_MODIFY_SEMANTIC_MODEL",
+            "((ANY(MODIFY_SEMANTIC_MODEL, METALAKE, CATALOG, SCHEMA, SEMANTIC_MODEL)) "
+                + "&& !(ANY(DENY_MODIFY_SEMANTIC_MODEL, METALAKE, CATALOG, SCHEMA, SEMANTIC_MODEL)))");
+    expression =
+        expression.replaceAll(
             "ANY_CREATE_TOPIC",
             "((ANY(CREATE_TOPIC, METALAKE, CATALOG, SCHEMA, TOPIC)) "
                 + "&& !(ANY(DENY_CREATE_TOPIC, METALAKE, CATALOG, SCHEMA, TOPIC)))");
@@ -357,6 +381,16 @@ public class AuthorizationExpressionConverter {
             "ANY_WRITE_FILESET",
             "((ANY(WRITE_FILESET, METALAKE, CATALOG, SCHEMA, FILESET))"
                 + "&& !(ANY(DENY_WRITE_FILESET, METALAKE, CATALOG, SCHEMA, FILESET)))");
+    expression =
+        expression.replaceAll(
+            "ANY_MODIFY_ONTOLOGY",
+            "((ANY(MODIFY_ONTOLOGY, METALAKE, ONTOLOGY))"
+                + " && !(ANY(DENY_MODIFY_ONTOLOGY, METALAKE, ONTOLOGY)))");
+    expression =
+        expression.replaceAll(
+            "ANY_USE_ONTOLOGY",
+            "((ANY(USE_ONTOLOGY, METALAKE, ONTOLOGY))"
+                + " && !(ANY(DENY_USE_ONTOLOGY, METALAKE, ONTOLOGY)))");
     expression =
         expression.replaceAll(
             "ANY_VIEW_TAG",
@@ -388,6 +422,41 @@ public class AuthorizationExpressionConverter {
         expression.replaceAll(
             CAN_OPERATE_METADATA_PRIVILEGE,
             "authorizer.hasMetadataPrivilegePermission(p_metalake,p_type,p_fullName,authorizationContext)");
+    return expression;
+  }
+
+  /**
+   * Routes tag-conferrable {@code ANY_*} checks through the RBAC and tag-policy adapter.
+   *
+   * @param expression the authorization expression
+   * @return the expression with supported privilege checks routed through the adapter
+   */
+  private static String replaceTagPrivilegeChecks(String expression) {
+    String schemaScopes = "METALAKE,CATALOG,SCHEMA,";
+    for (Privilege.Name privilege : AccessControlContent.PERMITTED_PRIVILEGES) {
+      String scopes =
+          switch (privilege) {
+            case SELECT_TABLE, MODIFY_TABLE -> schemaScopes + "TABLE";
+            case PROBE_TABLE_LIKE -> schemaScopes + "(TABLE != null ? TABLE : VIEW)";
+            case SELECT_VIEW -> schemaScopes + "VIEW";
+            case READ_FILESET, WRITE_FILESET -> schemaScopes + "FILESET";
+            case CONSUME_TOPIC, PRODUCE_TOPIC -> schemaScopes + "TOPIC";
+            case USE_MODEL -> schemaScopes + "MODEL";
+            case EXECUTE_FUNCTION -> schemaScopes + "FUNCTION";
+            case USE_SEMANTIC_MODEL -> schemaScopes + "SEMANTIC_MODEL";
+            case USE_ONTOLOGY -> "METALAKE,ONTOLOGY";
+            default -> throw new IllegalArgumentException(
+                "Missing tag privilege scope: " + privilege);
+          };
+      expression =
+          expression.replace(
+              "ANY_" + privilege.name(),
+              "tagAuthorization.authorize(principal,METALAKE_NAME,{"
+                  + scopes
+                  + "},@org.apache.gravitino.authorization.Privilege$Name@"
+                  + privilege.name()
+                  + ",authorizationContext)");
+    }
     return expression;
   }
 }

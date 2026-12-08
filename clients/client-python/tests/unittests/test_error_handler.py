@@ -29,9 +29,11 @@ from gravitino.exceptions.base import (
     ForbiddenException,
     IllegalArgumentException,
     IllegalMetadataObjectException,
+    IllegalSemanticModelException,
     IllegalPrivilegeException,
     IllegalRoleException,
     IllegalStatisticNameException,
+    InUseException,
     InternalError,
     MetalakeAlreadyExistsException,
     MetalakeNotInUseException,
@@ -45,6 +47,7 @@ from gravitino.exceptions.base import (
     NoSuchRoleException,
     NoSuchGroupException,
     NoSuchSchemaException,
+    NoSuchSemanticModelException,
     NoSuchTableException,
     NoSuchUserException,
     NoSuchViewException,
@@ -56,6 +59,8 @@ from gravitino.exceptions.base import (
     RESTException,
     RoleAlreadyExistsException,
     SchemaAlreadyExistsException,
+    SemanticModelAlreadyExistsException,
+    ServiceUnavailableException,
     TableAlreadyExistsException,
     UnauthorizedException,
     UnsupportedOperationException,
@@ -77,9 +82,13 @@ from gravitino.exceptions.handlers.rest_error_handler import REST_ERROR_HANDLER
 from gravitino.exceptions.handlers.statistics_error_handler import (
     STATISTICS_ERROR_HANDLER,
 )
+from gravitino.exceptions.handlers.semantic_model_error_handler import (
+    SEMANTIC_MODEL_ERROR_HANDLER,
+)
 from gravitino.exceptions.handlers.permission_error_handler import (
     PERMISSION_ERROR_HANDLER,
 )
+from gravitino.exceptions.handlers.policy_error_handler import POLICY_ERROR_HANDLER
 from gravitino.exceptions.handlers.role_error_handler import ROLE_ERROR_HANDLER
 from gravitino.exceptions.handlers.schema_error_handler import SCHEMA_ERROR_HANDLER
 from gravitino.exceptions.handlers.table_error_handler import TABLE_ERROR_HANDLER
@@ -194,6 +203,30 @@ class TestErrorHandler(unittest.TestCase):
             with self.subTest(handler=type(handler).__name__):
                 with self.assertRaisesRegex(
                     OptimisticLockException, "Concurrent update"
+                ):
+                    handler.handle(response)
+
+    def test_service_unavailable(self):
+        response = ErrorResponse.from_json(
+            '{"code":1013,"type":"ServiceUnavailableException",'
+            '"message":"Service unavailable","stack":null}'
+        )
+        generated = ErrorResponse.generate_error_response(
+            ServiceUnavailableException, "Service unavailable"
+        )
+        self.assertEqual(1013, generated.code())
+
+        for handler in (
+            REST_ERROR_HANDLER,
+            TABLE_ERROR_HANDLER,
+            VIEW_ERROR_HANDLER,
+            PARTITION_ERROR_HANDLER,
+            STATISTICS_ERROR_HANDLER,
+            CATALOG_ERROR_HANDLER,
+        ):
+            with self.subTest(handler=type(handler).__name__):
+                with self.assertRaisesRegex(
+                    ServiceUnavailableException, "Service unavailable"
                 ):
                     handler.handle(response)
 
@@ -811,6 +844,11 @@ class TestErrorHandler(unittest.TestCase):
                 )
             )
 
+        with self.assertRaises(InUseException):
+            ROLE_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(InUseException, "mock error")
+            )
+
         with self.assertRaises(RuntimeError):
             ROLE_ERROR_HANDLER.handle(
                 ErrorResponse.generate_error_response(InternalError, "mock error")
@@ -908,4 +946,118 @@ class TestErrorHandler(unittest.TestCase):
         with self.assertRaises(NotFoundException):
             PERMISSION_ERROR_HANDLER.handle(
                 ErrorResponse.generate_error_response(NotFoundException, "mock error")
+            )
+
+    def test_policy_error_handler_keeps_illegal_role(self):
+        with self.assertRaises(IllegalRoleException):
+            POLICY_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    IllegalRoleException, "mock error"
+                )
+            )
+
+        with self.assertRaises(IllegalArgumentException) as context:
+            POLICY_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    IllegalArgumentException, "mock error"
+                )
+            )
+        self.assertIs(type(context.exception), IllegalArgumentException)
+
+    def test_semantic_model_error_handler(self):
+        with self.assertRaises(IllegalSemanticModelException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    IllegalSemanticModelException, "mock error"
+                )
+            )
+
+        with self.assertRaises(IllegalArgumentException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    IllegalArgumentException, "mock error"
+                )
+            )
+
+        with self.assertRaises(NoSuchMetalakeException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    NoSuchMetalakeException, "mock error"
+                )
+            )
+
+        with self.assertRaises(NoSuchCatalogException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    NoSuchCatalogException, "mock error"
+                )
+            )
+
+        with self.assertRaises(NoSuchSchemaException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    NoSuchSchemaException, "mock error"
+                )
+            )
+
+        with self.assertRaises(NoSuchSemanticModelException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    NoSuchSemanticModelException, "mock error"
+                )
+            )
+
+        with self.assertRaises(NotFoundException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(NotFoundException, "mock error")
+            )
+
+        with self.assertRaises(SemanticModelAlreadyExistsException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    SemanticModelAlreadyExistsException, "mock error"
+                )
+            )
+
+        with self.assertRaises(AlreadyExistsException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    AlreadyExistsException, "mock error"
+                )
+            )
+
+        with self.assertRaises(UnsupportedOperationException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    UnsupportedOperationException, "mock error"
+                )
+            )
+
+        with self.assertRaises(ForbiddenException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(ForbiddenException, "mock error")
+            )
+
+        with self.assertRaises(CatalogNotInUseException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    CatalogNotInUseException, "mock error"
+                )
+            )
+
+        with self.assertRaises(MetalakeNotInUseException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(
+                    MetalakeNotInUseException, "mock error"
+                )
+            )
+
+        with self.assertRaises(NotInUseException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(NotInUseException, "mock error")
+            )
+
+        with self.assertRaises(RESTException):
+            SEMANTIC_MODEL_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(Exception, "mock error")
             )

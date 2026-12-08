@@ -34,7 +34,6 @@ import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchFilesetException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchModelException;
-import org.apache.gravitino.exceptions.NoSuchModelVersionException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NoSuchTopicException;
@@ -45,7 +44,6 @@ import org.apache.gravitino.meta.FilesetEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.metalake.MetalakePropertiesMetadata;
 import org.apache.gravitino.model.Model;
-import org.apache.gravitino.model.ModelVersion;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.View;
 import org.apache.gravitino.storage.IdGenerator;
@@ -53,8 +51,8 @@ import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.ThrowableFunction;
 
 /**
- * Dispatches secrets requests for metalake, catalog, schema, fileset, table, topic, view, model,
- * and model version metadata objects.
+ * Dispatches secrets requests for metalake, catalog, schema, fileset, table, topic, view, and model
+ * metadata objects.
  *
  * <p>Loads raw entity properties from the entity store / catalog connector, then builds plaintext
  * secrets via {@link SecretPropertyUtils#buildSecrets} (secret-manager URNs plus sensitive-named
@@ -82,13 +80,27 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
   /**
    * Returns plaintext secret properties for the given metadata object.
    *
+   * <p>When {@code includeStaticCredentials} is {@code false}, static credential keys that apply to
+   * this object (declared in its {@link PropertiesMetadata} and/or used by an enabled static {@code
+   * credential-providers} entry, including providers inferred by the catalog) are omitted. Other
+   * secrets remain.
+   *
    * @param identifier The entity name identifier.
    * @param entityType The entity type.
+   * @param includeStaticCredentials whether to keep object-scoped static credential secrets
    * @return secret plaintext properties; never null
    */
-  public Map<String, String> getSecrets(NameIdentifier identifier, Entity.EntityType entityType) {
+  public Map<String, String> getSecrets(
+      NameIdentifier identifier, Entity.EntityType entityType, boolean includeStaticCredentials) {
     RawPropertiesAndMetadata loaded = loadRawPropertiesAndMetadata(identifier, entityType);
-    return SecretPropertyUtils.buildSecrets(secretManager, loaded.rawProperties, loaded.metadata);
+    Map<String, String> secrets =
+        SecretPropertyUtils.buildSecrets(secretManager, loaded.rawProperties, loaded.metadata);
+    if (!includeStaticCredentials) {
+      secrets =
+          SecretPropertyUtils.omitStaticCredentialSecrets(
+              secrets, loaded.metadata, loaded.propertiesForStaticCredentialOmit);
+    }
+    return secrets;
   }
 
   /**
@@ -110,10 +122,15 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
             identifier,
             wrapper -> {
               wrapper.catalog().checkMetalakeInUse();
+              // buildSecrets uses entity raw properties (URNs intact). Omit uses the effective
+              // provider list so inferred static providers (e.g. s3-secret-key when
+              // credential-providers is absent) are covered even if PropertiesMetadata omits
+              // those keys.
               return new RawPropertiesAndMetadata(
                   wrapper.catalog().entity().getProperties(),
                   resolvePropertiesMetadata(
-                      wrapper, HasPropertyMetadata::catalogPropertiesMetadata));
+                      wrapper, HasPropertyMetadata::catalogPropertiesMetadata),
+                  wrapper.catalog().propertiesWithCredentialProviders());
             },
             NoSuchCatalogException.class);
       case SCHEMA:
@@ -128,8 +145,6 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
         return loadViewRawPropertiesAndMetadata(identifier);
       case MODEL:
         return loadModelRawPropertiesAndMetadata(identifier);
-      case MODEL_VERSION:
-        return loadModelVersionRawPropertiesAndMetadata(identifier);
       default:
         throw new NotSupportedException(
             "Doesn't support secret property operations for entity type: " + entityType);
@@ -247,34 +262,6 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
         NoSuchModelException.class);
   }
 
-  private RawPropertiesAndMetadata loadModelVersionRawPropertiesAndMetadata(
-      NameIdentifier identifier) {
-    NameIdentifier catalogIdent = NameIdentifierUtil.getCatalogIdentifier(identifier);
-    NameIdentifier modelIdent = NameIdentifier.of(identifier.namespace().levels());
-    String versionName = identifier.name();
-    return doWithCatalog(
-        catalogIdent,
-        wrapper -> {
-          wrapper.catalog().checkMetalakeInUse();
-          ModelVersion modelVersion;
-          try {
-            int version = Integer.parseInt(versionName);
-            modelVersion = wrapper.doWithModelOps(ops -> ops.getModelVersion(modelIdent, version));
-          } catch (NumberFormatException e) {
-            modelVersion =
-                wrapper.doWithModelOps(ops -> ops.getModelVersion(modelIdent, versionName));
-          }
-          Map<String, String> raw =
-              modelVersion.properties() == null ? Map.of() : modelVersion.properties();
-          return new RawPropertiesAndMetadata(
-              raw,
-              resolvePropertiesMetadata(
-                  wrapper, HasPropertyMetadata::modelVersionPropertiesMetadata));
-        },
-        NoSuchCatalogException.class,
-        NoSuchModelVersionException.class);
-  }
-
   private Map<String, String> loadMetalakeRawProperties(NameIdentifier identifier) {
     try {
       BaseMetalake entity = store.get(identifier, Entity.EntityType.METALAKE, BaseMetalake.class);
@@ -307,11 +294,26 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
   private static final class RawPropertiesAndMetadata {
     private final Map<String, String> rawProperties;
     private final PropertiesMetadata metadata;
+    /**
+     * Properties used to resolve static credential keys to omit (effective providers for catalogs).
+     */
+    private final Map<String, String> propertiesForStaticCredentialOmit;
 
     private RawPropertiesAndMetadata(
         @Nullable Map<String, String> rawProperties, PropertiesMetadata metadata) {
+      this(rawProperties, metadata, rawProperties);
+    }
+
+    private RawPropertiesAndMetadata(
+        @Nullable Map<String, String> rawProperties,
+        PropertiesMetadata metadata,
+        @Nullable Map<String, String> propertiesForStaticCredentialOmit) {
       this.rawProperties = rawProperties == null ? Map.of() : rawProperties;
       this.metadata = metadata;
+      this.propertiesForStaticCredentialOmit =
+          propertiesForStaticCredentialOmit == null
+              ? this.rawProperties
+              : propertiesForStaticCredentialOmit;
     }
   }
 }

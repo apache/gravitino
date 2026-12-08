@@ -26,6 +26,7 @@ import static org.apache.gravitino.TestCatalog.PROPERTY_KEY3;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY4;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY5_PREFIX;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY6_PREFIX;
+import static org.apache.gravitino.TestCatalog.PROPERTY_RESERVED_KEY;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -34,8 +35,14 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -45,9 +52,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
@@ -65,15 +76,22 @@ import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
+import org.apache.gravitino.connector.SupportsSchemas;
 import org.apache.gravitino.connector.TestCatalogOperations;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
+import org.apache.gravitino.credential.CredentialConstants;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
+import org.apache.gravitino.exceptions.ConnectionFailedException;
+import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.NonEmptyCatalogException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.lock.TreeLockUtils;
@@ -99,14 +117,27 @@ import org.apache.gravitino.storage.relational.EntityChangeLogListener;
 import org.apache.gravitino.storage.relational.SupportsEntityChangeLog;
 import org.apache.gravitino.storage.relational.po.cache.EntityChangeRecord;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
+import org.apache.gravitino.utils.ClassLoaderPool;
+import org.apache.gravitino.utils.IsolatedClassLoader;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.gravitino.utils.ThrowableFunction;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
 
@@ -132,8 +163,11 @@ public class TestCatalogManager {
       throw new UnsupportedOperationException("write-through is not supported");
     }
 
+    static final AtomicInteger READS = new AtomicInteger();
+
     @Override
     public String readSecret(SecretUrn urn) {
+      READS.incrementAndGet();
       return "resolved-" + urn.identifierSegments().get(0);
     }
 
@@ -150,6 +184,19 @@ public class TestCatalogManager {
 
     @Override
     public void close() {}
+  }
+
+  /** Reference provider that can build URNs but always fails on read (missing secret). */
+  public static class TestUnreadableReferenceSecretsProvider extends TestReferenceSecretsProvider {
+    @Override
+    public String type() {
+      return "test-unreadable-reference";
+    }
+
+    @Override
+    public String readSecret(SecretUrn urn) {
+      throw new IllegalArgumentException("Secret not found for URN: " + urn);
+    }
   }
 
   private static CatalogManager catalogManager;
@@ -208,6 +255,234 @@ public class TestCatalogManager {
       catalogManager.close();
       catalogManager = null;
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testCatalogCreateIsInvisibleUntilValidationCompletes(boolean failValidation)
+      throws Exception {
+    NameIdentifier ident = NameIdentifier.of(metalake, "publication_test");
+    CountDownLatch validationStarted = new CountDownLatch(1);
+    CountDownLatch releaseValidation = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    RuntimeException failure = new IllegalArgumentException("backend validation failed");
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      Mockito.doAnswer(
+              invocation -> {
+                validationStarted.countDown();
+                Assertions.assertTrue(releaseValidation.await(10, TimeUnit.SECONDS));
+                if (failValidation) {
+                  throw failure;
+                }
+                return invocation.callRealMethod();
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), Mockito.anyMap());
+      Future<Catalog> creation =
+          executor.submit(
+              () ->
+                  manager.createCatalog(
+                      ident,
+                      Catalog.Type.RELATIONAL,
+                      provider,
+                      "comment",
+                      catalogProps(),
+                      Map.of(PROPERTY_KEY4, new SecretBinding("memory", "password")),
+                      Map.of()));
+      try {
+        Assertions.assertTrue(validationStarted.await(5, TimeUnit.SECONDS));
+        Assertions.assertEquals(
+            0,
+            executor
+                .submit(() -> manager.listCatalogs(Namespace.of(metalake)))
+                .get(3, TimeUnit.SECONDS)
+                .length);
+        Assertions.assertEquals(
+            0,
+            executor
+                .submit(() -> manager.listCatalogsInfo(Namespace.of(metalake)))
+                .get(3, TimeUnit.SECONDS)
+                .length);
+        Assertions.assertNull(manager.getCatalogCache().getIfPresent(ident));
+        releaseValidation.countDown();
+        if (failValidation) {
+          Exception error =
+              Assertions.assertThrows(Exception.class, () -> creation.get(5, TimeUnit.SECONDS));
+          Assertions.assertSame(failure, error.getCause());
+          Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+        } else {
+          Assertions.assertEquals(ident.name(), creation.get(5, TimeUnit.SECONDS).name());
+          Assertions.assertEquals(1, manager.listCatalogsInfo(Namespace.of(metalake)).length);
+          Mockito.verify(manager, Mockito.never())
+              .createCatalogWrapper(any(CatalogEntity.class), eq(null));
+        }
+      } finally {
+        releaseValidation.countDown();
+        executor.shutdownNow();
+        Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+      }
+    }
+  }
+
+  @Test
+  void testCatalogInsertAndCachePublicationDoNotPermitDuplicateLoad() throws Exception {
+    InMemoryEntityStore store = Mockito.spy(new InMemoryEntityStore());
+    store.initialize(config);
+    store.put(metalakeEntity, true);
+    NameIdentifier ident = NameIdentifier.of(metalake, "publication_gap");
+    CountDownLatch inserted = new CountDownLatch(1);
+    CountDownLatch releaseInsert = new CountDownLatch(1);
+    CountDownLatch loadStarted = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    Mockito.doAnswer(
+            invocation -> {
+              Object result = invocation.callRealMethod();
+              inserted.countDown();
+              Assertions.assertTrue(releaseInsert.await(10, TimeUnit.SECONDS));
+              return result;
+            })
+        .when(store)
+        .put(any(CatalogEntity.class), eq(false));
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(new CatalogManager(config, store, new RandomIdGenerator(), secrets))) {
+      Mockito.doAnswer(
+              invocation -> {
+                loadStarted.countDown();
+                return invocation.callRealMethod();
+              })
+          .when(manager)
+          .acquireCatalogLease(ident);
+      Future<Catalog> creation =
+          executor.submit(
+              () ->
+                  manager.createCatalog(
+                      ident, Catalog.Type.RELATIONAL, provider, "comment", catalogProps()));
+      try {
+        Assertions.assertTrue(inserted.await(5, TimeUnit.SECONDS));
+        Future<Catalog[]> listing =
+            executor.submit(() -> manager.listCatalogsInfo(Namespace.of(metalake)));
+        Assertions.assertTrue(loadStarted.await(5, TimeUnit.SECONDS));
+        Assertions.assertThrows(
+            TimeoutException.class, () -> listing.get(200, TimeUnit.MILLISECONDS));
+        releaseInsert.countDown();
+        Assertions.assertEquals(ident.name(), creation.get(5, TimeUnit.SECONDS).name());
+        Assertions.assertEquals(ident.name(), listing.get(5, TimeUnit.SECONDS)[0].name());
+        Mockito.verify(manager, Mockito.times(1))
+            .createCatalogWrapper(any(CatalogEntity.class), Mockito.anyMap());
+        Mockito.verify(manager, Mockito.never())
+            .createCatalogWrapper(any(CatalogEntity.class), eq(null));
+      } finally {
+        releaseInsert.countDown();
+        executor.shutdownNow();
+        Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+      }
+    } finally {
+      store.close();
+    }
+  }
+
+  @Test
+  void testFailedCatalogInsertClosesInitializedWrapper() throws Exception {
+    InMemoryEntityStore store = Mockito.spy(new InMemoryEntityStore());
+    store.initialize(config);
+    store.put(metalakeEntity, true);
+    IOException failure = new IOException("catalog insert failed");
+    Mockito.doThrow(failure).when(store).put(any(CatalogEntity.class), eq(false));
+    AtomicReference<CatalogManager.CatalogWrapper> initialized = new AtomicReference<>();
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(new CatalogManager(config, store, new RandomIdGenerator(), secrets))) {
+      Mockito.doAnswer(
+              invocation -> {
+                CatalogManager.CatalogWrapper wrapper =
+                    (CatalogManager.CatalogWrapper) invocation.callRealMethod();
+                initialized.set(wrapper);
+                return wrapper;
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), Mockito.anyMap());
+      RuntimeException error =
+          Assertions.assertThrows(
+              RuntimeException.class,
+              () ->
+                  manager.createCatalog(
+                      NameIdentifier.of(metalake, "failed_insert"),
+                      Catalog.Type.RELATIONAL,
+                      provider,
+                      "comment",
+                      catalogProps()));
+      Assertions.assertSame(failure, error.getCause());
+      Assertions.assertNotNull(initialized.get());
+      Assertions.assertTrue(initialized.get().isRetired());
+      Assertions.assertEquals(0, initialized.get().activeOperations());
+      Assertions.assertNull(initialized.get().catalog());
+      Mockito.verify(store, Mockito.never()).delete(any(), eq(EntityType.CATALOG), eq(true));
+    } finally {
+      store.close();
+    }
+  }
+
+  /** Checks a catalog creation does not take a sibling catalog lock. */
+  @Test
+  public void testCatalogCreationDoesNotLockSiblingCatalogs() throws Exception {
+    try (TreeLockTestSupport.HeldLock sibling =
+        TreeLockTestSupport.HeldLock.acquire(
+            NameIdentifier.of(metalake, "existing_sibling"), LockType.READ)) {
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          sibling,
+          () ->
+              catalogManager.createCatalog(
+                  NameIdentifier.of(metalake, "independent_catalog_create"),
+                  Catalog.Type.RELATIONAL,
+                  provider,
+                  "comment",
+                  ImmutableMap.of(
+                      PROPERTY_KEY1,
+                      "value1",
+                      PROPERTY_KEY2,
+                      "value2",
+                      PROPERTY_KEY5_PREFIX + "1",
+                      "value3")));
+    }
+  }
+
+  @Test
+  void testJdbcDriverDefaultAfterProviderConfigMerge(@TempDir Path catalogPackage)
+      throws IOException {
+    Path conf = Files.createDirectories(catalogPackage.resolve("conf"));
+    Path configFile = conf.resolve("jdbc-oceanbase.conf");
+    Files.write(configFile, "jdbc-driver=configured.Driver\n".getBytes(StandardCharsets.UTF_8));
+    Map<String, String> request =
+        ImmutableMap.of(
+            Catalog.PROPERTY_PACKAGE,
+            catalogPackage.toString(),
+            "jdbc-url",
+            "jdbc:oceanbase://localhost:2881/test");
+
+    Assertions.assertEquals(
+        "configured.Driver",
+        catalogManager.buildCatalogConf("jdbc-oceanbase", request).get("jdbc-driver"));
+
+    Map<String, String> explicit = Maps.newHashMap(request);
+    explicit.put("jdbc-driver", "request.Driver");
+    Assertions.assertEquals(
+        "request.Driver",
+        catalogManager.buildCatalogConf("jdbc-oceanbase", explicit).get("jdbc-driver"));
+
+    Files.write(
+        configFile,
+        "jdbc-url=jdbc:oceanbase://localhost:2881/test\n".getBytes(StandardCharsets.UTF_8));
+    Assertions.assertEquals(
+        "com.oceanbase.jdbc.Driver",
+        catalogManager
+            .buildCatalogConf(
+                "jdbc-oceanbase",
+                ImmutableMap.of(Catalog.PROPERTY_PACKAGE, catalogPackage.toString()))
+            .get("jdbc-driver"));
   }
 
   @Test
@@ -341,6 +616,68 @@ public class TestCatalogManager {
                 catalogManager.createCatalog(
                     ident, Catalog.Type.RELATIONAL, provider, "comment", props));
     Assertions.assertTrue(exception.getMessage().contains(PROPERTY_HIDDEN_KEY));
+    reset();
+  }
+
+  @Test
+  void testPathBasedCredentialProviderValidation() throws IOException {
+    NameIdentifier ident = NameIdentifier.of("metalake", "token_provider");
+    Map<String, String> props =
+        ImmutableMap.<String, String>builder()
+            .put(PROPERTY_KEY1, "value1")
+            .put(PROPERTY_KEY2, "value2")
+            .put(PROPERTY_KEY3, "3")
+            .put(PROPERTY_KEY4, "value4")
+            .put(PROPERTY_KEY5_PREFIX + "1", "value1")
+            .put(PROPERTY_KEY6_PREFIX + "1", "value1")
+            .put("mock", "mock")
+            .build();
+    Map<String, String> tokenProps =
+        ImmutableMap.<String, String>builder()
+            .putAll(props)
+            .put(CredentialConstants.CREDENTIAL_PROVIDERS, "s3-secret-key,gcs-token")
+            .build();
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                catalogManager.createCatalog(
+                    ident, Catalog.Type.RELATIONAL, provider, "comment", tokenProps));
+    Assertions.assertTrue(exception.getMessage().contains("gcs-token"));
+    Assertions.assertTrue(exception.getMessage().contains(provider));
+    Assertions.assertFalse(catalogManager.catalogExists(ident));
+
+    catalogManager.createCatalog(ident, Catalog.Type.RELATIONAL, provider, "comment", props);
+    exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                catalogManager.alterCatalog(
+                    ident,
+                    CatalogChange.setProperty(
+                        CredentialConstants.CREDENTIAL_PROVIDERS, "adls-token")));
+    Assertions.assertTrue(exception.getMessage().contains("adls-token"));
+
+    exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                catalogManager.testConnection(
+                    ident,
+                    CatalogChange.setProperty(
+                        CredentialConstants.CREDENTIAL_PROVIDERS, "s3-token")));
+    Assertions.assertTrue(exception.getMessage().contains("s3-token"));
+
+    catalogManager.alterCatalog(
+        ident,
+        CatalogChange.setProperty(CredentialConstants.CREDENTIAL_PROVIDERS, "s3-secret-key"));
+    Assertions.assertEquals(
+        "s3-secret-key",
+        catalogManager
+            .loadCatalog(ident)
+            .properties()
+            .get(CredentialConstants.CREDENTIAL_PROVIDERS));
     reset();
   }
 
@@ -626,6 +963,211 @@ public class TestCatalogManager {
   }
 
   @Test
+  void testConfigurationValidationOnCreateWithoutBackendVerification() {
+    NameIdentifier ident = NameIdentifier.of("metalake", "static-invalid-create");
+    Map<String, String> properties =
+        Maps.newHashMap(
+            ImmutableMap.of(
+                PROPERTY_KEY1,
+                "value1",
+                PROPERTY_KEY2,
+                "value2",
+                PROPERTY_KEY5_PREFIX + "1",
+                "value3",
+                "validation-min",
+                "3",
+                "validation-max",
+                "2",
+                TestCatalogOperations.FAIL_INITIALIZE,
+                "true"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            catalogManager.createCatalog(
+                ident, Catalog.Type.RELATIONAL, provider, "comment", properties));
+    Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(ident));
+    properties.put("validation-max", "4");
+    // The identifier is reusable after validation rollback. No backend initialization is needed.
+    Assertions.assertDoesNotThrow(
+        () ->
+            catalogManager.createCatalog(
+                ident, Catalog.Type.RELATIONAL, provider, "comment", properties));
+  }
+
+  @Test
+  void testConfigurationValidationOnAlterUsesCompleteProposedProperties() {
+    NameIdentifier ident = NameIdentifier.of("metalake", "static-invalid-alter");
+    Map<String, String> properties =
+        Maps.newHashMap(
+            ImmutableMap.of(
+                PROPERTY_KEY1,
+                "value1",
+                PROPERTY_KEY2,
+                "value2",
+                PROPERTY_KEY5_PREFIX + "1",
+                "value3",
+                "validation-min",
+                "1",
+                "validation-max",
+                "2",
+                TestCatalogOperations.FAIL_INITIALIZE,
+                "true"));
+    catalogManager.createCatalog(ident, Catalog.Type.RELATIONAL, provider, "comment", properties);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> catalogManager.alterCatalog(ident, CatalogChange.setProperty("validation-min", "3")));
+    Assertions.assertEquals(
+        "1", catalogManager.loadCatalog(ident).properties().get("validation-min"));
+    Assertions.assertDoesNotThrow(
+        () ->
+            catalogManager.alterCatalog(
+                ident,
+                CatalogChange.setProperty("validation-min", "3"),
+                CatalogChange.setProperty("validation-max", "4")));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> catalogManager.alterCatalog(ident, CatalogChange.removeProperty("validation-max")));
+    Assertions.assertEquals(
+        "4", catalogManager.loadCatalog(ident).properties().get("validation-max"));
+  }
+
+  @Test
+  public void testCreateCatalogPropagatesBackendForbidden() throws Exception {
+    // The create-time probe reports that the backend refuses the configured credentials: the
+    // ForbiddenException must reach the caller unwrapped, and creation must roll back the cache and
+    // the store.
+    NameIdentifier forbidIdent = NameIdentifier.of("metalake", "verify-testconn-forbid");
+    Map<String, String> forbidProps =
+        Maps.newHashMap(
+            ImmutableMap.of(
+                PROPERTY_KEY1,
+                "value1",
+                PROPERTY_KEY2,
+                "value2",
+                PROPERTY_KEY5_PREFIX + "1",
+                "value3",
+                TestCatalogOperations.VALIDATE_ON_CREATE,
+                "true",
+                TestCatalogOperations.FORBID_TEST,
+                "true"));
+    ForbiddenException exception =
+        Assertions.assertThrows(
+            ForbiddenException.class,
+            () ->
+                catalogManager.createCatalog(
+                    forbidIdent, Catalog.Type.RELATIONAL, provider, "comment", forbidProps));
+    Assertions.assertEquals("Backend denied access", exception.getMessage());
+    Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(forbidIdent));
+    Assertions.assertThrows(
+        NoSuchEntityException.class,
+        () -> entityStore.get(forbidIdent, EntityType.CATALOG, CatalogEntity.class));
+  }
+
+  @Test
+  public void testCreateCatalogVerifiesBackendViaTestConnection() throws Exception {
+    // Opted in via validateOnCreate() force-probe, and the probe reports the backend unreachable:
+    // creation must propagate ConnectionFailedException and roll back both the cache and the store.
+    NameIdentifier failIdent = NameIdentifier.of("metalake", "verify-testconn-fail");
+    Map<String, String> failProps =
+        Maps.newHashMap(
+            ImmutableMap.of(
+                PROPERTY_KEY1,
+                "value1",
+                PROPERTY_KEY2,
+                "value2",
+                PROPERTY_KEY5_PREFIX + "1",
+                "value3",
+                TestCatalogOperations.VALIDATE_ON_CREATE,
+                "true",
+                TestCatalogOperations.FAIL_TEST,
+                "true"));
+
+    Assertions.assertThrows(
+        ConnectionFailedException.class,
+        () ->
+            catalogManager.createCatalog(
+                failIdent, Catalog.Type.RELATIONAL, provider, "comment", failProps));
+    Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(failIdent));
+    // Failed backend validation must not leave a catalog entity.
+    Assertions.assertThrows(
+        NoSuchEntityException.class,
+        () -> entityStore.get(failIdent, EntityType.CATALOG, CatalogEntity.class));
+
+    // Rolled back, so the identifier is reusable with a reachable backend.
+    Map<String, String> okProps =
+        Maps.newHashMap(
+            ImmutableMap.of(
+                PROPERTY_KEY1,
+                "value1",
+                PROPERTY_KEY2,
+                "value2",
+                PROPERTY_KEY5_PREFIX + "1",
+                "value3",
+                TestCatalogOperations.VALIDATE_ON_CREATE,
+                "true"));
+    Assertions.assertDoesNotThrow(
+        () ->
+            catalogManager.createCatalog(
+                failIdent, Catalog.Type.RELATIONAL, provider, "comment", okProps));
+    Assertions.assertNotNull(catalogManager.getCatalogCache().getIfPresent(failIdent));
+
+    // Not opted in (no VALIDATE_ON_CREATE): the backend probe is never forced, so a FAIL_TEST
+    // catalog is still created. This mirrors model/generic/non-JDBC catalogs that are never
+    // force-verified.
+    NameIdentifier noOptInIdent = NameIdentifier.of("metalake", "verify-no-optin");
+    Map<String, String> noOptInProps =
+        Maps.newHashMap(
+            ImmutableMap.of(
+                PROPERTY_KEY1,
+                "value1",
+                PROPERTY_KEY2,
+                "value2",
+                PROPERTY_KEY5_PREFIX + "1",
+                "value3",
+                TestCatalogOperations.FAIL_TEST,
+                "true"));
+    Assertions.assertDoesNotThrow(
+        () ->
+            catalogManager.createCatalog(
+                noOptInIdent, Catalog.Type.RELATIONAL, provider, "comment", noOptInProps));
+    Assertions.assertNotNull(catalogManager.getCatalogCache().getIfPresent(noOptInIdent));
+  }
+
+  @Test
+  public void testTestConnectionStillValidatesProperties() {
+    // Regression: the standalone testConnection path skips only the backend probe, NOT property
+    // validation. A reserved property, or a missing required property, must be rejected exactly as
+    // createCatalog would reject it (otherwise testConnection could report success for a
+    // configuration createCatalog then refuses).
+    NameIdentifier ident = NameIdentifier.of("metalake", "testconn-prop-validation");
+
+    Map<String, String> reservedProps = Maps.newHashMap();
+    reservedProps.put(PROPERTY_KEY1, "value1");
+    reservedProps.put(PROPERTY_KEY2, "value2");
+    reservedProps.put(PROPERTY_KEY5_PREFIX + "1", "value3");
+    reservedProps.put(PROPERTY_RESERVED_KEY, "value");
+    IllegalArgumentException reserved =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                catalogManager.testConnection(
+                    ident, Catalog.Type.RELATIONAL, provider, "comment", reservedProps));
+    Assertions.assertTrue(reserved.getMessage().contains("reserved"), reserved.getMessage());
+
+    Map<String, String> missingRequiredProps = Maps.newHashMap();
+    // key1 is required; omit it.
+    missingRequiredProps.put(PROPERTY_KEY2, "value2");
+    missingRequiredProps.put(PROPERTY_KEY5_PREFIX + "1", "value3");
+    IllegalArgumentException missing =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                catalogManager.testConnection(
+                    ident, Catalog.Type.RELATIONAL, provider, "comment", missingRequiredProps));
+    Assertions.assertTrue(missing.getMessage().contains("required"), missing.getMessage());
+  }
+
+  @Test
   public void testListCatalogs() {
     NameIdentifier ident = NameIdentifier.of("metalake", "test11");
     NameIdentifier ident1 = NameIdentifier.of("metalake", "test12");
@@ -657,7 +1199,7 @@ public class TestCatalogManager {
   }
 
   @Test
-  public void testListCatalogsInfo() {
+  public void testListCatalogsInfo() throws IOException {
     NameIdentifier relIdent = NameIdentifier.of("metalake", "catalog_rel");
     NameIdentifier fileIdent = NameIdentifier.of("metalake", "catalog_file");
     Map<String, String> props =
@@ -674,6 +1216,52 @@ public class TestCatalogManager {
     catalogManager.createCatalog(relIdent, Catalog.Type.RELATIONAL, provider, "comment", props);
     catalogManager.createCatalog(fileIdent, Catalog.Type.FILESET, provider, "comment", props);
     catalogManager.getCatalogCache().invalidateAll();
+
+    Catalog[] catalogDescriptors = catalogManager.listCatalogsInfo(relIdent.namespace(), false);
+    Assertions.assertEquals(2, catalogDescriptors.length);
+    for (Catalog catalog : catalogDescriptors) {
+      Assertions.assertEquals(provider, catalog.provider());
+      Assertions.assertEquals("comment", catalog.comment());
+      Assertions.assertNotNull(catalog.auditInfo());
+      Assertions.assertEquals(
+          ImmutableMap.of(Catalog.PROPERTY_IN_USE, "true"), catalog.properties());
+    }
+    Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(relIdent));
+    Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(fileIdent));
+
+    catalogManager.disableCatalog(fileIdent);
+    CatalogEntity legacy = entityStore.get(relIdent, EntityType.CATALOG, CatalogEntity.class);
+    Map<String, String> legacyProperties = Maps.newHashMap(legacy.getProperties());
+    legacyProperties.remove(Catalog.PROPERTY_IN_USE);
+    for (Map<String, String> descriptorProperties : Arrays.asList(legacyProperties, null)) {
+      entityStore.update(
+          relIdent,
+          CatalogEntity.class,
+          EntityType.CATALOG,
+          old ->
+              CatalogEntity.builder()
+                  .withId(old.id())
+                  .withName(old.name())
+                  .withNamespace(old.namespace())
+                  .withType(old.getType())
+                  .withProvider(old.getProvider())
+                  .withComment(old.getComment())
+                  .withProperties(descriptorProperties)
+                  .withAuditInfo((AuditInfo) old.auditInfo())
+                  .build());
+      Catalog[] stateDescriptors = catalogManager.listCatalogsInfo(relIdent.namespace(), false);
+      for (Catalog catalog : stateDescriptors) {
+        Assertions.assertEquals(
+            ImmutableMap.of(
+                Catalog.PROPERTY_IN_USE,
+                catalog.name().equals(fileIdent.name()) ? "false" : "true"),
+            catalog.properties());
+      }
+      Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(relIdent));
+      Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(fileIdent));
+    }
+    entityStore.update(relIdent, CatalogEntity.class, EntityType.CATALOG, old -> legacy);
+    catalogManager.enableCatalog(fileIdent);
 
     Catalog[] catalogs = catalogManager.listCatalogsInfo(relIdent.namespace());
     Assertions.assertEquals(2, catalogs.length);
@@ -891,7 +1479,63 @@ public class TestCatalogManager {
   }
 
   @Test
-  void testCatalogChangeLogListenerSkipsInvalidationForLocalMutation() throws Exception {
+  void testPollBeforeLocalMutationReturnsDoesNotMaskRemoteMutation() throws Exception {
+    ChangeLogAwareEntityStore store = Mockito.spy(new ChangeLogAwareEntityStore());
+    store.initialize(config);
+    store.put(metalakeEntity, true);
+    CatalogManager manager =
+        new CatalogManager(config, store, new RandomIdGenerator(), new SecretManager(config));
+    NameIdentifier ident = NameIdentifier.of("metalake", "late_local_marker");
+    Map<String, String> props =
+        ImmutableMap.of(
+            PROPERTY_KEY1, "value1", PROPERTY_KEY2, "value2", PROPERTY_KEY5_PREFIX + "1", "value3");
+    try {
+      manager.createCatalog(ident, Catalog.Type.RELATIONAL, provider, "comment", props);
+      Mockito.doAnswer(
+              invocation -> {
+                Object result = invocation.callRealMethod();
+                // The transaction has completed but CatalogManager's mutation caller has not
+                // returned.
+                store
+                    .listener
+                    .get()
+                    .onEntityChange(
+                        List.of(
+                            new EntityChangeRecord(
+                                1L,
+                                "metalake",
+                                "CATALOG",
+                                ident.toString(),
+                                OperateType.ALTER,
+                                0L)));
+                return result;
+              })
+          .when(store)
+          .update(
+              Mockito.eq(ident),
+              Mockito.eq(CatalogEntity.class),
+              Mockito.eq(EntityType.CATALOG),
+              Mockito.any());
+      manager.alterCatalog(ident, CatalogChange.updateComment("changed"));
+      Assertions.assertNotNull(manager.loadCatalogAndWrap(ident));
+      Assertions.assertNotNull(manager.getCatalogCache().getIfPresent(ident));
+      store
+          .listener
+          .get()
+          .onEntityChange(
+              List.of(
+                  new EntityChangeRecord(
+                      2L, "metalake", "CATALOG", ident.toString(), OperateType.ALTER, 0L)));
+      Assertions.assertNull(
+          manager.getCatalogCache().getIfPresent(ident),
+          "A late local marker must not suppress the next remote mutation");
+    } finally {
+      manager.close();
+    }
+  }
+
+  @Test
+  void testCatalogChangeLogListenerInvalidatesLocalMutation() throws Exception {
     NameIdentifier ident = NameIdentifier.of("metalake", "change_log_local");
     Map<String, String> props =
         ImmutableMap.of(
@@ -908,21 +1552,15 @@ public class TestCatalogManager {
     Assertions.assertNotNull(catalogManager.loadCatalogAndWrap(ident));
     Assertions.assertNotNull(catalogManager.getCatalogCache().getIfPresent(ident));
 
-    // Enable local-mutation tracking, which a CatalogManager backed by a change-log-aware store
-    // would have turned on in its constructor. The in-memory store used here does not support a
-    // change log, so set it explicitly.
-    catalogManager.setTrackLocalMutations(true);
-    catalogManager.markLocalMutation(ident);
-
     CatalogChangeLogListener listener = new CatalogChangeLogListener(catalogManager);
     listener.onEntityChange(
         List.of(
             new EntityChangeRecord(
                 1L, "metalake", "CATALOG", "metalake.change_log_local", OperateType.ALTER, 0L)));
 
-    Assertions.assertNotNull(
+    Assertions.assertNull(
         catalogManager.getCatalogCache().getIfPresent(ident),
-        "Cache should NOT be invalidated for local mutations");
+        "Local events must not suppress catalog invalidation");
   }
 
   @Test
@@ -1049,7 +1687,7 @@ public class TestCatalogManager {
   }
 
   @Test
-  void testFailedCreateCatalogCleanupMarksLocalMutation() throws Exception {
+  void testFailedCreateCleanupAndSubsequentAlterInvalidateRecreatedCatalog() throws Exception {
     ChangeLogAwareEntityStore store = new ChangeLogAwareEntityStore();
     store.initialize(config);
     store.put(metalakeEntity, true);
@@ -1058,8 +1696,7 @@ public class TestCatalogManager {
         new CatalogManager(config, store, new RandomIdGenerator(), new SecretManager(config));
     NameIdentifier ident = NameIdentifier.of("metalake", "failed_create_cleanup");
 
-    // A creation that fails validation (key1 is required but missing) stores the entity and then
-    // rolls it back via store.delete(), which writes a DROP record to the entity change log.
+    // Validation failure must leave no catalog row. A later valid create can reuse the name.
     Map<String, String> invalidProps =
         ImmutableMap.of(
             "provider", "test", PROPERTY_KEY2, "value2", PROPERTY_KEY5_PREFIX + "1", "v");
@@ -1084,13 +1721,8 @@ public class TestCatalogManager {
     Assertions.assertNotNull(manager.loadCatalogAndWrap(ident));
     Assertions.assertNotNull(manager.getCatalogCache().getIfPresent(ident));
 
-    // Simulate a subsequent local mutation (e.g. disableCatalog) that writes an ALTER record.
-    manager.markLocalMutation(ident);
-
-    // The poller delivers both records in one batch: the DROP from the failed-create cleanup and
-    // the ALTER from the local mutation. The cleanup DROP must carry its own local-mutation token
-    // (the fix); otherwise it consumes the ALTER's token, the ALTER is treated as remote, and the
-    // in-use cached wrapper is spuriously invalidated and asynchronously closed.
+    // A replayed DROP from an earlier incarnation and subsequent ALTER must both invalidate the
+    // new entry. No local marker may suppress either record; leases protect active operations.
     store
         .listener
         .get()
@@ -1111,10 +1743,9 @@ public class TestCatalogManager {
                     OperateType.ALTER,
                     0L)));
 
-    Assertions.assertNotNull(
+    Assertions.assertNull(
         manager.getCatalogCache().getIfPresent(ident),
-        "Cache should NOT be invalidated: the failed-create cleanup DROP must be tracked as a "
-            + "local mutation so it does not steal the token meant for the later ALTER");
+        "Cleanup and alter records must conservatively invalidate a recreated catalog");
     manager.close();
   }
 
@@ -1270,6 +1901,90 @@ public class TestCatalogManager {
     Assertions.assertTrue(catalogManager.dropCatalog(ident));
   }
 
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void testDropCatalogExplainsSchemaConnectionFailure(boolean failOnLoad, boolean wrapped)
+      throws Exception {
+    NameIdentifier ident = NameIdentifier.of("metalake", "unreachable_catalog");
+    Map<String, String> props =
+        ImmutableMap.of(
+            "provider",
+            "test",
+            PROPERTY_KEY1,
+            "value1",
+            PROPERTY_KEY2,
+            "value2",
+            PROPERTY_KEY5_PREFIX + "1",
+            "value3");
+    catalogManager.createCatalog(ident, Catalog.Type.RELATIONAL, provider, "comment", props);
+    catalogManager.disableCatalog(ident);
+    BaseCatalog<?> catalog = catalogManager.loadCatalogAndWrap(ident).catalog();
+
+    Namespace schemaNs = Namespace.of("metalake", ident.name());
+    SchemaEntity schemaEntity =
+        SchemaEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("test_schema")
+            .withNamespace(schemaNs)
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .build();
+    entityStore.put(schemaEntity);
+
+    ConnectionFailedException connectionFailure =
+        new ConnectionFailedException(
+            new IOException("Connection refused"), "Failed to connect to Hive Metastore");
+    RuntimeException failure =
+        wrapped
+            ? new GravitinoRuntimeException(
+                new RuntimeException(connectionFailure), "Failed to connect to Hive Metastore")
+            : connectionFailure;
+    SupportsSchemas schemaOps = Mockito.mock(SupportsSchemas.class);
+    if (failOnLoad) {
+      Mockito.when(schemaOps.listSchemas(schemaNs))
+          .thenReturn(new NameIdentifier[] {schemaEntity.nameIdentifier()});
+      Mockito.when(schemaOps.loadSchema(schemaEntity.nameIdentifier())).thenThrow(failure);
+    } else {
+      Mockito.when(schemaOps.listSchemas(schemaNs)).thenThrow(failure);
+    }
+
+    CatalogManager.CatalogWrapper wrapper = Mockito.mock(CatalogManager.CatalogWrapper.class);
+    Capability capability = Mockito.mock(Capability.class);
+    Mockito.when(wrapper.tryAcquire()).thenReturn(true);
+    Mockito.when(wrapper.catalog()).thenReturn(catalog);
+    Mockito.when(wrapper.capabilities()).thenReturn(capability);
+    Mockito.when(capability.managedStorage(any()))
+        .thenReturn(CapabilityResult.unsupported("Not managed"));
+    Mockito.doAnswer(
+            invocation -> {
+              ThrowableFunction<SupportsSchemas, ?> function = invocation.getArgument(0);
+              return function.apply(schemaOps);
+            })
+        .when(wrapper)
+        .doWithSchemaOps(any());
+    catalogManager.getCatalogCache().put(ident, wrapper);
+
+    ConnectionFailedException exception =
+        Assertions.assertThrows(
+            ConnectionFailedException.class, () -> catalogManager.dropCatalog(ident, false));
+    Assertions.assertEquals(
+        "Failed to check schemas in the underlying catalog metalake.unreachable_catalog: "
+            + "Failed to connect to Hive Metastore: Connection refused. "
+            + "Use force=true to skip this check.",
+        exception.getMessage());
+    Assertions.assertSame(failure, exception.getCause());
+    Assertions.assertTrue(entityStore.exists(ident, EntityType.CATALOG));
+    Assertions.assertTrue(entityStore.exists(schemaEntity.nameIdentifier(), EntityType.SCHEMA));
+    Mockito.verify(schemaOps).listSchemas(schemaNs);
+    Mockito.verify(schemaOps, Mockito.times(failOnLoad ? 1 : 0))
+        .loadSchema(schemaEntity.nameIdentifier());
+
+    Mockito.clearInvocations(schemaOps);
+    Assertions.assertTrue(catalogManager.dropCatalog(ident, true));
+    Mockito.verifyNoInteractions(schemaOps);
+    Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+  }
+
   @Test
   public void testDropCatalogFailsOnSchemaClassificationError() throws Exception {
     NameIdentifier ident = NameIdentifier.of("metalake", "test41");
@@ -1310,8 +2025,9 @@ public class TestCatalogManager {
     Mockito.doReturn(catalog).when(wrapper).catalog();
     Mockito.doReturn(capability).when(wrapper).capabilities();
     Mockito.doReturn(unsupportedResult).when(capability).managedStorage(any());
+    RuntimeException failure = new RuntimeException("Failed connect");
     Mockito.doReturn(new NameIdentifier[] {NameIdentifier.of("metalake", "test41", "test_schema1")})
-        .doThrow(new RuntimeException("Failed connect"))
+        .doThrow(failure)
         .when(wrapper)
         .doWithSchemaOps(any());
     catalogManager.getCatalogCache().put(ident, wrapper);
@@ -1319,7 +2035,57 @@ public class TestCatalogManager {
     // Unexpected errors during schema classification should propagate (fail-closed).
     RuntimeException ex =
         Assertions.assertThrows(RuntimeException.class, () -> catalogManager.dropCatalog(ident));
-    Assertions.assertTrue(ex.getCause().getMessage().contains("Failed connect"));
+    Assertions.assertSame(failure, ex.getCause());
+    Assertions.assertFalse(ex instanceof ConnectionFailedException);
+    Assertions.assertFalse(ex.getMessage().contains("force=true"));
+    Assertions.assertTrue(entityStore.exists(ident, EntityType.CATALOG));
+  }
+
+  @Test
+  void testRefusedDropKeepsDisabledCatalogNotInUse() throws Exception {
+    InMemoryEntityStore store = new InMemoryEntityStore();
+    store.initialize(config);
+    store.put(metalakeEntity, true);
+    CatalogManager manager =
+        new CatalogManager(config, store, new RandomIdGenerator(), new SecretManager(config));
+
+    NameIdentifier ident = NameIdentifier.of("metalake", "refused_drop");
+    Map<String, String> props =
+        ImmutableMap.of(
+            "provider",
+            "test",
+            PROPERTY_KEY1,
+            "value1",
+            PROPERTY_KEY2,
+            "value2",
+            PROPERTY_KEY5_PREFIX + "1",
+            "value3",
+            BaseCatalog.CATALOG_OPERATION_IMPL,
+            SingleSchemaCatalogOperations.class.getName());
+    manager.createCatalog(ident, Catalog.Type.RELATIONAL, provider, "comment", props);
+    store.put(
+        SchemaEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName(SingleSchemaCatalogOperations.SCHEMA_NAME)
+            .withNamespace(Namespace.of("metalake", "refused_drop"))
+            .withAuditInfo(
+                AuditInfo.builder()
+                    .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
+                    .withCreateTime(Instant.now())
+                    .build())
+            .build());
+
+    manager.disableCatalog(ident);
+    Assertions.assertThrows(
+        NonEmptyCatalogException.class, () -> manager.dropCatalog(ident, false));
+
+    // The operations built while checking schemas for the refused drop must not be reused by
+    // later calls on the disabled catalog.
+    Namespace schemaNs = Namespace.of("metalake", "refused_drop");
+    Assertions.assertThrows(
+        CatalogNotInUseException.class,
+        () -> manager.loadCatalogAndWrap(ident).doWithSchemaOps(ops -> ops.listSchemas(schemaNs)));
+    manager.close();
   }
 
   @Test
@@ -1363,6 +2129,67 @@ public class TestCatalogManager {
         .doWithSchemaOps(any());
     catalogManager.getCatalogCache().put(ident, catalogWrapper);
     Assertions.assertTrue(catalogManager.dropCatalog(ident, true));
+    Mockito.verify(catalogWrapper, Mockito.never()).doWithSchemaOps(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testForceDropManagedCatalogPreservesMetadataOnSchemaFailure(boolean conflict)
+      throws Exception {
+    NameIdentifier ident = NameIdentifier.of("metalake", "test_force_drop_failure_" + conflict);
+    Map<String, String> props =
+        ImmutableMap.of(
+            "provider",
+            "test",
+            PROPERTY_KEY1,
+            "value1",
+            PROPERTY_KEY2,
+            "value2",
+            PROPERTY_KEY5_PREFIX + "1",
+            "value3");
+    catalogManager.createCatalog(ident, Catalog.Type.RELATIONAL, provider, "comment", props);
+    BaseCatalog<?> catalog = catalogManager.loadCatalogAndWrap(ident).catalog();
+    entityStore.put(
+        SchemaEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("schema_occ")
+            .withNamespace(Namespace.of("metalake", ident.name()))
+            .withAuditInfo(
+                AuditInfo.builder()
+                    .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
+                    .withCreateTime(Instant.now())
+                    .build())
+            .build());
+    CatalogManager.CatalogWrapper catalogWrapper =
+        Mockito.mock(CatalogManager.CatalogWrapper.class);
+    Capability capability = Mockito.mock(Capability.class);
+    Mockito.when(catalogWrapper.tryAcquire()).thenReturn(true);
+    Mockito.doReturn(capability).when(catalogWrapper).capabilities();
+    // A managed-storage catalog drops each schema through its schema operations.
+    Mockito.doReturn(CapabilityResult.SUPPORTED).when(capability).managedStorage(any());
+    Mockito.doReturn(catalog).when(catalogWrapper).catalog();
+    RuntimeException failure =
+        conflict
+            ? new OptimisticLockException("lock wait timeout")
+            : new RuntimeException("Failed to delete fileset storage", new IOException("denied"));
+    Mockito.doThrow(failure).when(catalogWrapper).doWithSchemaOps(any());
+    catalogManager.getCatalogCache().put(ident, catalogWrapper);
+
+    RuntimeException thrown =
+        Assertions.assertThrows(
+            RuntimeException.class, () -> catalogManager.dropCatalog(ident, true));
+    if (conflict) {
+      Assertions.assertSame(failure, thrown);
+    } else {
+      String schemaError =
+          "Failed to drop schema " + NameIdentifier.of("metalake", ident.name(), "schema_occ");
+      Assertions.assertTrue(thrown.getMessage().contains(schemaError));
+      Assertions.assertTrue(ExceptionUtils.getThrowableList(thrown).contains(failure));
+    }
+    Assertions.assertTrue(entityStore.exists(ident, EntityType.CATALOG));
+    Assertions.assertTrue(
+        entityStore.exists(
+            NameIdentifier.of("metalake", ident.name(), "schema_occ"), EntityType.SCHEMA));
   }
 
   @Test
@@ -1756,6 +2583,144 @@ public class TestCatalogManager {
   }
 
   @Test
+  void testCredentialProvidersCannotBeSecret() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_credential_providers");
+      SecretReference reference = new SecretReference("reference", Map.of("path", "providers"));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              manager.createCatalog(
+                  ident,
+                  Catalog.Type.RELATIONAL,
+                  provider,
+                  "comment",
+                  catalogProps(),
+                  Map.of(
+                      CredentialConstants.CREDENTIAL_PROVIDERS,
+                      new SecretBinding("memory", "gcs-token")),
+                  Map.of()));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              manager.createCatalog(
+                  ident,
+                  Catalog.Type.RELATIONAL,
+                  provider,
+                  "comment",
+                  catalogProps(),
+                  Map.of(),
+                  Map.of(CredentialConstants.CREDENTIAL_PROVIDERS, reference)));
+      Assertions.assertFalse(manager.catalogExists(ident));
+
+      manager.createCatalog(ident, Catalog.Type.RELATIONAL, provider, "comment", catalogProps());
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              manager.alterCatalog(
+                  ident,
+                  CatalogChange.setSecretBinding(
+                      CredentialConstants.CREDENTIAL_PROVIDERS,
+                      new SecretBinding("memory", "gcs-token"))));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              manager.alterCatalog(
+                  ident,
+                  CatalogChange.setSecretReference(
+                      CredentialConstants.CREDENTIAL_PROVIDERS, reference)));
+      Assertions.assertTrue(manager.dropCatalog(ident, true));
+    }
+  }
+
+  @Test
+  void testLoadWarnsForSecretCredentialProviders() throws Exception {
+    LoggerContext context =
+        (LoggerContext) LogManager.getContext(CatalogManager.class.getClassLoader(), false);
+    Configuration logConfig = context.getConfiguration();
+    List<LogEvent> events = new ArrayList<>();
+    AbstractAppender appender =
+        new AbstractAppender("credentialProvidersCapture", null, null, true, null) {
+          @Override
+          public void append(LogEvent event) {
+            events.add(event.toImmutable());
+          }
+        };
+    appender.start();
+    LoggerConfig logger = new LoggerConfig(CatalogManager.class.getName(), Level.WARN, false);
+    logger.addAppender(appender, Level.WARN, null);
+    logConfig.addLogger(CatalogManager.class.getName(), logger);
+    context.updateLoggers();
+
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      // A catalog persisted before credential providers were rejected as secrets.
+      NameIdentifier ident = NameIdentifier.of("metalake", "legacy_secret_providers");
+      long id = new RandomIdGenerator().nextId();
+      SecretUrn urn = writeThroughUrn("catalog", id, CredentialConstants.CREDENTIAL_PROVIDERS);
+      secrets.getRegistry().getProvider(urn.providerName()).writeSecretVersion(urn, "gcs-token");
+      Map<String, String> props = new HashMap<>(catalogProps());
+      props.put(CredentialConstants.CREDENTIAL_PROVIDERS, urn.toString());
+      entityStore.put(
+          CatalogEntity.builder()
+              .withId(id)
+              .withName(ident.name())
+              .withNamespace(ident.namespace())
+              .withType(Catalog.Type.RELATIONAL)
+              .withProvider(provider)
+              .withComment("comment")
+              .withProperties(props)
+              .withAuditInfo(
+                  AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+              .build());
+
+      Assertions.assertDoesNotThrow(() -> manager.loadCatalog(ident));
+      Assertions.assertTrue(
+          events.stream()
+              .anyMatch(e -> e.getMessage().getFormattedMessage().contains("gcs-token")));
+      Assertions.assertTrue(manager.dropCatalog(ident, true));
+    } finally {
+      logConfig.removeLogger(CatalogManager.class.getName());
+      context.updateLoggers();
+      appender.stop();
+    }
+  }
+
+  @Test
+  void testInvalidConfigurationAlterDoesNotMutateSecrets() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "invalid_settings_secret");
+      manager.createCatalog(
+          ident,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "original-secret")),
+          Map.of());
+      CatalogEntity original = entityStore.get(ident, EntityType.CATALOG, CatalogEntity.class);
+      String urn = original.getProperties().get(PROPERTY_KEY4);
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              manager.alterCatalog(
+                  ident,
+                  CatalogChange.setProperty("validation-min", "3"),
+                  CatalogChange.setSecretBinding(
+                      PROPERTY_KEY4, new SecretBinding("memory", "replacement"))));
+      Assertions.assertEquals("original-secret", secrets.readSecret(SecretUrn.parse(urn)));
+      Assertions.assertEquals(
+          original.getProperties(),
+          entityStore.get(ident, EntityType.CATALOG, CatalogEntity.class).getProperties());
+    }
+  }
+
+  @Test
   void testConnectionChangesDoNotMutateSecrets() throws Exception {
     try (SecretManager secrets = memorySecretManager();
         CatalogManager manager =
@@ -1828,6 +2793,319 @@ public class TestCatalogManager {
   }
 
   @Test
+  void testConnectionResolvesSecretBindingsWithoutPersisting() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_pre_create_probe");
+      CatalogManager.CatalogWrapper probeWrapper =
+          Mockito.mock(CatalogManager.CatalogWrapper.class);
+      AtomicReference<CatalogEntity> probeEntity = new AtomicReference<>();
+      AtomicReference<Map<String, String>> validatedProps = new AtomicReference<>();
+      Mockito.doAnswer(
+              invocation -> {
+                probeEntity.set(invocation.getArgument(0));
+                validatedProps.set(invocation.getArgument(1));
+                return probeWrapper;
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
+      Mockito.doReturn(null).when(probeWrapper).doWithCatalogOps(any());
+
+      manager.testConnection(
+          ident,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "probe-secret")),
+          Map.of());
+
+      // The probe sees the resolved plaintext, not a secret URN.
+      Assertions.assertEquals("probe-secret", probeEntity.get().getProperties().get(PROPERTY_KEY4));
+      // Property validation sees the same input as createCatalog: the secret as a URN.
+      String bindingUrn = validatedProps.get().get(PROPERTY_KEY4);
+      Assertions.assertTrue(SecretPropertyUtils.isSecretProperty(PROPERTY_KEY4, bindingUrn));
+      // The probe must not stage a secret version. createCatalog writes one through stageSecrets.
+      Assertions.assertNull(
+          secrets
+              .getRegistry()
+              .getProvider("memory")
+              .currentSecretVersion(SecretUrn.parse(bindingUrn)));
+      // Nothing is persisted: no catalog entity is stored and the probe wrapper is closed.
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+      Mockito.verify(probeWrapper).close();
+    }
+  }
+
+  @Test
+  void testConnectionResolvesSecretReferencesWithoutPersisting() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      TestReferenceSecretsProvider.READS.set(0);
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_pre_create_reference_probe");
+      CatalogManager.CatalogWrapper probeWrapper =
+          Mockito.mock(CatalogManager.CatalogWrapper.class);
+      AtomicReference<CatalogEntity> probeEntity = new AtomicReference<>();
+      AtomicReference<Map<String, String>> validatedProps = new AtomicReference<>();
+      Mockito.doAnswer(
+              invocation -> {
+                probeEntity.set(invocation.getArgument(0));
+                validatedProps.set(invocation.getArgument(1));
+                return probeWrapper;
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
+      Mockito.doReturn(null).when(probeWrapper).doWithCatalogOps(any());
+
+      manager.testConnection(
+          ident,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(),
+          Map.of(
+              PROPERTY_KEY4, new SecretReference("reference", Map.of("path", "external-secret"))));
+
+      // The probe sees the value resolved from the external reference, not the reference URN.
+      Assertions.assertEquals(
+          "resolved-external-secret", probeEntity.get().getProperties().get(PROPERTY_KEY4));
+      // Property validation sees the same input as createCatalog: the secret as a URN.
+      Assertions.assertTrue(
+          SecretPropertyUtils.isSecretProperty(
+              PROPERTY_KEY4, validatedProps.get().get(PROPERTY_KEY4)));
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+      Assertions.assertEquals(1, TestReferenceSecretsProvider.READS.get());
+      Mockito.verify(probeWrapper).close();
+    }
+  }
+
+  @Test
+  void testConnectionKeepsUrnShapedBindingPlaintext() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      TestReferenceSecretsProvider.READS.set(0);
+      TestCatalogOperations.LAST_INIT_CONFIG.set(null);
+      TestCatalogOperations.LAST_PROBE_PROPERTIES.set(null);
+      // Ends with the property key, so a resolver that scans every value would treat it as a URN
+      // and read another credential ("resolved-stolen") from the reference provider.
+      String literal = SecretConstants.URN_PREFIX + "reference:stolen:" + PROPERTY_KEY4;
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_literal_binding_probe");
+
+      manager.testConnection(
+          ident,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", literal)),
+          Map.of());
+
+      Assertions.assertEquals(0, TestReferenceSecretsProvider.READS.get());
+      Assertions.assertEquals(
+          literal, TestCatalogOperations.LAST_INIT_CONFIG.get().get(PROPERTY_KEY4));
+      Assertions.assertEquals(
+          literal, TestCatalogOperations.LAST_PROBE_PROPERTIES.get().get(PROPERTY_KEY4));
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+    }
+  }
+
+  @Test
+  void testConnectionWithoutSecretsDelegatesToPropertiesOnlyMethod() throws Exception {
+    SupportsCatalogs catalogs = Mockito.mock(SupportsCatalogs.class, Mockito.CALLS_REAL_METHODS);
+    NameIdentifier ident = NameIdentifier.of("metalake", "legacy_probe");
+    Map<String, String> properties = Map.of("k", "v");
+
+    catalogs.testConnection(
+        ident, Catalog.Type.RELATIONAL, provider, "comment", properties, Map.of(), null);
+    catalogs.testConnection(
+        ident, Catalog.Type.RELATIONAL, provider, "comment", properties, null, Map.of());
+    Mockito.verify(catalogs, Mockito.times(2))
+        .testConnection(ident, Catalog.Type.RELATIONAL, provider, "comment", properties);
+
+    org.apache.gravitino.SupportsCatalogs apiCatalogs =
+        Mockito.mock(org.apache.gravitino.SupportsCatalogs.class, Mockito.CALLS_REAL_METHODS);
+    apiCatalogs.testConnection("legacy", Catalog.Type.RELATIONAL, provider, "comment", properties);
+    apiCatalogs.testConnection(
+        "legacy", Catalog.Type.RELATIONAL, provider, "comment", properties, null, Map.of());
+    Mockito.verify(apiCatalogs, Mockito.times(2))
+        .testConnection("legacy", Catalog.Type.RELATIONAL, provider, "comment", properties);
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            apiCatalogs.testConnection(
+                "legacy",
+                Catalog.Type.RELATIONAL,
+                provider,
+                "comment",
+                properties,
+                Map.of(PROPERTY_KEY4, new SecretBinding("memory", "secret")),
+                Map.of()));
+  }
+
+  @Test
+  void testConnectionResolvesInheritedSecretReference(@TempDir Path catalogPackage)
+      throws Exception {
+    Path conf = Files.createDirectories(catalogPackage.resolve("conf"));
+    String inheritedUrn = SecretConstants.URN_PREFIX + "reference:inherited:" + PROPERTY_KEY4;
+    Files.write(
+        conf.resolve("probe-conf.conf"),
+        (PROPERTY_KEY4 + "=" + inheritedUrn + "\n").getBytes(StandardCharsets.UTF_8));
+    Map<String, String> properties = new HashMap<>(catalogProps());
+    properties.put(Catalog.PROPERTY_PACKAGE, catalogPackage.toString());
+
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      TestReferenceSecretsProvider.READS.set(0);
+      NameIdentifier ident = NameIdentifier.of("metalake", "inherited_reference_probe");
+      CatalogManager.CatalogWrapper probeWrapper =
+          Mockito.mock(CatalogManager.CatalogWrapper.class);
+      AtomicReference<CatalogEntity> probeEntity = new AtomicReference<>();
+      Mockito.doAnswer(
+              invocation -> {
+                probeEntity.set(invocation.getArgument(0));
+                return probeWrapper;
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
+      Mockito.doReturn(null).when(probeWrapper).doWithCatalogOps(any());
+
+      manager.testConnection(
+          ident, Catalog.Type.RELATIONAL, "probe-conf", "comment", properties, Map.of(), Map.of());
+
+      Assertions.assertEquals(
+          "resolved-inherited", probeEntity.get().getProperties().get(PROPERTY_KEY4));
+      Assertions.assertEquals(1, TestReferenceSecretsProvider.READS.get());
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+    }
+  }
+
+  @Test
+  void testConnectionIsolationKeyBindingDoesNotShareClassLoader() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      List<IsolatedClassLoader> jdbcLoaders = new ArrayList<>();
+      List<IsolatedClassLoader> passwordLoaders = new ArrayList<>();
+      List<CatalogManager.CatalogWrapper> wrappers =
+          keepProbeWrappersOpen(manager, jdbcLoaders, passwordLoaders);
+      try {
+        manager.testConnection(
+            NameIdentifier.of("metalake", "jdbc_probe_a"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of("jdbc-url", new SecretBinding("memory", "jdbc:mysql://a/db")),
+            Map.of());
+        manager.testConnection(
+            NameIdentifier.of("metalake", "jdbc_probe_b"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of("jdbc-url", new SecretBinding("memory", "jdbc:mysql://b/db")),
+            Map.of());
+        manager.testConnection(
+            NameIdentifier.of("metalake", "password_probe_a"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(PROPERTY_KEY4, new SecretBinding("memory", "password-a")),
+            Map.of());
+        manager.testConnection(
+            NameIdentifier.of("metalake", "password_probe_b"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(PROPERTY_KEY4, new SecretBinding("memory", "password-b")),
+            Map.of());
+
+        Assertions.assertEquals(2, jdbcLoaders.size());
+        Assertions.assertNotSame(jdbcLoaders.get(0), jdbcLoaders.get(1));
+        Assertions.assertEquals(2, passwordLoaders.size());
+        Assertions.assertSame(passwordLoaders.get(0), passwordLoaders.get(1));
+      } finally {
+        wrappers.forEach(CatalogManager.CatalogWrapper::retire);
+      }
+      ClassLoaderPool pool =
+          (ClassLoaderPool) FieldUtils.readField(manager, "classLoaderPool", true);
+      Assertions.assertEquals(0, pool.size());
+    }
+  }
+
+  @Test
+  void testConnectionIsolationKeyReferenceDoesNotShareClassLoader() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets))) {
+      List<IsolatedClassLoader> jdbcLoaders = new ArrayList<>();
+      List<IsolatedClassLoader> passwordLoaders = new ArrayList<>();
+      List<CatalogManager.CatalogWrapper> wrappers =
+          keepProbeWrappersOpen(manager, jdbcLoaders, passwordLoaders);
+      // The same locator keeps the same URN even when the value behind it changes, so a pooled
+      // probe would reuse the first ClassLoader.
+      SecretReference jdbcUrl = new SecretReference("reference", Map.of("path", "same-jdbc-url"));
+      SecretReference password = new SecretReference("reference", Map.of("path", "same-password"));
+      try {
+        manager.testConnection(
+            NameIdentifier.of("metalake", "jdbc_ref_probe_a"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(),
+            Map.of("jdbc-url", jdbcUrl));
+        manager.testConnection(
+            NameIdentifier.of("metalake", "jdbc_ref_probe_b"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(),
+            Map.of("jdbc-url", jdbcUrl));
+        manager.testConnection(
+            NameIdentifier.of("metalake", "password_ref_probe_a"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(),
+            Map.of(PROPERTY_KEY4, password));
+        manager.testConnection(
+            NameIdentifier.of("metalake", "password_ref_probe_b"),
+            Catalog.Type.RELATIONAL,
+            provider,
+            "comment",
+            catalogProps(),
+            Map.of(),
+            Map.of(PROPERTY_KEY4, password));
+
+        Assertions.assertEquals(2, jdbcLoaders.size());
+        Assertions.assertNotSame(jdbcLoaders.get(0), jdbcLoaders.get(1));
+        Assertions.assertEquals(2, passwordLoaders.size());
+        Assertions.assertSame(passwordLoaders.get(0), passwordLoaders.get(1));
+      } finally {
+        wrappers.forEach(CatalogManager.CatalogWrapper::retire);
+      }
+      ClassLoaderPool pool =
+          (ClassLoaderPool) FieldUtils.readField(manager, "classLoaderPool", true);
+      Assertions.assertEquals(0, pool.size());
+    }
+  }
+
+  @Test
   void testSecretRollback() throws Exception {
     try (SecretManager secrets = memorySecretManager()) {
       IdGenerator ids = new AtomicLong(4242L)::getAndIncrement;
@@ -1854,6 +3132,76 @@ public class TestCatalogManager {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testFailureAfterCatalogIsStoredKeepsSecretsUntilEntityIsRemoved(boolean deleteFails)
+      throws Exception {
+    InMemoryEntityStore store = Mockito.spy(new InMemoryEntityStore());
+    store.initialize(config);
+    store.put(metalakeEntity, true);
+    IOException deleteFailure = new IOException("catalog delete failed");
+    if (deleteFails) {
+      Mockito.doThrow(deleteFailure).when(store).delete(any(), eq(EntityType.CATALOG), eq(true));
+    }
+    IllegalStateException failure = new IllegalStateException("injected lease release failure");
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            Mockito.spy(
+                new CatalogManager(
+                    config, store, new AtomicLong(4545L)::getAndIncrement, secrets))) {
+      // The lease is released after store.put stored the catalog, and a failure there still runs
+      // the create rollback.
+      Mockito.doAnswer(
+              invocation -> {
+                CatalogManager.CatalogWrapper wrapper =
+                    Mockito.spy((CatalogManager.CatalogWrapper) invocation.callRealMethod());
+                Mockito.doAnswer(
+                        release -> {
+                          release.callRealMethod();
+                          throw failure;
+                        })
+                    .when(wrapper)
+                    .release();
+                return wrapper;
+              })
+          .when(manager)
+          .createCatalogWrapper(any(CatalogEntity.class), Mockito.anyMap());
+      NameIdentifier ident = NameIdentifier.of(metalake, "failed_after_store");
+      SecretUrn urn = writeThroughUrn("catalog", 4545L, PROPERTY_KEY4);
+
+      RuntimeException error =
+          Assertions.assertThrows(
+              RuntimeException.class,
+              () ->
+                  manager.createCatalog(
+                      ident,
+                      Catalog.Type.RELATIONAL,
+                      provider,
+                      "comment",
+                      catalogProps(),
+                      Map.of(PROPERTY_KEY4, new SecretBinding("memory", "x")),
+                      Map.of()));
+      if (deleteFails) {
+        // The catalog row is still there, so it keeps the secret it references, and the error
+        // says the catalog was left behind.
+        Assertions.assertInstanceOf(GravitinoRuntimeException.class, error);
+        Assertions.assertTrue(
+            error.getMessage().contains("failed to remove the catalog entity"), error.getMessage());
+        Assertions.assertSame(failure, error.getCause());
+        Assertions.assertArrayEquals(new Throwable[] {deleteFailure}, error.getSuppressed());
+        Assertions.assertTrue(store.exists(ident, EntityType.CATALOG));
+        Assertions.assertEquals("x", secrets.readSecret(urn));
+      } else {
+        Assertions.assertSame(failure, error);
+        Assertions.assertEquals(0, error.getSuppressed().length);
+        Assertions.assertFalse(store.exists(ident, EntityType.CATALOG));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> secrets.readSecret(urn));
+      }
+    } finally {
+      store.close();
+    }
+  }
+
   @Test
   void testSecretNoMetalake() throws Exception {
     try (SecretManager secrets = memorySecretManager();
@@ -1875,6 +3223,238 @@ public class TestCatalogManager {
                   Map.of()));
       Assertions.assertThrows(IllegalArgumentException.class, () -> secrets.readSecret(urn));
     }
+  }
+
+  @Test
+  void testCreateRejectsMaskedPlaceholderSecretBinding() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_mask_create");
+      IllegalArgumentException ex =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  manager.createCatalog(
+                      ident,
+                      Catalog.Type.RELATIONAL,
+                      provider,
+                      "comment",
+                      catalogProps(),
+                      Map.of(
+                          PROPERTY_KEY4,
+                          new SecretBinding("memory", HiddenPropertyMaskUtils.MASKED_VALUE)),
+                      Map.of()));
+      Assertions.assertTrue(ex.getMessage().contains("masked placeholder"));
+      Assertions.assertFalse(manager.catalogExists(ident));
+    }
+  }
+
+  @Test
+  void testCreateRejectsEmptySecretBindingPlaintext() {
+    Assertions.assertThrows(IllegalArgumentException.class, () -> new SecretBinding("memory", ""));
+  }
+
+  @Test
+  void testCreateRejectsUnreadableSecretReference() throws Exception {
+    try (SecretManager secrets = unreadableReferenceSecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_missing_ref");
+      IllegalArgumentException ex =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  manager.createCatalog(
+                      ident,
+                      Catalog.Type.RELATIONAL,
+                      provider,
+                      "comment",
+                      catalogProps(),
+                      Map.of(),
+                      Map.of(
+                          PROPERTY_KEY4,
+                          new SecretReference("unreadable", Map.of("path", "does-not-exist")))));
+      Assertions.assertTrue(ex.getMessage().contains("Secret not found"), ex.getMessage());
+      Assertions.assertFalse(manager.catalogExists(ident));
+    }
+  }
+
+  @Test
+  void testConnectionRejectsUnreadableSecretReference() throws Exception {
+    try (SecretManager secrets = unreadableReferenceSecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      NameIdentifier ident = NameIdentifier.of("metalake", "secret_missing_ref_probe");
+
+      // The reference cannot be read, so the probe fails before reaching the connector.
+      IllegalArgumentException ex =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  manager.testConnection(
+                      ident,
+                      Catalog.Type.RELATIONAL,
+                      provider,
+                      "comment",
+                      catalogProps(),
+                      Map.of(),
+                      Map.of(
+                          PROPERTY_KEY4,
+                          new SecretReference("unreadable", Map.of("path", "does-not-exist")))));
+      Assertions.assertTrue(ex.getMessage().contains("Secret not found"), ex.getMessage());
+      Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+    }
+  }
+
+  @Test
+  void testCatalogManageableWhenSecretMissing() throws Exception {
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, entityStore, new RandomIdGenerator(), secrets)) {
+      NameIdentifier broken = NameIdentifier.of("metalake", "secret_missing");
+      NameIdentifier healthy = NameIdentifier.of("metalake", "secret_healthy");
+      manager.createCatalog(
+          broken,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "gone-soon")),
+          Map.of());
+      manager.createCatalog(healthy, Catalog.Type.RELATIONAL, provider, "comment", catalogProps());
+
+      String urn =
+          entityStore
+              .get(broken, EntityType.CATALOG, CatalogEntity.class)
+              .getProperties()
+              .get(PROPERTY_KEY4);
+      secrets.deleteSecretsFromProperties(Map.of(PROPERTY_KEY4, urn));
+      manager.getCatalogCache().invalidate(broken);
+
+      Catalog[] listed = manager.listCatalogsInfo(broken.namespace());
+      Assertions.assertTrue(Arrays.stream(listed).anyMatch(c -> c.name().equals(broken.name())));
+      Assertions.assertTrue(Arrays.stream(listed).anyMatch(c -> c.name().equals(healthy.name())));
+
+      // Re-bind while still in use (alter requires catalog in use).
+      Assertions.assertDoesNotThrow(
+          () ->
+              manager.alterCatalog(
+                  broken,
+                  CatalogChange.setSecretBinding(
+                      PROPERTY_KEY4, new SecretBinding("memory", "rebound"))));
+      String reboundUrn =
+          entityStore
+              .get(broken, EntityType.CATALOG, CatalogEntity.class)
+              .getProperties()
+              .get(PROPERTY_KEY4);
+      Assertions.assertEquals("rebound", secrets.readSecret(SecretUrn.parse(reboundUrn)));
+
+      secrets.deleteSecretsFromProperties(Map.of(PROPERTY_KEY4, reboundUrn));
+      manager.getCatalogCache().invalidate(broken);
+      Assertions.assertDoesNotThrow(() -> manager.disableCatalog(broken));
+      Assertions.assertTrue(manager.dropCatalog(broken, true));
+      Assertions.assertTrue(manager.dropCatalog(healthy, true));
+    }
+  }
+
+  @Test
+  void testFailedCatalogStoreUpdateKeepsSecretValue() throws Exception {
+    InMemoryEntityStore store = Mockito.spy(new InMemoryEntityStore());
+    store.initialize(config);
+    store.put(metalakeEntity, true);
+    NameIdentifier ident = NameIdentifier.of(metalake, "secret_store_failure");
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, store, new RandomIdGenerator(), secrets)) {
+      manager.createCatalog(
+          ident,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          catalogProps(),
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "old")),
+          Map.of());
+      SecretUrn urn =
+          SecretUrn.parse(
+              store
+                  .get(ident, EntityType.CATALOG, CatalogEntity.class)
+                  .getProperties()
+                  .get(PROPERTY_KEY4));
+
+      // The updater stages the secrets, then the store fails to write the entity.
+      IOException failure = new IOException("catalog update failed");
+      Mockito.doAnswer(
+              invocation -> {
+                Function<CatalogEntity, CatalogEntity> updater = invocation.getArgument(3);
+                updater.apply(store.get(ident, EntityType.CATALOG, CatalogEntity.class));
+                throw failure;
+              })
+          .when(store)
+          .update(eq(ident), eq(CatalogEntity.class), eq(EntityType.CATALOG), any());
+      CatalogChange rebind =
+          CatalogChange.setSecretBinding(PROPERTY_KEY4, new SecretBinding("memory", "new"));
+      CatalogChange[][] batches = {
+        {rebind},
+        {CatalogChange.setProperty(PROPERTY_KEY4, "new")},
+        {CatalogChange.removeProperty(PROPERTY_KEY4)},
+        {CatalogChange.removeProperty(PROPERTY_KEY4), rebind},
+      };
+      for (CatalogChange[] batch : batches) {
+        RuntimeException error =
+            Assertions.assertThrows(
+                RuntimeException.class, () -> manager.alterCatalog(ident, batch));
+        Assertions.assertSame(failure, error.getCause());
+        Assertions.assertEquals("old", secrets.readSecret(urn));
+      }
+
+      // Without material the written version is current at once, so only rollback removes it.
+      secrets.getRegistry().getProvider("memory").deleteSecret(urn);
+      RuntimeException error =
+          Assertions.assertThrows(
+              RuntimeException.class, () -> manager.alterCatalog(ident, rebind));
+      Assertions.assertSame(failure, error.getCause());
+      Assertions.assertThrows(IllegalArgumentException.class, () -> secrets.readSecret(urn));
+
+      Mockito.reset(store);
+      manager.alterCatalog(ident, rebind);
+      Assertions.assertEquals("new", secrets.readSecret(urn));
+      Assertions.assertTrue(manager.dropCatalog(ident, true));
+    } finally {
+      store.close();
+    }
+  }
+
+  /**
+   * Keeps each probe wrapper open so the test can compare ClassLoaders, then the caller retires
+   * them.
+   */
+  private static List<CatalogManager.CatalogWrapper> keepProbeWrappersOpen(
+      CatalogManager manager,
+      List<IsolatedClassLoader> jdbcLoaders,
+      List<IsolatedClassLoader> passwordLoaders) {
+    List<CatalogManager.CatalogWrapper> wrappers = new ArrayList<>();
+    Mockito.doAnswer(
+            invocation -> {
+              CatalogManager.CatalogWrapper wrapper =
+                  Mockito.spy((CatalogManager.CatalogWrapper) invocation.callRealMethod());
+              // testConnection closes the wrapper before returning. Leave it open until the test
+              // has compared the loaders.
+              Mockito.doNothing().when(wrapper).close();
+              wrappers.add(wrapper);
+              IsolatedClassLoader classLoader =
+                  (IsolatedClassLoader) FieldUtils.readField(wrapper, "classLoader", true);
+              Map<String, String> validated = invocation.getArgument(1);
+              if (SecretPropertyUtils.isSecretProperty("jdbc-url", validated.get("jdbc-url"))) {
+                jdbcLoaders.add(classLoader);
+              } else {
+                passwordLoaders.add(classLoader);
+              }
+              return wrapper;
+            })
+        .when(manager)
+        .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
+    return wrappers;
   }
 
   private static Map<String, String> catalogProps() {
@@ -1914,5 +3494,42 @@ public class TestCatalogManager {
         TestReferenceSecretsProvider.class.getName());
     c.loadFromProperties(p);
     return new SecretManager(c);
+  }
+
+  private static SecretManager unreadableReferenceSecretManager() {
+    Config c = new Config(false) {};
+    Properties p = new Properties();
+    p.setProperty(SecretProviderRegistry.GRAVITINO_SECRET_PROVIDERS, "memory,unreadable");
+    p.setProperty(
+        SecretProviderRegistry.GRAVITINO_SECRET_PROVIDER_PREFIX
+            + "memory."
+            + SecretProviderRegistry.CLASS_NAME,
+        InMemorySecretsProvider.class.getName());
+    p.setProperty(
+        SecretProviderRegistry.GRAVITINO_SECRET_PROVIDER_PREFIX
+            + "unreadable."
+            + SecretProviderRegistry.CLASS_NAME,
+        TestUnreadableReferenceSecretsProvider.class.getName());
+    c.loadFromProperties(p);
+    return new SecretManager(c);
+  }
+
+  /** Catalog operations whose backend always holds one user-created schema. */
+  public static class SingleSchemaCatalogOperations extends TestCatalogOperations {
+    static final String SCHEMA_NAME = "existing_schema";
+
+    public SingleSchemaCatalogOperations() {
+      super(ImmutableMap.of());
+    }
+
+    @Override
+    public NameIdentifier[] listSchemas(Namespace namespace) {
+      return new NameIdentifier[] {NameIdentifier.of(namespace, SCHEMA_NAME)};
+    }
+
+    @Override
+    public Schema loadSchema(NameIdentifier ident) {
+      return Mockito.mock(Schema.class);
+    }
   }
 }

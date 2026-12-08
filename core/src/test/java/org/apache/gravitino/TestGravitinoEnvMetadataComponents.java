@@ -48,24 +48,32 @@ import org.apache.gravitino.catalog.PartitionNormalizeDispatcher;
 import org.apache.gravitino.catalog.PartitionOperationDispatcher;
 import org.apache.gravitino.catalog.SchemaNormalizeDispatcher;
 import org.apache.gravitino.catalog.SchemaOperationDispatcher;
+import org.apache.gravitino.catalog.SemanticModelNormalizeDispatcher;
+import org.apache.gravitino.catalog.SemanticModelOperationDispatcher;
 import org.apache.gravitino.catalog.TableNormalizeDispatcher;
 import org.apache.gravitino.catalog.TableOperationDispatcher;
 import org.apache.gravitino.catalog.TopicNormalizeDispatcher;
 import org.apache.gravitino.catalog.TopicOperationDispatcher;
 import org.apache.gravitino.catalog.ViewNormalizeDispatcher;
 import org.apache.gravitino.catalog.ViewOperationDispatcher;
+import org.apache.gravitino.domain.DomainManager;
+import org.apache.gravitino.domain.DomainNormalizeDispatcher;
+import org.apache.gravitino.hook.DomainHookDispatcher;
 import org.apache.gravitino.hook.FilesetHookDispatcher;
 import org.apache.gravitino.hook.FunctionHookDispatcher;
 import org.apache.gravitino.hook.ModelHookDispatcher;
 import org.apache.gravitino.hook.SchemaHookDispatcher;
+import org.apache.gravitino.hook.SemanticModelHookDispatcher;
 import org.apache.gravitino.hook.TableHookDispatcher;
 import org.apache.gravitino.hook.TopicHookDispatcher;
 import org.apache.gravitino.hook.ViewHookDispatcher;
+import org.apache.gravitino.listener.DomainEventDispatcher;
 import org.apache.gravitino.listener.FilesetEventDispatcher;
 import org.apache.gravitino.listener.FunctionEventDispatcher;
 import org.apache.gravitino.listener.ModelEventDispatcher;
 import org.apache.gravitino.listener.PartitionEventDispatcher;
 import org.apache.gravitino.listener.SchemaEventDispatcher;
+import org.apache.gravitino.listener.SemanticModelEventDispatcher;
 import org.apache.gravitino.listener.StatisticEventDispatcher;
 import org.apache.gravitino.listener.TableEventDispatcher;
 import org.apache.gravitino.listener.TopicEventDispatcher;
@@ -140,11 +148,19 @@ class TestGravitinoEnvMetadataComponents {
       assertNotNull(env.internalModelDispatcher());
       assertNotNull(env.internalFunctionDispatcher());
       assertNotNull(env.internalViewDispatcher());
-      assertNotNull(env.semanticModelDispatcher());
+      assertDispatcherChain(
+          env.internalSemanticModelDispatcher(),
+          SemanticModelNormalizeDispatcher.class,
+          SemanticModelOperationDispatcher.class);
+      assertDispatcherChain(
+          env.semanticModelDispatcher(),
+          SemanticModelNormalizeDispatcher.class,
+          SemanticModelOperationDispatcher.class);
       assertNotNull(env.credentialOperationDispatcher());
       assertNotNull(env.secretPropertyOperationDispatcher());
       assertNotNull(env.internalTagDispatcher());
       assertNotNull(env.internalPolicyDispatcher());
+      assertInstanceOf(DomainNormalizeDispatcher.class, env.internalDomainDispatcher());
       assertInstanceOf(StatisticManager.class, env.internalStatisticDispatcher());
       assertNotNull(env.lockManager());
       assertNotNull(env.metricsSystem());
@@ -164,6 +180,7 @@ class TestGravitinoEnvMetadataComponents {
       assertNull(env.viewDispatcher());
       assertNull(env.tagDispatcher());
       assertNull(env.policyDispatcher());
+      assertNull(env.domainDispatcher());
       assertNull(env.statisticDispatcher());
       assertNull(env.internalAccessControlDispatcher());
       assertNull(env.internalOwnerDispatcher());
@@ -227,6 +244,18 @@ class TestGravitinoEnvMetadataComponents {
 
       env.initializeFullComponents(config);
 
+      assertInstanceOf(DomainNormalizeDispatcher.class, env.internalDomainDispatcher());
+      assertDispatcherChain(
+          env.domainDispatcher(),
+          DomainEventDispatcher.class,
+          DomainNormalizeDispatcher.class,
+          DomainHookDispatcher.class,
+          DomainManager.class);
+      Object normalize = FieldUtils.readField(env.domainDispatcher(), "dispatcher", true);
+      Object hook = FieldUtils.readField(normalize, "dispatcher", true);
+      assertSame(
+          FieldUtils.readField(env.internalDomainDispatcher(), "dispatcher", true),
+          FieldUtils.readField(hook, "dispatcher", true));
       assertDispatcherChain(
           env.filesetDispatcher(),
           FilesetEventDispatcher.class,
@@ -263,6 +292,16 @@ class TestGravitinoEnvMetadataComponents {
           FunctionNormalizeDispatcher.class,
           FunctionHookDispatcher.class,
           FunctionOperationDispatcher.class);
+      assertDispatcherChain(
+          env.internalSemanticModelDispatcher(),
+          SemanticModelNormalizeDispatcher.class,
+          SemanticModelOperationDispatcher.class);
+      assertDispatcherChain(
+          env.semanticModelDispatcher(),
+          SemanticModelEventDispatcher.class,
+          SemanticModelNormalizeDispatcher.class,
+          SemanticModelHookDispatcher.class,
+          SemanticModelOperationDispatcher.class);
       assertDispatcherChain(
           env.viewDispatcher(),
           ViewEventDispatcher.class,

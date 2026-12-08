@@ -17,12 +17,58 @@
 
 import unittest
 
+from gravitino.api.authorization.securable_objects import SecurableObjects
 from gravitino.api.metadata_object import MetadataObject
 from gravitino.api.metadata_objects import MetadataObjects
+from gravitino.dto.authorization.securable_object_dto import SecurableObjectDTO
+from gravitino.dto.metadata_object_dto import MetadataObjectDTO
 from gravitino.exceptions.base import IllegalArgumentException
+from gravitino.rest.rest_utils import encode_metadata_object_name
 
 
 class TestMetadataObjects(unittest.TestCase):
+    def test_article_is_a_normalized_metalake_level_object(self):
+        article_type = MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE
+        for obj in (
+            MetadataObjects.of("Cafe\u0301", article_type),
+            MetadataObjects.of(["Cafe\u0301"], article_type),
+            MetadataObjectDTO(article_type, "Cafe\u0301"),
+        ):
+            self.assertEqual("Café", obj.full_name())
+            self.assertIsNone(MetadataObjects.parent(obj))
+            self.assertEqual("Caf%C3%A9", encode_metadata_object_name(obj))
+        with self.assertRaises(IllegalArgumentException):
+            MetadataObjects.of("article", article_type, "parent")
+        with self.assertRaises(IllegalArgumentException):
+            MetadataObjects.parse("parent.article", article_type)
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "governing domain or the metalake"
+        ):
+            SecurableObjects.parse("article", article_type, [])
+
+    def test_dotted_glossary_term_is_one_name(self):
+        name = "finance.net.revenue"
+        term_type = MetadataObject.Type.GLOSSARY_TERM
+        for obj in (
+            MetadataObjects.of(name, term_type),
+            MetadataObjectDTO(term_type, name),
+            SecurableObjectDTO(_full_name=name, _type=term_type),
+        ):
+            self.assertEqual(name, obj.name())
+            self.assertIsNone(obj.parent())
+            self.assertIsNone(MetadataObjects.parent(obj))
+        self.assertEqual(
+            "a.b%2Fc",
+            encode_metadata_object_name(MetadataObjects.of("a.b/c", term_type)),
+        )
+        for invalid in [".", "..", "   "]:
+            with self.subTest(name=invalid), self.assertRaises(
+                IllegalArgumentException
+            ):
+                encode_metadata_object_name(MetadataObjectDTO(term_type, invalid))
+        with self.assertRaises(IllegalArgumentException):
+            MetadataObjects.of(name, term_type, "finance")
+
     def test_of_with_string_name(self):
         obj = MetadataObjects.of("catalog1", MetadataObject.Type.CATALOG)
         self.assertEqual("catalog1", obj.name())
@@ -117,14 +163,15 @@ class TestMetadataObjects(unittest.TestCase):
 
         with self.assertRaisesRegex(
             IllegalArgumentException,
-            "If the length of names is 3, it must be FILESET, TABLE, TOPIC, MODEL, VIEW or FUNCTION",
+            "If the length of names is 3, it must be FILESET, TABLE, TOPIC, MODEL, VIEW, FUNCTION or SEMANTIC_MODEL",
         ):
             MetadataObjects.of(
                 ["catalog1", "schema1", "table1"], MetadataObject.Type.COLUMN
             )
 
         with self.assertRaisesRegex(
-            IllegalArgumentException, "If the length of names is 4, it must be COLUMN"
+            IllegalArgumentException,
+            "If the length of names is 4, it must be the COLUMN type",
         ):
             MetadataObjects.of(
                 ["catalog1", "schema1", "table1", "column1"], MetadataObject.Type.TABLE

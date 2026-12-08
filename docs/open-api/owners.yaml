@@ -30,6 +30,14 @@ paths:
         - access control
       summary: Set owner
       operationId: setOwner
+      description: >-
+        For a glossary term, the default authorizer allows the current term owner or the metalake
+        owner to transfer ownership. A term owner can transfer even after an explicit deny of
+        VIEW_DEFINITION or loss of CREATE_DEFINITION. Reading and editing the definition require
+        the corresponding glossary privileges.
+        For a Knowledge Base Article, the current Article owner or the metalake owner can
+        transfer ownership. The Article owner retains this permission after losing
+        CREATE_DEFINITION. MANAGE_DEFINITIONS alone does not grant transfer permission.
       requestBody:
         content:
           application/json:
@@ -44,6 +52,8 @@ paths:
           description: Returns the set operation result
           $ref: "./openapi.yaml#/components/responses/SetResponse"
 
+        "403":
+          $ref: "./openapi.yaml#/components/responses/ForbiddenErrorResponse"
         "404":
           description: Not Found - The specified owner or metadata object does not exist in the specified metalake
           content:
@@ -62,7 +72,10 @@ paths:
         - access control
       summary: Get owner
       operationId: getOwner
-      description: Returns the specified owner information in the specified metalake
+      description: >-
+        Returns the owner of a visible object, or a null owner if none is assigned.
+        For glossary terms and Knowledge Base Articles, the default authorizer returns 403
+        when the object is missing or hidden from the caller.
       responses:
         "200":
           description: Returns the owner object
@@ -73,8 +86,12 @@ paths:
               examples:
                 OwnerResponse:
                   $ref: "#/components/examples/OwnerResponse"
+        "403":
+          $ref: "./openapi.yaml#/components/responses/ForbiddenErrorResponse"
         "404":
-          description: Not Found - The specified owner does not exist in the specified metalake
+          description: >-
+            The specified metadata object does not exist in the metalake. With the default
+            authorizer, a missing glossary term or Knowledge Base Article returns 403.
           content:
             application/vnd.gravitino.v1+json:
               schema:
@@ -102,8 +119,8 @@ components:
         type:
           type: string
           enum:
-            - USER
-            - GROUP
+            - user
+            - group
           description: The type of the owner
 
     OwnerSetRequest:
@@ -118,8 +135,8 @@ components:
         type:
           type: string
           enum:
-            - USER
-            - GROUP
+            - user
+            - group
           description: The type of the owner
 
   responses:
@@ -139,7 +156,7 @@ components:
     OwnerSetRequest:
       value: {
         "name": "user1",
-        "type": "USER"
+        "type": "user"
       }
 
     OwnerResponse:
@@ -147,7 +164,7 @@ components:
         "code": 0,
         "owner": {
           "name": "user1",
-          "type": "USER",
+          "type": "user",
         }
       }
 
@@ -178,12 +195,15 @@ components:
     metadataObjectTypeOfOwner:
       name: metadataObjectType
       in: path
-      description: The type of the metadata object
+      description: The type of the metadata object. DOMAIN ownership applies to the domain and its current subdomains; encode its literal name as one path segment. A GLOSSARY_TERM name is also a single segment and may contain literal dots. Glossary term names cannot be a single or double dot, so every term name is a safe path segment.
       required: true
       schema:
         type: string
         enum:
           - "METALAKE"
+          - "DOMAIN"
+          - "GLOSSARY_TERM"
+          - "KNOWLEDGE_BASE_ARTICLE"
           - "CATALOG"
           - "SCHEMA"
           - "TABLE"

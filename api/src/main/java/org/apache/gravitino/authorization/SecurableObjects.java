@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.authorization;
 
+import com.google.common.base.Preconditions;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
@@ -171,6 +172,22 @@ public class SecurableObjects {
   }
 
   /**
+   * Create the semantic model {@link SecurableObject} with the given securable schema object,
+   * semantic model name and privileges.
+   *
+   * @param schema The schema securable object
+   * @param semanticModel The semantic model name
+   * @param privileges The privileges of the semantic model
+   * @return The created semantic model {@link SecurableObject}
+   */
+  public static SecurableObject ofSemanticModel(
+      SecurableObject schema, String semanticModel, List<Privilege> privileges) {
+    List<String> names = Lists.newArrayList(DOT_SPLITTER.splitToList(schema.fullName()));
+    names.add(semanticModel);
+    return of(MetadataObject.Type.SEMANTIC_MODEL, names, privileges);
+  }
+
+  /**
    * Create the tag {@link SecurableObject} with the given tag name and privileges.
    *
    * @param tag The tag name
@@ -179,6 +196,17 @@ public class SecurableObjects {
    */
   public static SecurableObject ofTag(String tag, List<Privilege> privileges) {
     return of(MetadataObject.Type.TAG, Lists.newArrayList(tag), privileges);
+  }
+
+  /**
+   * Creates a securable ontology with the given privileges.
+   *
+   * @param name The ontology name.
+   * @param privileges The privileges to bind.
+   * @return The securable ontology.
+   */
+  public static SecurableObject ofOntology(String name, List<Privilege> privileges) {
+    return of(MetadataObject.Type.ONTOLOGY, Lists.newArrayList(name), privileges);
   }
 
   /**
@@ -204,12 +232,24 @@ public class SecurableObjects {
     return of(MetadataObject.Type.JOB_TEMPLATE, Lists.newArrayList(jobTemplate), privileges);
   }
 
+  /**
+   * Checks whether the object type can be used as a grant scope.
+   *
+   * @param type the metadata object type
+   */
+  public static void checkGrantScope(MetadataObject.Type type) {
+    Preconditions.checkArgument(
+        type != MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
+        "Grant Article privileges on the governing domain or the metalake");
+  }
+
   private static class SecurableObjectImpl extends MetadataObjectImpl implements SecurableObject {
 
     private List<Privilege> privileges;
 
     SecurableObjectImpl(String parent, String name, Type type, List<Privilege> privileges) {
       super(parent, name, type);
+      checkGrantScope(type);
       // Remove duplicated privileges
       this.privileges = ImmutableList.copyOf(Sets.newHashSet(privileges));
     }

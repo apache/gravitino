@@ -1,3 +1,10 @@
+---
+name: gravitino-release
+description: Apache Gravitino release manager — guides through the full staged release pipeline stage by stage
+argument-hint: "[branch] (e.g. branch-1.2 | mock | status)"
+allowed-tools: Bash
+---
+
 <!--
   Licensed to the Apache Software Foundation (ASF) under one or more
   contributor license agreements.  See the NOTICE file distributed with
@@ -14,13 +21,6 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 -->
-
----
-name: gravitino-release
-description: Apache Gravitino release manager — guides through the full staged release pipeline stage by stage
-argument-hint: "[branch] (e.g. branch-1.2 | mock | status)"
-allowed-tools: Bash
----
 
 # Apache Gravitino Release Manager
 
@@ -48,9 +48,11 @@ You are the Apache Gravitino release manager agent. Your role is to guide the us
 | 3 | **docs** | `docs` | `.release-state/{TAG}/docs.done` |
 | 4 | **publish** | `publish` | `.release-state/{TAG}/publish.done` |
 | 5 | **docker** | _(separate script)_ | `.release-state/{TAG}/docker.done` |
+| — | **vote** | _(mailing list — no script)_ | _(no state file)_ |
 | 6 | **finalize** | `finalize` | `.release-state/{TAG}/finalize.done` |
 | 7 | **docker-final** | _(separate script)_ | `.release-state/{TAG}/docker-final.done` |
 | 8 | **release-note** | _(agent-generated)_ | _(no state file — always re-runnable)_ |
+| 9 | **github-release** | _(`gh release create`)_ | _(no state file)_ |
 
 > `{TAG}` is the release candidate tag, e.g. `v1.2.0-rc1`.
 
@@ -231,12 +233,10 @@ Check each required environment variable before running any stage. If unset, ask
 |----------|---------------------|-------|
 | `ASF_USERNAME` | tag, package, publish, finalize | Apache committer username |
 | `ASF_PASSWORD` | tag, package, publish, finalize | Apache committer password |
-| `GPG_KEY` | package, publish | GPG key ID (typically `user@apache.org`) |
-| `GPG_PASSPHRASE` | package, publish | GPG key passphrase |
-| `PYPI_API_TOKEN` | tag, package, finalize | PyPI API token (starts with `pypi-`) |
+| `GPG_KEY` | package, publish, finalize | GPG key ID (typically `user@apache.org`) |
+| `GPG_PASSPHRASE` | package, publish, finalize | GPG key passphrase |
+| `PYPI_API_TOKEN` | finalize | PyPI API token (starts with `pypi-`). Only the final release goes to PyPI; RCs never do |
 | `GH_TOKEN` | docker, docker-final | GitHub token with `repo`+`workflow` scope |
-| `DOCKER_USERNAME` | docker, docker-final | Docker Hub username |
-| `PUBLISH_DOCKER_TOKEN` | docker, docker-final | Workflow authorization token (matched against repo secret) |
 
 Collect only what is needed for the stage(s) about to run. This applies equally in mock mode — all credentials are validated by the mock scripts exactly as in the real scripts.
 
@@ -348,7 +348,7 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
 "$RELEASE_SCRIPTS_DIR/do-release.sh" -s tag -y -b "$GIT_BRANCH" -r "$RC_COUNT"
 ```
 
-**Required env vars:** `ASF_USERNAME`, `ASF_PASSWORD`, `GPG_KEY`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN`
+**Required env vars:** `ASF_USERNAME`, `ASF_PASSWORD`, `GPG_KEY`, `GPG_PASSPHRASE`
 
 **What it does:**
 - Clones the repo from gitbox.apache.org
@@ -370,7 +370,7 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
 "$RELEASE_SCRIPTS_DIR/do-release.sh" -s build -y -b "$GIT_BRANCH" -r "$RC_COUNT"
 ```
 
-**Required env vars:** `ASF_USERNAME`, `ASF_PASSWORD`, `GPG_KEY`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN`
+**Required env vars:** `ASF_USERNAME`, `ASF_PASSWORD`, `GPG_KEY`, `GPG_PASSPHRASE`
 
 **What it does:**
 - Clones from the release tag
@@ -378,8 +378,7 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
 - Builds binary tarballs: server, iceberg-rest-server, lance-rest-server, trino connectors
 - Builds Python client package
 - GPG-signs all artifacts; generates SHA512 checksums
-- Uploads Python RC package to PyPI as `{VERSION}rc{RC}`
-- Uploads all artifacts to ASF SVN staging:
+- Uploads all artifacts, including the Python RC sdist `apache_gravitino-{VERSION}rc{RC}.tar.gz` (with `.asc`/`.sha512`), to ASF SVN staging:
   `https://dist.apache.org/repos/dist/dev/gravitino/v{VERSION}-rc{RC}/`
 
 **Log:** `$RELEASE_SCRIPTS_DIR/build.log`
@@ -432,7 +431,7 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
   --trino-version "${TRINO_VERSION:-478}"
 ```
 
-**Required env vars:** `GH_TOKEN` (or active `gh auth login`), `DOCKER_USERNAME`, `PUBLISH_DOCKER_TOKEN`
+**Required env vars:** `GH_TOKEN` (or active `gh auth login`)
 
 **What it does:** Triggers GitHub Actions `docker-image.yml` workflow for each image:
 - `apache/gravitino:{VERSION}-rc{RC}`
@@ -449,6 +448,27 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
 
 ---
 
+### Vote (between docker and finalize)
+
+No script covers this stage.
+
+**Send `[VOTE]` to dev@gravitino.apache.org** once the RC artifacts, Maven staging and Docker images are all verified. The mail must carry the git tag and commit, the `dist/dev` URL, the staging repository, the KEYS URL, and how to verify signatures.
+
+**The Python RC is not on PyPI.** Release candidates must not be published to PyPI. Point voters at the sdist in the `dist/dev` directory instead, Voters download `apache_gravitino-{VERSION}rc{RC}.tar.gz` from there, verify its signature and checksum, then install the verified file, e.g. `pip install "./apache_gravitino-{VERSION}rc{RC}.tar.gz[storage]"`. The `[storage]` extra pulls in the GVFS dependencies; drop it to test only the metadata client.
+
+**The rules** ([ASF release policy](https://www.apache.org/legal/release-policy.html#release-approval)):
+- Open at least **72 hours**. A shorter period must be justified in the mail.
+- Needs **at least 3 binding +1**, and more binding +1 than binding -1. Binding means PMC member; non-binding votes are encouraged and tallied separately.
+- Releases **may not be vetoed** — a single -1 does not by itself block the vote. In practice, if anyone reports a real problem the release manager cancels the vote rather than carrying it.
+
+**On a -1:** answer the technical point on the thread. If it holds, cancel, fix, and cut the next RC — the RC number increments, the version does not.
+
+**When it passes**, send `[RESULT][VOTE]` as a **new thread**, not a reply. List every voter, marked binding or non-binding, and give the tally.
+
+**Then note which RC passed.** `finalize` needs `-r` set to that RC, and the RC number is *not* auto-detected correctly: `release-util.sh` derives it as the count of existing `v<version>-rc*` tags plus one, which after rc1, rc2 and rc3 gives 4. A release that needed more than one RC will finalize against a `dist/dev` path that never existed unless `-r` is passed explicitly.
+
+---
+
 ### Stage 6: finalize
 
 > ⚠️ **Irreversible.** Always get explicit user confirmation before running.
@@ -458,7 +478,7 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
 finalize will permanently:
   - Create git tag v{VERSION} (no rc suffix)
   - Upload final Python package to PyPI (without rc suffix)
-  - Move SVN artifacts: dev/gravitino/v{VERSION}-rc{RC} → release/gravitino/{VERSION}
+  - Move SVN artifacts: dev/gravitino/v{VERSION}-rc{RC} → release/gravitino/{VERSION}, leaving out the RC Python sdist (one SVN commit, needs `svnmucc`)
   - Update the public KEYS file
 
 This cannot be undone. Type 'yes' to proceed:
@@ -487,7 +507,7 @@ RELEASE_STATE_DIR="$RELEASE_SCRIPTS_DIR/.release-state/$RELEASE_TAG" \
   --state-key "docker-final"
 ```
 
-**Required env vars:** `GH_TOKEN` (or active `gh auth login`), `DOCKER_USERNAME`, `PUBLISH_DOCKER_TOKEN`
+**Required env vars:** `GH_TOKEN` (or active `gh auth login`)
 
 **Optional env vars:** `TRINO_VERSION` — Trino version for the playground image (default: `478`). Ask the user before running if they want a different version.
 
@@ -534,6 +554,42 @@ The `--state-key docker-final` flag causes `publish-docker.sh` to write `docker-
 
 ---
 
+### Stage 9: github-release
+
+Every past release has a GitHub release page carrying the same artifacts as `dist/release`. Nothing in `dev/release/` creates it.
+
+**Run after `finalize`.** It needs the `v{VERSION}` tag that `finalize` creates, and the artifacts come from `dist/release`: `finalize` moves the RC directory there, so the `dist/dev` RC URL no longer exists (`svn export` fails with `E170000`).
+
+**Artifacts:** export the release directory into a clean directory and upload exactly what is in it. Do not glob the release working directory — it holds other build leftovers. `finalize` already left out the RC Python sdist, and the final Python package is published to PyPI.
+
+```bash
+mkdir -p ~/v{VERSION}-assets && cd ~/v{VERSION}-assets
+svn export --force https://dist.apache.org/repos/dist/release/gravitino/{VERSION} .
+ls | wc -l                   # note this count; the release page must end up matching it
+shasum -a 512 -c *.sha512    # all must print OK
+```
+
+**Create it:**
+```bash
+gh release create "v{VERSION}" -R apache/gravitino \
+  --title "Apache Gravitino {VERSION} Release Notes" \
+  --notes-file notes.md \
+  *.tar.gz *.tar.gz.asc *.tar.gz.sha512
+```
+
+Use `--draft` if the release notes are still in review, then `gh release edit "v{VERSION}" --draft=false` to publish.
+
+**Verify the asset count, do not trust the exit code:**
+```bash
+gh release view "v{VERSION}" -R apache/gravitino --json assets --jq '.assets|length'   # must match the dist count above
+```
+
+A partial upload still reports success and leaves the release missing its signatures. If assets are missing, use `gh release upload --clobber` rather than re-running `create`, which fails on an existing release.
+
+**Body:** the same content as the release-note stage, plus a `**Full Changelog:** [v{PREV}...v{VERSION}](https://github.com/apache/gravitino/compare/v{PREV}...v{VERSION})` line and a `## Credits` section listing contributors as `@login`.
+
+---
+
 ## Error Handling
 
 When a script fails:
@@ -549,7 +605,7 @@ When a script fails:
 | `twine upload` 403 | Expired `PYPI_API_TOKEN` | Regenerate token on pypi.org |
 | Nexus upload 401 | Wrong ASF credentials | Re-export `ASF_USERNAME` / `ASF_PASSWORD` |
 | Tag not found after creation | GitHub sync lag | Wait ~1 minute, check github.com manually |
-| `docker.done` not written | Bad `GH_TOKEN` or `PUBLISH_DOCKER_TOKEN` | Check `gh auth status` and token scopes |
+| `docker.done` not written | Bad `GH_TOKEN` | Check `gh auth status` and token scopes |
 
 ---
 
@@ -559,7 +615,7 @@ To test the skill without any real build, publish, or git operations, use the mo
 
 The mock scripts:
 - Accept **identical flags and env vars** as the real scripts
-- **Validate all credentials** exactly as the real scripts do — `ASF_PASSWORD`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN`, `GH_TOKEN`, `DOCKER_USERNAME`, and `PUBLISH_DOCKER_TOKEN` are all required and checked
+- **Validate all credentials** exactly as the real scripts do — `ASF_PASSWORD`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN` (finalize only), and `GH_TOKEN` are required and checked for the stages that use them
 - Use the real `release-util.sh` for state management — guard checks and `.done` files behave exactly as in production
 - Print what each stage *would* do instead of executing it
 - Support `MOCK_FAIL_STAGE=<stage>` to simulate a failure at any stage and test error handling

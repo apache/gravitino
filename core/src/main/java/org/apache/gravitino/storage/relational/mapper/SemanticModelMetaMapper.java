@@ -19,6 +19,8 @@
 package org.apache.gravitino.storage.relational.mapper;
 
 import java.util.List;
+import javax.annotation.Nullable;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.storage.relational.po.SemanticModelPO;
 import org.apache.gravitino.storage.relational.po.SemanticModelVersionInfoPO;
 import org.apache.ibatis.annotations.DeleteProvider;
@@ -30,6 +32,7 @@ import org.apache.ibatis.annotations.ResultMap;
 import org.apache.ibatis.annotations.Results;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.SelectProvider;
+import org.apache.ibatis.annotations.Update;
 import org.apache.ibatis.annotations.UpdateProvider;
 
 /** A MyBatis mapper for Semantic Model identity metadata operations. */
@@ -51,9 +54,15 @@ public interface SemanticModelMetaMapper {
         @Result(property = "schemaId", column = "version_schema_id"),
         @Result(property = "semanticModelId", column = "version_semantic_model_id"),
         @Result(property = "version", column = "version"),
-        @Result(property = "semanticModelName", column = "version_semantic_model_name"),
+        @Result(property = "publicationStatus", column = "publication_status"),
+        @Result(property = "publishedBy", column = "published_by"),
+        @Result(property = "publishedAt", column = "published_at"),
         @Result(property = "semanticModelComment", column = "semantic_model_comment"),
-        @Result(property = "semanticModelDefinition", column = "semantic_model_definition"),
+        @Result(property = "datasets", column = "datasets"),
+        @Result(property = "relationships", column = "relationships"),
+        @Result(property = "metrics", column = "metrics"),
+        @Result(property = "aiContext", column = "ai_context"),
+        @Result(property = "customExtensions", column = "custom_extensions"),
         @Result(property = "properties", column = "properties"),
         @Result(property = "auditInfo", column = "version_audit_info"),
         @Result(property = "deletedAt", column = "version_deleted_at")
@@ -71,6 +80,7 @@ public interface SemanticModelMetaMapper {
         @Result(property = "catalogId", column = "catalog_id"),
         @Result(property = "schemaId", column = "schema_id"),
         @Result(property = "currentVersion", column = "current_version"),
+        @Result(property = "activeVersion", column = "active_version"),
         @Result(property = "lastVersion", column = "last_version"),
         @Result(property = "auditInfo", column = "audit_info"),
         @Result(property = "deletedAt", column = "deleted_at"),
@@ -79,15 +89,34 @@ public interface SemanticModelMetaMapper {
             javaType = SemanticModelVersionInfoPO.class,
             column =
                 "{id,version_metalake_id,version_catalog_id,version_schema_id,"
-                    + "version_semantic_model_id,version,version_semantic_model_name,"
-                    + "semantic_model_comment,semantic_model_definition,properties,"
+                    + "version_semantic_model_id,version,publication_status,published_by,published_at,"
+                    + "semantic_model_comment,datasets,relationships,metrics,ai_context,"
+                    + "custom_extensions,properties,"
                     + "version_audit_info,version_deleted_at}",
             one = @One(resultMap = "mapToSemanticModelVersionInfoPO"))
       })
   @SelectProvider(
       type = SemanticModelMetaSQLProviderFactory.class,
       method = "listSemanticModelPOsBySchemaId")
-  List<SemanticModelPO> listSemanticModelPOsBySchemaId(@Param("schemaId") Long schemaId);
+  List<SemanticModelPO> listSemanticModelPOsBySchemaId(
+      @Param("schemaId") Long schemaId,
+      @Param("selector") @Nullable SemanticModelRevisionSelector selector);
+
+  /**
+   * Lists active Semantic Model identities by stable IDs without loading definition snapshots.
+   *
+   * @param semanticModelIds the IDs to look up
+   * @return active identity rows
+   */
+  @Select({
+    "<script>",
+    "SELECT semantic_model_id AS semanticModelId, semantic_model_name AS semanticModelName,",
+    "schema_id AS schemaId FROM " + TABLE_NAME + " WHERE deleted_at = 0 AND semantic_model_id IN",
+    "<foreach collection='semanticModelIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+    "</script>"
+  })
+  List<SemanticModelPO> listSemanticModelPOsByIds(
+      @Param("semanticModelIds") List<Long> semanticModelIds);
 
   /** Lists current Semantic Model snapshots under a fully qualified schema name. */
   @ResultMap("semanticModelPOResultMap")
@@ -97,7 +126,8 @@ public interface SemanticModelMetaMapper {
   List<SemanticModelPO> listSemanticModelPOsByFullQualifiedName(
       @Param("metalakeName") String metalakeName,
       @Param("catalogName") String catalogName,
-      @Param("schemaName") String schemaName);
+      @Param("schemaName") String schemaName,
+      @Param("selector") @Nullable SemanticModelRevisionSelector selector);
 
   /** Selects an active Semantic Model ID by schema ID and name. */
   @SelectProvider(
@@ -112,7 +142,9 @@ public interface SemanticModelMetaMapper {
       type = SemanticModelMetaSQLProviderFactory.class,
       method = "selectSemanticModelMetaBySchemaIdAndName")
   SemanticModelPO selectSemanticModelMetaBySchemaIdAndName(
-      @Param("schemaId") Long schemaId, @Param("semanticModelName") String semanticModelName);
+      @Param("schemaId") Long schemaId,
+      @Param("semanticModelName") String semanticModelName,
+      @Param("selector") @Nullable SemanticModelRevisionSelector selector);
 
   /** Selects and locks an active Semantic Model identity by schema ID and name. */
   @SelectProvider(
@@ -126,7 +158,9 @@ public interface SemanticModelMetaMapper {
   @SelectProvider(
       type = SemanticModelMetaSQLProviderFactory.class,
       method = "selectSemanticModelMetaById")
-  SemanticModelPO selectSemanticModelMetaById(@Param("semanticModelId") Long semanticModelId);
+  SemanticModelPO selectSemanticModelMetaById(
+      @Param("semanticModelId") Long semanticModelId,
+      @Param("selector") SemanticModelRevisionSelector selector);
 
   /** Selects and locks a Semantic Model identity by stable ID. */
   @SelectProvider(
@@ -144,7 +178,8 @@ public interface SemanticModelMetaMapper {
       @Param("metalakeName") String metalakeName,
       @Param("catalogName") String catalogName,
       @Param("schemaName") String schemaName,
-      @Param("semanticModelName") String semanticModelName);
+      @Param("semanticModelName") String semanticModelName,
+      @Param("selector") @Nullable SemanticModelRevisionSelector selector);
 
   /** Inserts a Semantic Model identity row. */
   @InsertProvider(
@@ -160,13 +195,44 @@ public interface SemanticModelMetaMapper {
       @Param("newSemanticModelMeta") SemanticModelPO newSemanticModelPO,
       @Param("oldSemanticModelMeta") SemanticModelPO oldSemanticModelPO);
 
-  /** Soft-deletes a Semantic Model identity by stable ID and expected current version. */
+  /**
+   * Renames an identity that still has the observed name and optional expected revision, moving it
+   * to another schema when {@code newSchemaId} is given.
+   */
+  @Update(
+      """
+      <script>
+      UPDATE semantic_model_meta SET semantic_model_name = #{newName}, audit_info = #{auditInfo}
+      <if test="newSchemaId != null">, schema_id = #{newSchemaId}</if>
+      WHERE semantic_model_id = #{observed.semanticModelId}
+        AND semantic_model_name = #{observed.semanticModelName}
+        AND schema_id = #{observed.schemaId} AND deleted_at = 0
+      <if test="expectedRevision != null">AND current_version = #{expectedRevision}</if>
+      </script>
+      """)
+  int renameSemanticModel(
+      @Param("observed") SemanticModelPO observed,
+      @Param("newName") String newName,
+      @Param("newSchemaId") @Nullable Long newSchemaId,
+      @Param("auditInfo") String auditInfo,
+      @Param("expectedRevision") @Nullable Integer expectedRevision);
+
+  /** Activates a revision if it is still the latest saved revision. */
+  @Update(
+      """
+      UPDATE semantic_model_meta SET active_version = #{revision}
+      WHERE semantic_model_id = #{modelId} AND current_version = #{revision} AND deleted_at = 0
+      """)
+  int activateRevision(@Param("modelId") long modelId, @Param("revision") int revision);
+
+  /** Soft-deletes a Semantic Model identity by stable ID, observed name, and observed schema. */
   @UpdateProvider(
       type = SemanticModelMetaSQLProviderFactory.class,
       method = "softDeleteSemanticModelMetasBySemanticModelId")
   Integer softDeleteSemanticModelMetasBySemanticModelId(
       @Param("semanticModelId") Long semanticModelId,
-      @Param("currentVersion") Integer currentVersion);
+      @Param("semanticModelName") String semanticModelName,
+      @Param("schemaId") Long schemaId);
 
   /** Soft-deletes Semantic Model identities under a metalake. */
   @UpdateProvider(

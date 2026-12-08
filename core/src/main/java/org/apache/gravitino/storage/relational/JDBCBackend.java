@@ -30,9 +30,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
@@ -49,12 +52,18 @@ import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.UnsupportedEntityTypeException;
 import org.apache.gravitino.cache.BaseEntityCache;
+import org.apache.gravitino.domain.DefinitionMemberPage;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.kb.KnowledgeBaseArticleEntity;
+import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.meta.FilesetEntity;
 import org.apache.gravitino.meta.FunctionEntity;
 import org.apache.gravitino.meta.GenericEntity;
+import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.meta.GroupEntity;
 import org.apache.gravitino.meta.JobEntity;
 import org.apache.gravitino.meta.JobTemplateEntity;
@@ -70,19 +79,26 @@ import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.TopicEntity;
 import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.meta.ViewEntity;
+import org.apache.gravitino.semantic.SemanticModelMetric;
+import org.apache.gravitino.semantic.SemanticModelRevision;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.storage.relational.converters.SQLExceptionConverterFactory;
 import org.apache.gravitino.storage.relational.database.H2Database;
-import org.apache.gravitino.storage.relational.mapper.EntityChangeLogMapper;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
 import org.apache.gravitino.storage.relational.service.CatalogMetaService;
+import org.apache.gravitino.storage.relational.service.DomainMetaService;
+import org.apache.gravitino.storage.relational.service.DomainRelService;
 import org.apache.gravitino.storage.relational.service.FilesetMetaService;
 import org.apache.gravitino.storage.relational.service.FunctionMetaService;
+import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
 import org.apache.gravitino.storage.relational.service.GroupMetaService;
 import org.apache.gravitino.storage.relational.service.JobMetaService;
 import org.apache.gravitino.storage.relational.service.JobTemplateMetaService;
+import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.ModelMetaService;
 import org.apache.gravitino.storage.relational.service.ModelVersionMetaService;
+import org.apache.gravitino.storage.relational.service.OntologyMetaService;
 import org.apache.gravitino.storage.relational.service.OrphanedMetadataObjectRelationService;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
 import org.apache.gravitino.storage.relational.service.PolicyMetaService;
@@ -90,6 +106,8 @@ import org.apache.gravitino.storage.relational.service.PolicyTagRelService;
 import org.apache.gravitino.storage.relational.service.RoleMetaService;
 import org.apache.gravitino.storage.relational.service.SchemaMetaService;
 import org.apache.gravitino.storage.relational.service.SemanticModelMetaService;
+import org.apache.gravitino.storage.relational.service.SemanticModelMetricService;
+import org.apache.gravitino.storage.relational.service.SemanticModelSourceService;
 import org.apache.gravitino.storage.relational.service.StatisticMetaService;
 import org.apache.gravitino.storage.relational.service.TableColumnMetaService;
 import org.apache.gravitino.storage.relational.service.TableMetaService;
@@ -100,7 +118,6 @@ import org.apache.gravitino.storage.relational.service.ViewMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.TagValue;
-import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -129,6 +146,56 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   }
 
   @Override
+  public List<SchemaEntity> listDescendantSchemas(NameIdentifier identifier) throws IOException {
+    return SchemaMetaService.getInstance().listDescendantSchemas(identifier);
+  }
+
+  @Override
+  public SemanticModelEntity loadSemanticModelRevision(
+      NameIdentifier ident, SemanticModelRevisionSelector selector) throws IOException {
+    return SemanticModelMetaService.getInstance().getSemanticModelByIdentifier(ident, selector);
+  }
+
+  @Override
+  public SemanticModelRevision[] listSemanticModelRevisions(NameIdentifier ident)
+      throws IOException {
+    return SemanticModelMetaService.getInstance().listSemanticModelRevisions(ident);
+  }
+
+  @Override
+  public SemanticModelEntity publishSemanticModelRevision(
+      NameIdentifier ident, int revision, String principal) throws IOException {
+    return SemanticModelMetaService.getInstance().publishRevision(ident, revision, principal);
+  }
+
+  @Override
+  public List<NameIdentifier> listSemanticModelIdentifiers(Namespace namespace) throws IOException {
+    return SemanticModelMetaService.getInstance().listSemanticModelIdentifiers(namespace);
+  }
+
+  @Override
+  public SemanticModelEntity updateSemanticModel(
+      NameIdentifier ident,
+      @Nullable Integer expectedRevision,
+      boolean rename,
+      Function<SemanticModelEntity, SemanticModelEntity> updater)
+      throws IOException {
+    return SemanticModelMetaService.getInstance()
+        .updateSemanticModel(ident, expectedRevision, rename, updater);
+  }
+
+  @Override
+  public List<NameIdentifier> listSemanticModelMetrics(Namespace namespace) throws IOException {
+    return SemanticModelMetricService.getInstance().listMetrics(namespace);
+  }
+
+  @Override
+  public List<SemanticModelMetric> listSemanticModelMetricInfos(Namespace namespace)
+      throws IOException {
+    return SemanticModelMetricService.getInstance().listMetricInfos(namespace);
+  }
+
+  @Override
   public <E extends Entity & HasIdentifier> List<E> list(
       Namespace namespace, Entity.EntityType entityType, boolean allFields) throws IOException {
     switch (entityType) {
@@ -149,6 +216,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return (List<E>) FilesetMetaService.getInstance().listFilesetsByNamespace(namespace);
       case TOPIC:
         return (List<E>) TopicMetaService.getInstance().listTopicsByNamespace(namespace);
+      case GLOSSARY_TERM:
+        return (List<E>) GlossaryTermMetaService.getInstance().list(namespace);
+      case KNOWLEDGE_BASE_ARTICLE:
+        return (List<E>) KnowledgeBaseArticleMetaService.getInstance().list(namespace);
       case TAG:
         return (List<E>) TagMetaService.getInstance().listTagsByNamespace(namespace);
       case USER:
@@ -169,6 +240,8 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       case JOB_TEMPLATE:
         return (List<E>)
             JobTemplateMetaService.getInstance().listJobTemplatesByNamespace(namespace);
+      case DOMAIN:
+        return (List<E>) DomainMetaService.getInstance().listDomainsByNamespace(namespace);
       case JOB:
         return (List<E>) JobMetaService.getInstance().listJobsByNamespace(namespace);
       case TABLE_STATISTIC:
@@ -184,7 +257,14 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
 
   @Override
   public boolean exists(NameIdentifier ident, Entity.EntityType entityType) throws IOException {
+    if (entityType == Entity.EntityType.SEMANTIC_MODEL) {
+      return SemanticModelMetaService.getInstance().semanticModelExists(ident);
+    }
     try {
+      if (entityType == Entity.EntityType.KNOWLEDGE_BASE_ARTICLE) {
+        KnowledgeBaseArticleMetaService.getInstance().getIds(ident);
+        return true;
+      }
       Entity entity = get(ident, entityType);
       return entity != null;
     } catch (NoSuchEntityException ne) {
@@ -207,7 +287,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     boolean committed = false;
     try {
       insertEntity(e, true);
-      insertEntityChange(e.nameIdentifier(), e.type(), OperateType.ALTER);
+      EntityChangeLogWriter.append(e.nameIdentifier(), e.type(), OperateType.ALTER);
       if (transactionOwner) {
         SessionUtils.commitTransaction();
       }
@@ -234,7 +314,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     boolean committed = false;
     try {
       E updatedEntity = updateEntity(ident, entityType, updater);
-      insertEntityChange(ident, entityType, OperateType.ALTER);
+      EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
       if (transactionOwner) {
         SessionUtils.commitTransaction();
       }
@@ -245,6 +325,21 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         SessionUtils.rollbackTransaction();
       }
     }
+  }
+
+  @Override
+  public long getTableId(NameIdentifier identifier) {
+    return TableMetaService.getInstance().getTableIdByIdentifier(identifier);
+  }
+
+  @Override
+  public long getSemanticModelId(NameIdentifier identifier) {
+    return SemanticModelMetaService.getInstance().getSemanticModelIdByIdentifier(identifier);
+  }
+
+  @Override
+  public long getOntologyId(NameIdentifier identifier) {
+    return OntologyMetaService.getInstance().getId(identifier);
   }
 
   @Override
@@ -270,6 +365,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return (E) GroupMetaService.getInstance().getGroupByIdentifier(ident);
       case ROLE:
         return (E) RoleMetaService.getInstance().getRoleByIdentifier(ident);
+      case GLOSSARY_TERM:
+        return (E) GlossaryTermMetaService.getInstance().get(ident);
+      case KNOWLEDGE_BASE_ARTICLE:
+        return (E) KnowledgeBaseArticleMetaService.getInstance().get(ident);
       case TAG:
         return (E) TagMetaService.getInstance().getTagByIdentifier(ident);
       case MODEL:
@@ -282,12 +381,16 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return (E) PolicyMetaService.getInstance().getPolicyByIdentifier(ident);
       case JOB_TEMPLATE:
         return (E) JobTemplateMetaService.getInstance().getJobTemplateByIdentifier(ident);
+      case DOMAIN:
+        return (E) DomainMetaService.getInstance().getDomainByIdentifier(ident);
       case JOB:
         return (E) JobMetaService.getInstance().getJobByIdentifier(ident);
       case VIEW:
         return (E) ViewMetaService.getInstance().getViewByIdentifier(ident);
       case SEMANTIC_MODEL:
         return (E) SemanticModelMetaService.getInstance().getSemanticModelByIdentifier(ident);
+      case ONTOLOGY:
+        return (E) OntologyMetaService.getInstance().getEntity(ident);
       default:
         throw new UnsupportedEntityTypeException(
             "Unsupported entity type: %s for get operation", entityType);
@@ -323,6 +426,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return (List<E>) TopicMetaService.getInstance().batchGetTopicByIdentifier(identifiers);
       case MODEL:
         return (List<E>) ModelMetaService.getInstance().batchGetModelByIdentifier(identifiers);
+      case GLOSSARY_TERM:
+        return (List<E>) GlossaryTermMetaService.getInstance().batchGet(identifiers);
+      case KNOWLEDGE_BASE_ARTICLE:
+        return (List<E>) KnowledgeBaseArticleMetaService.getInstance().batchGet(identifiers);
       case TAG:
         return (List<E>) TagMetaService.getInstance().batchGetTagByIdentifier(identifiers);
       case POLICY:
@@ -332,6 +439,8 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       case JOB_TEMPLATE:
         return (List<E>)
             JobTemplateMetaService.getInstance().batchGetJobTemplateByIdentifier(identifiers);
+      case DOMAIN:
+        return (List<E>) DomainMetaService.getInstance().batchGetDomainByIdentifier(identifiers);
       case USER:
         // TODO: Add true batch SQL operations for users, roles, and views
         List<E> users = Lists.newArrayList();
@@ -399,7 +508,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     try {
       boolean deleted = deleteEntity(ident, entityType, cascade);
       if (deleted) {
-        insertEntityChange(ident, entityType, OperateType.DROP);
+        EntityChangeLogWriter.append(ident, entityType, OperateType.DROP);
       }
       if (transactionOwner) {
         SessionUtils.commitTransaction();
@@ -420,40 +529,37 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       Class<E> clazz,
       Consumer<E> postDeleteAction)
       throws IOException {
-    if (entityType != Entity.EntityType.FILESET) {
-      return RelationalBackend.super.deleteAndGet(ident, entityType, clazz, postDeleteAction);
+    switch (entityType) {
+      case KNOWLEDGE_BASE_ARTICLE:
+        return KnowledgeBaseArticleMetaService.getInstance()
+            .deleteAndGet(ident, (before, after) -> postDeleteAction.accept(clazz.cast(before)))
+            .map(clazz::cast);
+      case FILESET:
+        return deleteWithCallback(
+            ident,
+            entityType,
+            () -> clazz.cast(FilesetMetaService.getInstance().deleteFilesetAndGet(ident)),
+            postDeleteAction);
+      case ROLE:
+        return deleteWithCallback(
+            ident,
+            entityType,
+            () -> clazz.cast(RoleMetaService.getInstance().deleteRoleAndGet(ident)),
+            postDeleteAction);
+      default:
+        return RelationalBackend.super.deleteAndGet(ident, entityType, clazz, postDeleteAction);
     }
+  }
 
-    boolean transactionOwner = !SessionUtils.isInTransaction();
-    if (transactionOwner) {
-      SessionUtils.beginTransaction();
-    }
-    boolean committed = false;
-    try {
-      FilesetEntity deletedFileset;
-      try {
-        deletedFileset = FilesetMetaService.getInstance().deleteFilesetAndGet(ident);
-      } catch (NoSuchEntityException e) {
-        // Only the delete itself may report the fileset as missing. A NoSuchEntityException from
-        // any later step means the delete did happen and something else failed, which must not be
-        // reported to the caller as "there was nothing to delete".
-        return Optional.empty();
-      }
-      insertEntityChange(ident, entityType, OperateType.DROP);
-      E deletedEntity = clazz.cast(deletedFileset);
-      // Run external cleanup while the metadata delete can still be rolled back. The callback uses
-      // the same snapshot whose OCC token won above, so it cannot act on stale locations.
-      postDeleteAction.accept(deletedEntity);
-      if (transactionOwner) {
-        SessionUtils.commitTransaction();
-      }
-      committed = true;
-      return Optional.of(deletedEntity);
-    } finally {
-      if (transactionOwner && !committed) {
-        SessionUtils.rollbackTransaction();
-      }
-    }
+  @Override
+  public Optional<SchemaEntity> deleteSchemaAndGet(
+      NameIdentifier ident, boolean cascadeFunctions, Consumer<SchemaEntity> postDeleteAction)
+      throws IOException {
+    return deleteWithCallback(
+        ident,
+        Entity.EntityType.SCHEMA,
+        () -> SchemaMetaService.getInstance().deleteSchemaAndGet(ident, false, cascadeFunctions),
+        postDeleteAction);
   }
 
   @Override
@@ -496,6 +602,9 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return RoleMetaService.getInstance()
             .deleteRoleMetasByLegacyTimeline(
                 legacyTimeline, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
+      case GLOSSARY_TERM:
+        return GlossaryTermMetaService.getInstance()
+            .collect(legacyTimeline, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
       case TAG:
         return TagMetaService.getInstance()
             .deleteTagMetasByLegacyTimeline(
@@ -538,6 +647,20 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return SemanticModelMetaService.getInstance()
             .deleteSemanticModelMetasByLegacyTimeline(
                 legacyTimeline, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
+      case ONTOLOGY:
+      case ONTOLOGY_MAPPING:
+        return OntologyMetaService.getInstance()
+            .purge(
+                entityType == Entity.EntityType.ONTOLOGY_MAPPING,
+                legacyTimeline,
+                GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
+      case DOMAIN:
+        return DomainMetaService.getInstance()
+            .deleteDomainMetasByLegacyTimeline(
+                legacyTimeline, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
+      case KNOWLEDGE_BASE_ARTICLE:
+        return KnowledgeBaseArticleMetaService.getInstance()
+            .collect(legacyTimeline, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
       case AUDIT:
         return 0;
         // TODO: Implement hard delete logic for these entity types.
@@ -552,6 +675,11 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   public int softDeleteOrphanedRelations(MetadataObject.Type metadataObjectType, int limit) {
     return OrphanedMetadataObjectRelationService.getInstance()
         .softDeleteOrphanedRelations(metadataObjectType, limit);
+  }
+
+  @Override
+  public void sweepOrphanedRelations(MetadataObject.Type type, int limit) {
+    OrphanedMetadataObjectRelationService.getInstance().sweepOrphanedRelations(type, limit);
   }
 
   @Override
@@ -575,6 +703,9 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       case JOB_TEMPLATE:
       case JOB:
       case VIEW:
+      case KNOWLEDGE_BASE_ARTICLE:
+      case DOMAIN:
+      case GLOSSARY_TERM:
         // These entity types have not implemented multi-versions, so we can skip.
         return 0;
 
@@ -582,6 +713,14 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return SemanticModelMetaService.getInstance()
             .deleteSemanticModelVersionsByRetentionCount(
                 versionRetentionCount, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
+
+      case ONTOLOGY:
+      case ONTOLOGY_MAPPING:
+        return OntologyMetaService.getInstance()
+            .retireVersions(
+                entityType == Entity.EntityType.ONTOLOGY_MAPPING,
+                versionRetentionCount,
+                GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
 
       case FILESET:
         return FilesetMetaService.getInstance()
@@ -673,7 +812,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
             "All entities must be in the same namespace for batchPut operation.");
 
         StatisticMetaService.getInstance()
-            .batchInsertStatisticPOsOnDuplicateKeyUpdate(
+            .writeStatisticsWithVersion(
                 statisticEntities,
                 NameIdentifier.parse(statisticEntities.get(0).namespace().toString()),
                 Entity.EntityType.TABLE);
@@ -724,6 +863,9 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
           return (List<E>)
               TagMetaService.getInstance().listTagsForMetadataObject(nameIdentifier, identType);
         }
+      case SEMANTIC_MODEL_SOURCE_REL:
+        return (List<E>)
+            SemanticModelSourceService.getInstance().listForSource(nameIdentifier, identType);
       case POLICY_TAG_REL:
         return (List<E>)
             PolicyTagRelService.getInstance()
@@ -746,10 +888,104 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return OwnerMetaService.getInstance().batchGetOwner(nameIdentifiers, identType);
       case POLICY_TAG_REL:
         return PolicyTagRelService.getInstance().listRelations(nameIdentifiers, identType);
+      case TAG_METADATA_OBJECT_REL:
+        return TagMetaService.getInstance().listTagsForMetadataObjects(nameIdentifiers, identType);
       default:
         throw new IllegalArgumentException(
             String.format("Doesn't support the relation type %s", relType));
     }
+  }
+
+  @Override
+  public void insertDomainWithBackingTag(
+      DomainEntity domain, TagValue backingTag, Consumer<LockedDomainState> check)
+      throws IOException {
+    DomainMetaService.getInstance().insertDomainWithBackingTag(domain, backingTag, check);
+  }
+
+  @Override
+  public void insertDomainWithNewBackingTag(
+      DomainEntity domain, TagEntity backingTag, Consumer<LockedDomainState> check)
+      throws IOException {
+    DomainMetaService.getInstance().insertDomainWithNewBackingTag(domain, backingTag, check);
+  }
+
+  @Override
+  public boolean deleteDomain(NameIdentifier ident, Consumer<DomainEntity> check)
+      throws IOException {
+    return DomainMetaService.getInstance().deleteDomain(ident, check);
+  }
+
+  @Override
+  public DomainEntity updateDomainBackingTagAndGet(
+      NameIdentifier ident,
+      @Nullable TagValue backingTag,
+      AuditInfo auditInfo,
+      Consumer<LockedDomainState> check)
+      throws IOException {
+    return DomainMetaService.getInstance()
+        .updateDomainBackingTagAndGet(ident, backingTag, auditInfo, check);
+  }
+
+  @Override
+  public DomainEntity setDomainParentAndGet(
+      NameIdentifier ident,
+      NameIdentifier parentIdent,
+      AuditInfo auditInfo,
+      Consumer<LockedDomainState> check)
+      throws IOException {
+    return DomainRelService.getInstance()
+        .setDomainParentAndGet(ident, parentIdent, auditInfo, check);
+  }
+
+  @Override
+  public DomainEntity removeDomainParentAndGet(
+      NameIdentifier ident, Consumer<LockedDomainState> check) throws IOException {
+    return DomainRelService.getInstance().removeDomainParentAndGet(ident, check);
+  }
+
+  @Override
+  public DomainEntity updateDomainStatusAndGet(
+      NameIdentifier ident,
+      Domain.Status status,
+      AuditInfo auditInfo,
+      Consumer<LockedDomainState> check)
+      throws IOException {
+    return DomainRelService.getInstance().updateDomainStatusAndGet(ident, status, auditInfo, check);
+  }
+
+  @Override
+  public Map<Long, List<GenericEntity>> listDomainAssignments(
+      String metalake,
+      List<DomainEntity> domains,
+      Set<MetadataObject.Type> types,
+      Map<Long, List<GenericEntity>> selectedAssignments)
+      throws IOException {
+    return TagMetaService.getInstance()
+        .listDomainAssignments(metalake, domains, types, selectedAssignments);
+  }
+
+  @Override
+  public Map<Long, List<TagEntity>> listDirectTagsByObjectIds(
+      String metalake, MetadataObject.Type type, List<Long> objectIds) throws IOException {
+    return TagMetaService.getInstance().listDirectTagsByObjectIds(metalake, type, objectIds);
+  }
+
+  @Override
+  public List<DomainEntity> listDomainsByBackingTagIds(String metalake, List<Long> backingTagIds)
+      throws IOException {
+    return DomainMetaService.getInstance().listDomainsByBackingTagIds(metalake, backingTagIds);
+  }
+
+  @Override
+  public DefinitionMemberPage listDefinitionMembers(
+      NameIdentifier domain, int limit, int offset, Consumer<DomainEntity> authorize) {
+    return DomainMetaService.getInstance().listDefinitionMembers(domain, limit, offset, authorize);
+  }
+
+  @Override
+  public List<DomainEntity> listSubDomains(NameIdentifier parentIdent) {
+    return DomainRelService.getInstance().listSubDomains(parentIdent);
   }
 
   @Override
@@ -816,6 +1052,20 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   @Override
   public <E extends Entity & HasIdentifier> List<E> listEntitiesByRelation(RelationQuery query)
       throws IOException {
+    if (query.anchorId().isPresent()) {
+      Preconditions.checkArgument(
+          query.relationType() == SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL
+              && query.anchorEntityType() == Entity.EntityType.TAG,
+          "ID anchor is only supported when listing metadata objects for a tag");
+      return (List<E>)
+          TagMetaService.getInstance()
+              .listAssociatedMetadataObjectsForTagId(
+                  query
+                      .anchorMetalake()
+                      .orElseThrow(() -> new IllegalArgumentException("Missing anchor metalake")),
+                  query.anchorId().get(),
+                  query.relationValue().orElse(null));
+    }
     if (!query.relationValue().isPresent()) {
       return listEntitiesByRelation(
           query.relationType(),
@@ -852,7 +1102,8 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
                     update.sourceIdentifier(),
                     update.sourceEntityType(),
                     toTagValues(update.targetsToAdd()),
-                    toTagValues(update.targetsToRemove()));
+                    toTagValues(update.targetsToRemove()),
+                    update.auditInfo().orElse(null));
       case POLICY_TAG_REL:
         Preconditions.checkArgument(
             update.sourceEntityType() == Entity.EntityType.TAG,
@@ -860,7 +1111,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return (List<E>)
             PolicyTagRelService.getInstance()
                 .updateRelations(
-                    update.sourceIdentifier(), update.targetsToAdd(), update.targetsToRemove());
+                    update.sourceIdentifier(),
+                    update.targetsToAdd(),
+                    update.targetsToRemove(),
+                    update.auditInfo().orElse(null));
       default:
         Preconditions.checkArgument(
             !update.hasRelationValues(),
@@ -872,6 +1126,42 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
             update.sourceEntityType(),
             toNameIdentifiers(update.targetsToAdd()),
             toNameIdentifiers(update.targetsToRemove()));
+    }
+  }
+
+  private <E extends Entity & HasIdentifier> Optional<E> deleteWithCallback(
+      NameIdentifier ident,
+      Entity.EntityType entityType,
+      Supplier<E> deleteAction,
+      Consumer<E> postDeleteAction) {
+    boolean transactionOwner = !SessionUtils.isInTransaction();
+    if (transactionOwner) {
+      SessionUtils.beginTransaction();
+    }
+    boolean committed = false;
+    try {
+      E deletedEntity;
+      try {
+        deletedEntity = deleteAction.get();
+      } catch (NoSuchEntityException e) {
+        // Only the delete itself may report the entity as missing. A NoSuchEntityException from
+        // any later step means the delete did happen and something else failed, which must not be
+        // reported to the caller as "there was nothing to delete".
+        return Optional.empty();
+      }
+      EntityChangeLogWriter.append(ident, entityType, OperateType.DROP);
+      // Run external cleanup while the metadata delete can still be rolled back. The callback uses
+      // the same snapshot whose OCC token won above, so it cannot act on stale locations.
+      postDeleteAction.accept(deletedEntity);
+      if (transactionOwner) {
+        SessionUtils.commitTransaction();
+      }
+      committed = true;
+      return Optional.of(deletedEntity);
+    } finally {
+      if (transactionOwner && !committed) {
+        SessionUtils.rollbackTransaction();
+      }
     }
   }
 
@@ -994,6 +1284,11 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       RoleMetaService.getInstance().insertRole((RoleEntity) e, overwritten);
     } else if (e instanceof GroupEntity) {
       GroupMetaService.getInstance().insertGroup((GroupEntity) e, overwritten);
+    } else if (e instanceof GlossaryTermEntity) {
+      GlossaryTermMetaService.getInstance().insert((GlossaryTermEntity) e, overwritten);
+    } else if (e instanceof KnowledgeBaseArticleEntity) {
+      KnowledgeBaseArticleMetaService.getInstance()
+          .insert((KnowledgeBaseArticleEntity) e, overwritten);
     } else if (e instanceof TagEntity) {
       TagMetaService.getInstance().insertTag((TagEntity) e, overwritten);
     } else if (e instanceof ModelEntity) {
@@ -1011,6 +1306,8 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       PolicyMetaService.getInstance().insertPolicy((PolicyEntity) e, overwritten);
     } else if (e instanceof JobTemplateEntity) {
       JobTemplateMetaService.getInstance().insertJobTemplate((JobTemplateEntity) e, overwritten);
+    } else if (e instanceof DomainEntity) {
+      DomainMetaService.getInstance().insertDomain((DomainEntity) e, overwritten);
     } else if (e instanceof JobEntity) {
       JobMetaService.getInstance().insertJob((JobEntity) e, overwritten);
     } else if (e instanceof ViewEntity) {
@@ -1050,6 +1347,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return (E) GroupMetaService.getInstance().updateGroup(ident, updater);
       case ROLE:
         return (E) RoleMetaService.getInstance().updateRole(ident, updater);
+      case GLOSSARY_TERM:
+        return (E) GlossaryTermMetaService.getInstance().update(ident, updater);
+      case KNOWLEDGE_BASE_ARTICLE:
+        return (E) KnowledgeBaseArticleMetaService.getInstance().update(ident, updater);
       case TAG:
         return (E) TagMetaService.getInstance().updateTag(ident, updater);
       case MODEL:
@@ -1062,6 +1363,8 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return (E) PolicyMetaService.getInstance().updatePolicy(ident, updater);
       case JOB_TEMPLATE:
         return (E) JobTemplateMetaService.getInstance().updateJobTemplate(ident, updater);
+      case DOMAIN:
+        return (E) DomainMetaService.getInstance().updateDomain(ident, updater);
       case JOB:
         return (E) JobMetaService.getInstance().updateJob(ident, updater);
       case VIEW:
@@ -1095,6 +1398,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return GroupMetaService.getInstance().deleteGroup(ident);
       case ROLE:
         return RoleMetaService.getInstance().deleteRole(ident);
+      case GLOSSARY_TERM:
+        return GlossaryTermMetaService.getInstance().delete(ident);
+      case KNOWLEDGE_BASE_ARTICLE:
+        return KnowledgeBaseArticleMetaService.getInstance().delete(ident);
       case TAG:
         return TagMetaService.getInstance().deleteTag(ident);
       case MODEL:
@@ -1107,6 +1414,8 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         return PolicyMetaService.getInstance().deletePolicy(ident);
       case JOB_TEMPLATE:
         return JobTemplateMetaService.getInstance().deleteJobTemplate(ident);
+      case DOMAIN:
+        return DomainMetaService.getInstance().deleteDomain(ident);
       case JOB:
         return JobMetaService.getInstance().deleteJob(ident);
       case VIEW:
@@ -1117,16 +1426,6 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
         throw new UnsupportedEntityTypeException(
             "Unsupported entity type: %s for delete operation", entityType);
     }
-  }
-
-  private static void insertEntityChange(
-      NameIdentifier ident, Entity.EntityType entityType, OperateType operateType) {
-    String metalake = NameIdentifierUtil.getMetalake(ident);
-    String fullName = EntityChangeLogNameIdentifierCodec.encode(ident);
-    SessionUtils.doWithoutCommit(
-        EntityChangeLogMapper.class,
-        mapper -> mapper.insertEntityChange(metalake, entityType.name(), fullName, operateType));
-    EntityChangeLogDiagnostics.logAppended(metalake, entityType.name(), operateType, fullName);
   }
 
   private static boolean shouldRecordEntityDrop(Entity.EntityType entityType) {

@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
@@ -46,14 +47,20 @@ import org.apache.gravitino.authorization.Role;
 import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SupportsRoles;
 import org.apache.gravitino.authorization.User;
+import org.apache.gravitino.domain.Domain;
+import org.apache.gravitino.domain.DomainChange;
+import org.apache.gravitino.domain.DomainOperations;
 import org.apache.gravitino.dto.AuditDTO;
 import org.apache.gravitino.dto.MetalakeDTO;
+import org.apache.gravitino.dto.authorization.OwnerDTO;
 import org.apache.gravitino.dto.authorization.SecurableObjectDTO;
 import org.apache.gravitino.dto.policy.PolicyAssociationSelectorDTO;
 import org.apache.gravitino.dto.requests.CatalogCreateRequest;
 import org.apache.gravitino.dto.requests.CatalogSetRequest;
 import org.apache.gravitino.dto.requests.CatalogUpdateRequest;
 import org.apache.gravitino.dto.requests.CatalogUpdatesRequest;
+import org.apache.gravitino.dto.requests.DomainCreateRequest;
+import org.apache.gravitino.dto.requests.DomainUpdatesRequest;
 import org.apache.gravitino.dto.requests.GroupAddRequest;
 import org.apache.gravitino.dto.requests.JobRunRequest;
 import org.apache.gravitino.dto.requests.JobTemplateRegisterRequest;
@@ -77,6 +84,8 @@ import org.apache.gravitino.dto.requests.UserAddRequest;
 import org.apache.gravitino.dto.responses.BaseResponse;
 import org.apache.gravitino.dto.responses.CatalogListResponse;
 import org.apache.gravitino.dto.responses.CatalogResponse;
+import org.apache.gravitino.dto.responses.DomainListResponse;
+import org.apache.gravitino.dto.responses.DomainResponse;
 import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.ErrorResponse;
@@ -104,6 +113,7 @@ import org.apache.gravitino.dto.secret.SecretBindingDTO;
 import org.apache.gravitino.dto.secret.SecretReferenceDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogInUseException;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.GroupAlreadyExistsException;
 import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
 import org.apache.gravitino.exceptions.IllegalPrivilegeException;
@@ -130,6 +140,11 @@ import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.job.JobTemplateChange;
 import org.apache.gravitino.job.SupportsJobs;
+import org.apache.gravitino.kb.KnowledgeBaseArticleOperations;
+import org.apache.gravitino.ontology.Ontology;
+import org.apache.gravitino.ontology.OntologyChange;
+import org.apache.gravitino.ontology.OntologyDefinition;
+import org.apache.gravitino.ontology.SupportsOntologies;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.PolicyChange;
@@ -140,6 +155,8 @@ import org.apache.gravitino.rest.RESTUtils;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretReference;
 import org.apache.gravitino.secret.SupportsSecrets;
+import org.apache.gravitino.semantic.OssieDocument;
+import org.apache.gravitino.semantic.OssieFormat;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagOperations;
@@ -153,16 +170,19 @@ import org.apache.gravitino.tag.TagValueConstraint;
 public class GravitinoMetalake extends MetalakeDTO
     implements SupportsCatalogs,
         TagOperations,
+        DomainOperations,
         SupportsRoles,
         SupportsJobs,
         PolicyOperations,
-        SupportsSecrets {
+        SupportsSecrets,
+        SupportsOntologies {
   private static final String API_METALAKES_CATALOGS_PATH = "api/metalakes/%s/catalogs/%s";
   private static final String API_PERMISSION_PATH = "api/metalakes/%s/permissions/%s";
   private static final String API_METALAKES_USERS_PATH = "api/metalakes/%s/users/%s";
   private static final String API_METALAKES_GROUPS_PATH = "api/metalakes/%s/groups/%s";
   private static final String API_METALAKES_ROLES_PATH = "api/metalakes/%s/roles/%s";
   private static final String API_METALAKES_OWNERS_PATH = "api/metalakes/%s/owners/%s";
+  private static final String API_METALAKES_DOMAINS_PATH = "api/metalakes/%s/domains";
   private static final String API_METALAKES_TAGS_PATH = "api/metalakes/%s/tags";
   private static final String API_METALAKES_JOB_TEMPLATES_PATH = "api/metalakes/%s/jobs/templates";
   private static final String API_METALAKES_JOB_PATH = "api/metalakes/%s/jobs/runs";
@@ -170,6 +190,8 @@ public class GravitinoMetalake extends MetalakeDTO
   private static final String BLANK_PLACEHOLDER = "";
 
   private final RESTClient restClient;
+  private final SupportsOntologies ontologyOperations;
+  private final KnowledgeBaseArticleOperations articleOperations;
   private final MetadataObjectRoleOperations metadataObjectRoleOperations;
   private final MetadataObjectSecretOperations metadataObjectSecretOperations;
 
@@ -178,14 +200,75 @@ public class GravitinoMetalake extends MetalakeDTO
       String comment,
       Map<String, String> properties,
       AuditDTO auditDTO,
+      @Nullable OwnerDTO owner,
       RESTClient restClient) {
-    super(name, comment, properties, auditDTO);
+    super(name, comment, properties, auditDTO, owner);
     this.restClient = restClient;
+    this.ontologyOperations = new OntologyClientOperations(restClient, name);
+    this.articleOperations = new ArticleOperations(name, restClient);
     MetadataObject metalakeObject = MetadataObjects.of(null, name, MetadataObject.Type.METALAKE);
     this.metadataObjectRoleOperations =
         new MetadataObjectRoleOperations(name, metalakeObject, restClient);
     this.metadataObjectSecretOperations =
         new MetadataObjectSecretOperations(name, metalakeObject, restClient);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public String[] listOntologies() {
+    return ontologyOperations.listOntologies();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology loadOntology(String name) {
+    return ontologyOperations.loadOntology(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology createOntology(
+      String name,
+      @Nullable String comment,
+      OntologyDefinition definition,
+      Map<String, String> properties) {
+    return ontologyOperations.createOntology(name, comment, definition, properties);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology importOntology(OssieDocument document) {
+    return ontologyOperations.importOntology(document);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public OssieDocument exportOntology(String name, OssieFormat format) {
+    return ontologyOperations.exportOntology(name, format);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology alterOntology(String name, OntologyChange... changes) {
+    return ontologyOperations.alterOntology(name, changes);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean dropOntology(String name) {
+    return ontologyOperations.dropOntology(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public NameIdentifier[] listOntologyMappings(String name) {
+    return ontologyOperations.listOntologyMappings(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public KnowledgeBaseArticleOperations articleOperations() {
+    return articleOperations;
   }
 
   /**
@@ -216,9 +299,21 @@ public class GravitinoMetalake extends MetalakeDTO
    */
   @Override
   public Catalog[] listCatalogsInfo() throws NoSuchMetalakeException {
-
     Map<String, String> params = new HashMap<>();
     params.put("details", "true");
+    return listCatalogsInfo(params);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Catalog[] listCatalogsInfo(boolean includeProperties) throws NoSuchMetalakeException {
+    Map<String, String> params = new HashMap<>();
+    params.put("details", "true");
+    params.put("includeProperties", Boolean.toString(includeProperties));
+    return listCatalogsInfo(params);
+  }
+
+  private Catalog[] listCatalogsInfo(Map<String, String> params) {
     CatalogListResponse resp =
         restClient.get(
             String.format("api/metalakes/%s/catalogs", RESTUtils.encodeString(this.name())),
@@ -469,8 +564,51 @@ public class GravitinoMetalake extends MetalakeDTO
       String comment,
       Map<String, String> properties)
       throws Exception {
+    testConnection(
+        catalogName,
+        type,
+        provider,
+        comment,
+        properties,
+        Collections.emptyMap(),
+        Collections.emptyMap());
+  }
+
+  /**
+   * Test whether a catalog can be created successfully with the specified parameters, without
+   * actually creating it. Secrets are resolved the same way as in {@link #createCatalog(String,
+   * Catalog.Type, String, String, Map, Map, Map)}.
+   *
+   * @param catalogName the name of the catalog.
+   * @param type the type of the catalog.
+   * @param provider the provider of the catalog.
+   * @param comment the comment of the catalog.
+   * @param properties the properties of the catalog.
+   * @param secretBindings optional property key → binding ({@code provider} + {@code plaintext}).
+   *     The plaintext is used only for this test and is never persisted.
+   * @param secretReferences optional property key → secret locator ({@code provider} plus
+   *     provider-specific attributes).
+   * @throws Exception if the test failed.
+   */
+  @Override
+  public void testConnection(
+      String catalogName,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
     CatalogCreateRequest req =
-        new CatalogCreateRequest(catalogName, type, provider, comment, properties);
+        new CatalogCreateRequest(
+            catalogName,
+            type,
+            provider,
+            comment,
+            properties,
+            SecretBindingDTO.fromSecretBindings(secretBindings),
+            SecretReferenceDTO.fromSecretReferences(secretReferences));
     req.validate();
 
     // The response maybe a `BaseResponse` (test successfully)  or an `ErrorResponse` (test failed),
@@ -1011,6 +1149,110 @@ public class GravitinoMetalake extends MetalakeDTO
         .toArray(PolicyTagAssociation[]::new);
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public String[] listDomains() {
+    NameListResponse response =
+        restClient.get(
+            String.format(API_METALAKES_DOMAINS_PATH, RESTUtils.encodeString(name())),
+            NameListResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.domainErrorHandler());
+    response.validate();
+    return response.getNames();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Domain[] listDomainsInfo() {
+    DomainListResponse response =
+        restClient.get(
+            String.format(API_METALAKES_DOMAINS_PATH, RESTUtils.encodeString(name())),
+            ImmutableMap.of("details", "true"),
+            DomainListResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.domainErrorHandler());
+    response.validate();
+    return Arrays.stream(response.getDomains())
+        .map(dto -> new GenericDomain(dto, restClient, name()))
+        .toArray(Domain[]::new);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Domain getDomain(String name) {
+    DomainResponse response =
+        restClient.get(
+            GenericDomain.domainPath(name(), name),
+            DomainResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.domainErrorHandler());
+    response.validate();
+    return new GenericDomain(response.getDomain(), restClient, name());
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Domain createDomain(
+      String name,
+      @Nullable String comment,
+      @Nullable Map<String, String> properties,
+      String backingTag,
+      boolean createBackingTag) {
+    Preconditions.checkArgument(backingTag != null, "backingTag must not be null");
+    DomainCreateRequest request =
+        new DomainCreateRequest(
+            name,
+            comment,
+            properties,
+            null,
+            new DomainCreateRequest.BackingTag(backingTag, createBackingTag));
+    request.validate();
+    DomainResponse response =
+        restClient.post(
+            String.format(API_METALAKES_DOMAINS_PATH, RESTUtils.encodeString(name())),
+            request,
+            DomainResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.domainErrorHandler());
+    response.validate();
+    return new GenericDomain(response.getDomain(), restClient, name());
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Domain alterDomain(String name, DomainChange... changes) {
+    Preconditions.checkArgument(changes != null, "domain changes must not be null");
+    DomainUpdatesRequest request =
+        new DomainUpdatesRequest(
+            Arrays.stream(changes)
+                .map(DTOConverters::toDomainUpdateRequest)
+                .collect(Collectors.toList()));
+    request.validate();
+    DomainResponse response =
+        restClient.put(
+            GenericDomain.domainPath(name(), name),
+            request,
+            DomainResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.domainErrorHandler());
+    response.validate();
+    return new GenericDomain(response.getDomain(), restClient, name());
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean deleteDomain(String name) {
+    DropResponse response =
+        restClient.delete(
+            GenericDomain.domainPath(name(), name),
+            DropResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.domainErrorHandler());
+    response.validate();
+    return response.dropped();
+  }
+
   private String policyTagPath(String tagName) {
     return String.format(API_METALAKES_TAGS_PATH, RESTUtils.encodeString(this.name()))
         + "/"
@@ -1534,7 +1776,7 @@ public class GravitinoMetalake extends MetalakeDTO
                     "roles/%s/%s/%s/grant",
                     RESTUtils.encodeString(role),
                     object.type().name().toLowerCase(Locale.ROOT),
-                    RESTUtils.encodeString(object.fullName()))),
+                    RESTUtils.encodeMetadataObjectName(object))),
             request,
             RoleResponse.class,
             Collections.emptyMap(),
@@ -1600,7 +1842,7 @@ public class GravitinoMetalake extends MetalakeDTO
                     "roles/%s/%s/%s/revoke",
                     RESTUtils.encodeString(role),
                     object.type().name().toLowerCase(Locale.ROOT),
-                    RESTUtils.encodeString(object.fullName()))),
+                    RESTUtils.encodeMetadataObjectName(object))),
             request,
             RoleResponse.class,
             Collections.emptyMap(),
@@ -1617,7 +1859,10 @@ public class GravitinoMetalake extends MetalakeDTO
    * @param object The metadata object
    * @return The owner of the metadata object. If the metadata object doesn't set the owner, it will
    *     return Optional.empty().
-   * @throws NoSuchMetadataObjectException If the metadata object is not found.
+   * @throws ForbiddenException If the caller cannot view the owner. The default authorizer also
+   *     returns this error when a glossary term or Knowledge Base Article is missing or hidden from
+   *     the caller.
+   * @throws NoSuchMetadataObjectException If the server reports the metadata object as missing.
    */
   public Optional<Owner> getOwner(MetadataObject object) throws NoSuchMetadataObjectException {
     OwnerResponse resp =
@@ -1628,7 +1873,7 @@ public class GravitinoMetalake extends MetalakeDTO
                 String.format(
                     "%s/%s",
                     object.type().name().toLowerCase(Locale.ROOT),
-                    RESTUtils.encodeString(object.fullName()))),
+                    RESTUtils.encodeMetadataObjectName(object))),
             OwnerResponse.class,
             Collections.emptyMap(),
             ErrorHandlers.ownerErrorHandler());
@@ -1642,6 +1887,7 @@ public class GravitinoMetalake extends MetalakeDTO
    * @param object The metadata object.
    * @param ownerName The name of the owner
    * @param ownerType The type of the owner, The owner can be a user or a group.
+   * @throws ForbiddenException If the caller lacks permission to transfer ownership.
    * @throws NotFoundException If the metadata object isn't found or the owner doesn't exist.
    */
   public void setOwner(MetadataObject object, String ownerName, Owner.Type ownerType)
@@ -1656,7 +1902,7 @@ public class GravitinoMetalake extends MetalakeDTO
                 String.format(
                     "%s/%s",
                     object.type().name().toLowerCase(Locale.ROOT),
-                    RESTUtils.encodeString(object.fullName()))),
+                    RESTUtils.encodeMetadataObjectName(object))),
             request,
             SetResponse.class,
             Collections.emptyMap(),
@@ -1875,7 +2121,7 @@ public class GravitinoMetalake extends MetalakeDTO
       Preconditions.checkArgument(StringUtils.isNotBlank(name), "name must not be null or empty");
       Preconditions.checkArgument(audit != null, "audit must not be null");
 
-      return new GravitinoMetalake(name, comment, properties, audit, restClient);
+      return new GravitinoMetalake(name, comment, properties, audit, owner, restClient);
     }
   }
 
