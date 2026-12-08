@@ -626,6 +626,15 @@ class TestGlossaryManager extends TestJDBCBackend {
         IllegalArgumentException.class,
         () -> edges.add(lake, predecessor.id(), successor.id(), RelationType.REPLACED_BY));
     Assertions.assertNull(edges.replacement(lake, predecessor.id()));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            edges.validateProposedEdge(
+                lake,
+                predecessor.id(),
+                predecessor.id(),
+                RelationType.REPLACED_BY,
+                GlossaryTerm.Status.DEPRECATED));
 
     gated.publishCandidate(LAKE, predecessor.id(), pendingSource.publication().revisionId());
     Assertions.assertTrue(
@@ -674,17 +683,27 @@ class TestGlossaryManager extends TestJDBCBackend {
             .listRelations(LAKE, "Next", GlossaryManager.Direction.REPLACES, false, null)
             .isEmpty());
     Assertions.assertEquals("Next", views.getTermRevision(LAKE, "Old", 2).getReplacedBy());
-    // The store still guards against cycles in legacy graphs.
-    manager.alterTerm(LAKE, "Next", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
-    Assertions.assertTrue(
-        Assertions.assertThrows(
-                IllegalArgumentException.class,
-                () -> edges.add(lake, next.id(), old.id(), RelationType.REPLACED_BY))
-            .getMessage()
-            .contains("cycle"));
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity pending =
+        gated.alterTerm(
+            LAKE,
+            "Next",
+            TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+            TermChange.setReplacement("Old"));
+    Assertions.assertNull(views.getTerm(LAKE, "Next", null).getReplacedBy());
+    gated.publishCandidate(LAKE, next.id(), pending.publication().revisionId());
+    Assertions.assertEquals("Old", views.getTerm(LAKE, "Next", null).getReplacedBy());
+    Assertions.assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
+    Assertions.assertEquals(
+        List.of("Next"),
+        manager.listRelations(LAKE, "Old", GlossaryManager.Direction.REPLACES, false, null).stream()
+            .map(GlossaryTermEntity::name)
+            .toList());
     manager.alterTerm(LAKE, "Old", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
     Assertions.assertNull(edges.replacement(lake, old.id()));
     Assertions.assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
+    Assertions.assertEquals("Old", views.getTerm(LAKE, "Next", null).getReplacedBy());
+    Assertions.assertEquals("Next", views.getTermRevision(LAKE, "Old", 2).getReplacedBy());
   }
 
   @TestTemplate
