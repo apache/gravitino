@@ -106,6 +106,42 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testInitialContainmentIsSavedWithCandidateUntilPublication() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    manager.createTerm(LAKE, TermSpec.builder("Part").build());
+    GlossaryManager gated = approvalManager();
+    GlossaryTermViews views = new GlossaryTermViews(gated);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> views.createTerm(LAKE, TermSpec.builder("Whole").withContains("Whole").build()));
+    TermDTO candidate =
+        views.createTerm(LAKE, TermSpec.builder("Whole").withContains("Part").build());
+    long id = candidate.getPublication().getTermId();
+    long revision = candidate.getPublication().getRevisionId();
+    Assertions.assertArrayEquals(new String[] {"Part"}, candidate.getContains());
+    Assertions.assertArrayEquals(
+        new String[] {"Part"}, views.getTermRevision(LAKE, "Whole", revision).getContains());
+    Assertions.assertTrue(
+        manager
+            .listRelations(LAKE, "Part", GlossaryManager.Direction.CONTAINED_BY, false, null)
+            .isEmpty());
+
+    GlossaryManager restricted = gated.withTermVisibility(term -> !term.name().equals("Part"));
+    Assertions.assertThrows(
+        NoSuchTermException.class, () -> restricted.publishCandidate(LAKE, id, revision));
+    gated.publishCandidate(LAKE, id, revision);
+    Assertions.assertArrayEquals(
+        new String[] {"Part"}, views.getTerm(LAKE, "Whole", null).getContains());
+    Assertions.assertEquals(
+        List.of("Whole"),
+        manager
+            .listRelations(LAKE, "Part", GlossaryManager.Direction.CONTAINED_BY, false, null)
+            .stream()
+            .map(GlossaryTermEntity::name)
+            .toList());
+  }
+
+  @TestTemplate
   void testCandidateDirectionalChangesPublishTogether() throws IOException {
     createAndInsertMakeLake(LAKE);
     GlossaryManager gated = approvalManager();

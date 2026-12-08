@@ -110,6 +110,7 @@ class TestTermRequests {
           "{\"domains\":[false]}",
           "{\"broader\":[3]}",
           "{\"related\":[true]}",
+          "{\"contains\":[3]}",
           "{\"sourceRef\":42}",
           "{\"properties\":{\"key\":false}}",
           "{\"links\":[{\"label\":3,\"url\":\"https://example.org\"}]}",
@@ -243,7 +244,11 @@ class TestTermRequests {
 
   @Test
   void testProgrammaticRequests() throws Exception {
-    TermSpec spec = TermSpec.builder("Example").withBroader("Parent").build();
+    assertFalse(
+        mapper
+            .valueToTree(new TermCreateRequest(TermSpec.builder("Example").build()))
+            .has("contains"));
+    TermSpec spec = TermSpec.builder("Example").withBroader("Parent").withContains("Part").build();
     assertEquals(
         spec,
         mapper
