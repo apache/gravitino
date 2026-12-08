@@ -189,14 +189,22 @@ on_push() {
     return 0
   fi
 
-  local compare status shas sha prs pr
+  local compare status total shas count sha prs pr
   local seen_prs=" "
-  compare=$(gh api "repos/$REPO/compare/$BEFORE_SHA...$AFTER_SHA" \
-    --jq '"\(.status) \([.commits[].sha] | join(" "))"')
-  read -r status shas <<< "$compare"
+  compare=$(gh api "repos/$REPO/compare/$BEFORE_SHA...$AFTER_SHA?per_page=1" \
+    --jq '"\(.status) \(.total_commits)"')
+  read -r status total <<< "$compare"
   if [ "$status" != "ahead" ]; then
     echo "Push to $BRANCH is not ahead of the previous head ($status), skipping."
     return 0
+  fi
+  # An unpaginated compare lists at most 250 commits, so page through them all.
+  shas=$(gh api --paginate "repos/$REPO/compare/$BEFORE_SHA...$AFTER_SHA?per_page=100" \
+    --jq '.commits[].sha')
+  count=$(wc -w <<< "$shas" | tr -d '[:space:]')
+  if [ "$count" != "$total" ]; then
+    echo "Listed $count of the $total pushed commits." >&2
+    return 1
   fi
 
   for sha in $shas; do
