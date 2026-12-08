@@ -403,3 +403,26 @@ Future versions may include:
 - [Table Operations](./manage-relational-metadata-using-gravitino.md#table-operations)
 - [Delta Lake Documentation](https://docs.delta.io/)
 - [Delta Lake GitHub](https://github.com/delta-io/delta)
+
+## Dedicated Delta catalog
+
+For schema discovery from an existing Delta log, create a relational catalog with provider
+`lakehouse-delta`. Register a table through the normal table creation endpoint with an empty
+column list and an explicit location accessible to the server's Hadoop filesystem client:
+
+```json
+{
+  "name": "orders",
+  "columns": [],
+  "properties": {
+    "external": "true",
+    "location": "file:///warehouse/sales/orders"
+  }
+}
+```
+
+The provider reads the columns and partition keys from Delta Kernel on registration and load.
+The catalog stores the table name, location and Delta UUID across server restarts. A load fails
+if a different Delta table replaces the one at that location. Dropping the registration preserves
+the files. Physical creation, ALTER, PURGE, managed commits and Spark connector routing are outside
+the scope of this provider's initial release.

@@ -35,6 +35,7 @@ include("catalogs:catalog-lakehouse-iceberg")
 include("catalogs:catalog-lakehouse-paimon")
 include("catalogs:catalog-lakehouse-hudi")
 include("catalogs:catalog-lakehouse-generic")
+include("catalogs:catalog-lakehouse-delta")
 include(
   "catalogs:catalog-jdbc-common",
   "catalogs:catalog-jdbc-doris",
