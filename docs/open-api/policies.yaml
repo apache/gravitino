@@ -401,6 +401,8 @@ components:
             values:
               type: array
               nullable: false
+              items:
+                type: string
       type: object
       required:
         - type

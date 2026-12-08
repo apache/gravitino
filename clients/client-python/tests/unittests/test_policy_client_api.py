@@ -27,6 +27,7 @@ from urllib.error import HTTPError
 from gravitino import GravitinoClient
 from gravitino.api.authorization.privileges import Privilege
 from gravitino.api.policy.policy_association_selector import (
+    AllValuesSelector,
     TagValueSelector,
     TagValuesSelector,
 )
@@ -485,6 +486,57 @@ class TestPolicyClientAPI(unittest.TestCase):
                     client.add_policy_for_tag(
                         "tagA", "policyA", TagValuesSelector.of("east")
                     )
+
+    def test_selector_response_accepts_null_unused_values(self, *mock_method):
+        client = self._client()
+        policy = mock_base.build_policy_dto()
+        tag = mock_base.build_tag_dto()
+        for selector in (AllValuesSelector.get(), TagValueSelector.of("east")):
+            selector_json = PolicyAssociationSelectorDTO.from_selector(
+                selector
+            ).to_dict()
+            selector_json["values"] = None
+            with self.subTest(selector=selector.type()), patch(
+                "gravitino.utils.http_client.HTTPClient.post",
+                return_value=mock_base.mock_http_response(
+                    json.dumps(
+                        {
+                            "code": 0,
+                            "policy": "policyA",
+                            "tag": "tagA",
+                            "selector": selector_json,
+                        }
+                    )
+                ),
+            ), patch(
+                "gravitino.utils.http_client.HTTPClient.get",
+                side_effect=[
+                    mock_base.mock_http_response(PolicyResponse(0, policy).to_json()),
+                    mock_base.mock_http_response(TagResponse(0, tag).to_json()),
+                ],
+            ):
+                association = client.add_policy_for_tag("tagA", "policyA", selector)
+                self.assertEqual(selector, association.selector())
+
+    def test_named_values_response_rejects_null_array(self, *mock_method):
+        client = self._client()
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.post",
+            return_value=mock_base.mock_http_response(
+                json.dumps(
+                    {
+                        "code": 0,
+                        "policy": "policyA",
+                        "tag": "tagA",
+                        "selector": {"type": "TAG_VALUES", "values": None},
+                    }
+                )
+            ),
+        ):
+            with self.assertRaises(IllegalArgumentException):
+                client.add_policy_for_tag(
+                    "tagA", "policyA", TagValuesSelector.of("east")
+                )
 
     def test_gravitino_add_policy_for_tag_default_selector(self, *mock_method) -> None:
         policy = mock_base.build_policy_dto()

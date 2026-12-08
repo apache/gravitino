@@ -346,10 +346,10 @@ checks and response ETags.
 Each association connects one policy to one tag and stores a selector. The selector determines
 whether that association contributes the policy to an object's lookup result.
 
-| Selector     | When it matches                                                            |
-| ------------ | -------------------------------------------------------------------------- |
-| `ALL_VALUES` | The effective tag is present, including an assignment without a value.     |
-| `TAG_VALUE`  | One of the effective tag assignment values equals the specified value.     |
+| Selector     | When it matches                                                             |
+| ------------ | --------------------------------------------------------------------------- |
+| `ALL_VALUES` | The effective tag is present, including an assignment without a value.      |
+| `TAG_VALUE`  | One of the effective tag assignment values equals the specified value.      |
 | `TAG_VALUES` | Any effective assignment value equals any listed value (case-sensitive OR). |
 
 A policy may be associated with multiple tags. Association listings show those direct relations

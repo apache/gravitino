@@ -698,6 +698,8 @@ class AccessControlContentDTO(PolicyContentDTO):
 
 
 def _decode_selector_values(values):
+    if values is None:
+        return None
     Precondition.check_argument(
         isinstance(values, list) and all(isinstance(value, str) for value in values),
         "Selector values must be a JSON array of strings",

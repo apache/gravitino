@@ -307,11 +307,11 @@ client.delete_policy("retention_30d")
 Create a policy and a tag in the same metalake before associating them. Each policy-to-tag
 association has a selector:
 
-| Selector     | Match condition                                                        |
-|--------------|------------------------------------------------------------------------|
-| `ALL_VALUES` | The effective tag is present, with or without assignment values.       |
-| `TAG_VALUE`  | One effective tag assignment value equals the specified value.         |
-| `TAG_VALUES` | Any effective tag assignment value equals any listed value (OR).      |
+| Selector       | Match condition                                                          |
+| -------------- | ------------------------------------------------------------------------ |
+| `ALL_VALUES`   | The effective tag is present, with or without assignment values.         |
+| `TAG_VALUE`    | One effective tag assignment value equals the specified value.           |
+| `TAG_VALUES`   | Any effective tag assignment value equals any listed value (OR).         |
 
 The selector belongs to the association, not to the policy or the tag. An existing association
 cannot be replaced by another add request. Remove it and add it again to change its selector.
