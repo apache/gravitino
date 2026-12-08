@@ -20,6 +20,7 @@ package org.apache.gravitino.catalog.lakehouse.delta;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.delta.kernel.types.ArrayType;
 import io.delta.kernel.types.DecimalType;
@@ -40,6 +41,7 @@ class TestDeltaSchema {
             .add("id", IntegerType.INTEGER, false)
             .add("items", new MapType(StringType.STRING, new ArrayType(item, false), true), true);
     Column[] columns = DeltaSchema.columns(schema);
+    assertEquals(schema, DeltaSchema.schema(columns));
     assertEquals("id", columns[0].name());
     assertFalse(columns[0].nullable());
     assertEquals(Types.IntegerType.get(), columns[0].dataType());
@@ -50,5 +52,21 @@ class TestDeltaSchema {
                 Types.StructType.of(
                     Types.StructType.Field.notNullField("price", Types.DecimalType.of(12, 2))))),
         columns[1].dataType());
+  }
+
+  @Test
+  void rejectsUnsupportedDefinitions() {
+    assertThrows(IllegalArgumentException.class, () -> DeltaSchema.schema(new Column[0]));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> DeltaSchema.schema(new Column[] {Column.of("id", Types.LongType.unsigned(), null)}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            DeltaSchema.schema(
+                new Column[] {
+                  Column.of(
+                      "id", Types.LongType.get(), null, false, true, Column.DEFAULT_VALUE_NOT_SET)
+                }));
   }
 }

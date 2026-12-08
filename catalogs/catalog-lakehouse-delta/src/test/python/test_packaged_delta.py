@@ -102,10 +102,15 @@ def run(package, home):
     table = tables + "/orders"
     registration = {"name": "orders", "columns": [], "properties": {
         "external": "true", "location": log.parent.as_uri()}}
+    warehouse = os.environ.get("DELTA_TEST_WAREHOUSE", (home / "warehouse").as_uri())
+    managed = {"name": "events", "properties": {"external": "false"},
+               "columns": [{"name": "id", "type": "long", "nullable": True},
+                           {"name": "region", "type": "string", "nullable": True}],
+               "partitioning": [{"strategy": "identity", "fieldName": ["region"]}]}
     with server(home, base):
         request(base, "POST", "/metalakes", {"name": "test"})
         request(base, "POST", catalogs, {"name": "delta_prod", "type": "RELATIONAL",
-                                         "provider": "lakehouse-delta", "properties": {}})
+                                         "provider": "lakehouse-delta", "properties": {"warehouse": warehouse}})
         request(base, "POST", schemas, {"name": "sales"})
         invalid = dict(registration, name="missing", properties={
             "external": "true", "location": (home / "missing").as_uri()})
@@ -117,8 +122,39 @@ def run(package, home):
             raise AssertionError("Registered a path without a Delta log")
         created = request(base, "POST", tables, registration)["table"]
         assert [c["name"] for c in created["columns"]] == ["id"]
+        physical = request(base, "POST", tables, managed)["table"]
+        location = physical["properties"]["location"]
+        assert location.endswith("/sales/events"), location
+        assert physical["partitioning"] == managed["partitioning"]
+        try:
+            request(base, "POST", tables, managed)
+        except HTTPError as exc:
+            assert exc.code == 409, exc.read()
+        else:
+            raise AssertionError("Created a duplicate managed table")
     write_commit(log, 1, table_id, ["id", "amount"])
     with server(home, base):
+        reopened = request(base, "GET", tables + "/events")["table"]
+        assert reopened["properties"]["location"] == location
+        assert [c["name"] for c in reopened["columns"]] == ["id", "region"]
+        for target in (tables + "/events", schemas + "/sales?cascade=true"):
+            try:
+                request(base, "DELETE", target)
+            except HTTPError as exc:
+                assert b"managed Delta table" in exc.read()
+            else:
+                raise AssertionError(f"Removed managed registration through {target}")
+        if os.environ.get("DELTA_TEST_SPARK") == "1":
+            from pyspark.sql import SparkSession
+            spark = SparkSession.builder.appName("gravitino-managed-delta").getOrCreate()
+            try:
+                assert spark.read.format("delta").load(location).count() == 0
+                spark.createDataFrame([(1, "west")], "id long, region string").write.format(
+                    "delta").mode("append").save(location)
+                assert [tuple(r) for r in spark.read.format("delta").load(location).collect()] == [(1, "west")]
+                assert request(base, "GET", tables + "/events")["table"]["properties"]["location"] == location
+            finally:
+                spark.stop()
         loaded = request(base, "GET", table)["table"]
         assert [c["name"] for c in loaded["columns"]] == ["id", "amount"]
         assert loaded["properties"]["format"] == "delta"
