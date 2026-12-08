@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -144,6 +145,14 @@ public class TestCatalogOperations
 
   public static final String FAIL_INITIALIZE = "fail-initialize";
 
+  /** Config the connector was initialized with, for tests that inspect the probe conf. */
+  public static final AtomicReference<Map<String, String>> LAST_INIT_CONFIG =
+      new AtomicReference<>();
+
+  /** Properties passed to the pre-create connection probe, for tests that inspect them. */
+  public static final AtomicReference<Map<String, String>> LAST_PROBE_PROPERTIES =
+      new AtomicReference<>();
+
   private static final String SLASH = "/";
 
   public TestCatalogOperations(Map<String, String> config) {
@@ -162,6 +171,7 @@ public class TestCatalogOperations
   public void initialize(
       Map<String, String> config, CatalogInfo info, HasPropertyMetadata propertyMetadata)
       throws RuntimeException {
+    LAST_INIT_CONFIG.set(config == null ? Map.of() : Map.copyOf(config));
     if (config != null && "true".equals(config.get(FAIL_INITIALIZE))) {
       throw new IllegalArgumentException("Simulated: backend rejected catalog configuration");
     }
@@ -930,6 +940,7 @@ public class TestCatalogOperations
       String provider,
       String comment,
       Map<String, String> properties) {
+    LAST_PROBE_PROPERTIES.set(properties == null ? Map.of() : Map.copyOf(properties));
     if ("true".equals(properties.get(FAIL_TEST))) {
       throw new ConnectionFailedException("Connection failed");
     }

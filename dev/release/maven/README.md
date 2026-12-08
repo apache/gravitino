@@ -74,6 +74,9 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
 - Kotlin 1.9.10: [NOTICE](https://github.com/JetBrains/kotlin/blob/v1.9.10/license/NOTICE.txt),
   limited to the standard library attribution.
 - JAXB 2.3.0: [LICENSE](https://github.com/javaee/jaxb-v2/blob/2.3.0/LICENSE).
+- JAXB API 2.2.12 (pulled in by `jackson-module-jaxb-annotations` 2.22): the binary JAR
+  carries no license text. Its POM declares CDDL 1.1 (dual-licensed with GPL2 w/ CPE),
+  so the CDDL 1.1 text shared with the JAXB entry above is supplemented.
 - H2 2.2.224: [LICENSE](https://github.com/h2database/h2database/blob/version-2.2.224/LICENSE.txt).
 - Jakarta Transactions 1.3.3: [LICENSE](https://github.com/jakartaee/transactions/blob/1.3.3/LICENSE.md)
   and [NOTICE](https://github.com/jakartaee/transactions/blob/1.3.3/NOTICE.md).
@@ -86,8 +89,8 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   and [1.0.90 MIT text](https://github.com/wrandelshofer/FastDoubleParser/blob/v1.0.90/LICENSE)
   respectively. Jackson 2.18.3 also needs the Boost text identified by its parser
   NOTICE. Existing fast_float and bigint texts are preserved.
-  Versions 2.9.2/2.13.5 contain neither parser; 2.18.12, 2.21.3 and 2.21.8 already
-  include their full license texts (identical in all three). These audited versions
+  Version 2.13.5 contains neither parser; 2.18.12, 2.21.3, 2.21.8 and 2.22.4 already
+  include their full license texts (identical in all four). These audited versions
   require no supplements.
 - Reactive Streams 1.0.4: [MIT-0 LICENSE](https://github.com/reactive-streams/reactive-streams-jvm/blob/v1.0.4/LICENSE).
 - JaCoCo runtime 0.8.8: its binary `about.html` identifies EPL-2.0 and the

@@ -31,10 +31,13 @@ import org.apache.gravitino.storage.relational.service.CatalogMetaService;
 import org.apache.gravitino.storage.relational.service.DomainMetaService;
 import org.apache.gravitino.storage.relational.service.FilesetMetaService;
 import org.apache.gravitino.storage.relational.service.FunctionMetaService;
+import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
 import org.apache.gravitino.storage.relational.service.GroupMetaService;
 import org.apache.gravitino.storage.relational.service.JobTemplateMetaService;
+import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.ModelMetaService;
+import org.apache.gravitino.storage.relational.service.OntologyMetaService;
 import org.apache.gravitino.storage.relational.service.PolicyMetaService;
 import org.apache.gravitino.storage.relational.service.RoleMetaService;
 import org.apache.gravitino.storage.relational.service.SchemaMetaService;
@@ -58,7 +61,10 @@ public class RelationalEntityStoreIdResolver implements EntityIdResolver {
           Entity.EntityType.POLICY,
           Entity.EntityType.JOB,
           Entity.EntityType.JOB_TEMPLATE,
-          Entity.EntityType.DOMAIN);
+          Entity.EntityType.DOMAIN,
+          Entity.EntityType.ONTOLOGY,
+          Entity.EntityType.GLOSSARY_TERM,
+          Entity.EntityType.KNOWLEDGE_BASE_ARTICLE);
 
   private static final Set<Entity.EntityType> ENTITY_TYPES_REQUIRING_CATALOG_IDS =
       ImmutableSet.of(Entity.EntityType.CATALOG);
@@ -118,6 +124,12 @@ public class RelationalEntityStoreIdResolver implements EntityIdResolver {
 
   private NamespacedEntityId getEntityIdsRequiringMetalakeId(
       NameIdentifier nameIdentifier, Entity.EntityType type) {
+    if (type == Entity.EntityType.GLOSSARY_TERM) {
+      return GlossaryTermMetaService.getInstance().getIds(nameIdentifier);
+    }
+    if (type == Entity.EntityType.KNOWLEDGE_BASE_ARTICLE) {
+      return KnowledgeBaseArticleMetaService.getInstance().getIds(nameIdentifier);
+    }
     long metalakeId =
         MetalakeMetaService.getInstance()
             .getMetalakeIdByName(NameIdentifierUtil.getMetalake(nameIdentifier));
@@ -160,6 +172,10 @@ public class RelationalEntityStoreIdResolver implements EntityIdResolver {
             JobTemplateMetaService.getInstance()
                 .getJobTemplateIdByMetalakeIdAndName(metalakeId, nameIdentifier.name());
         return new NamespacedEntityId(jobTemplateId, metalakeId);
+
+      case ONTOLOGY:
+        return new NamespacedEntityId(
+            OntologyMetaService.getInstance().getId(metalakeId, nameIdentifier.name()), metalakeId);
 
       case DOMAIN:
         long domainId =

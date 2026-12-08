@@ -54,7 +54,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Plans a {@code commit-job}: resolve the table, skip if already queued, collect the onCommit
- * chain, drop cool-down members, check auth, and build {@link MaintenanceJobSpec}.
+ * chain, drop in-flight or cooling-down members, check auth, and build {@link MaintenanceJobSpec}.
  */
 public class CommitJobPlanner {
 
@@ -160,20 +160,12 @@ public class CommitJobPlanner {
         return Optional.empty();
       }
 
-      long nowMs = System.currentTimeMillis();
       List<PolicyEntity> readyPolicies = new ArrayList<>();
       for (PolicyEntity policy : chain) {
-        Long contentMinInterval = null;
-        if (policy.content() instanceof ExecutablePolicyContent) {
-          contentMinInterval =
-              ((ExecutablePolicyContent) policy.content()).executionSpec().minIntervalMs();
-        }
-        long minIntervalMs =
-            MaintenanceMinIntervalConfigs.resolve(
-                gravitinoConfig, policy.policyType(), contentMinInterval);
-        if (actionManager.isCoolingDown(tableId, policy.id(), minIntervalMs, nowMs)) {
+        long minIntervalMs = MaintenanceMinIntervalConfigs.minIntervalMs(gravitinoConfig, policy);
+        if (!actionManager.canStart(tableId, policy.id(), minIntervalMs)) {
           LOG.debug(
-              "Dropping type {} policy {} from commit-job schedule for table {} (within minIntervalMs={})",
+              "Dropping type {} policy {} from commit-job schedule for table {} (in-flight or within minIntervalMs={})",
               policy.policyType(),
               policy.id(),
               tableId,
@@ -184,7 +176,7 @@ public class CommitJobPlanner {
       }
       if (readyPolicies.isEmpty()) {
         LOG.debug(
-            "Skipping commit-job schedule for table {}: all onCommit types within minIntervalMs",
+            "Skipping commit-job schedule for table {}: all onCommit types in-flight or within minIntervalMs",
             tableId);
         return Optional.empty();
       }

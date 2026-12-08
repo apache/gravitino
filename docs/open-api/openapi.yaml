@@ -22,7 +22,7 @@ info:
   license:
     name: Apache 2.0
     url: https://www.apache.org/licenses/LICENSE-2.0.html
-  version: 2.0.0-SNAPSHOT
+  version: 2.1.0-SNAPSHOT
   description: |
     Defines the specification for the first version of the Gravitino REST API.
 
@@ -68,6 +68,50 @@ paths:
   /metalakes/{name}:
     # escape the path name by replacing `{ }` with `%7B %7D`
     $ref: "./metalakes.yaml#/paths/~1metalakes~1%7Bname%7D"
+
+  /metalakes/{metalake}/terms:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms"
+
+  /metalakes/{metalake}/terms/{term}:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D"
+
+  /metalakes/{metalake}/terms/{term}/objects:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1objects"
+
+  /metalakes/{metalake}/objects/{type}/{fullName}/terms:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1objects~1%7Btype%7D~1%7BfullName%7D~1terms"
+
+  /metalakes/{metalake}/objects/semantic_model/{fullName}/metrics/{metric}/terms:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1objects~1semantic_model~1%7BfullName%7D~1metrics~1%7Bmetric%7D~1terms"
+
+  /metalakes/{metalake}/terms/{term}/revisions:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1revisions"
+
+  /metalakes/{metalake}/terms/{term}/revisions/{revision}:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1revisions~1%7Brevision%7D"
+
+  /metalakes/{metalake}/terms/{term}/hierarchy:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1hierarchy"
+  /metalakes/{metalake}/terms/{term}/relations:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1relations"
+
+  /metalakes/{metalake}/kb-articles:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles"
+
+  /metalakes/{metalake}/kb-articles/{article}:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D"
+
+  /metalakes/{metalake}/kb-articles/{article}/content:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1content"
+
+  /metalakes/{metalake}/kb-articles/{article}/terms:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1terms"
+
+  /metalakes/{metalake}/kb-articles/{article}/objects:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1objects"
+
+  /metalakes/{metalake}/kb-articles/{article}/domains/{domain}:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1domains~1%7Bdomain%7D"
 
   /metalakes/{metalake}/tags:
     $ref: "./tags.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1tags"
@@ -168,6 +212,33 @@ paths:
   /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/views/{view}:
     $ref: "./views.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1views~1%7Bview%7D"
 
+  /metalakes/{metalake}/ontologies:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1ontologies"
+
+  /metalakes/{metalake}/ontologies/ossie:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1ontologies~1ossie"
+
+  /metalakes/{metalake}/ontologies/{ontology}:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1ontologies~1%7Bontology%7D"
+
+  /metalakes/{metalake}/ontologies/{ontology}/ossie:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1ontologies~1%7Bontology%7D~1ossie"
+
+  /metalakes/{metalake}/ontologies/{ontology}/mappings:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1ontologies~1%7Bontology%7D~1mappings"
+
+  /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/ontology-mappings:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1semantic-models~1%7BsemanticModel%7D~1ontology-mappings"
+
+  /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/ontology-mappings/ossie:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1semantic-models~1%7BsemanticModel%7D~1ontology-mappings~1ossie"
+
+  /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/ontology-mappings/{mapping}:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1semantic-models~1%7BsemanticModel%7D~1ontology-mappings~1%7Bmapping%7D"
+
+  /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/ontology-mappings/{mapping}/ossie:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1semantic-models~1%7BsemanticModel%7D~1ontology-mappings~1%7Bmapping%7D~1ossie"
+
   /metalakes/{metalake}/objects/{metadataObjectType}/{metadataObjectFullName}/semantic-model-datasets:
     $ref: "./semantic-models.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1objects~1%7BmetadataObjectType%7D~1%7BmetadataObjectFullName%7D~1semantic-model-datasets"
 
@@ -185,6 +256,15 @@ paths:
 
   /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/ossie:
     $ref: "./semantic-models.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1semantic-models~1%7BsemanticModel%7D~1ossie"
+
+  /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/revisions:
+    $ref: "./semantic-models.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1semantic-models~1%7BsemanticModel%7D~1revisions"
+
+  /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/revisions/{revision}:
+    $ref: "./semantic-models.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1semantic-models~1%7BsemanticModel%7D~1revisions~1%7Brevision%7D"
+
+  /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/revisions/{revision}/ossie:
+    $ref: "./semantic-models.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1semantic-models~1%7BsemanticModel%7D~1revisions~1%7Brevision%7D~1ossie"
 
   /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/functions:
     $ref: "./functions.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1catalogs~1%7Bcatalog%7D~1schemas~1%7Bschema%7D~1functions"
@@ -296,6 +376,9 @@ paths:
 
   /metalakes/{metalake}/domains/{domain}/objects:
     $ref: "./domains.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1domains~1%7Bdomain%7D~1objects"
+
+  /metalakes/{metalake}/domains/{domain}/definition-members:
+    $ref: "./domains.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1domains~1%7Bdomain%7D~1definition-members"
 
   /metalakes/{metalake}/objects/{type}/{fullName}/domains:
     $ref: "./domains.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1objects~1%7Btype%7D~1%7BfullName%7D~1domains"
@@ -722,6 +805,7 @@ components:
           - "TABLE"
           - "VIEW"
           - "SEMANTIC_MODEL"
+          - "ONTOLOGY"
           - "COLUMN"
           - "FILESET"
           - "TOPIC"

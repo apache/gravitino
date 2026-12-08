@@ -53,8 +53,8 @@ cp -r agent-skills/gravitino-release .claude/skills/
 - **`gh` CLI** installed and authenticated (`gh auth login`)
 - Apache committer credentials (`ASF_USERNAME`, `ASF_PASSWORD`)
 - GPG key set up for signing (`GPG_KEY`, `GPG_PASSPHRASE`)
-- PyPI API token (`PYPI_API_TOKEN`) for Python package publishing
-- Docker Hub credentials and GitHub token for Docker stages
+- PyPI API token (`PYPI_API_TOKEN`) for publishing the final Python package (finalize step only)
+- An authenticated `gh` CLI or `GH_TOKEN` (with `repo` and `workflow` scopes) for Docker stages; Docker Hub credentials come from the ASF-provided repository secrets
 
 The skill will prompt you for any missing credentials before each stage runs.
 

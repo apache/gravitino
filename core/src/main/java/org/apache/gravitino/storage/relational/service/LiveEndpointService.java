@@ -19,7 +19,14 @@
 package org.apache.gravitino.storage.relational.service;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Multimaps;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
@@ -49,42 +56,104 @@ public final class LiveEndpointService {
    */
   public static void lockLiveEndpoint(
       NameIdentifier identifier, Entity.EntityType type, NamespacedEntityId observed) {
+    lockLiveEndpoints(List.of(new Endpoint(identifier, type, observed)));
+  }
+
+  /** A name and its stable identity observed while planning a relation write. */
+  public record Endpoint(
+      NameIdentifier identifier, Entity.EntityType type, NamespacedEntityId ids) {}
+
+  record Row(int depth, Entity.EntityType type, long id) {}
+
+  /**
+   * Resolves normalized column identifiers by their exact stored names, in batches per table. Each
+   * result includes the table's current identity chain.
+   */
+  public static Map<NameIdentifier, NamespacedEntityId> resolveColumnIds(
+      Collection<NameIdentifier> columns) {
+    Map<NameIdentifier, NamespacedEntityId> result = new HashMap<>();
+    var resolver = new RelationalEntityStoreIdResolver();
+    Multimaps.index(columns, NameIdentifier::namespace)
+        .asMap()
+        .forEach(
+            (namespace, group) -> {
+              var table = NameIdentifier.of(namespace.levels());
+              try {
+                var tableIds = resolver.getEntityIds(table, Entity.EntityType.TABLE);
+                var names = group.stream().map(NameIdentifier::name).distinct().toList();
+                var ids =
+                    TableColumnMetaService.getInstance()
+                        .getColumnIdsByTableIdAndNames(tableIds.entityId(), names);
+                for (NameIdentifier column : group) {
+                  result.put(
+                      column, new NamespacedEntityId(ids.get(column.name()), tableIds.fullIds()));
+                }
+              } catch (NoSuchEntityException missing) {
+                throw new NoSuchEntityException(
+                    missing, "Cannot resolve column in table %s: %s", table, missing.getMessage());
+              }
+            });
+    return result;
+  }
+
+  /** Locks the union of the endpoint chains in hierarchy and ID order and checks every identity. */
+  public static void lockLiveEndpoints(Collection<Endpoint> endpoints) {
     Preconditions.checkState(
         SessionUtils.isInTransaction(), "A transaction is required to lock a live endpoint");
-    long[] namespaceIds = observed.namespaceIds();
-    if (type == Entity.EntityType.METALAKE) {
-      lock(identifier, type, observed.entityId());
-    } else {
-      checkNamespaceDepth(type, namespaceIds, 1);
-      lock(identifier, Entity.EntityType.METALAKE, namespaceIds[0]);
-      if (type == Entity.EntityType.CATALOG) {
-        lock(identifier, type, observed.entityId());
-      } else if (namespaceIds.length > 1) {
-        lock(identifier, Entity.EntityType.CATALOG, namespaceIds[1]);
-        if (type == Entity.EntityType.SCHEMA) {
-          lock(identifier, type, observed.entityId());
-        } else {
-          checkNamespaceDepth(type, namespaceIds, 3);
-          lock(identifier, Entity.EntityType.SCHEMA, namespaceIds[2]);
-          if (type == Entity.EntityType.COLUMN) {
-            checkNamespaceDepth(type, namespaceIds, 4);
-            lock(identifier, Entity.EntityType.TABLE, namespaceIds[3]);
-          } else {
-            lock(identifier, type, observed.entityId());
-          }
+    var rows =
+        new TreeMap<Row, NameIdentifier>(
+            Comparator.comparingInt(Row::depth)
+                .thenComparing(Row::type)
+                .thenComparingLong(Row::id));
+    for (Endpoint endpoint : endpoints) {
+      var type = endpoint.type();
+      long[] parents = endpoint.ids().namespaceIds();
+      if (type != Entity.EntityType.METALAKE) {
+        checkNamespaceDepth(type, parents, 1);
+        rows.put(new Row(0, Entity.EntityType.METALAKE, parents[0]), endpoint.identifier());
+      }
+      if (parents.length > 1) {
+        rows.put(new Row(1, Entity.EntityType.CATALOG, parents[1]), endpoint.identifier());
+        if (type != Entity.EntityType.SCHEMA) {
+          checkNamespaceDepth(type, parents, 3);
+          rows.put(new Row(2, Entity.EntityType.SCHEMA, parents[2]), endpoint.identifier());
         }
+      }
+      if (type == Entity.EntityType.COLUMN) {
+        checkNamespaceDepth(type, parents, 4);
+        rows.put(new Row(3, Entity.EntityType.TABLE, parents[3]), endpoint.identifier());
       } else {
-        lock(identifier, type, observed.entityId());
+        rows.put(new Row(parents.length, type, endpoint.ids().entityId()), endpoint.identifier());
       }
     }
-
-    // An earlier name lookup in this transaction may be in MyBatis's first-level cache. The
-    // locking reads above must be followed by a database read of the current name-to-ID chain.
+    rows.forEach((row, name) -> lock(name, row.type(), row.id()));
     SessionUtils.clearSessionCache();
-    NamespacedEntityId current =
-        new RelationalEntityStoreIdResolver().getEntityIds(identifier, type);
-    if (!Arrays.equals(current.fullIds(), observed.fullIds())) {
-      throw missing(identifier, type);
+    var columns =
+        endpoints.stream()
+            .filter(e -> e.type() == Entity.EntityType.COLUMN)
+            .map(Endpoint::identifier)
+            .distinct()
+            .toList();
+    var columnIds = resolveColumnIds(columns);
+    var resolver = new RelationalEntityStoreIdResolver();
+    for (Endpoint endpoint : endpoints) {
+      NamespacedEntityId current;
+      try {
+        current =
+            endpoint.type() == Entity.EntityType.COLUMN
+                ? columnIds.get(endpoint.identifier())
+                : resolver.getEntityIds(endpoint.identifier(), endpoint.type());
+      } catch (NoSuchEntityException missing) {
+        // Storage lookups can report only the leaf name. Keep the full target for batch callers.
+        throw new NoSuchEntityException(
+            missing,
+            NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
+            endpoint.type(),
+            endpoint.identifier());
+      }
+      if (!Arrays.equals(current.fullIds(), endpoint.ids().fullIds())) {
+        throw missing(endpoint.identifier(), endpoint.type());
+      }
     }
   }
 

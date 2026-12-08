@@ -24,7 +24,32 @@ plugins {
   id("idea")
 }
 
+// hadoop-hdfs is a 6 MB jar of HDFS server classes. The HDFS client classes are in
+// hadoop-client-api, so only its hdfs-default.xml (the defaults HdfsConfiguration loads) is packaged,
+// inside this module's jar.
+val hdfsDefaults: Configuration by configurations.creating {
+  isCanBeConsumed = false
+  isCanBeResolved = true
+  isTransitive = false
+}
+
+// Keeps the Jackson artifacts brought in by Iceberg on the Jackson version of the catalog. The BOM
+// sits in a dedicated configuration so that it only applies to this module and is not exported to
+// the modules that depend on it.
+val jacksonBom: Configuration by configurations.creating {
+  isCanBeConsumed = false
+  isCanBeResolved = false
+}
+listOf(
+  "compileClasspath",
+  "runtimeClasspath",
+  "testCompileClasspath",
+  "testRuntimeClasspath"
+).forEach {
+  configurations.named(it) { extendsFrom(jacksonBom) }
+}
 dependencies {
+  jacksonBom(platform(libs.jackson.bom))
   // Force upgrade for outdated transitive libthrift pulled by Hive Metastore
   constraints {
     implementation(libs.thrift)
@@ -79,10 +104,8 @@ dependencies {
   // Iceberg 1.10 requires Hadoop 3.3+ APIs like FileSystem.openFile() and FsTracer.get()
   implementation(libs.hadoop3.client.api)
   implementation(libs.hadoop3.client.runtime)
-  // use hdfs-default.xml
-  implementation(libs.hadoop3.hdfs) {
-    exclude("*")
-  }
+  // Only hdfs-default.xml is needed from hadoop-hdfs, see the jar task below.
+  hdfsDefaults(libs.hadoop3.hdfs)
   implementation(libs.hive2.metastore) {
     exclude("co.cask.tephra")
     exclude("com.github.spotbugs")
@@ -130,5 +153,14 @@ dependencies {
   testImplementation(libs.mockito.core)
   testImplementation(libs.sqlite.jdbc)
 
+  testRuntimeOnly(libs.hadoop3.hdfs) {
+    exclude("*")
+  }
   testRuntimeOnly(libs.junit.jupiter.engine)
+}
+
+tasks.jar {
+  from({ hdfsDefaults.map { zipTree(it) } }) {
+    include("hdfs-default.xml")
+  }
 }

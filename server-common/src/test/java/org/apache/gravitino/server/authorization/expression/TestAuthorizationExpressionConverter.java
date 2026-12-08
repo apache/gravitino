@@ -22,11 +22,87 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import org.apache.gravitino.policy.AccessControlContent;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 /** Test for {@link AuthorizationExpressionConverter} */
 public class TestAuthorizationExpressionConverter {
+
+  /** Tests that every supported tag privilege uses the composition adapter. */
+  @Test
+  public void testTagConferrableMacrosUseComposition() {
+    String schemaScopes = "METALAKE,CATALOG,SCHEMA,";
+    Map<String, String> expectedScopes =
+        Map.ofEntries(
+            Map.entry("SELECT_TABLE", schemaScopes + "TABLE"),
+            Map.entry("MODIFY_TABLE", schemaScopes + "TABLE"),
+            Map.entry("PROBE_TABLE_LIKE", schemaScopes + "(TABLE != null ? TABLE : VIEW)"),
+            Map.entry("SELECT_VIEW", schemaScopes + "VIEW"),
+            Map.entry("READ_FILESET", schemaScopes + "FILESET"),
+            Map.entry("WRITE_FILESET", schemaScopes + "FILESET"),
+            Map.entry("CONSUME_TOPIC", schemaScopes + "TOPIC"),
+            Map.entry("PRODUCE_TOPIC", schemaScopes + "TOPIC"),
+            Map.entry("USE_MODEL", schemaScopes + "MODEL"),
+            Map.entry("EXECUTE_FUNCTION", schemaScopes + "FUNCTION"),
+            Map.entry("USE_SEMANTIC_MODEL", schemaScopes + "SEMANTIC_MODEL"),
+            Map.entry("USE_ONTOLOGY", "METALAKE,ONTOLOGY"));
+    Assertions.assertEquals(
+        AccessControlContent.PERMITTED_PRIVILEGES.stream()
+            .map(Enum::name)
+            .collect(Collectors.toSet()),
+        expectedScopes.keySet());
+    expectedScopes.forEach(
+        (privilege, scopes) ->
+            Assertions.assertEquals(
+                "tagAuthorization.authorize(principal,METALAKE_NAME,{"
+                    + scopes
+                    + "},@org.apache.gravitino.authorization.Privilege$Name@"
+                    + privilege
+                    + ",authorizationContext)",
+                AuthorizationExpressionConverter.convertToOgnlExpression("ANY_" + privilege),
+                privilege));
+  }
+
+  /** Checks that production expressions do not bypass privilege composition. */
+  @Test
+  public void testNoBareTagConferrablePrivilegesInProduction() throws Exception {
+    Pattern bare =
+        Pattern.compile(
+            "\\b[A-Z_]+::(?:"
+                + AccessControlContent.PERMITTED_PRIVILEGES.stream()
+                    .map(Enum::name)
+                    .collect(Collectors.joining("|"))
+                + ")\\b");
+    String gravitinoHome = System.getenv("GRAVITINO_HOME");
+    Assertions.assertNotNull(gravitinoHome, "GRAVITINO_HOME environment variable is not set");
+    Path root = Path.of(gravitinoHome);
+    try (Stream<Path> files =
+        Files.find(
+            root,
+            20,
+            (path, attrs) -> {
+              String file = path.toString().replace(File.separatorChar, '/');
+              return attrs.isRegularFile()
+                  && file.endsWith(".java")
+                  && file.contains("/src/main/java/")
+                  && !file.contains("/build/");
+            })) {
+      List<Path> productionFiles = files.collect(Collectors.toList());
+      assertFalse(productionFiles.isEmpty(), "No production Java files found in " + root);
+      for (Path file : productionFiles) {
+        assertFalse(bare.matcher(Files.readString(file)).find(), file.toString());
+      }
+    }
+  }
 
   /** Test for PATTERN. */
   @Test
@@ -128,6 +204,24 @@ public class TestAuthorizationExpressionConverter {
         "((ANY(CREATE_SCHEMA, METALAKE, CATALOG, SCHEMA)) "
             + "&& !(ANY(DENY_CREATE_SCHEMA, METALAKE, CATALOG, SCHEMA)))",
         replaced);
+  }
+
+  @Test
+  public void testReplaceAnyPrivilegeForOntologyPrivileges() {
+    Assertions.assertEquals(
+        "((ANY(USE_ONTOLOGY, METALAKE, ONTOLOGY)) && !(ANY(DENY_USE_ONTOLOGY, METALAKE, ONTOLOGY)))",
+        AuthorizationExpressionConverter.replaceAnyPrivilege("ANY_USE_ONTOLOGY"));
+    Assertions.assertEquals(
+        "((ANY(MODIFY_ONTOLOGY, METALAKE, ONTOLOGY))"
+            + " && !(ANY(DENY_MODIFY_ONTOLOGY, METALAKE, ONTOLOGY)))",
+        AuthorizationExpressionConverter.replaceAnyPrivilege("ANY_MODIFY_ONTOLOGY"));
+    Assertions.assertTrue(
+        AuthorizationExpressionConverter.replaceCanAccessMetadataPrivilege(
+                AuthorizationExpressionConstants.CAN_ACCESS_METADATA)
+            .contains(
+                "( entityType == 'ONTOLOGY' && ("
+                    + AuthorizationExpressionConstants.LOAD_ONTOLOGY_AUTHORIZATION_EXPRESSION
+                    + "))"));
   }
 
   @Test

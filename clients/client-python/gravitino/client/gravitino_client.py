@@ -33,6 +33,8 @@ from gravitino.api.job.job_template import JobTemplate
 from gravitino.api.job.job_template_change import JobTemplateChange
 from gravitino.api.job.supports_jobs import SupportsJobs
 from gravitino.api.metadata_object import MetadataObject
+from gravitino.api.ontology.ontology import Ontology
+from gravitino.api.ontology.ontology_change import OntologyChange
 from gravitino.api.policy.policy import Policy
 from gravitino.api.policy.policy_association_selector import PolicyAssociationSelector
 from gravitino.api.policy.policy_operations import PolicyOperations
@@ -45,6 +47,7 @@ from gravitino.api.tag.tag_operations import TagOperations
 from gravitino.auth.auth_data_provider import AuthDataProvider
 from gravitino.client.gravitino_client_base import GravitinoClientBase
 from gravitino.client.gravitino_metalake import GravitinoMetalake
+from gravitino.name_identifier import NameIdentifier
 
 from ..api.tag.tag import Tag
 
@@ -159,6 +162,35 @@ class GravitinoClient(
     def test_connection(self, name: str, *changes: CatalogChange) -> None:
         """Test an existing catalog connection with optional proposed changes."""
         self.get_metalake().test_connection(name, *changes)
+
+    def test_connection_before_create(
+        self,
+        name: str,
+        catalog_type: Catalog.Type,
+        provider: str,
+        comment: str,
+        properties: Dict[str, str],
+        secret_bindings: Mapping[str, SecretBinding] = _EMPTY_SECRET_BINDINGS,
+        secret_references: Mapping[str, SecretReference] = _EMPTY_SECRET_REFERENCES,
+    ) -> None:
+        """Test whether a catalog can be created with the given parameters, without creating it.
+
+        Raises:
+            ConnectionFailedException: If the catalog cannot reach its external system.
+            UnsupportedOperationException: If the catalog does not define a connection probe.
+            IllegalArgumentException: If the server rejects the parameters.
+            ValueError: If local validation rejects the request before any HTTP call, for
+                example when the catalog name is empty.
+        """
+        self.get_metalake().test_connection_before_create(
+            name,
+            catalog_type,
+            provider,
+            comment,
+            properties,
+            secret_bindings,
+            secret_references,
+        )
 
     def list_job_templates(self) -> List[JobTemplate]:
         """Lists all job templates in the current metalake.
@@ -288,6 +320,46 @@ class GravitinoClient(
             NoSuchJobException: If no job with the specified ID exists.
         """
         return self.get_metalake().cancel_job(job_id)
+
+    def list_ontologies(self) -> list[str]:
+        """List the visible ontologies in the current metalake."""
+        return self.get_metalake().list_ontologies()
+
+    def load_ontology(self, name: str) -> Ontology:
+        """Load the current ontology by name."""
+        return self.get_metalake().load_ontology(name)
+
+    def create_ontology(
+        self,
+        name: str,
+        comment: str | None,
+        definition: dict,
+        properties: dict[str, str] | None = None,
+    ) -> Ontology:
+        """Create an ontology from a Gravitino definition."""
+        return self.get_metalake().create_ontology(
+            name, comment, definition, properties
+        )
+
+    def import_ontology(self, document: str, document_format: str = "yaml") -> Ontology:
+        """Create an ontology from an Ossie document."""
+        return self.get_metalake().import_ontology(document, document_format)
+
+    def export_ontology(self, name: str, document_format: str = "yaml") -> str:
+        """Export an ontology in the requested Ossie format."""
+        return self.get_metalake().export_ontology(name, document_format)
+
+    def alter_ontology(self, name: str, *changes: OntologyChange) -> Ontology:
+        """Apply ontology changes in order."""
+        return self.get_metalake().alter_ontology(name, *changes)
+
+    def drop_ontology(self, name: str) -> bool:
+        """Drop an ontology and return whether it existed."""
+        return self.get_metalake().drop_ontology(name)
+
+    def list_ontology_mappings(self, name: str) -> list[NameIdentifier]:
+        """List the visible mappings that reference an ontology."""
+        return self.get_metalake().list_ontology_mappings(name)
 
     # Tag operations
     def list_tags(self) -> list[str]:
@@ -575,7 +647,9 @@ class GravitinoClient(
             Optional[Owner]: The owner of the metadata object, or None if no owner is set.
 
         Raises:
-            NoSuchMetadataObjectException: If the metadata object does not exist.
+            ForbiddenException: If the caller cannot view the owner. The default
+                authorizer also returns this error for a missing glossary term.
+            NoSuchMetadataObjectException: If the server reports the metadata object as missing.
             NotFoundException: If a related resource is not found.
             MetalakeNotInUseException: If the metalake is not in use.
         """
@@ -592,6 +666,7 @@ class GravitinoClient(
             owner_type: The type of the owner (USER or GROUP).
 
         Raises:
+            ForbiddenException: If the caller lacks permission to transfer ownership.
             NoSuchMetadataObjectException: If the metadata object does not exist.
             NotFoundException: If a related resource is not found.
             MetalakeNotInUseException: If the metalake is not in use.
@@ -951,9 +1026,11 @@ class GravitinoClient(
         return self.get_metalake().alter_domain(name, *changes)
 
     def delete_domain(self, name: str) -> bool:
-        """Delete the named draft domain while preserving tags.
+        """Delete a draft domain, preserving its backing tag and object tags.
 
-        Returns False if the domain is absent or is a draft hidden from the
-        caller; a hidden draft is not deleted.
+        Return False if the domain is missing or hidden from the caller.
+        A published domain raises IllegalArgumentException, even if it has members.
+        A draft with subdomains, glossary terms, or Knowledge Base Articles raises
+        NonEmptyDomainException.
         """
         return self.get_metalake().delete_domain(name)

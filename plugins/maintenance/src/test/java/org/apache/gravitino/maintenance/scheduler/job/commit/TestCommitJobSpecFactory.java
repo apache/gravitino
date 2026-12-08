@@ -27,6 +27,7 @@ import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.model.TableCandidate;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.policy.MaintenanceAuthConfigs;
+import org.apache.gravitino.maintenance.policy.MaintenanceMinIntervalConfigs;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpecFactory;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
@@ -58,7 +59,13 @@ class TestCommitJobSpecFactory {
     Assertions.assertEquals(202L, spec.getTasks().get(0).getPolicyId());
     Assertions.assertEquals("system_iceberg_compaction", spec.getTasks().get(0).getPolicyType());
     Assertions.assertEquals(
+        MaintenanceMinIntervalConfigs.DEFAULT_HOURLY_MIN_INTERVAL_MS,
+        spec.getTasks().get(0).getMinIntervalMs());
+    Assertions.assertEquals(
         "system_iceberg_snapshot_expiration", spec.getTasks().get(1).getPolicyType());
+    Assertions.assertEquals(
+        MaintenanceMinIntervalConfigs.DEFAULT_HOURLY_MIN_INTERVAL_MS,
+        spec.getTasks().get(1).getMinIntervalMs());
     String olderThan = spec.getTasks().get(1).getParameters().get("older_than");
     Assertions.assertEquals("7", olderThan);
     Assertions.assertEquals("10", spec.getTasks().get(1).getParameters().get("retain_last"));

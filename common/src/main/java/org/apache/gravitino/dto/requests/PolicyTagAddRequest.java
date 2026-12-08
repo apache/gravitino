@@ -59,6 +59,6 @@ public class PolicyTagAddRequest implements RESTRequest {
   @Override
   public void validate() throws IllegalArgumentException {
     Preconditions.checkArgument(selector != null, "selector must not be null");
-    selector.validate();
+    selector.validateForWrite();
   }
 }

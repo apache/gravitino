@@ -86,10 +86,12 @@ public class TestLanceRESTCatalogProvider {
 
   @Test
   void testUsesConfiguredNamespaceDelimiter() {
+    List<String> paths = new CopyOnWriteArrayList<>();
     List<String> rawQueries = new CopyOnWriteArrayList<>();
     server.createContext(
-        "/lance/v1/namespace/$/list",
+        "/lance/v1/namespace/",
         exchange -> {
+          paths.add(exchange.getRequestURI().getPath());
           rawQueries.add(String.valueOf(exchange.getRequestURI().getRawQuery()));
           respond(exchange, 200, "{\"namespaces\":[\"catalog_a\"]}");
         });
@@ -103,6 +105,7 @@ public class TestLanceRESTCatalogProvider {
                     LanceRESTCatalogProvider.NAMESPACE_DELIMITER_PROPERTY, "#"));
 
     assertEquals(Collections.singletonList("catalog_a"), catalogs);
+    assertEquals(Collections.singletonList("/lance/v1/namespace/#/list"), paths);
     assertEquals(1, rawQueries.size());
     assertTrue(rawQueries.get(0).contains("delimiter=%23"));
   }

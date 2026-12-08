@@ -132,6 +132,21 @@ public class CatalogNormalizeDispatcher implements CatalogDispatcher {
   }
 
   @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    NameValidationUtils.validateName("catalog", ident.name());
+    dispatcher.testConnection(
+        ident, type, provider, comment, properties, secretBindings, secretReferences);
+  }
+
+  @Override
   public void testConnection(NameIdentifier ident) throws Exception {
     NameValidationUtils.validateName("catalog", ident.name());
     dispatcher.testConnection(ident);

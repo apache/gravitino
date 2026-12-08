@@ -75,8 +75,29 @@ REST API described at the end of this page.
 A tag name is unique within its metalake and is the identifier used everywhere else, so renaming a
 tag changes what every stored request has to ask for.
 
-A name is up to 64 characters of letters, digits, underscores, slashes, equals signs, and hyphens.
+The server accepts any characters in a name, with these exceptions. Creating or renaming a tag fails
+with a 400 error if the name:
+
+- is blank;
+- is longer than 128 characters;
+- contains a `.`, which is reserved as the qualified-name separator;
+- starts with `gravitino_hidden_` in any letter case, which is reserved for internal use.
+
+The server keeps the name exactly as sent, so leading and trailing whitespace is part of the name.
+The 128-character limit counts Unicode code points. The default H2 store counts UTF-16 code units
+instead, so on H2 a character outside the Basic Multilingual Plane, such as an emoji, uses two of
+the 128 units.
+
+The UI create and edit form is stricter. It rejects whitespace and accepts up to 64 characters: the
+first an ASCII letter, digit, or underscore, and the rest may also include slashes, equals signs,
+and hyphens. A tag whose name breaks this rule, such as one created over the
+REST API, cannot be saved from the UI edit form.
+
 A separator convention such as `pii/email` keeps a growing set readable.
+
+In REST paths, percent-encode the raw name as a single path segment, including spaces and `%`
+signs. For example, use `pii%2Femail` for `pii/email` and `completion%2050%25` for
+`completion 50%`. An unencoded `/` is read as an extra path segment.
 
 Properties are free-form key and value pairs on the tag itself rather than on the attachment, so
 every object carrying the tag sees the same values. Properties suit facts about the tag, such as

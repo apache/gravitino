@@ -21,6 +21,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.ArrayList;
@@ -59,16 +60,24 @@ import org.apache.gravitino.auth.ActiveRoles;
 import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.authorization.AuthorizationUtils;
+import org.apache.gravitino.authorization.DomainAccess;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.authorization.SecurableObject;
+import org.apache.gravitino.authorization.TagPolicyMatcher;
 import org.apache.gravitino.cache.CaffeineGravitinoCache;
 import org.apache.gravitino.cache.GravitinoCache;
-import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.glossary.GlossaryAccess;
+import org.apache.gravitino.kb.ArticleAccess;
 import org.apache.gravitino.meta.DomainEntity;
+import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.RoleEntity;
+import org.apache.gravitino.policy.AccessControlContent;
+import org.apache.gravitino.policy.ObjectPolicyResolver;
+import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.server.authorization.DomainAuthzHelper;
 import org.apache.gravitino.server.authorization.MetadataIdConverter;
 import org.apache.gravitino.storage.relational.SupportsEntityChangeLog;
@@ -81,10 +90,12 @@ import org.apache.gravitino.storage.relational.po.auth.GroupUpdatedAt;
 import org.apache.gravitino.storage.relational.po.auth.OwnerInfo;
 import org.apache.gravitino.storage.relational.po.auth.RoleUpdatedAt;
 import org.apache.gravitino.storage.relational.po.auth.UserUpdatedAt;
+import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
+import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.casbin.jcasbin.main.Enforcer;
 import org.casbin.jcasbin.main.SyncedEnforcer;
@@ -309,6 +320,15 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   /** Background HA invalidator for {@link #metadataIdCache} and {@link #ownerRelCache}. */
   private JcasbinChangeListener changePoller;
 
+  /** Tag-policy resolver initialized at startup; null when tag authorization is disabled. */
+  @Nullable private ObjectPolicyResolver objectPolicyResolver;
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean supportsResolvedTargetAuthorization() {
+    return true;
+  }
+
   @Override
   public void initialize() {
     long cacheExpirationSecs =
@@ -354,6 +374,11 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     lookups = new JcasbinAuthorizationLookups(metadataIdCache, ownerRelCache);
     changePoller = new JcasbinChangeListener(metadataIdCache, ownerRelCache, pollIntervalSecs);
     EntityStore entityStore = GravitinoEnv.getInstance().entityStore();
+    objectPolicyResolver =
+        Boolean.TRUE.equals(
+                GravitinoEnv.getInstance().config().get(Configs.ENABLE_TAG_BASED_AUTHORIZATION))
+            ? new ObjectPolicyResolver(entityStore)
+            : null;
     if (entityStore instanceof SupportsEntityChangeLog) {
       ((SupportsEntityChangeLog) entityStore).registerEntityChangeLogListener(changePoller);
     }
@@ -408,6 +433,72 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   }
 
   @Override
+  public boolean canAccessArticle(
+      Principal principal,
+      String metalake,
+      MetadataObject object,
+      AuthorizationRequestContext context) {
+    return ArticleAccess.canRead(this, principal, metalake, object, context);
+  }
+
+  @Override
+  public boolean isArticleOwner(
+      Principal principal, String metalake, long articleId, AuthorizationRequestContext context) {
+    return ownerMatchesUserOrGroups(
+        lookups.currentDefinitionOwner(articleId, MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE),
+        principal,
+        metalake,
+        context);
+  }
+
+  @Override
+  public ArticleOwnerIds articleOwnerIds(
+      Principal principal, String metalake, AuthorizationRequestContext context) {
+    Long userId =
+        loadUserInfo(metalake, principal.getName(), context)
+            .map(UserUpdatedAt::getUserId)
+            .orElse(null);
+    Set<Long> groupIds = new HashSet<>();
+    for (String name : principalGroupNames(principal)) {
+      loadGroupInfo(metalake, name, context)
+          .map(GroupUpdatedAt::getGroupId)
+          .ifPresent(groupIds::add);
+    }
+    return new ArticleOwnerIds(userId, groupIds);
+  }
+
+  @Override
+  public Set<Long> ownedArticleIds(
+      Principal principal,
+      String metalake,
+      List<Long> articleIds,
+      AuthorizationRequestContext context) {
+    // Subclasses may implement different ownership rules in their single-Article check.
+    if (getClass() != JcasbinAuthorizer.class) {
+      return GravitinoAuthorizer.super.ownedArticleIds(principal, metalake, articleIds, context);
+    }
+    return lookups
+        .currentDefinitionOwners(articleIds, MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE)
+        .entrySet()
+        .stream()
+        .filter(
+            entry ->
+                ownerMatchesUserOrGroups(
+                    Optional.of(entry.getValue()), principal, metalake, context))
+        .map(Map.Entry::getKey)
+        .collect(Collectors.toSet());
+  }
+
+  @Override
+  public boolean canAccessGlossaryTerm(
+      Principal principal,
+      String metalake,
+      MetadataObject object,
+      AuthorizationRequestContext context) {
+    return GlossaryAccess.canRead(this, principal, metalake, object, context);
+  }
+
+  @Override
   public boolean canAccessDomain(
       Principal principal,
       String metalake,
@@ -430,9 +521,7 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
         principal,
         metalake,
         DomainAuthzHelper.scopes(metalake, domain),
-        domain.status() == Domain.Status.DRAFT
-            ? Privilege.Name.MANAGE_DOMAIN
-            : Privilege.Name.USE_DOMAIN,
+        DomainAccess.readPrivilege(domain),
         requestContext);
   }
 
@@ -467,6 +556,59 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     return result;
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public boolean isTagAuthorizationEnabled() {
+    return objectPolicyResolver != null;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Optional<PolicyEntity> matchTagPolicy(
+      Principal principal,
+      String metalake,
+      MetadataObject target,
+      Privilege.Name privilege,
+      AuthorizationRequestContext requestContext) {
+    if (objectPolicyResolver == null
+        || !AccessControlContent.PERMITTED_PRIVILEGES.contains(privilege)
+        || requestContext.getActiveRoles().isNone()) {
+      return Optional.empty();
+    }
+    if (prefetchUserAndGroupInfo(
+            metalake, principal.getName(), principalGroupNames(principal), requestContext)
+        .isEmpty()) {
+      return Optional.empty();
+    }
+    ActiveRoles activeRoles = requestContext.getActiveRoles();
+    Set<String> roleNames =
+        requestContext.getPrefetchedRoleVersions().values().stream()
+            .map(RoleUpdatedAt::getRoleName)
+            .filter(name -> activeRoles.isAll() || activeRoles.roleNames().contains(name))
+            .collect(Collectors.toSet());
+    if (roleNames.isEmpty()
+        || !requestContext.hasEnabledAccessPolicies(
+            metalake, () -> hasEnabledAccessPolicies(metalake))) {
+      return Optional.empty();
+    }
+    String rawKey = JcasbinAuthorizationCacheKeys.metadataIdCacheKey(metalake, target);
+    MetadataObject canonicalTarget;
+    try {
+      canonicalTarget =
+          requestContext.computeNormalizedMetadataObjectIfAbsent(
+              rawKey,
+              NameIdentifierUtil.getCatalogIdentifier(
+                  MetadataObjectUtil.toEntityIdent(metalake, target)),
+              ignored -> MetadataIdConverter.normalizeMetadataObject(target, metalake));
+    } catch (NotFoundException e) {
+      return Optional.empty();
+    }
+    return TagPolicyMatcher.match(
+        privilege,
+        roleNames,
+        objectPolicyResolver.resolve(metalake, canonicalTarget, requestContext));
+  }
+
   @Override
   public boolean isOwner(
       Principal principal,
@@ -480,6 +622,25 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     // so we treat a missing object as "not the owner".
     if (metadataObject == null) {
       return false;
+    }
+
+    if (metadataObject.type() == MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE) {
+      try {
+        long id =
+            KnowledgeBaseArticleMetaService.getInstance()
+                .getIds(NameIdentifier.of(metalake, metadataObject.name()))
+                .entityId();
+        return isArticleOwner(principal, metalake, id, requestContext);
+      } catch (NoSuchEntityException missing) {
+        return false;
+      }
+    }
+    if (metadataObject.type() == MetadataObject.Type.GLOSSARY_TERM) {
+      return ownerMatchesUserOrGroups(
+          lookups.currentGlossaryTermOwner(metalake, metadataObject.name()),
+          principal,
+          metalake,
+          requestContext);
     }
 
     if (metadataObject.type() == MetadataObject.Type.SCHEMA) {
@@ -517,13 +678,24 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
       Principal principal,
       String metalake,
       AuthorizationRequestContext requestContext) {
-    Optional<Long> metadataId = lookups.resolveMetadataId(metadataObject, metalake, requestContext);
+    Optional<Long> metadataId =
+        lookups.resolveTargetId(metadataObject, metalake, requestContext).metadataId();
     if (!metadataId.isPresent()) {
       return false;
     }
     Optional<OwnerInfo> owner =
         lookups.resolveOwnerId(metadataId.get(), metadataObject.type(), requestContext);
     return ownerMatchesUserOrGroups(owner, principal, metalake, requestContext);
+  }
+
+  @Override
+  public boolean isGlossaryTermOwner(
+      Principal principal, String metalake, long termId, AuthorizationRequestContext context) {
+    return ownerMatchesUserOrGroups(
+        lookups.currentDefinitionOwner(termId, MetadataObject.Type.GLOSSARY_TERM),
+        principal,
+        metalake,
+        context);
   }
 
   @Override
@@ -897,6 +1069,18 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   }
 
   @Override
+  public void handleMetadataOwnerChange(
+      String metalake,
+      Long oldOwnerId,
+      NameIdentifier nameIdentifier,
+      Entity.EntityType type,
+      long metadataId) {
+    MetadataObject object = NameIdentifierUtil.toMetadataObjectForRead(nameIdentifier, type);
+    metadataIdCache.invalidate(JcasbinAuthorizationCacheKeys.metadataIdCacheKey(metalake, object));
+    ownerRelCache.invalidate(metadataId);
+  }
+
+  @Override
   public void handleEntityNameIdMappingChange(
       String metalake, NameIdentifier nameIdentifier, Entity.EntityType type) {
     MetadataObject metadataObject =
@@ -1076,7 +1260,7 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
         String privilege,
         AuthorizationRequestContext requestContext) {
       JcasbinAuthorizationLookups.MetadataIdResolution resolution =
-          lookups.resolveMetadataIdResult(metadataObject, metalake, requestContext);
+          lookups.resolveTargetId(metadataObject, metalake, requestContext);
       if (resolution.normalizationFailed()) {
         // Failure to resolve a DENY scope must not let a parent ALLOW grant access, even when
         // the role's policies are already loaded. Missing entities retain their existing semantics.
@@ -2244,6 +2428,32 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
               roleId, type.name(), String.valueOf(metadataId), action, AuthConstants.ALLOW
             });
       }
+      // Expand allowed definition grants before Casbin combines policies from all roles.
+      // A deny on MANAGE must not discard the same grant's independent CREATE and VIEW allows.
+      if ((type == MetadataObject.Type.METALAKE || type == MetadataObject.Type.DOMAIN)
+          && privilege.condition() == Privilege.Condition.ALLOW) {
+        if (privilege.name() == Privilege.Name.MANAGE_DEFINITIONS) {
+          allowRows.add(
+              new String[] {
+                roleId,
+                type.name(),
+                String.valueOf(metadataId),
+                Privilege.Name.CREATE_DEFINITION.name(),
+                AuthConstants.ALLOW
+              });
+        }
+        if (privilege.name() == Privilege.Name.MANAGE_DEFINITIONS
+            || privilege.name() == Privilege.Name.CREATE_DEFINITION) {
+          allowRows.add(
+              new String[] {
+                roleId,
+                type.name(),
+                String.valueOf(metadataId),
+                Privilege.Name.VIEW_DEFINITION.name(),
+                AuthConstants.ALLOW
+              });
+        }
+      }
       allowRows.add(
           new String[] {
             roleId,
@@ -2358,6 +2568,30 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     } catch (Exception e) {
       // A diagnostic must never change the outcome of an authorization check.
       LOG.debug("Failed to diagnose denial for user {}", userId, e);
+    }
+  }
+
+  /**
+   * Checks current policy contents without the entity cache so new requests see policy changes.
+   *
+   * <p>The caller caches the result or failure only within its authorization request context.
+   *
+   * @param metalake the metalake to inspect
+   * @return whether an enabled access-control policy exists
+   * @throws UncheckedIOException if policies cannot be read
+   */
+  private boolean hasEnabledAccessPolicies(String metalake) {
+    try {
+      return GravitinoEnv.getInstance()
+          .entityStore()
+          .list(
+              NamespaceUtil.ofPolicy(metalake), PolicyEntity.class, Entity.EntityType.POLICY, true)
+          .stream()
+          .anyMatch(
+              policy ->
+                  policy.enabled() && policy.policyType() == Policy.BuiltInType.ACCESS_CONTROL);
+    } catch (IOException e) {
+      throw new UncheckedIOException("Failed to check access policies in " + metalake, e);
     }
   }
 }

@@ -105,6 +105,14 @@ public class OwnerMetaSQLProviderFactory {
         table = RoleMetaMapper.ROLE_TABLE_NAME;
         idColumn = "role_id";
         break;
+      case KNOWLEDGE_BASE_ARTICLE:
+        table = KnowledgeBaseArticleMapper.TABLE_NAME;
+        idColumn = "article_id";
+        break;
+      case GLOSSARY_TERM:
+        table = "glossary_term_meta";
+        idColumn = "term_id";
+        break;
       case TAG:
         table = TagMetaMapper.TAG_TABLE_NAME;
         idColumn = "tag_id";
@@ -116,6 +124,10 @@ public class OwnerMetaSQLProviderFactory {
       case JOB_TEMPLATE:
         table = JobTemplateMetaMapper.TABLE_NAME;
         idColumn = "job_template_id";
+        break;
+      case ONTOLOGY:
+        table = OntologyMapper.ONTOLOGY_TABLE;
+        idColumn = "ontology_id";
         break;
       case DOMAIN:
         table = DomainMetaMapper.DOMAIN_TABLE_NAME;
@@ -185,12 +197,14 @@ public class OwnerMetaSQLProviderFactory {
     return getProvider().softDeleteOwnerRelByMetalakeId(metalakeId);
   }
 
-  public static String softDeleteOwnerRelByCatalogId(@Param("catalogId") Long catalogId) {
-    return getProvider().softDeleteOwnerRelByCatalogId(catalogId);
+  public static String softDeleteOwnerRelByCatalogId(
+      @Param("metalakeId") Long metalakeId, @Param("catalogId") Long catalogId) {
+    return getProvider().softDeleteOwnerRelByCatalogId(metalakeId, catalogId);
   }
 
-  public static String softDeleteOwnerRelBySchemaIds(@Param("schemaIds") List<Long> schemaIds) {
-    return getProvider().softDeleteOwnerRelBySchemaIds(schemaIds);
+  public static String softDeleteOwnerRelBySchemaIds(
+      @Param("metalakeId") Long metalakeId, @Param("schemaIds") List<Long> schemaIds) {
+    return getProvider().softDeleteOwnerRelBySchemaIds(metalakeId, schemaIds);
   }
 
   public static String softDeleteOwnerRelOfJobsByTemplateId(
@@ -228,6 +242,12 @@ public class OwnerMetaSQLProviderFactory {
       @Param("metadataObjectId") long metadataObjectId,
       @Param("metadataObjectType") String metadataObjectType) {
     return getProvider().selectOwnerByMetadataObjectIdAndType(metadataObjectId, metadataObjectType);
+  }
+
+  /** Returns the current owner of the live term identified by metalake and normalized name. */
+  public static String selectGlossaryTermOwner(
+      @Param("metalake") String metalake, @Param("key") String key) {
+    return getProvider().selectGlossaryTermOwner(metalake, key);
   }
 
   public static String selectChangedOwners(

@@ -1349,6 +1349,48 @@ public class TestTagOperations extends BaseOperationsTest {
     Assertions.assertEquals(RuntimeException.class.getSimpleName(), errorResponse1.getType());
   }
 
+  /** Verifies blank and overlong UTF-16 filters return a client error before dispatch. */
+  @Test
+  public void testInvalidObjectValueFilter() throws Exception {
+    TagOperations operations = new TagOperations(tagManager);
+    FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
+    for (String value :
+        new String[] {"", " ", "\t\n", "v".repeat(257), "\uD83D\uDE00".repeat(129)}) {
+      try (Response response = operations.listMetadataObjectsForTag(metalake, "tag1", value)) {
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      }
+    }
+    Mockito.verifyNoInteractions(tagManager);
+  }
+
+  /**
+   * Verifies exact-value queries preserve whitespace in legacy assignments.
+   *
+   * @param value The legacy assignment value.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {" finance", "finance ", "\tfinance", "finance\n", " finance "})
+  public void testLegacyObjectValueFilter(String value) {
+    MetadataObject object = MetadataObjects.parse("catalog1", MetadataObject.Type.CATALOG);
+    when(tagManager.listMetadataObjectsForTag(metalake, "tag1", value))
+        .thenReturn(new MetadataObject[] {object});
+
+    try (Response response =
+        target(tagPath(metalake))
+            .path("tag1")
+            .path("objects")
+            .queryParam("value", value)
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get()) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      MetadataObjectListResponse result = response.readEntity(MetadataObjectListResponse.class);
+      Assertions.assertEquals(1, result.getMetadataObjects().length);
+      Assertions.assertEquals(object.fullName(), result.getMetadataObjects()[0].fullName());
+      Mockito.verify(tagManager).listMetadataObjectsForTag(metalake, "tag1", value);
+    }
+  }
+
   @Test
   public void testListMetadataObjectForTag() {
     MetadataObject[] objects =

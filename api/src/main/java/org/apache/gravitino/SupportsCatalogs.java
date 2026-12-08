@@ -287,6 +287,46 @@ public interface SupportsCatalogs {
       throws Exception;
 
   /**
+   * Test whether the catalog with specified parameters can be connected to before creating it,
+   * resolving secrets the same way {@link #createCatalog(String, Catalog.Type, String, String, Map,
+   * Map, Map)} does.
+   *
+   * <p>When both secret maps are null or empty, this method delegates to {@link
+   * #testConnection(String, Catalog.Type, String, String, Map)} so an implementation that only
+   * supports the properties-only test keeps handling those requests. A non-empty secret map is
+   * rejected unless the implementation overrides this method.
+   *
+   * @param catalogName the name of the catalog.
+   * @param type the type of the catalog.
+   * @param provider the provider of the catalog.
+   * @param comment the comment of the catalog.
+   * @param properties the properties of the catalog.
+   * @param secretBindings optional property key → binding ({@code provider} + {@code plaintext}).
+   *     The plaintext is used only for this test and is never persisted.
+   * @param secretReferences optional property key → secret locator ({@code provider} plus
+   *     provider-specific attributes).
+   * @throws Exception if the test failed.
+   * @throws UnsupportedOperationException if create-time secrets are not supported.
+   */
+  default void testConnection(
+      String catalogName,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    if ((secretBindings == null || secretBindings.isEmpty())
+        && (secretReferences == null || secretReferences.isEmpty())) {
+      testConnection(catalogName, type, provider, comment, properties);
+      return;
+    }
+    throw new UnsupportedOperationException(
+        "Testing a catalog connection with secrets is not supported");
+  }
+
+  /**
    * Test the connection of an existing catalog using its stored configuration.
    *
    * @param catalogName the name of the existing catalog.

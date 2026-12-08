@@ -27,7 +27,7 @@ a parent cannot be unpublished while a child is published. See the
 ## Membership through tags
 
 Each domain explicitly binds its own backing tag, and a tag backs at most one domain. Membership
-depends only on the presence of that tag and is derived from
+depends on an assignment of that tag without a value and is derived from
 existing [tag assignments and inheritance](./tags.md), rather than maintained in a separate list.
 Use the [tag API](./manage-tags-in-gravitino.md) to assign/remove a backing tag on a leaf, schema or
 catalog. There is no Domain add-member or remove-member API.
@@ -48,16 +48,23 @@ Clients identify a member that includes its children by its `catalog` or `schema
 member stands for the leaves under it that inherit the tag; use `expand=true` or object-to-domain
 lookup to resolve them.
 
-A leaf is a member when it carries the backing tag directly or inherits it from its schema or
-catalog. Membership uses only the presence of the tag, and any value on an assignment is ignored.
-The assignment itself follows the tag's constraint: a tag with an allowed-values list must be assigned
-one of its allowed values with the v2 tag-value API. To remove a backing tag from an object, remove it by name with the v1 tag
-API, which clears all its direct assignments on the object whatever their values.
+A leaf is a member when it carries the backing tag without a value, directly or inherited from its
+schema or catalog. An assignment of the tag with a value does not make an object a member, and as
+the nearest assignment of the tag it overrides an inherited assignment without a value. A backing
+tag is either created with the domain, allowing no values, or an existing tag that accepts an
+assignment without a value; a tag with an allowed-values list cannot back a domain. To remove a
+backing tag from an object, remove it by name with the v1 tag API, which clears all its direct
+assignments on the object whatever their values.
 Different tags resolve independently, allowing membership in multiple domains.
 
 Removing a tag from a leaf changes only its own assignment; it is not an opt-out from inheritance.
-If its schema or catalog still assigns that backing tag, the leaf remains a member through
-inheritance. To remove inherited membership, remove the assignment at its source.
+The nearest remaining assignment of the backing tag then decides: if it is on the schema or catalog
+and has no value, the leaf remains a member through inheritance; if it has a value, such as
+`dept=risk` on the schema, the leaf is not a member. To remove inherited membership, remove the
+assignment at its source. If another ancestor still carries the tag without a value, for example the
+catalog after the schema assignment is removed, the leaf stays a member and its source changes to
+that ancestor. For a backing tag that accepts any value, an inherited membership can also be
+overridden on a single leaf by assigning the tag to it with a value.
 
 ## Relations and sources
 

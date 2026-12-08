@@ -31,12 +31,13 @@ reactor-netty-core = "1.2.1"
 # JUnit Jupiter 5.x ships with JUnit Platform 1.x of the same minor; bump them together.
 junit = "5.8.1"
 junit-platform = "1.8.1"
-jackson = "2.15.2"
-# Modules that resolve a newer Jackson line than the project pin above (through Iceberg, Arrow or
-# fabric8) are kept on the latest patch of that line with their own BOM. Do not collapse them into
-# one version: each line is audited separately in dev/release/maven/dependencies.txt.
+jackson = "2.22.4"
+# jackson-annotations stopped publishing patch releases with 2.20; 2.22 is the version that belongs
+# to every 2.22.x release of the other Jackson artifacts.
+jacksonAnnotations = "2.22"
+# fabric8-kubernetes 7.2.0 needs Jackson 2.18 (7.3 and later need 2.19 or later). k8s-job-executor
+# bundles and relocates this line, so the rest of Gravitino can use the version above.
 jackson218 = "2.18.12"
-jackson221 = "2.21.8"
 snakeyaml = "2.0"
 gson = "2.11.0"
 guava = "33.8.0-jre"
@@ -72,14 +73,13 @@ httpclient5 = "5.4.4"
 httpcore5 = "5.4.4"
 micrometer-core = "1.15.12"
 mockserver = "5.15.0"
-# 7.3.x moves to Jackson 2.19, which isn't audited in dev/release/maven/dependencies.txt yet.
 fabric8-kubernetes = "7.2.0"
 commons-configuration2 = "2.10.1"
 commons-csv = "1.12.0"
 commons-lang3 = "3.14.0"
 commons-lang = "2.6"
 commons-logging = "1.3.5"
-commons-io = "2.18.0"
+commons-io = "2.22.0"
 commons-collections4 = "4.4"
 commons-collections3 = "3.2.2"
 commons-beanutils = "1.11.0"
@@ -87,7 +87,7 @@ commons-configuration1 = "1.6"
 commons-dbcp2 = "2.11.0"
 caffeine = "2.9.3"
 iceberg = '1.11.0'
-datastrato-iceberg = "1.13.0"
+datastrato-iceberg = "experimental-1.13.1"
 experimental-iceberg-git-commit = "e6118db078e09d960600c3c302e0f220457cb388"
 iceberg4spark35 = "1.11.0"
 iceberg4spark40 = "1.11.0"
@@ -116,6 +116,7 @@ nimbus-jose-jwt = "10.9"
 jline = "3.21.0"
 okhttp3 = "4.11.0"
 opencsv = "2.3"
+owaspHtmlSanitizer = "20261110.1"
 metrics = "4.2.25"
 prometheus = "0.16.0"
 clickhouse = "0.7.1"
@@ -237,10 +238,11 @@ azure-identity = { group = "com.azure", name = "azure-identity", version.ref = "
 azure-storage-file-datalake = { group = "com.azure", name = "azure-storage-file-datalake", version.ref = "azure-storage-file-datalake"}
 reactor-netty-http = {group = "io.projectreactor.netty", name = "reactor-netty-http", version.ref = "reactor-netty-http"}
 reactor-netty-core = {group = "io.projectreactor.netty", name = "reactor-netty-core", version.ref = "reactor-netty-core"}
+jackson-bom = { group = "com.fasterxml.jackson", name = "jackson-bom", version.ref = "jackson" }
 jackson-bom-v218 = { group = "com.fasterxml.jackson", name = "jackson-bom", version.ref = "jackson218" }
-jackson-bom-v221 = { group = "com.fasterxml.jackson", name = "jackson-bom", version.ref = "jackson221" }
+json-schema-validator = { group = "com.networknt", name = "json-schema-validator", version = "1.5.9" }
 jackson-databind = { group = "com.fasterxml.jackson.core", name = "jackson-databind", version.ref = "jackson" }
-jackson-annotations = { group = "com.fasterxml.jackson.core", name = "jackson-annotations", version.ref = "jackson" }
+jackson-annotations = { group = "com.fasterxml.jackson.core", name = "jackson-annotations", version.ref = "jacksonAnnotations" }
 jackson-datatype-jdk8 = { group = "com.fasterxml.jackson.datatype", name = "jackson-datatype-jdk8", version.ref = "jackson" }
 jackson-datatype-jsr310 = { group = "com.fasterxml.jackson.datatype", name = "jackson-datatype-jsr310", version.ref = "jackson" }
 jackson-dataformat-yaml = { group = "com.fasterxml.jackson.dataformat", name = "jackson-dataformat-yaml", version.ref = "jackson" }
@@ -377,6 +379,7 @@ metrics-caffeine = { group = "io.dropwizard.metrics", name = "metrics-caffeine",
 jline-terminal = { group = "org.jline", name = "jline-terminal", version.ref = "jline" }
 okhttp3-loginterceptor = { group = "com.squareup.okhttp3", name = "logging-interceptor", version.ref = "okhttp3" }
 opencsv = {group = "net.sf.opencsv", name = "opencsv", version.ref = "opencsv"}
+owasp-html-sanitizer = { group = "com.googlecode.owasp-java-html-sanitizer", name = "owasp-java-html-sanitizer", version.ref = "owaspHtmlSanitizer" }
 metrics-servlets = { group = "io.dropwizard.metrics", name = "metrics-servlets", version.ref = "metrics" }
 prometheus-client = { group = "io.prometheus", name = "simpleclient", version.ref = "prometheus" }
 prometheus-dropwizard = { group = "io.prometheus", name = "simpleclient_dropwizard", version.ref = "prometheus" }

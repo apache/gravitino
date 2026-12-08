@@ -113,6 +113,7 @@ import org.apache.gravitino.dto.secret.SecretBindingDTO;
 import org.apache.gravitino.dto.secret.SecretReferenceDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogInUseException;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.GroupAlreadyExistsException;
 import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
 import org.apache.gravitino.exceptions.IllegalPrivilegeException;
@@ -139,6 +140,11 @@ import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.job.JobTemplateChange;
 import org.apache.gravitino.job.SupportsJobs;
+import org.apache.gravitino.kb.KnowledgeBaseArticleOperations;
+import org.apache.gravitino.ontology.Ontology;
+import org.apache.gravitino.ontology.OntologyChange;
+import org.apache.gravitino.ontology.OntologyDefinition;
+import org.apache.gravitino.ontology.SupportsOntologies;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.PolicyChange;
@@ -149,6 +155,8 @@ import org.apache.gravitino.rest.RESTUtils;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretReference;
 import org.apache.gravitino.secret.SupportsSecrets;
+import org.apache.gravitino.semantic.OssieDocument;
+import org.apache.gravitino.semantic.OssieFormat;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagOperations;
@@ -166,7 +174,8 @@ public class GravitinoMetalake extends MetalakeDTO
         SupportsRoles,
         SupportsJobs,
         PolicyOperations,
-        SupportsSecrets {
+        SupportsSecrets,
+        SupportsOntologies {
   private static final String API_METALAKES_CATALOGS_PATH = "api/metalakes/%s/catalogs/%s";
   private static final String API_PERMISSION_PATH = "api/metalakes/%s/permissions/%s";
   private static final String API_METALAKES_USERS_PATH = "api/metalakes/%s/users/%s";
@@ -181,6 +190,8 @@ public class GravitinoMetalake extends MetalakeDTO
   private static final String BLANK_PLACEHOLDER = "";
 
   private final RESTClient restClient;
+  private final SupportsOntologies ontologyOperations;
+  private final KnowledgeBaseArticleOperations articleOperations;
   private final MetadataObjectRoleOperations metadataObjectRoleOperations;
   private final MetadataObjectSecretOperations metadataObjectSecretOperations;
 
@@ -193,11 +204,71 @@ public class GravitinoMetalake extends MetalakeDTO
       RESTClient restClient) {
     super(name, comment, properties, auditDTO, owner);
     this.restClient = restClient;
+    this.ontologyOperations = new OntologyClientOperations(restClient, name);
+    this.articleOperations = new ArticleOperations(name, restClient);
     MetadataObject metalakeObject = MetadataObjects.of(null, name, MetadataObject.Type.METALAKE);
     this.metadataObjectRoleOperations =
         new MetadataObjectRoleOperations(name, metalakeObject, restClient);
     this.metadataObjectSecretOperations =
         new MetadataObjectSecretOperations(name, metalakeObject, restClient);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public String[] listOntologies() {
+    return ontologyOperations.listOntologies();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology loadOntology(String name) {
+    return ontologyOperations.loadOntology(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology createOntology(
+      String name,
+      @Nullable String comment,
+      OntologyDefinition definition,
+      Map<String, String> properties) {
+    return ontologyOperations.createOntology(name, comment, definition, properties);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology importOntology(OssieDocument document) {
+    return ontologyOperations.importOntology(document);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public OssieDocument exportOntology(String name, OssieFormat format) {
+    return ontologyOperations.exportOntology(name, format);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology alterOntology(String name, OntologyChange... changes) {
+    return ontologyOperations.alterOntology(name, changes);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean dropOntology(String name) {
+    return ontologyOperations.dropOntology(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public NameIdentifier[] listOntologyMappings(String name) {
+    return ontologyOperations.listOntologyMappings(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public KnowledgeBaseArticleOperations articleOperations() {
+    return articleOperations;
   }
 
   /**
@@ -493,8 +564,51 @@ public class GravitinoMetalake extends MetalakeDTO
       String comment,
       Map<String, String> properties)
       throws Exception {
+    testConnection(
+        catalogName,
+        type,
+        provider,
+        comment,
+        properties,
+        Collections.emptyMap(),
+        Collections.emptyMap());
+  }
+
+  /**
+   * Test whether a catalog can be created successfully with the specified parameters, without
+   * actually creating it. Secrets are resolved the same way as in {@link #createCatalog(String,
+   * Catalog.Type, String, String, Map, Map, Map)}.
+   *
+   * @param catalogName the name of the catalog.
+   * @param type the type of the catalog.
+   * @param provider the provider of the catalog.
+   * @param comment the comment of the catalog.
+   * @param properties the properties of the catalog.
+   * @param secretBindings optional property key → binding ({@code provider} + {@code plaintext}).
+   *     The plaintext is used only for this test and is never persisted.
+   * @param secretReferences optional property key → secret locator ({@code provider} plus
+   *     provider-specific attributes).
+   * @throws Exception if the test failed.
+   */
+  @Override
+  public void testConnection(
+      String catalogName,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
     CatalogCreateRequest req =
-        new CatalogCreateRequest(catalogName, type, provider, comment, properties);
+        new CatalogCreateRequest(
+            catalogName,
+            type,
+            provider,
+            comment,
+            properties,
+            SecretBindingDTO.fromSecretBindings(secretBindings),
+            SecretReferenceDTO.fromSecretReferences(secretReferences));
     req.validate();
 
     // The response maybe a `BaseResponse` (test successfully)  or an `ErrorResponse` (test failed),
@@ -1745,7 +1859,10 @@ public class GravitinoMetalake extends MetalakeDTO
    * @param object The metadata object
    * @return The owner of the metadata object. If the metadata object doesn't set the owner, it will
    *     return Optional.empty().
-   * @throws NoSuchMetadataObjectException If the metadata object is not found.
+   * @throws ForbiddenException If the caller cannot view the owner. The default authorizer also
+   *     returns this error when a glossary term or Knowledge Base Article is missing or hidden from
+   *     the caller.
+   * @throws NoSuchMetadataObjectException If the server reports the metadata object as missing.
    */
   public Optional<Owner> getOwner(MetadataObject object) throws NoSuchMetadataObjectException {
     OwnerResponse resp =
@@ -1770,6 +1887,7 @@ public class GravitinoMetalake extends MetalakeDTO
    * @param object The metadata object.
    * @param ownerName The name of the owner
    * @param ownerType The type of the owner, The owner can be a user or a group.
+   * @throws ForbiddenException If the caller lacks permission to transfer ownership.
    * @throws NotFoundException If the metadata object isn't found or the owner doesn't exist.
    */
   public void setOwner(MetadataObject object, String ownerName, Owner.Type ownerType)

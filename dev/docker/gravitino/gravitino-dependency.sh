@@ -50,6 +50,7 @@ download_gcs_connector() {
 rm -rf ${gravitino_home}/distribution
 # Prepare compile Gravitino packages
 ${gravitino_home}/gradlew compileDistribution \
+  -PincludeExperimentalIceberg=true \
   :bundles:aliyun-bundle:shadowJar \
   :bundles:aws-bundle:shadowJar \
   :bundles:gcp-bundle:shadowJar \

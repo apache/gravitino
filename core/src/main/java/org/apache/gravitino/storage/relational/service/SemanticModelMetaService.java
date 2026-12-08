@@ -19,45 +19,56 @@
 package org.apache.gravitino.storage.relational.service;
 
 import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATIONAL_STORE_METRIC_NAME;
+import static org.apache.gravitino.semantic.SemanticModelRevisionSelector.ACTIVE;
+import static org.apache.gravitino.semantic.SemanticModelRevisionSelector.LATEST;
 import static org.apache.gravitino.storage.relational.po.SemanticModelPO.buildSemanticModelPO;
 import static org.apache.gravitino.storage.relational.po.SemanticModelPO.fromSemanticModelPO;
 import static org.apache.gravitino.storage.relational.po.SemanticModelPO.initializeSemanticModelPO;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NoSuchSemanticModelRevisionException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.semantic.Metric;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
+import org.apache.gravitino.semantic.SemanticModelRevision;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.semantic.SemanticModelSource;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.EntityChangeLogWriter;
+import org.apache.gravitino.storage.relational.mapper.OntologyMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelMetricMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelSourceMapper;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelVersionInfoMapper;
+import org.apache.gravitino.storage.relational.po.GlossaryTermBindingPO;
 import org.apache.gravitino.storage.relational.po.SemanticModelMetricPO;
 import org.apache.gravitino.storage.relational.po.SemanticModelPO;
 import org.apache.gravitino.storage.relational.po.SemanticModelVersionInfoPO;
+import org.apache.gravitino.storage.relational.po.SemanticModelVersionInfoPO.PublicationStatus;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
@@ -74,16 +85,19 @@ public class SemanticModelMetaService {
   private static final int SOURCE_INSERT_BATCH_SIZE = 1000;
   private static final SemanticModelMetaService INSTANCE = new SemanticModelMetaService();
 
-  private final BasePOStorageOps<SemanticModelPO, SemanticModelMetaMapper> ops;
+  private final BasePOStorageOps<SemanticModelPO, SemanticModelMetaMapper> activeOps =
+      opsFor(ACTIVE);
+  private final BasePOStorageOps<SemanticModelPO, SemanticModelMetaMapper> latestOps =
+      opsFor(LATEST);
+  private final BasePOStorageOps<SemanticModelPO, SemanticModelMetaMapper> identityOps =
+      opsFor(null);
 
   /** Returns the singleton Semantic Model metadata service. */
   public static SemanticModelMetaService getInstance() {
     return INSTANCE;
   }
 
-  private SemanticModelMetaService() {
-    this.ops = new HierarchicalConversionPOStorageOps<>(new SemanticModelPOStorageOps());
-  }
+  private SemanticModelMetaService() {}
 
   /**
    * Resolves a Semantic Model stable ID by schema ID and name.
@@ -97,17 +111,17 @@ public class SemanticModelMetaService {
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "getSemanticModelIdBySchemaIdAndName")
   public Long getSemanticModelIdBySchemaIdAndName(long schemaId, String semanticModelName) {
-    SemanticModelPO semanticModelPO =
+    Long id =
         SessionUtils.getWithoutCommit(
             SemanticModelMetaMapper.class,
-            mapper -> ops.getPO(mapper, schemaId, semanticModelName));
-    if (semanticModelPO == null) {
+            mapper -> mapper.selectSemanticModelIdBySchemaIdAndName(schemaId, semanticModelName));
+    if (id == null) {
       throw new NoSuchEntityException(
           NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
           Entity.EntityType.SEMANTIC_MODEL.name().toLowerCase(Locale.ROOT),
           semanticModelName);
     }
-    return semanticModelPO.getSemanticModelId();
+    return id;
   }
 
   /**
@@ -121,8 +135,13 @@ public class SemanticModelMetaService {
       baseMetricName = "listSemanticModelsByNamespace")
   public List<SemanticModelEntity> listSemanticModelsByNamespace(Namespace namespace) {
     NamespaceUtil.checkSemanticModel(namespace);
-    return listSemanticModelPOs(namespace).stream()
-        .map(po -> fromSemanticModelPO(po, namespace))
+    return listSemanticModelPOs(namespace, activeOps).stream()
+        .filter(po -> po.getActiveVersion() > 0)
+        .map(
+            po -> {
+              requireSnapshot(po, po.getActiveVersion(), "active");
+              return fromSemanticModelPO(po, namespace);
+            })
         .collect(Collectors.toList());
   }
 
@@ -137,8 +156,69 @@ public class SemanticModelMetaService {
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "getSemanticModelByIdentifier")
   public SemanticModelEntity getSemanticModelByIdentifier(NameIdentifier identifier) {
-    SemanticModelPO semanticModelPO = getSemanticModelPOByIdentifier(identifier);
-    return fromSemanticModelPO(semanticModelPO, identifier.namespace());
+    return getSemanticModelByIdentifier(identifier, ACTIVE);
+  }
+
+  /** Loads the selected revision of an existing Semantic Model. */
+  public SemanticModelEntity getSemanticModelByIdentifier(
+      NameIdentifier identifier, SemanticModelRevisionSelector selector) {
+    SemanticModelPO po =
+        selectModel(
+            identifier,
+            selector == ACTIVE ? activeOps : selector == LATEST ? latestOps : opsFor(selector));
+    if (selector == ACTIVE) {
+      if (po.getActiveVersion() == 0) {
+        throw missingModel(identifier);
+      }
+      requireSnapshot(po, po.getActiveVersion(), "active");
+    } else if (selector == LATEST) {
+      requireSnapshot(po, po.getCurrentVersion(), "latest");
+    } else if (po.getSemanticModelVersionInfoPO() == null) {
+      throw missingRevision(identifier, selector.getNumber(), po.getCurrentVersion());
+    }
+    return fromSemanticModelPO(po, identifier.namespace());
+  }
+
+  /**
+   * Resolves a live Semantic Model ID from its identity row, including a model with only drafts.
+   *
+   * @param identifier The Semantic Model identifier.
+   * @return The stable Semantic Model ID.
+   * @throws NoSuchEntityException If the Semantic Model or its schema does not exist.
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "getSemanticModelIdByIdentifier")
+  public long getSemanticModelIdByIdentifier(NameIdentifier identifier) {
+    return selectModel(identifier, identityOps).getSemanticModelId();
+  }
+
+  /** Checks for a live identity, including a model with only drafts. */
+  public boolean semanticModelExists(NameIdentifier identifier) {
+    try {
+      selectModel(identifier, identityOps);
+      return true;
+    } catch (NoSuchEntityException e) {
+      return false;
+    }
+  }
+
+  /** Lists model identities under a schema for governance operations. */
+  public List<NameIdentifier> listSemanticModelIdentifiers(Namespace namespace) {
+    NamespaceUtil.checkSemanticModel(namespace);
+    return listSemanticModelPOs(namespace, identityOps).stream()
+        .map(po -> NameIdentifier.of(namespace, po.getSemanticModelName()))
+        .toList();
+  }
+
+  /** Lists retained revision metadata newest first. */
+  public SemanticModelRevision[] listSemanticModelRevisions(NameIdentifier identifier) {
+    long modelId = selectModel(identifier, identityOps).getSemanticModelId();
+    return SessionUtils.getWithoutCommit(
+            SemanticModelVersionInfoMapper.class, mapper -> mapper.listRevisionInfo(modelId))
+        .stream()
+        .map(SemanticModelVersionInfoPO::revisionInfo)
+        .toArray(SemanticModelRevision[]::new);
   }
 
   /**
@@ -159,6 +239,7 @@ public class SemanticModelMetaService {
       SemanticModelPO po =
           initializeSemanticModelPO(semanticModelEntity, SemanticModelPO.builder());
       AtomicReference<SemanticModelPO> persistedPO = new AtomicReference<>(po);
+      AtomicReference<Map<Long, String>> retiredMetrics = new AtomicReference<>(Map.of());
       SchemaMetaService.getInstance()
           .doWithSchemaWriteLock(
               semanticModelEntity.nameIdentifier(),
@@ -177,7 +258,7 @@ public class SemanticModelMetaService {
                         if (storedPO == null) {
                           // Keep missing-row imports strict. A losing concurrent insert must not
                           // overwrite a persisted identity with a different ID.
-                          ops.insertPO(mapper, po, false);
+                          mapper.insertSemanticModelMeta(po);
                           return;
                         }
 
@@ -189,14 +270,19 @@ public class SemanticModelMetaService {
                         }
                         persistedPO.set(replacementPO);
                       }),
-              () -> reconcileMetricIdentities(persistedPO.get(), semanticModelEntity.definition()),
+              () ->
+                  retiredMetrics.set(
+                      reconcileForSave(persistedPO.get(), semanticModelEntity.definition())),
               () -> replaceSources(persistedPO.get(), semanticModelEntity),
               () ->
                   SessionUtils.doWithoutCommit(
                       SemanticModelVersionInfoMapper.class,
                       mapper ->
                           mapper.insertSemanticModelVersionInfo(
-                              persistedPO.get().getSemanticModelVersionInfoPO())));
+                              persistedPO.get().getSemanticModelVersionInfoPO())),
+              () ->
+                  cleanupMetricBindings(
+                      persistedPO.get(), retiredMetrics.get(), "OVERWRITE_SEMANTIC_MODEL"));
     } catch (RuntimeException re) {
       ExceptionUtils.checkSQLException(
           re, Entity.EntityType.SEMANTIC_MODEL, semanticModelEntity.nameIdentifier().toString());
@@ -220,84 +306,145 @@ public class SemanticModelMetaService {
       baseMetricName = "updateSemanticModel")
   public <E extends Entity & HasIdentifier> SemanticModelEntity updateSemanticModel(
       NameIdentifier identifier, Function<E, E> updater) throws IOException {
-    SemanticModelPO oldSemanticModelPO = getSemanticModelPOByIdentifier(identifier);
-    SemanticModelEntity oldSemanticModelEntity =
-        fromSemanticModelPO(oldSemanticModelPO, identifier.namespace());
-    SemanticModelEntity newEntity = (SemanticModelEntity) updater.apply((E) oldSemanticModelEntity);
+    return updateSemanticModel(identifier, null, false, updater);
+  }
+
+  /**
+   * Applies a snapshot update or an identity-only rename with an optional revision precondition.
+   */
+  public <E extends Entity & HasIdentifier> SemanticModelEntity updateSemanticModel(
+      NameIdentifier identifier,
+      @Nullable Integer expectedRevision,
+      boolean rename,
+      Function<E, E> updater)
+      throws IOException {
+    SemanticModelPO observed = getSemanticModelPOByIdentifier(identifier);
+    checkExpectedRevision(identifier, observed, expectedRevision);
+    SemanticModelEntity oldEntity = fromSemanticModelPO(observed, identifier.namespace());
+    SemanticModelEntity newEntity = (SemanticModelEntity) updater.apply((E) oldEntity);
     Preconditions.checkArgument(
-        Objects.equals(oldSemanticModelEntity.id(), newEntity.id()),
-        "The updated Semantic Model entity id: %s should be same with the entity id before: %s",
-        newEntity.id(),
-        oldSemanticModelEntity.id());
+        oldEntity.id().equals(newEntity.id()), "Semantic Model ID cannot change");
+    boolean moved = !oldEntity.namespace().equals(newEntity.namespace());
     Preconditions.checkArgument(
-        oldSemanticModelEntity.namespace().equals(newEntity.namespace()),
+        !moved || rename,
         "Semantic Model namespace cannot change from %s to %s",
-        oldSemanticModelEntity.namespace(),
+        oldEntity.namespace(),
         newEntity.namespace());
+    Preconditions.checkArgument(
+        !moved || isSameCatalog(oldEntity.namespace(), newEntity.namespace()),
+        "Semantic Model cannot move from %s to %s across catalogs",
+        oldEntity.namespace(),
+        newEntity.namespace());
+    Long targetSchemaId =
+        moved
+            ? EntityIdService.getEntityId(
+                NameIdentifier.of(newEntity.namespace().levels()), Entity.EntityType.SCHEMA)
+            : observed.getSchemaId();
 
-    AtomicInteger updateResult = new AtomicInteger(-1);
     try {
-      SemanticModelPO newSemanticModelPO = updateSemanticModelPO(oldSemanticModelPO, newEntity);
-      String metalakeName = identifier.namespace().level(0);
-      String catalogName = identifier.namespace().level(1);
-      String schemaName = identifier.namespace().level(2);
-      NameIdentifier oldSemanticModelIdent =
-          NameIdentifierUtil.ofSemanticModel(
-              metalakeName, catalogName, schemaName, oldSemanticModelPO.getSemanticModelName());
-      boolean isRenamed =
-          !Objects.equals(
-              oldSemanticModelPO.getSemanticModelName(), newSemanticModelPO.getSemanticModelName());
-
-      SessionUtils.doMultipleWithCommit(
-          // The Semantic Model and its parent were read before this transaction started. Lock the
-          // observed parent again before either identity or version writes, so a schema cascade
-          // cannot finish its cleanup and then let this update recreate child state below it.
-          () ->
-              SchemaMetaService.getInstance()
-                  .lockSchemaForEntityWrite(
-                      identifier,
-                      oldSemanticModelPO.getSchemaId(),
-                      oldSemanticModelPO.getCatalogId(),
-                      oldSemanticModelPO.getMetalakeId()),
-          () -> {
-            updateResult.set(
-                SessionUtils.getWithoutCommit(
-                    SemanticModelMetaMapper.class,
-                    mapper -> ops.updatePO(mapper, newSemanticModelPO, oldSemanticModelPO)));
-            if (updateResult.get() == 0) {
-              throw semanticModelWriteFailure(identifier, oldSemanticModelPO);
+      return SessionUtils.doWithCommitAndFetchResult(
+          SemanticModelMetaMapper.class,
+          mapper -> {
+            if (moved) {
+              lockParentsForMove(identifier, newEntity.nameIdentifier(), observed, targetSchemaId);
+            } else {
+              lockParent(identifier, observed);
             }
-          },
-          () -> {
-            if (!Objects.equals(
-                    oldSemanticModelPO.getSemanticModelVersionInfoPO().metrics(),
-                    newSemanticModelPO.getSemanticModelVersionInfoPO().metrics())
-                && !metricNames(oldSemanticModelEntity.definition())
-                    .equals(metricNames(newEntity.definition()))) {
-              reconcileMetricIdentities(newSemanticModelPO, newEntity.definition());
+            if (rename || moved || !oldEntity.name().equals(newEntity.name())) {
+              Preconditions.checkArgument(
+                  Objects.equals(oldEntity.comment(), newEntity.comment())
+                      && oldEntity.properties().equals(newEntity.properties())
+                      && oldEntity.definition().equals(newEntity.definition())
+                      && !newEntity.sourceUpdate().replacesSources(),
+                  "Rename must be the only Semantic Model change");
+              return rename(
+                  mapper, identifier, observed, newEntity, targetSchemaId, expectedRevision);
             }
-          },
-          () -> replaceSources(newSemanticModelPO, newEntity),
-          () ->
-              SessionUtils.doWithoutCommit(
-                  SemanticModelVersionInfoMapper.class,
-                  mapper ->
-                      mapper.insertSemanticModelVersionInfo(
-                          newSemanticModelPO.getSemanticModelVersionInfoPO())),
-          () -> {
-            if (isRenamed && updateResult.get() > 0) {
-              EntityChangeLogWriter.append(
-                  oldSemanticModelIdent, Entity.EntityType.SEMANTIC_MODEL, OperateType.ALTER);
+            SemanticModelPO next = updateSemanticModelPO(observed, newEntity);
+            if (mapper.updateSemanticModelMeta(next, observed) != 1) {
+              throw semanticModelWriteFailure(identifier, observed);
             }
+            var retired = reconcileForSave(next, newEntity.definition());
+            replaceSources(next, newEntity);
+            SessionUtils.doWithoutCommit(
+                SemanticModelVersionInfoMapper.class,
+                versions ->
+                    versions.insertSemanticModelVersionInfo(next.getSemanticModelVersionInfoPO()));
+            cleanupMetricBindings(next, retired, "ALTER_SEMANTIC_MODEL");
+            return fromSemanticModelPO(next, identifier.namespace());
           });
-      return newEntity;
-    } catch (OptimisticLockException optimisticLockException) {
-      throw optimisticLockException;
-    } catch (RuntimeException re) {
+    } catch (RuntimeException e) {
       ExceptionUtils.checkSQLException(
-          re, Entity.EntityType.SEMANTIC_MODEL, newEntity.nameIdentifier().toString());
-      throw re;
+          e, Entity.EntityType.SEMANTIC_MODEL, newEntity.nameIdentifier().toString());
+      throw e;
     }
+  }
+
+  /** Publishes the requested revision if it is still latest, returning the published snapshot. */
+  public SemanticModelEntity publishRevision(
+      NameIdentifier identifier, int revision, String principal) {
+    Preconditions.checkArgument(
+        principal != null && !principal.isBlank(), "Publisher must not be blank");
+    return publishObservedRevision(
+        identifier, selectModel(identifier, identityOps), revision, principal);
+  }
+
+  /**
+   * Publishes a revision of the observed Semantic Model.
+   *
+   * <p>Package-private access lets concurrency tests submit an observed identity through the same
+   * name and schema guard as public publication.
+   */
+  SemanticModelEntity publishObservedRevision(
+      NameIdentifier identifier, SemanticModelPO observed, int revision, String principal) {
+    SemanticModelRevisionSelector selector = SemanticModelRevisionSelector.numbered(revision);
+    return SessionUtils.doWithCommitAndFetchResult(
+        SemanticModelMetaMapper.class,
+        mapper -> {
+          lockParent(identifier, observed);
+          SemanticModelPO current =
+              mapper.selectSemanticModelMetaByIdForUpdate(observed.getSemanticModelId());
+          // The path was resolved before the row lock, so a rename or move in between leaves it
+          // stale.
+          if (current == null
+              || !Objects.equals(current.getSchemaId(), observed.getSchemaId())
+              || !Objects.equals(current.getSemanticModelName(), observed.getSemanticModelName())) {
+            throw missingModel(identifier);
+          }
+          SemanticModelPO selected =
+              mapper.selectSemanticModelMetaById(current.getSemanticModelId(), selector);
+          SemanticModelVersionInfoPO snapshot = selected.getSemanticModelVersionInfoPO();
+          if (snapshot == null) {
+            throw missingRevision(identifier, revision, current.getCurrentVersion());
+          }
+          checkExpectedRevision(identifier, current, revision);
+          if (snapshot.publicationStatus() != PublicationStatus.DRAFT) {
+            return fromSemanticModelPO(selected, identifier.namespace());
+          }
+
+          long publishedAt = System.currentTimeMillis();
+          int published =
+              SessionUtils.getWithoutCommit(
+                  SemanticModelVersionInfoMapper.class,
+                  versions ->
+                      versions.publishRevision(
+                          current.getSemanticModelId(), revision, principal, publishedAt));
+          Preconditions.checkState(
+              published == 1,
+              "Failed to record publication of Semantic Model %s revision %s",
+              identifier,
+              revision);
+          if (mapper.activateRevision(current.getSemanticModelId(), revision) != 1) {
+            throw ExceptionUtils.concurrentModification(
+                Entity.EntityType.SEMANTIC_MODEL, identifier);
+          }
+          SemanticModelPO activated =
+              mapper.selectSemanticModelMetaById(current.getSemanticModelId(), selector);
+          SemanticModelEntity result = fromSemanticModelPO(activated, identifier.namespace());
+          var retired = reconcileMetricIdentities(activated, metricNames(result.definition()));
+          cleanupMetricBindings(activated, retired, "PUBLISH_SEMANTIC_MODEL");
+          return result;
+        });
   }
 
   /**
@@ -307,14 +454,13 @@ public class SemanticModelMetaService {
    * @param identifier The Semantic Model identifier.
    * @return {@code true} when an active identity was deleted.
    * @throws NoSuchEntityException If the Semantic Model is already deleted or renamed.
-   * @throws OptimisticLockException If the internal transaction loses a concurrent update race.
    */
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "deleteSemanticModel")
   public boolean deleteSemanticModel(NameIdentifier identifier) {
-    SemanticModelPO semanticModelPO = getSemanticModelPOByIdentifier(identifier);
-    deleteSemanticModelWithVersion(identifier, semanticModelPO);
+    SemanticModelPO semanticModelPO = selectModel(identifier, identityOps);
+    deleteObservedSemanticModel(identifier, semanticModelPO);
     return true;
   }
 
@@ -366,38 +512,52 @@ public class SemanticModelMetaService {
             mapper -> mapper.selectSemanticModelVersionsByRetentionCount(versionRetentionCount));
 
     int totalDeletedCount = 0;
-    for (SemanticModelVersionInfoPO currentVersion : currentVersions) {
-      long versionRetentionLine = currentVersion.version() - versionRetentionCount;
+    for (SemanticModelVersionInfoPO candidate : currentVersions) {
       int deletedCount =
           SessionUtils.doWithCommitAndFetchResult(
-              SemanticModelVersionInfoMapper.class,
-              mapper ->
-                  mapper.softDeleteSemanticModelVersionsByRetentionLine(
-                      currentVersion.semanticModelId(), versionRetentionLine, limit));
+              SemanticModelMetaMapper.class,
+              mapper -> {
+                SemanticModelPO model =
+                    mapper.selectSemanticModelMetaByIdForUpdate(candidate.semanticModelId());
+                if (model == null) {
+                  return 0;
+                }
+                long cutoff = model.getCurrentVersion() - versionRetentionCount;
+                int count =
+                    SessionUtils.getWithoutCommit(
+                        SemanticModelVersionInfoMapper.class,
+                        snapshots ->
+                            snapshots.softDeleteSemanticModelVersionsByRetentionLine(
+                                model.getSemanticModelId(),
+                                cutoff,
+                                model.getActiveVersion(),
+                                limit));
+                SessionUtils.doWithoutCommit(
+                    SemanticModelSourceMapper.class,
+                    sources -> sources.softDeleteUnreferencedRanges(model.getSemanticModelId()));
+                return count;
+              });
       totalDeletedCount += deletedCount;
-      LOG.info(
-          "Soft delete Semantic Model versions count: {} through retention line: {},"
-              + " current Semantic Model id and version: <{}, {}>.",
+      LOG.debug(
+          "Soft-deleted {} revisions for Semantic Model {}",
           deletedCount,
-          versionRetentionLine,
-          currentVersion.semanticModelId(),
-          currentVersion.version());
+          candidate.semanticModelId());
     }
     return totalDeletedCount;
   }
 
   /** Returns the persistent-object operations used by this service. */
   public BasePOStorageOps<SemanticModelPO, SemanticModelMetaMapper> ops() {
-    return ops;
+    return activeOps;
   }
 
   /**
    * Deletes the observed Semantic Model and its snapshots in one transaction.
    *
-   * <p>Package-private access lets concurrency tests submit a stale snapshot through the same
-   * compare-and-set path as public deletion.
+   * <p>Package-private access lets concurrency tests submit an observed identity through the same
+   * name guard as public deletion.
    */
-  void deleteSemanticModelWithVersion(
+  void deleteObservedSemanticModel(
       NameIdentifier identifier, SemanticModelPO observedSemanticModelPO) {
     Long semanticModelId = observedSemanticModelPO.getSemanticModelId();
     String metalakeName = identifier.namespace().level(0);
@@ -409,6 +569,7 @@ public class SemanticModelMetaService {
             observedSemanticModelPO.getSemanticModelName());
     // Orphaned owner, tag, and securable-object relations are cleaned up by
     // OrphanedMetadataObjectRelationService during garbage collection.
+    AtomicReference<List<GlossaryTermBindingPO>> modelBindings = new AtomicReference<>(List.of());
     SessionUtils.doMultipleWithCommit(
         () ->
             OccWriteSupport.deleteWithVersion(
@@ -417,12 +578,24 @@ public class SemanticModelMetaService {
                         SemanticModelMetaMapper.class,
                         mapper ->
                             mapper.softDeleteSemanticModelMetasBySemanticModelId(
-                                semanticModelId, observedSemanticModelPO.getCurrentVersion())),
+                                semanticModelId,
+                                observedSemanticModelPO.getSemanticModelName(),
+                                observedSemanticModelPO.getSchemaId())),
                 () -> semanticModelWriteFailure(identifier, observedSemanticModelPO)),
         () ->
             SessionUtils.doWithoutCommit(
                 SemanticModelVersionInfoMapper.class,
                 mapper -> mapper.softDeleteSemanticModelVersionsBySemanticModelId(semanticModelId)),
+        () ->
+            // Collect live metric bindings before soft-deleting metric rows without locking
+            // glossary_term_meta yet; term locks are acquired last to preserve endpoint -> term
+            // lock order.
+            modelBindings.set(
+                GlossaryTermBindingService.getInstance()
+                    .collectSemanticModelBindings(
+                        observedSemanticModelPO.getMetalakeId(),
+                        semanticModelId,
+                        "DROP_SEMANTIC_MODEL")),
         () ->
             SessionUtils.doWithoutCommit(
                 SemanticModelMetricMapper.class,
@@ -431,6 +604,19 @@ public class SemanticModelMetaService {
             SessionUtils.doWithoutCommit(
                 SemanticModelSourceMapper.class,
                 mapper -> mapper.softDeleteByModelId(semanticModelId)),
+        () -> OntologyMetaService.getInstance().cascadeModel(semanticModelId),
+        () -> {
+          List<GlossaryTermBindingPO> live = modelBindings.get();
+          if (!live.isEmpty()) {
+            GlossaryTermBindingService bindingService = GlossaryTermBindingService.getInstance();
+            bindingService.retireCollectedBindings(
+                observedSemanticModelPO.getMetalakeId(),
+                live,
+                bindingService.semanticModelBindingMetadata(
+                    semanticModelId, observedSemanticModelPO.getSemanticModelName(), live),
+                "DROP_SEMANTIC_MODEL");
+          }
+        },
         () ->
             EntityChangeLogWriter.append(
                 semanticModelIdent, Entity.EntityType.SEMANTIC_MODEL, OperateType.DROP));
@@ -444,23 +630,55 @@ public class SemanticModelMetaService {
     SessionUtils.doWithoutCommit(
         SemanticModelSourceMapper.class,
         mapper -> {
-          mapper.softDeleteByModelId(po.getSemanticModelId());
+          mapper.closeSourceRanges(po.getSemanticModelId(), po.getCurrentVersion());
           List<SemanticModelSource> sources = entity.sourceUpdate().sources();
           for (int start = 0; start < sources.size(); start += SOURCE_INSERT_BATCH_SIZE) {
             mapper.insertSources(
                 po.getMetalakeId(),
                 po.getSemanticModelId(),
+                po.getCurrentVersion(),
                 sources.subList(start, Math.min(start + SOURCE_INSERT_BATCH_SIZE, sources.size())));
           }
         });
   }
 
-  private static void reconcileMetricIdentities(
+  private static Map<Long, String> reconcileForSave(
       SemanticModelPO model, SemanticModelDefinition definition) {
     Set<String> names = metricNames(definition);
+    if (model.getActiveVersion() == 0) {
+      SemanticModelPO active =
+          SessionUtils.getWithoutCommit(
+              SemanticModelMetaMapper.class,
+              mapper -> mapper.selectSemanticModelMetaById(model.getSemanticModelId(), ACTIVE));
+      if (active.getActiveVersion() > 0) {
+        requireSnapshot(active, active.getActiveVersion(), "active");
+        String metrics = active.getSemanticModelVersionInfoPO().metrics();
+        if (metrics != null) {
+          names.addAll(SemanticModelMetricService.decodeMetricNames(metrics));
+        }
+      }
+    }
+    return reconcileMetricIdentities(model, names);
+  }
 
+  private static void cleanupMetricBindings(
+      SemanticModelPO model, Map<Long, String> retired, String operation) {
+    if (!retired.isEmpty()) {
+      GlossaryTermBindingService.getInstance()
+          .cleanupMetricBindings(
+              model.getMetalakeId(),
+              model.getSemanticModelId(),
+              model.getSemanticModelName(),
+              retired,
+              operation);
+    }
+  }
+
+  private static Map<Long, String> reconcileMetricIdentities(
+      SemanticModelPO model, Set<String> names) {
     // The caller has already inserted or version-checked the model in this transaction. A locking
     // read also observes the latest identities on backends using repeatable-read isolation.
+    Map<Long, String> retiredMetrics = new LinkedHashMap<>();
     SessionUtils.doWithoutCommit(
         SemanticModelMetricMapper.class,
         mapper -> {
@@ -497,13 +715,14 @@ public class SemanticModelMetaService {
                 .forEach(mapper::insertSemanticModelMetrics);
           }
           if (!live.isEmpty()) {
+            for (SemanticModelMetricPO retired : live.values()) {
+              retiredMetrics.put(retired.metricId(), retired.metricName());
+            }
             mapper.softDeleteSemanticModelMetricsByIds(
-                model.getSemanticModelId(),
-                live.values().stream()
-                    .map(SemanticModelMetricPO::metricId)
-                    .collect(Collectors.toList()));
+                model.getSemanticModelId(), new ArrayList<>(retiredMetrics.keySet()));
           }
         });
+    return retiredMetrics;
   }
 
   private static Set<String> metricNames(SemanticModelDefinition definition) {
@@ -553,6 +772,7 @@ public class SemanticModelMetaService {
         .withSchemaId(persistedPO.getSchemaId())
         .withAuditInfo(source.getAuditInfo())
         .withCurrentVersion(nextVersion)
+        .withActiveVersion(source.getActiveVersion() == 0 ? 0 : nextVersion)
         .withLastVersion(nextVersion)
         .withDeletedAt(source.getDeletedAt())
         .withSemanticModelVersionInfoPO(
@@ -563,40 +783,149 @@ public class SemanticModelMetaService {
 
   private static SemanticModelVersionInfoPO versionInfoForOverwrite(
       SemanticModelVersionInfoPO source, SemanticModelPO persistedPO, int nextVersion) {
-    return SemanticModelVersionInfoPO.builder()
+    return source.toBuilder()
         .withMetalakeId(persistedPO.getMetalakeId())
         .withCatalogId(persistedPO.getCatalogId())
         .withSchemaId(persistedPO.getSchemaId())
         .withSemanticModelId(persistedPO.getSemanticModelId())
         .withVersion(nextVersion)
-        .withSemanticModelName(source.semanticModelName())
-        .withSemanticModelComment(source.semanticModelComment())
-        .withDatasets(source.datasets())
-        .withRelationships(source.relationships())
-        .withMetrics(source.metrics())
-        .withAiContext(source.aiContext())
-        .withCustomExtensions(source.customExtensions())
-        .withProperties(source.properties())
-        .withAuditInfo(source.auditInfo())
-        .withDeletedAt(source.deletedAt())
         .build();
   }
 
   SemanticModelPO getSemanticModelPOByIdentifier(NameIdentifier identifier) {
+    SemanticModelPO po = selectModel(identifier, latestOps);
+    requireSnapshot(po, po.getCurrentVersion(), "latest");
+    return po;
+  }
+
+  private SemanticModelEntity rename(
+      SemanticModelMetaMapper mapper,
+      NameIdentifier identifier,
+      SemanticModelPO observed,
+      SemanticModelEntity renamed,
+      Long targetSchemaId,
+      @Nullable Integer expectedRevision) {
+    String audit;
+    try {
+      audit = JsonUtils.anyFieldMapper().writeValueAsString(renamed.auditInfo());
+    } catch (JsonProcessingException e) {
+      throw new IllegalStateException("Failed to serialize Semantic Model identity audit", e);
+    }
+    boolean moved = !observed.getSchemaId().equals(targetSchemaId);
+    if (mapper.renameSemanticModel(
+            observed, renamed.name(), moved ? targetSchemaId : null, audit, expectedRevision)
+        != 1) {
+      throw semanticModelWriteFailure(identifier, observed);
+    }
+    if (moved) {
+      moveDependentsToSchema(observed.getSemanticModelId(), targetSchemaId);
+    }
+    if (moved || !observed.getSemanticModelName().equals(renamed.name())) {
+      EntityChangeLogWriter.append(identifier, Entity.EntityType.SEMANTIC_MODEL, OperateType.ALTER);
+    }
+    SemanticModelPO latest =
+        mapper.selectSemanticModelMetaById(observed.getSemanticModelId(), LATEST);
+    requireSnapshot(latest, latest.getCurrentVersion(), "latest");
+    return fromSemanticModelPO(latest, renamed.namespace());
+  }
+
+  /**
+   * Re-parents rows that denormalize the model's schema ID, so schema cascades and schema-scoped
+   * reads follow the moved model. Retired rows keep their old schema ID; only garbage collection
+   * reads them, and it does so by deletion time.
+   */
+  private static void moveDependentsToSchema(long modelId, long targetSchemaId) {
+    SessionUtils.doWithoutCommit(
+        SemanticModelVersionInfoMapper.class,
+        versions -> versions.moveSemanticModelVersionsToSchema(modelId, targetSchemaId));
+    SessionUtils.doWithoutCommit(
+        SemanticModelMetricMapper.class,
+        metrics -> metrics.moveSemanticModelMetricsToSchema(modelId, targetSchemaId));
+    SessionUtils.doWithoutCommit(
+        OntologyMapper.class,
+        mappings -> {
+          mappings.moveMappingVersionsToSchema(modelId, targetSchemaId);
+          mappings.moveMappingsToSchema(modelId, targetSchemaId);
+        });
+  }
+
+  private static boolean isSameCatalog(Namespace source, Namespace target) {
+    return source.level(0).equals(target.level(0)) && source.level(1).equals(target.level(1));
+  }
+
+  private static void checkExpectedRevision(
+      NameIdentifier identifier, SemanticModelPO model, @Nullable Integer expectedRevision) {
+    if (expectedRevision != null && !expectedRevision.equals(model.getCurrentVersion())) {
+      throw new OptimisticLockException(
+          "Semantic Model %s is at revision %s, expected %s",
+          identifier, model.getCurrentVersion(), expectedRevision);
+    }
+  }
+
+  private static void lockParent(NameIdentifier identifier, SemanticModelPO observed) {
+    SchemaMetaService.getInstance()
+        .lockSchemaForEntityWrite(
+            identifier, observed.getSchemaId(), observed.getCatalogId(), observed.getMetalakeId());
+  }
+
+  /**
+   * Locks both schemas of a cross-schema move. The shared catalog lock comes first so a cascade
+   * schema delete, which locks the catalog exclusively before its schemas, cannot deadlock with the
+   * move.
+   */
+  private static void lockParentsForMove(
+      NameIdentifier source, NameIdentifier target, SemanticModelPO observed, Long targetSchemaId) {
+    SchemaMetaService schemas = SchemaMetaService.getInstance();
+    schemas.lockCatalogForEntityWrite(source, observed.getCatalogId(), observed.getMetalakeId());
+    lockParent(source, observed);
+    schemas.lockSchemaForEntityWrite(
+        target, targetSchemaId, observed.getCatalogId(), observed.getMetalakeId());
+  }
+
+  private static void requireSnapshot(SemanticModelPO po, int revision, String pointer) {
+    Preconditions.checkState(
+        po.getSemanticModelVersionInfoPO() != null,
+        "Missing %s snapshot %s for Semantic Model %s",
+        pointer,
+        revision,
+        po.getSemanticModelId());
+  }
+
+  private static NoSuchEntityException missingModel(NameIdentifier identifier) {
+    return new NoSuchEntityException(
+        NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
+        Entity.EntityType.SEMANTIC_MODEL.name().toLowerCase(Locale.ROOT),
+        identifier.name());
+  }
+
+  private static NoSuchSemanticModelRevisionException missingRevision(
+      NameIdentifier identifier, int revision, int latest) {
+    return revision <= latest
+        ? new NoSuchSemanticModelRevisionException(
+            "Revision %s of Semantic Model %s was removed by version retention",
+            revision, identifier)
+        : new NoSuchSemanticModelRevisionException(
+            "Revision %s of Semantic Model %s does not exist", revision, identifier);
+  }
+
+  private SemanticModelPO selectModel(
+      NameIdentifier identifier, BasePOStorageOps<SemanticModelPO, SemanticModelMetaMapper> ops) {
     NameIdentifierUtil.checkSemanticModel(identifier);
-    SemanticModelPO semanticModelPO =
+    SemanticModelPO po =
         SessionUtils.getWithoutCommit(
             SemanticModelMetaMapper.class,
             mapper ->
                 POStorageReadRouting.getPO(
                     mapper, identifier, ops, Entity.EntityType.SEMANTIC_MODEL));
-    if (semanticModelPO == null) {
-      throw new NoSuchEntityException(
-          NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-          Entity.EntityType.SEMANTIC_MODEL.name().toLowerCase(Locale.ROOT),
-          identifier.name());
+    if (po == null) {
+      throw missingModel(identifier);
     }
-    return semanticModelPO;
+    return po;
+  }
+
+  private static BasePOStorageOps<SemanticModelPO, SemanticModelMetaMapper> opsFor(
+      @Nullable SemanticModelRevisionSelector selector) {
+    return new HierarchicalConversionPOStorageOps<>(new SemanticModelPOStorageOps(selector));
   }
 
   private RuntimeException semanticModelWriteFailure(
@@ -620,7 +949,8 @@ public class SemanticModelMetaService {
                     current.getMetalakeId(), observedSemanticModelPO.getMetalakeId()));
   }
 
-  private List<SemanticModelPO> listSemanticModelPOs(Namespace namespace) {
+  private List<SemanticModelPO> listSemanticModelPOs(
+      Namespace namespace, BasePOStorageOps<SemanticModelPO, SemanticModelMetaMapper> ops) {
     return SessionUtils.getWithoutCommit(
         SemanticModelMetaMapper.class,
         mapper ->
