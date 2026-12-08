@@ -189,7 +189,7 @@ on_push() {
     return 0
   fi
 
-  local compare status total shas count sha prs pr rc
+  local compare status total shas count sha json prs pr rc
   local seen_prs=" " failed_prs=""
   compare=$(gh api "repos/$REPO/compare/$BEFORE_SHA...$AFTER_SHA?per_page=1" \
     --jq '"\(.status) \(.total_commits)"')
@@ -208,15 +208,16 @@ on_push() {
   fi
 
   for sha in $shas; do
-    prs=$(gh api "repos/$REPO/commits/$sha/pulls" \
-      --jq '.[] | select(.merged_at != null and .base.ref == env.BRANCH) | .number')
+    json=$(gh api "repos/$REPO/commits/$sha/pulls" \
+      --jq '[.[] | select(.merged_at != null and .base.ref == env.BRANCH)]')
+    prs=$(jq -r '.[].number' <<< "$json")
     for pr in $prs; do
       [[ "$seen_prs" == *" $pr "* ]] && continue
       seen_prs="$seen_prs$pr "
       # Keep going when one PR fails so the others still get labeled. errexit
       # is ignored inside a condition, so re-enable it in the subshell instead.
       set +e
-      (set -e; merge_pr "$pr")
+      (set -e; merge_pr "$(jq -c --argjson n "$pr" '.[] | select(.number == $n)' <<< "$json")")
       rc=$?
       set -e
       if [ "$rc" != "0" ]; then
@@ -234,10 +235,10 @@ on_push() {
   fi
 }
 
-# Runs on_merge for the given merged PR.
+# Runs on_merge for the given merged PR, as listed by the commits/{sha}/pulls API.
 merge_pr() {
-  local pr=$1 json
-  json=$(gh api "repos/$REPO/pulls/$pr")
+  local json=$1 pr
+  pr=$(jq -r '.number' <<< "$json")
   echo "Handling PR #$pr."
   PR_NUMBER=$pr \
     PR_TITLE=$(jq -r '.title' <<< "$json") \
