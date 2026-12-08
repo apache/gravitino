@@ -207,6 +207,7 @@ components:
           - "CATALOG"
           - "SCHEMA"
           - "TABLE"
+          - "SEMANTIC_MODEL"
           - "FILESET"
           - "TOPIC"
           - "ROLE"
