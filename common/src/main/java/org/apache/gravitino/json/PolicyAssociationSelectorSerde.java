@@ -85,6 +85,36 @@ public final class PolicyAssociationSelectorSerde {
     }
   }
 
+  /**
+   * Deserializes a newly supplied selector, enforcing mutually exclusive value fields.
+   *
+   * <p>Existing stored selectors retain their legacy read behavior through {@link #deserialize}.
+   *
+   * @param json The selector JSON to write.
+   * @return The selector.
+   * @throws IllegalArgumentException If the selector structure is invalid.
+   */
+  public static PolicyAssociationSelector deserializeForWrite(String json) {
+    try {
+      JsonNode node = MAPPER.readTree(json);
+      PolicyAssociationSelector selector =
+          MAPPER.treeToValue(node, PolicyAssociationSelector.class);
+      if (selector == null) {
+        throw new IllegalArgumentException("Policy association selector cannot be JSON null");
+      }
+      boolean hasValue = node.hasNonNull(VALUE);
+      boolean hasValues = node.hasNonNull(VALUES);
+      if ((selector instanceof AllValuesSelector && (hasValue || hasValues))
+          || (selector instanceof TagValueSelector && hasValues)
+          || (selector instanceof TagValuesSelector && hasValue)) {
+        throw new IllegalArgumentException("Selector value and values fields must match its type");
+      }
+      return selector;
+    } catch (JsonProcessingException e) {
+      throw new IllegalArgumentException("Failed to deserialize policy association selector", e);
+    }
+  }
+
   /** Serializes a policy association selector. */
   public static final class Serializer extends JsonSerializer<PolicyAssociationSelector> {
 

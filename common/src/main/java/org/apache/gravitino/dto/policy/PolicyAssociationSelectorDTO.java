@@ -20,6 +20,7 @@ package org.apache.gravitino.dto.policy;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.google.common.base.Preconditions;
 import java.util.Arrays;
 import javax.annotation.Nullable;
@@ -27,6 +28,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.json.StrictJsonStringDeserializer;
 import org.apache.gravitino.policy.AllValuesSelector;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
@@ -49,6 +51,7 @@ public class PolicyAssociationSelectorDTO {
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   @JsonProperty("values")
+  @JsonDeserialize(contentUsing = StrictJsonStringDeserializer.class)
   @Nullable
   private String[] values;
 

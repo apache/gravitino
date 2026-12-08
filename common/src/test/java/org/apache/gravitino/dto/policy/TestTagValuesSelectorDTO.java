@@ -31,6 +31,16 @@ public class TestTagValuesSelectorDTO {
   private final ObjectMapper mapper = JsonUtils.anyFieldMapper();
 
   @Test
+  void testStoredFieldCombinationRetainsLegacyReadBehavior() {
+    String legacy = "{\"type\":\"TAG_VALUES\",\"value\":\"west\",\"values\":[\"east\"]}";
+    Assertions.assertEquals(
+        TagValuesSelector.of("east"), PolicyAssociationSelectorSerde.deserialize(legacy));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> PolicyAssociationSelectorSerde.deserializeForWrite(legacy));
+  }
+
+  @Test
   void testRoundTrips() throws Exception {
     TagValuesSelector selector = TagValuesSelector.of("finance", "risk", "finance");
     PolicyAssociationSelectorDTO dto = PolicyAssociationSelectorDTO.fromSelector(selector);

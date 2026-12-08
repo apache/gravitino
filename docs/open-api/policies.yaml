@@ -361,6 +361,46 @@ components:
   schemas:
 
     PolicyAssociationSelector:
+      description: The selector type determines which value field is required. Other value fields must be omitted or null.
+      oneOf:
+        - properties:
+            type:
+              enum: ["ALL_VALUES"]
+            value:
+              type: string
+              nullable: true
+              enum: [null]
+            values:
+              type: array
+              items:
+                type: string
+              nullable: true
+              enum: [null]
+        - required: [value]
+          properties:
+            type:
+              enum: ["TAG_VALUE"]
+            value:
+              type: string
+              nullable: false
+              minLength: 1
+            values:
+              type: array
+              items:
+                type: string
+              nullable: true
+              enum: [null]
+        - required: [values]
+          properties:
+            type:
+              enum: ["TAG_VALUES"]
+            value:
+              type: string
+              nullable: true
+              enum: [null]
+            values:
+              type: array
+              nullable: false
       type: object
       required:
         - type
@@ -377,6 +417,7 @@ components:
 
         values:
           type: array
+          nullable: true
           minItems: 1
           description: Required only for TAG_VALUES. Exact, case-sensitive values matched as OR against effective assignments. New values must contain 1 to 256 UTF-16 code units without surrounding whitespace. Duplicates are ignored.
           items:

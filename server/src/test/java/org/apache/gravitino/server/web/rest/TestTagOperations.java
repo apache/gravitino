@@ -397,6 +397,22 @@ public class TestTagOperations extends BaseOperationsTest {
     Mockito.verify(tagManager).addPolicyForTag(metalake, "tag1", "policy1", selector);
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"[2025]", "[true]", "[null]", "[{}]", "\"east\""})
+  void testAddPolicyForTagRejectsNonStringJsonValues(String values) {
+    String json = "{\"selector\":{\"type\":\"TAG_VALUES\",\"values\":" + values + "}}";
+    try (Response response =
+        target(tagPath(metalake) + "/tag1/policies/policy1")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .post(Entity.entity(json, MediaType.APPLICATION_JSON_TYPE))) {
+      Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    }
+    Mockito.verify(tagManager, Mockito.never())
+        .addPolicyForTag(
+            Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any());
+  }
+
   @Test
   void testAddPolicyForTagNamedValues() {
     PolicyAssociationSelector selector = TagValuesSelector.of("finance", "risk");

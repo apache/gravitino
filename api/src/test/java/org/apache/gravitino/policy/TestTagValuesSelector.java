@@ -35,6 +35,9 @@ public class TestTagValuesSelector {
     Assertions.assertEquals(selector, TagValuesSelector.of("Finance", "risk", "finance"));
     Assertions.assertEquals(
         selector.hashCode(), TagValuesSelector.of("risk", "finance", "Finance").hashCode());
+    Assertions.assertTrue(selector.contains("finance"));
+    Assertions.assertFalse(selector.contains("FINANCE"));
+    Assertions.assertFalse(selector.contains("missing"));
     Assertions.assertNotEquals(selector, TagValuesSelector.of("finance"));
     Assertions.assertNotEquals(selector, TagValueSelector.of("finance"));
   }

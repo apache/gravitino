@@ -697,6 +697,14 @@ class AccessControlContentDTO(PolicyContentDTO):
         return AccessControlContent(self.privileges(), self.applicable_roles())
 
 
+def _decode_selector_values(values):
+    Precondition.check_argument(
+        isinstance(values, list) and all(isinstance(value, str) for value in values),
+        "Selector values must be a JSON array of strings",
+    )
+    return values
+
+
 @_exclude_none_fields
 @dataclass_json(undefined=Undefined.EXCLUDE)
 @dataclass
@@ -707,7 +715,11 @@ class PolicyAssociationSelectorDTO(DataClassJsonMixin):
     _value: str | None = field(default=None, metadata=config(field_name="value"))
     _values: list[str] | None = field(
         default=None,
-        metadata=config(field_name="values", exclude=lambda value: value is None),
+        metadata=config(
+            field_name="values",
+            decoder=_decode_selector_values,
+            exclude=lambda value: value is None,
+        ),
     )
 
     @staticmethod

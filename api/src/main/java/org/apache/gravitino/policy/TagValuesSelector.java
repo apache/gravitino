@@ -72,6 +72,16 @@ public final class TagValuesSelector implements PolicyAssociationSelector {
     return values.toArray(new String[0]);
   }
 
+  /**
+   * Tests whether this selector contains an exact, case-sensitive value.
+   *
+   * @param value The assignment value to test.
+   * @return Whether the value is selected.
+   */
+  public boolean contains(String value) {
+    return values.contains(value);
+  }
+
   @Override
   public boolean equals(Object other) {
     return other instanceof TagValuesSelector && values.equals(((TagValuesSelector) other).values);

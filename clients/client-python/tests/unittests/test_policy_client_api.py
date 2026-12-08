@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from http.client import HTTPResponse
 from io import BytesIO
@@ -461,6 +462,29 @@ class TestPolicyClientAPI(unittest.TestCase):
             self.assertEqual(
                 ["gold", "silver"], kwargs["json"].selector_dto.to_dict()["values"]
             )
+
+    def test_named_values_response_rejects_invalid_json_types(self, *mock_method):
+        client = self._client()
+        for values in ("east", ["east", None], [2025], [True], [{}]):
+            with self.subTest(values=values), patch(
+                "gravitino.utils.http_client.HTTPClient.post",
+                return_value=mock_base.mock_http_response(
+                    json.dumps(
+                        {
+                            "code": 0,
+                            "policy": "policyA",
+                            "tag": "tagA",
+                            "selector": {"type": "TAG_VALUES", "values": values},
+                        }
+                    )
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    IllegalArgumentException, "array of strings"
+                ):
+                    client.add_policy_for_tag(
+                        "tagA", "policyA", TagValuesSelector.of("east")
+                    )
 
     def test_gravitino_add_policy_for_tag_default_selector(self, *mock_method) -> None:
         policy = mock_base.build_policy_dto()

@@ -335,14 +335,6 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
 Use `{"selector": {"type": "ALL_VALUES"}}` to match any assignment of `data_domain`.
 To match either `finance` or `risk`, use
 `{"selector": {"type": "TAG_VALUES", "values": ["finance", "risk"]}}`.
-Matching is case-sensitive and uses the nearest effective assignment, including inherited values.
-A named-values selector does not match a valueless assignment. Repeated values are deduplicated;
-each matching policy is returned once, even if several values match. The existing `ALL_VALUES` and
-`TAG_VALUE` request and stored JSON formats remain valid.
-
-Java clients can pass `TagValuesSelector.of("finance", "risk")` to `addPolicyForTag`.
-Python clients can pass `TagValuesSelector.of("finance", "risk")` to `add_policy_for_tag`, importing
-it from `gravitino.api.policy.policy_association_selector`.
 
 </TabItem>
 <TabItem value="java" label="Java">
@@ -350,6 +342,10 @@ it from `gravitino.api.policy.policy_association_selector`.
 ```java
 PolicyTagAssociation association = client.addPolicyForTag(
     "data_domain", "retention_30d", TagValueSelector.of("finance"));
+
+// Match either named value:
+PolicyTagAssociation namedValues = client.addPolicyForTag(
+    "data_domain", "retention_30d", TagValuesSelector.of("finance", "risk"));
 
 // Match any assignment of data_domain instead:
 // client.addPolicyForTag("data_domain", "retention_30d");
@@ -359,10 +355,15 @@ PolicyTagAssociation association = client.addPolicyForTag(
 <TabItem value="python" label="Python">
 
 ```python
-from gravitino.api.policy.policy_association_selector import TagValueSelector
+from gravitino.api.policy.policy_association_selector import TagValueSelector, TagValuesSelector
 
 association = client.add_policy_for_tag(
     "data_domain", "retention_30d", TagValueSelector.of("finance")
+)
+
+# Match either named value:
+named_values = client.add_policy_for_tag(
+    "data_domain", "retention_30d", TagValuesSelector.of("finance", "risk")
 )
 
 # Match any assignment of data_domain instead:
@@ -371,6 +372,14 @@ association = client.add_policy_for_tag(
 
 </TabItem>
 </Tabs>
+
+Matching is case-sensitive and uses the nearest effective assignment, including inherited values.
+A named-values selector does not match a valueless assignment. Repeated values are deduplicated;
+each matching policy is returned once, even if several values match. The existing `ALL_VALUES` and
+`TAG_VALUE` request and stored JSON formats remain valid.
+
+Upgrade SDKs before reading associations that use `TAG_VALUES`. Older SDKs can reject this selector
+as an unknown type. Existing `ALL_VALUES` and `TAG_VALUE` associations remain compatible.
 
 The request fails with a conflict if the policy is already associated with the tag.
 
