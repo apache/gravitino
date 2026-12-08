@@ -19,17 +19,17 @@
 
 package org.apache.gravitino.storage.relational.mapper.provider.base;
 
-/** Glossary term version SQL shared by MySQL, H2 and PostgreSQL. */
-public class GlossaryTermVersionBaseSQLProvider {
+/** Glossary term revision SQL shared by MySQL, H2 and PostgreSQL. */
+public class GlossaryTermRevisionBaseSQLProvider {
   /** Reads pointers scoped by both identity and metalake. */
-  public String getVersionHeadByMetalakeAndTermId() {
+  public String getRevisionHeadByMetalakeAndTermId() {
     return """
           SELECT term_id AS termId,
-                 published_version AS publishedVersion,
-                 candidate_version AS candidateVersion,
-                 last_version AS lastVersion,
+                 published_revision AS publishedRevision,
+                 candidate_revision AS candidateRevision,
+                 last_revision AS lastRevision,
                  reserved_name AS reservedName
-          FROM glossary_term_version_head
+          FROM glossary_term_revision_head
           WHERE metalake_id = #{metalakeId}
             AND term_id = #{termId}
           """;
@@ -39,116 +39,116 @@ public class GlossaryTermVersionBaseSQLProvider {
   public String findTermIdByReservedName() {
     return """
           SELECT term_id
-          FROM glossary_term_version_head
+          FROM glossary_term_revision_head
           WHERE metalake_id = #{metalakeId}
             AND reserved_name = #{normalizedName}
           """;
   }
 
   /** Initializes pointers in the caller's transaction. */
-  public String insertVersionHead() {
+  public String insertRevisionHead() {
     return """
-          INSERT INTO glossary_term_version_head(term_id, metalake_id, last_version, reserved_name)
+          INSERT INTO glossary_term_revision_head(term_id, metalake_id, last_revision, reserved_name)
           VALUES (#{termId}, #{metalakeId}, 0, #{normalizedName})
           """;
   }
 
   /** Advances the pointers after the snapshot or decision is persisted. */
-  public String updateVersionHead() {
+  public String updateRevisionHead() {
     return """
-          UPDATE glossary_term_version_head
-          SET last_version = #{lastVersion},
-              published_version = #{publishedVersion},
-              candidate_version = #{candidateVersion},
+          UPDATE glossary_term_revision_head
+          SET last_revision = #{lastRevision},
+              published_revision = #{publishedRevision},
+              candidate_revision = #{candidateRevision},
               reserved_name = #{reservedName}
           WHERE term_id = #{termId}
           """;
   }
 
   /** Appends the proposed or published content; subsequent decisions only change lifecycle. */
-  public String insertTermVersion() {
+  public String insertTermRevision() {
     return """
-          INSERT INTO glossary_term_version_info(term_id, version_id, base_revision, lifecycle, snapshot)
-          VALUES (#{termId}, #{version.versionId}, #{version.baseRevision}, #{version.lifecycle}, #{version.snapshot})
+          INSERT INTO glossary_term_revision_info(term_id, revision_id, base_meta_version, lifecycle, snapshot)
+          VALUES (#{termId}, #{revision.revisionId}, #{revision.baseMetaVersion}, #{revision.lifecycle}, #{revision.snapshot})
           """;
   }
 
-  /** Reads one exact version. */
-  public String getVersionByTermIdAndVersionId() {
+  /** Reads one exact revision. */
+  public String getRevisionByTermIdAndRevisionId() {
     return """
-          SELECT version_id AS versionId, base_revision AS baseRevision, lifecycle, snapshot
-          FROM glossary_term_version_info
+          SELECT revision_id AS revisionId, base_meta_version AS baseMetaVersion, lifecycle, snapshot
+          FROM glossary_term_revision_info
           WHERE term_id = #{termId}
-            AND version_id = #{versionId}
+            AND revision_id = #{revisionId}
           """;
   }
 
   /** Lists snapshots and their publication states, newest first. */
-  public String listVersionsByTermId() {
+  public String listRevisionsByTermId() {
     return """
-          SELECT version_id AS versionId, base_revision AS baseRevision, lifecycle, snapshot
-          FROM glossary_term_version_info
+          SELECT revision_id AS revisionId, base_meta_version AS baseMetaVersion, lifecycle, snapshot
+          FROM glossary_term_revision_info
           WHERE term_id = #{termId}
-            AND version_id <= #{maxVersionId}
-          ORDER BY version_id DESC LIMIT #{limit}
+            AND revision_id <= #{maxRevisionId}
+          ORDER BY revision_id DESC LIMIT #{limit}
           """;
   }
 
-  /** Lists business version IDs, newest first. */
-  public String listVersionIdsByTermId() {
+  /** Lists business revision IDs, newest first. */
+  public String listRevisionIdsByTermId() {
     return """
-          SELECT version_id
-          FROM glossary_term_version_info
+          SELECT revision_id
+          FROM glossary_term_revision_info
           WHERE term_id = #{termId}
-            AND version_id <= #{maxVersionId}
-          ORDER BY version_id DESC LIMIT #{limit}
+            AND revision_id <= #{maxRevisionId}
+          ORDER BY revision_id DESC LIMIT #{limit}
           """;
   }
 
   /** Records the effective domain of a legacy candidate before retiring its open state. */
   public String freezeLegacySnapshot() {
     return """
-          UPDATE glossary_term_version_info
+          UPDATE glossary_term_revision_info
           SET snapshot = #{snapshot}
           WHERE term_id = #{termId}
-            AND version_id = #{versionId}
+            AND revision_id = #{revisionId}
           """;
   }
 
   /** Records the decision without replacing the snapshot. */
-  public String updateVersionLifecycle() {
+  public String updateRevisionLifecycle() {
     return """
-          UPDATE glossary_term_version_info
+          UPDATE glossary_term_revision_info
           SET lifecycle = #{state}
           WHERE term_id = #{termId}
-            AND version_id = #{versionId}
+            AND revision_id = #{revisionId}
           """;
   }
 
   /** Removes one collected identity's snapshots. */
-  public String deleteVersionsByTermId() {
-    return "DELETE FROM glossary_term_version_info WHERE term_id = #{termId}";
+  public String deleteRevisionsByTermId() {
+    return "DELETE FROM glossary_term_revision_info WHERE term_id = #{termId}";
   }
 
   /** Removes the pointers for a collected identity. */
-  public String deleteVersionHeadByTermId() {
-    return "DELETE FROM glossary_term_version_head WHERE term_id = #{termId}";
+  public String deleteRevisionHeadByTermId() {
+    return "DELETE FROM glossary_term_revision_head WHERE term_id = #{termId}";
   }
 
   /**
    * Removes snapshots including those belonging to unpublished identities during metalake deletion.
    */
-  public String deleteVersionsByMetalakeId() {
+  public String deleteRevisionsByMetalakeId() {
     return """
-          DELETE FROM glossary_term_version_info
+          DELETE FROM glossary_term_revision_info
           WHERE term_id IN (
-              SELECT term_id FROM glossary_term_version_head WHERE metalake_id = #{metalakeId}
+              SELECT term_id FROM glossary_term_revision_head WHERE metalake_id = #{metalakeId}
           )
           """;
   }
 
   /** Releases all pointers and candidate name reservations during metalake deletion. */
-  public String deleteVersionHeadsByMetalakeId() {
-    return "DELETE FROM glossary_term_version_head WHERE metalake_id = #{metalakeId}";
+  public String deleteRevisionHeadsByMetalakeId() {
+    return "DELETE FROM glossary_term_revision_head WHERE metalake_id = #{metalakeId}";
   }
 }

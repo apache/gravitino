@@ -22,7 +22,7 @@ info:
   license:
     name: Apache 2.0
     url: https://www.apache.org/licenses/LICENSE-2.0.html
-  version: 2.0.0-SNAPSHOT
+  version: 2.1.0-SNAPSHOT
   description: |
     Defines the specification for the first version of the Gravitino REST API.
 
@@ -84,8 +84,16 @@ paths:
   /metalakes/{metalake}/objects/semantic_model/{fullName}/metrics/{metric}/terms:
     $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1objects~1semantic_model~1%7BfullName%7D~1metrics~1%7Bmetric%7D~1terms"
 
+  /metalakes/{metalake}/terms/{term}/revisions:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1revisions"
+
+  /metalakes/{metalake}/terms/{term}/revisions/{revision}:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1revisions~1%7Brevision%7D"
+
   /metalakes/{metalake}/terms/{term}/hierarchy:
     $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1hierarchy"
+  /metalakes/{metalake}/terms/{term}/relations:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1terms~1%7Bterm%7D~1relations"
 
   /metalakes/{metalake}/kb-articles:
     $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles"
@@ -95,6 +103,12 @@ paths:
 
   /metalakes/{metalake}/kb-articles/{article}/content:
     $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1content"
+
+  /metalakes/{metalake}/kb-articles/{article}/revisions:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1revisions"
+
+  /metalakes/{metalake}/kb-articles/{article}/revisions/{revision}:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1revisions~1%7Brevision%7D"
 
   /metalakes/{metalake}/kb-articles/{article}/terms:
     $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1terms"

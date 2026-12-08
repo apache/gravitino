@@ -126,6 +126,9 @@ public class TagManager implements TagDispatcher {
       Map<String, String> properties,
       TagValueConstraint valueConstraint)
       throws TagAlreadyExistsException {
+    if (valueConstraint != null) {
+      Arrays.stream(valueConstraint.allowedValues()).forEach(TagValue::validateValue);
+    }
     NameIdentifierUtil.checkMetadataObjectName(
         NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG);
     Map<String, String> tagProperties = properties == null ? Collections.emptyMap() : properties;
@@ -529,6 +532,7 @@ public class TagManager implements TagDispatcher {
     for (TagValue tagValue : tagValues) {
       Preconditions.checkNotNull(tagValue, "Tag value to add must not be null");
       boolean valued = tagValue.value().isPresent();
+      tagValue.value().ifPresent(TagValue::validateValue);
       Boolean previous = valuedByTagName.putIfAbsent(tagValue.name(), valued);
       Preconditions.checkArgument(
           previous == null || previous == valued,
@@ -579,9 +583,17 @@ public class TagManager implements TagDispatcher {
             : Maps.newHashMap(tagEntity.properties());
     String newName = tagEntity.name();
     String newComment = tagEntity.comment();
+    TagValueConstraint constraint = tagEntity.valueConstraint();
 
     for (TagChange change : changes) {
-      if (change instanceof TagChange.RenameTag) {
+      if (change instanceof TagChange.AddAllowedValues) {
+        Preconditions.checkArgument(
+            constraint.type() == TagValueConstraint.Type.ALLOWED_VALUES,
+            "Can only append allowed values to a tag with an allowed-values list");
+        Set<String> values = new LinkedHashSet<>(Arrays.asList(constraint.allowedValues()));
+        values.addAll(Arrays.asList(((TagChange.AddAllowedValues) change).getValues()));
+        constraint = TagValueConstraint.ofAllowedValues(values.toArray(new String[0]));
+      } else if (change instanceof TagChange.RenameTag) {
         newName = ((TagChange.RenameTag) change).getNewName();
         NameIdentifierUtil.checkMetadataObjectName(
             NameIdentifier.of(tagEntity.namespace(), newName), Entity.EntityType.TAG);
@@ -604,7 +616,7 @@ public class TagManager implements TagDispatcher {
         .withNamespace(tagEntity.namespace())
         .withComment(newComment)
         .withProperties(props)
-        .withAllowedValues(allowedValuesForStorage(tagEntity.valueConstraint()))
+        .withAllowedValues(allowedValuesForStorage(constraint))
         .withAuditInfo(
             AuditInfo.builder()
                 .withCreator(tagEntity.auditInfo().creator())

@@ -28,11 +28,15 @@ import java.util.function.Supplier;
 import javax.ws.rs.core.Response;
 import org.apache.gravitino.dto.HealthCheckDTO;
 import org.apache.gravitino.dto.responses.HealthResponse;
+import org.apache.gravitino.lance.common.config.LanceConfig;
 import org.apache.gravitino.lance.common.ops.NamespaceWrapper;
+import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceNamespaceWrapper;
 import org.apache.gravitino.lance.service.LanceExceptionMapper;
 import org.apache.gravitino.server.web.ServerHealth;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -77,19 +81,28 @@ public class TestLanceHealthOperations {
     Assertions.assertEquals(HealthCheckDTO.Status.UP, body.getStatus());
   }
 
-  @Test
-  public void testReadyReturns200WhenWrapperInitialized() {
-    NamespaceWrapper wrapper = mock(NamespaceWrapper.class);
-    when(wrapper.isInitialized()).thenReturn(true);
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testFirstProbeInitializesWrapper(boolean aggregate) {
+    LanceConfig config = new LanceConfig();
+    config.set(LanceConfig.METALAKE_NAME, "test");
+    NamespaceWrapper wrapper = new GravitinoLanceNamespaceWrapper(config, false);
     LanceHealthOperations ops = operationsWithWrapper(wrapper);
-    Response resp = ops.ready();
-    Assertions.assertEquals(Response.Status.OK.getStatusCode(), resp.getStatus());
-    HealthResponse body = (HealthResponse) resp.getEntity();
-    Assertions.assertEquals(HealthCheckDTO.Status.UP, body.getStatus());
+    try (Response live = ops.live()) {
+      Assertions.assertEquals(200, live.getStatus());
+      Assertions.assertFalse(wrapper.isInitialized());
+    }
+    try (Response response = aggregate ? ops.health() : ops.ready()) {
+      Assertions.assertEquals(200, response.getStatus());
+      HealthResponse body = (HealthResponse) response.getEntity();
+      Assertions.assertEquals(HealthCheckDTO.Status.UP, body.getStatus());
+      Assertions.assertEquals(aggregate ? 2 : 1, body.getChecks().size());
+      Assertions.assertTrue(wrapper.isInitialized());
+    }
   }
 
   @Test
-  public void testReadyReturns503WhenWrapperNotInitialized() {
+  public void testReadyReturns503WhenWrapperMissing() {
     LanceHealthOperations ops = operationsWithWrapper(null);
     Response resp = ops.ready();
     Assertions.assertEquals(Response.Status.SERVICE_UNAVAILABLE.getStatusCode(), resp.getStatus());
@@ -99,20 +112,53 @@ public class TestLanceHealthOperations {
     Assertions.assertEquals("namespaceWrapper", body.getChecks().get(0).getName());
   }
 
-  @Test
-  public void testHealthReturns200WhenWrapperInitialized() {
-    NamespaceWrapper wrapper = mock(NamespaceWrapper.class);
-    when(wrapper.isInitialized()).thenReturn(true);
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testProbeRetriesAfterInitializationFails(boolean aggregate) {
+    LanceConfig config = new LanceConfig();
+    NamespaceWrapper wrapper = new GravitinoLanceNamespaceWrapper(config, false);
     LanceHealthOperations ops = operationsWithWrapper(wrapper);
-    Response resp = ops.health();
-    Assertions.assertEquals(Response.Status.OK.getStatusCode(), resp.getStatus());
-    HealthResponse body = (HealthResponse) resp.getEntity();
-    Assertions.assertEquals(HealthCheckDTO.Status.UP, body.getStatus());
-    Assertions.assertEquals(2, body.getChecks().size());
+    Supplier<Response> probe = aggregate ? ops::health : ops::ready;
+
+    try (Response response = probe.get()) {
+      Assertions.assertEquals(503, response.getStatus());
+      HealthResponse body = (HealthResponse) response.getEntity();
+      Assertions.assertEquals(HealthCheckDTO.Status.DOWN, body.getStatus());
+      HealthCheckDTO check = body.getChecks().get(aggregate ? 1 : 0);
+      Assertions.assertEquals("namespaceWrapper", check.getName());
+      Assertions.assertEquals(HealthCheckDTO.Status.DOWN, check.getStatus());
+      Assertions.assertEquals(
+          "namespace wrapper initialization failed", check.getDetails().get("reason"));
+      Assertions.assertFalse(wrapper.isInitialized());
+    }
+
+    config.set(LanceConfig.METALAKE_NAME, "test");
+    try (Response response = probe.get()) {
+      Assertions.assertEquals(200, response.getStatus());
+      Assertions.assertTrue(wrapper.isInitialized());
+    }
   }
 
   @Test
-  public void testHealthReturns503WhenWrapperNotInitialized() {
+  void testInitializationOutOfMemoryMakesAllProbesUnhealthy() {
+    for (Throwable failure :
+        List.of(new OutOfMemoryError(), new IllegalStateException(new OutOfMemoryError()))) {
+      NamespaceWrapper wrapper = mock(NamespaceWrapper.class);
+      when(wrapper.asNamespaceOps()).thenThrow(failure);
+      LanceHealthOperations ops = operationsWithWrapper(wrapper);
+      for (Supplier<Response> probe :
+          List.<Supplier<Response>>of(ops::ready, ops::live, ops::health)) {
+        try (Response response = probe.get()) {
+          Assertions.assertEquals(503, response.getStatus());
+          HealthResponse body = (HealthResponse) response.getEntity();
+          Assertions.assertEquals("jvm", body.getChecks().get(0).getName());
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testHealthReturns503WhenWrapperMissing() {
     LanceHealthOperations ops = operationsWithWrapper(null);
     Response resp = ops.health();
     Assertions.assertEquals(Response.Status.SERVICE_UNAVAILABLE.getStatusCode(), resp.getStatus());
@@ -185,7 +231,6 @@ public class TestLanceHealthOperations {
     for (boolean aggregate : new boolean[] {false, true}) {
       ServerHealth health = new ServerHealth();
       NamespaceWrapper dependency = mock(NamespaceWrapper.class);
-      when(dependency.isInitialized()).thenReturn(true);
       LanceHealthOperations ops =
           new LanceHealthOperations(health) {
             @Override

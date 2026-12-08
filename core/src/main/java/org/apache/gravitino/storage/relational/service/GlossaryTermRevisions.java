@@ -20,6 +20,7 @@
 package org.apache.gravitino.storage.relational.service;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.HashMap;
@@ -38,61 +39,64 @@ import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.meta.GlossaryTermNames;
 import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
-import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper;
-import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper.Head;
-import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper.Version;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper.Head;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper.Revision;
 import org.apache.gravitino.storage.relational.po.DomainPO;
 import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
+import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 
 /** Operations on immutable business versions within the glossary manager's term transaction. */
-public final class GlossaryTermVersions {
-  private GlossaryTermVersions() {}
+public final class GlossaryTermRevisions {
+  private GlossaryTermRevisions() {}
 
-  /** Definition, audit, direct broader/related edges and domain membership at write time. */
+  /**
+   * Definition, audit, outgoing relationships, symmetric peers and domain membership at write time.
+   */
   public record Snapshot(
       GlossaryTermPO definition,
       List<String> synonyms,
       Map<Long, String> domains,
       Set<Long> broader,
       Set<Long> related,
+      Set<Long> contains,
+      @Nullable Long replacedBy,
       Set<Long> baseRelated,
       Map<Long, String> referenceNames,
       @Nullable Long creatorUserId) {
-    /** Older snapshots may omit the display names of relation targets. */
+    /** Older snapshots may omit containment, replacement and saved endpoint names. */
     public Snapshot {
+      contains = contains == null ? Set.of() : Set.copyOf(contains);
       referenceNames = referenceNames == null ? Map.of() : Map.copyOf(referenceNames);
     }
 
-    /**
-     * Keeps the submitted identities and display names so later edits can remove retired targets.
-     */
-    public Snapshot withCandidateReferences(
-        GlossaryTermEntity term,
-        Map<Long, String> previousNames,
-        Set<Long> originalRelated,
-        @Nullable Long creatorId) {
+    /** Captures current endpoint names and retains previously saved names for retired endpoints. */
+    public Snapshot withReferenceNames(
+        Map<Long, String> previousNames, Set<Long> originalRelated, @Nullable Long creatorId) {
       Set<Long> ids = new HashSet<>(broader);
       ids.addAll(related);
+      ids.addAll(contains);
+      if (replacedBy != null) ids.add(replacedBy);
       Map<Long, String> names = new HashMap<>(previousNames);
       names.keySet().retainAll(ids);
-      for (GlossaryTermEntity endpoint :
-          GlossaryTermMetaService.getInstance()
-              .listTermsByIds(term.namespace(), definition.getMetalakeId(), ids)) {
-        names.put(endpoint.id(), endpoint.name());
-      }
-      for (Set<Long> members : List.of(broader, related)) {
-        Set<String> distinctNames = new HashSet<>();
-        for (long id : members) {
-          String name = names.get(id);
-          if (name != null && !distinctNames.add(GlossaryTermNames.key(name))) {
-            throw new IllegalArgumentException(
-                "Remove the retired relationship before adding its same-name replacement");
-          }
-        }
+      for (List<Long> batch : Lists.partition(List.copyOf(ids), 500)) {
+        SessionUtils.getWithoutCommit(
+                GlossaryTermMetaMapper.class,
+                mapper -> mapper.listLookupEndpoints(definition.getMetalakeId(), batch))
+            .forEach(row -> names.put(row.getTermId(), row.getName()));
       }
       return new Snapshot(
-          definition, synonyms, domains, broader, related, originalRelated, names, creatorId);
+          definition,
+          synonyms,
+          domains,
+          broader,
+          related,
+          contains,
+          replacedBy,
+          originalRelated,
+          names,
+          creatorId);
     }
 
     /** Frozen domain identities used to revalidate membership on publication. */
@@ -119,17 +123,56 @@ public final class GlossaryTermVersions {
       return GlossaryTermMetaService.getInstance()
           .fromPO(definition, synonyms, List.copyOf(domains.values()), ns);
     }
+
+    /** Saves candidate reference names and rejects ambiguous targets before an edit is recorded. */
+    public Snapshot withCandidateReferenceNames(
+        Map<Long, String> previousNames, Set<Long> originalRelated, @Nullable Long creatorId) {
+      Snapshot snapshot = withReferenceNames(previousNames, originalRelated, creatorId);
+      for (Set<Long> members : List.of(broader, related, contains)) {
+        Set<String> distinctNames = new HashSet<>();
+        for (long id : members) {
+          String name = snapshot.referenceNames().get(id);
+          if (name != null && !distinctNames.add(GlossaryTermNames.key(name))) {
+            throw new IllegalArgumentException(
+                "Remove the retired relationship before adding its same-name replacement");
+          }
+        }
+      }
+      return snapshot;
+    }
   }
 
   /** Freezes the proposed definition and its final relationships in one transaction. */
   public static Snapshot captureSnapshot(
       long lake, GlossaryTermEntity term, Set<Long> domains, Set<Long> broader, Set<Long> related) {
+    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
+    return captureSnapshot(
+        lake,
+        term,
+        domains,
+        broader,
+        related,
+        edges.neighbors(lake, term.id(), RelationType.CONTAINS, false),
+        edges.replacement(lake, term.id()));
+  }
+
+  /** Freezes the final outgoing links of a proposed or published definition. */
+  public static Snapshot captureSnapshot(
+      long lake,
+      GlossaryTermEntity term,
+      Set<Long> domains,
+      Set<Long> broader,
+      Set<Long> related,
+      Set<Long> contains,
+      @Nullable Long replacedBy) {
     return captureSnapshot(
         GlossaryTermMetaService.getInstance().toPO(term, lake),
         List.of(term.synonyms()),
         domains,
         broader,
-        related);
+        related,
+        contains,
+        replacedBy);
   }
 
   private static Snapshot captureSnapshot(
@@ -137,23 +180,35 @@ public final class GlossaryTermVersions {
       List<String> synonyms,
       Set<Long> domains,
       Set<Long> broader,
-      Set<Long> related) {
+      Set<Long> related,
+      Set<Long> contains,
+      @Nullable Long replacedBy) {
     Map<Long, String> names = new HashMap<>();
     for (DomainPO domain : loadDomainsById(domains)) {
       names.put(domain.domainId(), domain.domainName());
     }
-    return new Snapshot(definition, synonyms, names, broader, related, Set.of(), Map.of(), null);
+    return new Snapshot(
+        definition,
+        synonyms,
+        names,
+        broader,
+        related,
+        contains,
+        replacedBy,
+        Set.of(),
+        Map.of(),
+        null);
   }
 
   /**
    * Returns the version head of a locked live term, recording its pre-change definition as the
    * first published version when it predates version history. Bindings are outside the snapshot.
    */
-  public static Head loadOrCreateVersionHead(long lake, long termId) {
+  public static Head loadOrCreateRevisionHead(long lake, long termId) {
     return SessionUtils.getWithoutCommit(
-        GlossaryTermVersionMapper.class,
+        GlossaryTermRevisionMapper.class,
         versions -> {
-          Head head = versions.getVersionHeadByMetalakeAndTermId(lake, termId);
+          Head head = versions.getRevisionHeadByMetalakeAndTermId(lake, termId);
           if (head != null) {
             return head;
           }
@@ -168,28 +223,30 @@ public final class GlossaryTermVersions {
                         terms.synonyms(termId),
                         GlossaryTermDomainService.getInstance().domainIds(lake, termId),
                         relations.listBroader(lake, termId),
-                        relations.listRelated(lake, termId));
+                        relations.listRelated(lake, termId),
+                        relations.neighbors(lake, termId, RelationType.CONTAINS, false),
+                        relations.replacement(lake, termId));
                   });
-          recordTermVersion(
+          recordTermRevision(
               lake, baseline, baseline.definition().getCurrentVersion(), State.PUBLISHED, null);
-          return versions.getVersionHeadByMetalakeAndTermId(lake, termId);
+          return versions.getRevisionHeadByMetalakeAndTermId(lake, termId);
         });
   }
 
   /** Decodes the exact version previously recorded. */
-  public static Snapshot decodeSnapshot(Version version) {
-    return decodeSnapshot(version, null);
+  public static Snapshot decodeSnapshot(Revision revision) {
+    return decodeSnapshot(revision, null);
   }
 
   /** Freezes an open legacy candidate's default domain before its lifecycle changes. */
   public static Snapshot decodeSnapshot(
-      Version version, @Nullable GlossaryTermVersionMapper lockedMapper) {
+      Revision revision, @Nullable GlossaryTermRevisionMapper lockedMapper) {
     try {
       Snapshot snapshot =
-          JsonUtils.anyFieldMapper().readValue(version.getSnapshot(), Snapshot.class);
+          JsonUtils.anyFieldMapper().readValue(revision.getSnapshot(), Snapshot.class);
       if (!snapshot.domains().isEmpty()
-          || !(State.DRAFT.name().equals(version.getLifecycle())
-              || State.SUBMITTED.name().equals(version.getLifecycle()))) return snapshot;
+          || !(State.DRAFT.name().equals(revision.getLifecycle())
+              || State.SUBMITTED.name().equals(revision.getLifecycle()))) return snapshot;
       // An open proposal written before General existed used an empty set as its destination.
       DomainPO general =
           GlossaryTermDomainService.getInstance()
@@ -203,13 +260,15 @@ public final class GlossaryTermVersions {
               Map.of(general.domainId(), Domain.GENERAL),
               snapshot.broader(),
               snapshot.related(),
+              snapshot.contains(),
+              snapshot.replacedBy(),
               snapshot.baseRelated(),
               snapshot.referenceNames(),
               snapshot.creatorUserId());
       if (lockedMapper != null) {
         lockedMapper.freezeLegacySnapshot(
             snapshot.definition().getTermId(),
-            version.getVersionId(),
+            revision.getRevisionId(),
             JsonUtils.anyFieldMapper().writeValueAsString(normalized));
       }
       return normalized;
@@ -219,39 +278,49 @@ public final class GlossaryTermVersions {
   }
 
   /** Appends a new snapshot, superseding any outstanding candidate. Caller holds the term lock. */
-  public static TermPublication recordTermVersion(
-      long lake, Snapshot snapshot, long baseRevision, State state, @Nullable String reservation) {
+  public static TermPublication recordTermRevision(
+      long lake,
+      Snapshot snapshot,
+      long baseMetaVersion,
+      State state,
+      @Nullable String reservation) {
     return SessionUtils.getWithoutCommit(
-        GlossaryTermVersionMapper.class,
+        GlossaryTermRevisionMapper.class,
         mapper -> {
           long id = snapshot.definition().getTermId();
-          Head head = mapper.getVersionHeadByMetalakeAndTermId(lake, id);
+          Head head = mapper.getRevisionHeadByMetalakeAndTermId(lake, id);
           if (head == null) {
-            mapper.insertVersionHead(lake, id, reservation);
-            head = mapper.getVersionHeadByMetalakeAndTermId(lake, id);
+            mapper.insertRevisionHead(lake, id, reservation);
+            head = mapper.getRevisionHeadByMetalakeAndTermId(lake, id);
           }
-          if (head.getCandidateVersion() != null) {
+          if (head.getCandidateRevision() != null) {
             decodeSnapshot(
-                mapper.getVersionByTermIdAndVersionId(id, head.getCandidateVersion()), mapper);
-            mapper.updateVersionLifecycle(id, head.getCandidateVersion(), State.SUPERSEDED.name());
+                mapper.getRevisionByTermIdAndRevisionId(id, head.getCandidateRevision()), mapper);
+            mapper.updateRevisionLifecycle(
+                id, head.getCandidateRevision(), State.SUPERSEDED.name());
           }
           TermPublication result = nextPublication(id, head, state, false);
-          long next = result.versionId();
-          Version row = new Version();
-          row.setVersionId(next);
+          long next = result.revisionId();
+          Revision row = new Revision();
+          row.setRevisionId(next);
           row.setLifecycle(state.name());
-          row.setBaseRevision(baseRevision);
+          row.setBaseMetaVersion(baseMetaVersion);
           try {
-            row.setSnapshot(JsonUtils.anyFieldMapper().writeValueAsString(snapshot));
+            Snapshot saved =
+                state == State.PUBLISHED
+                    ? snapshot.withReferenceNames(
+                        snapshot.referenceNames(), snapshot.baseRelated(), snapshot.creatorUserId())
+                    : snapshot;
+            row.setSnapshot(JsonUtils.anyFieldMapper().writeValueAsString(saved));
           } catch (IOException e) {
             throw new UncheckedIOException(e);
           }
-          mapper.insertTermVersion(id, row);
-          head.setLastVersion(next);
-          head.setPublishedVersion(result.publishedVersionId());
-          head.setCandidateVersion(result.candidateVersionId());
+          mapper.insertTermRevision(id, row);
+          head.setLastRevision(next);
+          head.setPublishedRevision(result.publishedRevisionId());
+          head.setCandidateRevision(result.candidateRevisionId());
           head.setReservedName(state == State.PUBLISHED ? null : reservation);
-          mapper.updateVersionHead(head);
+          mapper.updateRevisionHead(head);
           return result;
         });
   }
@@ -265,8 +334,8 @@ public final class GlossaryTermVersions {
     long last = existingLiveTerm ? 1L : 0L;
     Long published = existingLiveTerm ? 1L : null;
     if (head != null) {
-      last = head.getLastVersion();
-      published = head.getPublishedVersion();
+      last = head.getLastRevision();
+      published = head.getPublishedRevision();
     }
     long next = Math.incrementExact(last);
     return state == State.PUBLISHED
@@ -275,13 +344,13 @@ public final class GlossaryTermVersions {
   }
 
   /** Identifies the requested snapshot independently of the current pointers. */
-  public static TermPublication toPublicationResult(Head head, Version row) {
+  public static TermPublication toPublicationResult(Head head, Revision row) {
     return new TermPublication(
         head.getTermId(),
-        row.getVersionId(),
+        row.getRevisionId(),
         State.valueOf(row.getLifecycle()),
-        head.getPublishedVersion(),
-        head.getCandidateVersion());
+        head.getPublishedRevision(),
+        head.getCandidateRevision());
   }
 
   private static List<DomainPO> loadDomainsById(Set<Long> ids) {

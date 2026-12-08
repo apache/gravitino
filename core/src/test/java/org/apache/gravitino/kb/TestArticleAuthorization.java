@@ -208,6 +208,19 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void revisionReadsRequireCurrentArticleVisibilityEvenForAnEmptyPage() throws Exception {
+    as("writer", () -> manager.createArticle(LAKE, article("draft", ArticleStatus.DRAFT)));
+    assertThrows(
+        NoSuchKnowledgeBaseArticleException.class,
+        () -> as("viewer", () -> manager.listArticleRevisions(LAKE, "draft", 1, 1)));
+    assertThrows(
+        NoSuchKnowledgeBaseArticleException.class,
+        () -> as("viewer", () -> manager.getArticleRevision(LAKE, "draft", 1)));
+    assertEquals(
+        1L, as("writer", () -> manager.getArticleRevision(LAKE, "draft", 1)).article().revision());
+  }
+
+  @TestTemplate
   void summaryPagesApplyDraftVisibilityAndTypedOwnershipBeforeOffset() throws Exception {
     var publicArticle =
         as("writer", () -> manager.createArticle(LAKE, article("a", ArticleStatus.PUBLISHED)));
@@ -883,7 +896,8 @@ class TestArticleAuthorization extends TestJDBCBackend {
             Mockito.isNull(),
             Mockito.argThat(
                 article ->
-                    article.id().equals(draft.article().id()) && article.domainIds().size() == 1));
+                    article.id().equals(draft.article().id()) && article.domainIds().size() == 1),
+            Mockito.eq(true));
     var object = MetadataObjects.of(null, "draft", MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE);
     assertEquals("writer", as("writer", () -> owners.getOwner(LAKE, object)).orElseThrow().name());
     assertThrows(

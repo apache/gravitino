@@ -64,6 +64,13 @@ public class TestTagValueConstraint {
   }
 
   @Test
+  void testPreserveLegacyAllowedValues() {
+    String[] legacyValues = {" finance", "risk ", "\u00A0audit", "x".repeat(257)};
+    Assertions.assertArrayEquals(
+        legacyValues, TagValueConstraint.ofAllowedValues(legacyValues).allowedValues());
+  }
+
+  @Test
   void testToStringDifferentiatesConstraintTypes() {
     Assertions.assertEquals(
         "TagValueConstraint{type=ANY_VALUE}", TagValueConstraint.anyValue().toString());
