@@ -744,10 +744,9 @@ pair-level delta instead of replacing the complete value list:
 10. Return the current direct tag assignments with grouped value arrays.
 
 Adding a non-null pair to a tag with an active null row is a changed logical assignment: the null row
-is soft-deleted and the non-null row is inserted in the same transaction. Adding a null pair to a tag
-with active non-null rows is accepted only when the request's removals remove all remaining
-non-null rows for that tag; otherwise it fails with `400 Bad Request` as an invalid assignment
-transition.
+is soft-deleted and the non-null row is inserted in the same transaction. Adding a null pair inserts
+a null row only when no active non-null rows remain after the request's removals. If active non-null
+rows remain, the addition succeeds as a no-op and preserves those rows.
 
 Name-only reads must use distinct tag names because a valued assignment can now have multiple
 physical rows. Detailed reads must group relation rows by logical assignment before building
@@ -836,7 +835,7 @@ TagValue[] tagValuesToRemove();
 | Assignment value is not in the tag's configured allowed values | `400 Bad Request` |
 | `tagsToAdd` and `tagsToRemove` contain the same exact pair | `400 Bad Request` |
 | `tagsToAdd` contains both a valueless pair and non-null value pairs for the same tag | `400 Bad Request` |
-| Adding a valueless pair while non-null values remain active for the same tag | `400 Bad Request` |
+| Adding a valueless pair while non-null values remain active for the same tag | `200 OK`; existing values are preserved |
 | `value` query parameter is blank or longer than 256 characters | `400 Bad Request` |
 | `tagsToAdd` or `tagsToRemove` references a tag that does not exist | `200 OK`; no relation row is inserted or deleted |
 | `tagsToAdd` targets an already active pair | `200 OK`; no relation row is inserted |
@@ -846,7 +845,7 @@ TagValue[] tagValuesToRemove();
 
 ## User Process
 
-1. User creates a tag with allowed values:
+1. User creates a tag with allowed values and enables multi-value assignments:
 
    ```http
    POST /api/metalakes/prod/tags
@@ -856,6 +855,7 @@ TagValue[] tagValuesToRemove();
    {
      "name": "data_domain",
      "comment": "Business data domain",
+     "properties": {"multiValue": "true"},
      "allowedValues": ["finance", "risk", "ml"]
    }
    ```
