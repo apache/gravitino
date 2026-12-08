@@ -101,9 +101,10 @@ public interface SupportsTags {
    * Associate tag values to the specific object.
    *
    * <p>Tags accept at most one value per object by default. Adding a new value replaces the old
-   * value; submitting several distinct new values for a single-value tag fails. With tag property
-   * {@code multiValue=true}, additions are incremental, up to ten distinct values per object.
-   * Removals and additions are applied atomically, and the limit is checked after removals.
+   * value. A batch with several distinct values fails unless all values already exist. Submit only
+   * the desired value for replacement, so retrying the same request remains a no-op. With tag
+   * property {@code multiValue=true}, additions are incremental, up to ten distinct values per
+   * object. Removals and additions are applied atomically, and the limit is checked after removals.
    *
    * <p>New values in {@code tagsToAdd} use {@link TagValue#validateValue(String)}. Removal values
    * match exactly and may contain legacy values that no longer satisfy the rules for new values.

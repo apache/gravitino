@@ -112,8 +112,10 @@ tag = client.create_tag(
 ### Single-Value and Multi-Value Assignments
 
 Tags accept one assignment value per object by default. Assigning a new value replaces the old
-value atomically. A request with several distinct new values for a single-value tag is rejected.
-Assigning the same value again is a no-op.
+value atomically. A request with several distinct values for a single-value tag is rejected unless
+all requested values already exist, which preserves legacy batch replays. Submit only the desired
+value for replacement. Repeating that same request is a no-op; a batch mixing existing and new values
+is rejected without changing the assignment, including when retried.
 
 To opt in to several values, create the tag with `"properties": {"multiValue": "true"}`, or set
 the property on an existing tag. For example, Java uses

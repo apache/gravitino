@@ -152,7 +152,9 @@ Assignment values follow these rules:
 7. Exact value lookup is case-sensitive, matching Gravitino's existing binary string comparison.
 8. Tags default to single-value assignment mode. Adding a new value atomically replaces prior
    values for the same object. Replaying an existing value is a no-op, including for legacy
-   multi-valued assignments. Setting the permanent tag property `multiValue=true` enables
+   multi-valued assignments. A batch with several distinct values is rejected unless every value
+   already exists. Clients request replacement by sending the desired value alone, so an identical
+   retry cannot reverse it. Setting the permanent tag property `multiValue=true` enables
    incremental additions, capped at 10 distinct values per object. The property accepts true/false
    strings, defaults to false, and cannot be disabled or removed after enabling it.
 9. Removing a value removes only that specific pair. Removing the last active value removes the
@@ -355,7 +357,8 @@ pairs with the same `name` and different `value` fields.
 
 1. At least one of `tagsToAdd` or `tagsToRemove` must be present.
 2. With `multiValue=true`, `tagsToAdd` preserves other values. Otherwise a new value replaces
-   them. Existing pairs are idempotent replays. Multiple new values require multi-value mode.
+   them. Existing pairs are idempotent replays. In single-value mode, a batch with several distinct
+   values is accepted only when all already exist; mixing existing and new values is rejected.
 3. `tagsToRemove` removes only the requested pairs. It does not remove all values for the tag
    unless every active value pair is listed.
 4. Duplicate pairs inside either array are de-duplicated.

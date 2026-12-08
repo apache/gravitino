@@ -162,6 +162,50 @@ public class TestTagMetaService extends TestJDBCBackend {
     Assertions.assertEquals(1, countActiveTagRel(tag.id()));
   }
 
+  /** Identical replacement requests remain stable, and mixed new/existing batches never toggle. */
+  @TestTemplate
+  public void testSingleValueAssignmentRetrySafety() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "retry_catalog");
+    TagEntity tag = createAssignmentModeTag("retry_tag", false);
+    TagMetaService service = TagMetaService.getInstance();
+    TagValue finance = TagValue.of(tag.name(), "finance");
+    TagValue risk = TagValue.of(tag.name(), "risk");
+    service.associateTagValuesWithMetadataObject(
+        catalog.nameIdentifier(), catalog.type(), new TagValue[] {risk}, null);
+    for (TagValue[] request : new TagValue[][] {{finance, risk}, {risk, finance}}) {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                service.associateTagValuesWithMetadataObject(
+                    catalog.nameIdentifier(), catalog.type(), request, null));
+        assertAssignmentValues(
+            service.getTagForMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+            "risk");
+      }
+    }
+    for (TagValue value : new TagValue[] {finance, risk}) {
+      TagValue[] request = {value};
+      for (int attempt = 0; attempt < 2; attempt++) {
+        TagAssignmentUpdateResult result =
+            (TagAssignmentUpdateResult)
+                service.associateTagValuesWithMetadataObject(
+                    catalog.nameIdentifier(), catalog.type(), request, null);
+        assertAssignmentValues(result.get(0), value.value().orElseThrow());
+        assertAssignmentValues(
+            service.getTagForMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+            value.value().orElseThrow());
+        if (attempt == 1) {
+          Assertions.assertEquals(0, result.added().length);
+          Assertions.assertEquals(0, result.removed().length);
+        }
+      }
+    }
+  }
+
   /** Preserves upgrade replays and requires excess historical values to be removed first. */
   @TestTemplate
   public void testLegacyAssignmentModeUpgrade() throws IOException {
@@ -210,11 +254,23 @@ public class TestTagMetaService extends TestJDBCBackend {
             service.getTagForMetadataObject(
                 catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
             values);
-        service.associateTagValuesWithMetadataObject(
-            catalog.nameIdentifier(),
-            catalog.type(),
-            new TagValue[] {TagValue.of(tag.name(), "new"), replay[0]},
-            null);
+        TagValue[] mixed = {TagValue.of(tag.name(), "new"), replay[0]};
+        for (int attempt = 0; attempt < 2; attempt++) {
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  service.associateTagValuesWithMetadataObject(
+                      catalog.nameIdentifier(), catalog.type(), mixed, null));
+          assertAssignmentValues(
+              service.getTagForMetadataObject(
+                  catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+              values);
+        }
+        TagValue[] replacement = {TagValue.of(tag.name(), "new")};
+        for (int attempt = 0; attempt < 2; attempt++) {
+          service.associateTagValuesWithMetadataObject(
+              catalog.nameIdentifier(), catalog.type(), replacement, null);
+        }
         assertAssignmentValues(
             service.getTagForMetadataObject(
                 catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),

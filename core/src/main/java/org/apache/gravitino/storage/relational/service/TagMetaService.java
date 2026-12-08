@@ -676,9 +676,7 @@ public class TagMetaService {
       }
       Map<String, Set<String>> requestedValues = new LinkedHashMap<>();
       for (TagValue tagValue : tagValuesToAdd) {
-        if (tagValue.value().isPresent()
-            && tagPOsByName.containsKey(tagValue.name())
-            && !replayedValues.contains(tagValue)) {
+        if (tagValue.value().isPresent() && tagPOsByName.containsKey(tagValue.name())) {
           requestedValues
               .computeIfAbsent(tagValue.name(), ignored -> new LinkedHashSet<>())
               .add(tagValue.value().get());
@@ -686,9 +684,12 @@ public class TagMetaService {
       }
       for (Map.Entry<String, Set<String>> entry : requestedValues.entrySet()) {
         TagPO tagPO = tagPOsByName.get(entry.getKey());
+        boolean replayOnly =
+            entry.getValue().stream()
+                .allMatch(value -> replayedValues.contains(TagValue.of(entry.getKey(), value)));
         Preconditions.checkArgument(
-            multiValueByTagId.get(tagPO.getTagId()) || entry.getValue().size() <= 1,
-            "Single-value tag %s accepts at most one new assignment value per request",
+            multiValueByTagId.get(tagPO.getTagId()) || entry.getValue().size() <= 1 || replayOnly,
+            "Single-value tag %s accepts at most one distinct assignment value per request unless all values already exist",
             entry.getKey());
       }
 

@@ -327,15 +327,28 @@ public class TagIT extends BaseIT {
         new String[] {"risk"},
         table.supportsTags().getTag(tagName).assignment().orElseThrow().values());
 
-    // Existing pairs are replays; only the new value replaces the assignment, in either order.
-    for (String expectedValue : new String[] {"finance", "risk"}) {
-      table
-          .supportsTags()
-          .associateTags(
-              new TagValue[] {TagValue.of(tagName, "finance"), TagValue.of(tagName, "risk")}, null);
-      Assertions.assertArrayEquals(
-          new String[] {expectedValue},
-          table.supportsTags().getTag(tagName).assignment().orElseThrow().values());
+    // Mixed batches are rejected in either order, including when the same request is retried.
+    TagValue finance = TagValue.of(tagName, "finance");
+    TagValue risk = TagValue.of(tagName, "risk");
+    for (TagValue[] request : new TagValue[][] {{finance, risk}, {risk, finance}}) {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> table.supportsTags().associateTags(request, null));
+        Assertions.assertArrayEquals(
+            new String[] {"risk"},
+            table.supportsTags().getTag(tagName).assignment().orElseThrow().values());
+      }
+    }
+    // A replacement sent again after a lost response must preserve the first call's result.
+    for (TagValue value : new TagValue[] {finance, risk}) {
+      TagValue[] request = {value};
+      for (int attempt = 0; attempt < 2; attempt++) {
+        table.supportsTags().associateTags(request, null);
+        Assertions.assertArrayEquals(
+            new String[] {value.value().orElseThrow()},
+            table.supportsTags().getTag(tagName).assignment().orElseThrow().values());
+      }
     }
     metalake.alterTag(tagName, TagChange.setProperty(Tag.PROPERTY_MULTI_VALUE, "true"));
     Assertions.assertThrows(
