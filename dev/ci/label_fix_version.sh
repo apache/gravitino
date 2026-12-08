@@ -189,8 +189,8 @@ on_push() {
     return 0
   fi
 
-  local compare status total shas count sha prs pr
-  local seen_prs=" "
+  local compare status total shas count sha prs pr rc
+  local seen_prs=" " failed_prs=""
   compare=$(gh api "repos/$REPO/compare/$BEFORE_SHA...$AFTER_SHA?per_page=1" \
     --jq '"\(.status) \(.total_commits)"')
   read -r status total <<< "$compare"
@@ -213,11 +213,24 @@ on_push() {
     for pr in $prs; do
       [[ "$seen_prs" == *" $pr "* ]] && continue
       seen_prs="$seen_prs$pr "
-      merge_pr "$pr"
+      # Keep going when one PR fails so the others still get labeled. errexit
+      # is ignored inside a condition, so re-enable it in the subshell instead.
+      set +e
+      (set -e; merge_pr "$pr")
+      rc=$?
+      set -e
+      if [ "$rc" != "0" ]; then
+        echo "Failed to handle PR #$pr." >&2
+        failed_prs="$failed_prs #$pr"
+      fi
     done
   done
   if [ "$seen_prs" = " " ]; then
     echo "No PR into $BRANCH merged the pushed commits, skipping."
+  fi
+  if [ -n "$failed_prs" ]; then
+    echo "Failed to handle PRs:$failed_prs." >&2
+    return 1
   fi
 }
 
