@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog.hadoop.fs;
 
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_AUTHENTICATION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,6 +39,8 @@ import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import java.io.File;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.gravitino.catalog.hadoop.auth.KerberosAuthUtils;
@@ -199,9 +202,62 @@ public class TestHDFSFileSystemProxy {
     Configuration empty = HDFSFileSystemProxy.hadoopConfiguration(KERBEROS_CONFIG);
     // The login sets the JVM's krb5.conf to an empty value, and leaves it alone when unset.
     empty.set(Constants.HADOOP_KRB5_CONF, "");
+    Map<String, String> unsetSettings = HDFSFileSystemProxy.loginSettings(KERBEROS_CONFIG, unset);
+    Map<String, String> emptySettings = HDFSFileSystemProxy.loginSettings(KERBEROS_CONFIG, empty);
+    assertNotEquals(unsetSettings, emptySettings);
+    // An unset value is left out, not stored as null.
+    assertFalse(unsetSettings.containsKey(Constants.HADOOP_KRB5_CONF));
+    assertEquals("", emptySettings.get(Constants.HADOOP_KRB5_CONF));
+  }
+
+  @Test
+  public void testEncodeLoginSettingsIsSortedAndEscaped() {
+    Map<String, String> settings = new LinkedHashMap<>();
+    settings.put("b", "x y");
+    settings.put("a", "1&2=3|4");
+    settings.put("c/d", "");
+    assertEquals("a=1%262%3D3%7C4&b=x+y&c%2Fd=", HDFSFileSystemProxy.encodeLoginSettings(settings));
+    // The order of insertion does not matter.
+    Map<String, String> reversed = new LinkedHashMap<>();
+    reversed.put("c/d", "");
+    reversed.put("a", "1&2=3|4");
+    reversed.put("b", "x y");
+    assertEquals(
+        HDFSFileSystemProxy.encodeLoginSettings(settings),
+        HDFSFileSystemProxy.encodeLoginSettings(reversed));
+  }
+
+  @Test
+  public void testEncodeLoginSettingsEscapesPlusPercentAndNonAscii() {
+    // A space is written as '+', so a literal '+' has to be escaped to tell them apart.
+    assertEquals(
+        "a%2Bb%25c=x+y", HDFSFileSystemProxy.encodeLoginSettings(ImmutableMap.of("a+b%c", "x y")));
+    assertEquals(
+        "k=%C3%A9", HDFSFileSystemProxy.encodeLoginSettings(ImmutableMap.of("k", "\u00e9")));
+  }
+
+  @Test
+  public void testEncodeLoginSettingsTellsNullFromEmpty() {
+    Map<String, String> nullValue = new HashMap<>();
+    nullValue.put("k", null);
+    assertEquals("k", HDFSFileSystemProxy.encodeLoginSettings(nullValue));
+    assertEquals("k=", HDFSFileSystemProxy.encodeLoginSettings(ImmutableMap.of("k", "")));
+    assertEquals("", HDFSFileSystemProxy.encodeLoginSettings(ImmutableMap.of()));
+  }
+
+  @Test
+  public void testLoginSettingsToAuthorityIsUnambiguous() {
+    assertEquals("nn:8020|k=v", HDFSFileSystemProxy.loginSettingsToAuthority("nn:8020", "k=v"));
+    assertEquals("|k=v", HDFSFileSystemProxy.loginSettingsToAuthority(null, "k=v"));
+    assertEquals(
+        HDFSFileSystemProxy.loginSettingsToAuthority(null, "k=v"),
+        HDFSFileSystemProxy.loginSettingsToAuthority("", "k=v"));
+    // The separator is added for empty settings too, so an authority that holds one cannot be
+    // mistaken for an authority with settings.
+    assertEquals("nn|", HDFSFileSystemProxy.loginSettingsToAuthority("nn", ""));
     assertNotEquals(
-        HDFSFileSystemProxy.loginSettings(KERBEROS_CONFIG, unset),
-        HDFSFileSystemProxy.loginSettings(KERBEROS_CONFIG, empty));
+        HDFSFileSystemProxy.loginSettingsToAuthority("a|x=1", ""),
+        HDFSFileSystemProxy.loginSettingsToAuthority("a", "x=1"));
   }
 
   @Test

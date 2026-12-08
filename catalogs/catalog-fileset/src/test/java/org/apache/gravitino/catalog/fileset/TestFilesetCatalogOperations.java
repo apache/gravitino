@@ -73,11 +73,13 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Scheduler;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.google.common.util.concurrent.Uninterruptibles;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.net.ConnectException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
@@ -89,6 +91,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -3934,6 +3937,40 @@ public class TestFilesetCatalogOperations {
           edited, PrincipalUtils.doAs(bob, () -> ops.getFileSystemWithCache(path, conf)));
       Assertions.assertNotSame(
           edited, PrincipalUtils.doAs(bob, () -> ops.getFileSystemWithCache(path, svcV1)));
+    }
+  }
+
+  @Test
+  public void testFileSystemCacheKeyAuthorityIsBuiltFromResolvedLoginSettings() throws Exception {
+    File resource = new File(UNFORMALIZED_TEST_ROOT_PATH, "cache_key/authority-site.xml");
+    // The principal is only in the resource file, not in the properties.
+    writePrincipal(resource, "svc@EXAMPLE.COM");
+    Map<String, String> conf =
+        ImmutableMap.of(
+            AuthenticationConfig.AUTH_TYPE_KEY,
+            "kerberos",
+            CONFIG_RESOURCES,
+            resource.getAbsolutePath());
+
+    try (FilesetCatalogOperations ops = newOpsWithStubbedHdfs(BUILTIN_HDFS_FS_PROVIDER)) {
+      ops.getFileSystemWithCache(new Path("hdfs://nn:8020/p"), conf);
+      ops.getFileSystemWithCache(new Path("/p"), conf);
+
+      String encoded = HDFSFileSystemProxy.encodeLoginSettings(ops.resolveHdfsLogin(conf).settings);
+      Set<String> authorities = new HashSet<>();
+      for (FilesetCatalogOperations.FileSystemCacheKey key : ops.fileSystemCache.asMap().keySet()) {
+        Field field =
+            FilesetCatalogOperations.FileSystemCacheKey.class.getDeclaredField("authority");
+        field.setAccessible(true);
+        authorities.add((String) field.get(key));
+      }
+      // The principal of the resource file is in the authority, built by the provider for the path
+      // with a scheme and for the one without. Each authority ends with the encoded settings.
+      Assertions.assertEquals(
+          ImmutableSet.of(
+              "svc@nn:8020?impersonation_enabled=false|" + encoded,
+              "svc@null?impersonation_enabled=false|" + encoded),
+          authorities);
     }
   }
 

@@ -27,12 +27,15 @@ import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UnsupportedEncodingException;
 import java.lang.reflect.Method;
+import java.net.URLEncoder;
 import java.security.PrivilegedExceptionAction;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import javax.annotation.Nullable;
 import net.sf.cglib.proxy.Enhancer;
 import net.sf.cglib.proxy.MethodInterceptor;
@@ -56,6 +59,12 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
   private static final Logger LOG = LoggerFactory.getLogger(HDFSFileSystemProxy.class);
 
   public static final String GRAVITINO_KEYTAB_FORMAT = "keytabs/gravitino-%s";
+
+  /**
+   * Separates an authority from the encoded login settings in {@link #loginSettingsToAuthority}.
+   */
+  public static final char LOGIN_SETTINGS_SEPARATOR = '|';
+
   private static final String GRAVITINO_ID_KEY = "gravitino.identifier";
 
   @Nullable private KerberosClient kerberosClient;
@@ -202,6 +211,53 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
       }
     }
     return Collections.unmodifiableMap(settings);
+  }
+
+  /**
+   * Serializes login settings into a stable string: entries sorted by key, written as {@code k=v}
+   * and joined by {@code &}, with keys and values URL-encoded. A null value is written as the bare
+   * key, so it differs from an empty value. The result contains no {@link
+   * #LOGIN_SETTINGS_SEPARATOR}, because the encoder escapes it.
+   *
+   * @param settings the login settings, see {@link #loginSettings(Map, Configuration)}
+   * @return the encoded settings
+   */
+  public static String encodeLoginSettings(Map<String, String> settings) {
+    StringBuilder builder = new StringBuilder();
+    for (Map.Entry<String, String> entry : new TreeMap<>(settings).entrySet()) {
+      if (builder.length() > 0) {
+        builder.append('&');
+      }
+      builder.append(urlEncode(entry.getKey()));
+      if (entry.getValue() != null) {
+        builder.append('=').append(urlEncode(entry.getValue()));
+      }
+    }
+    return builder.toString();
+  }
+
+  /**
+   * Appends encoded login settings to an authority, so that file systems that log in differently
+   * have different authorities. The separator is always added, even for empty settings, and the
+   * encoded settings never contain it. Splitting at the last separator therefore recovers the
+   * authority and the settings, and different pairs never give the same result.
+   *
+   * @param authority the authority, may be null for a path without one
+   * @param encodedSettings the result of {@link #encodeLoginSettings(Map)}
+   * @return the authority followed by the separator and the encoded settings
+   */
+  public static String loginSettingsToAuthority(
+      @Nullable String authority, String encodedSettings) {
+    return (authority == null ? "" : authority) + LOGIN_SETTINGS_SEPARATOR + encodedSettings;
+  }
+
+  private static String urlEncode(String value) {
+    try {
+      return URLEncoder.encode(value, "UTF-8");
+    } catch (UnsupportedEncodingException e) {
+      // UTF-8 is always supported.
+      throw new IllegalStateException(e);
+    }
   }
 
   /**

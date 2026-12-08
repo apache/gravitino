@@ -93,8 +93,6 @@ import org.apache.gravitino.catalog.hadoop.fs.GravitinoFileSystemCredentialsProv
 import org.apache.gravitino.catalog.hadoop.fs.HDFSFileSystemProxy;
 import org.apache.gravitino.catalog.hadoop.fs.InMemoryFileSystemCredentialsProvider;
 import org.apache.gravitino.catalog.hadoop.fs.SupportsCredentialVending;
-import org.apache.gravitino.catalog.hadoop.fs.kerberos.AuthenticationConfig;
-import org.apache.gravitino.catalog.hadoop.fs.kerberos.KerberosConfig;
 import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
@@ -193,6 +191,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   // configurations. A file system created under cached settings reads them to check those settings
   // before it logs in. The keys may hold resolved secrets, so expired ones are removed on a
   // schedule rather than at the next lookup.
+  // TODO: Share the settings across filesets that resolve to the same login, instead of caching one
+  // entry per fileset configuration, see #15669.
   @VisibleForTesting
   final Cache<Map<String, String>, HdfsLogin> hdfsLoginSettingsCache =
       Caffeine.newBuilder()
@@ -268,21 +268,20 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
      * When the path is a path without scheme such as 'file','hdfs', etc., then the scheme and
      * authority are both null
      *
-     * <p>NOTE: The filesystem cache key includes the scheme, authority, current user and, for HDFS,
-     * the login settings and {@code config.resources} paths of the configuration. Changes to other
+     * <p>NOTE: The filesystem cache key includes the scheme, authority and current user. For HDFS,
+     * the authority also carries the encoded login settings and {@code config.resources} paths of
+     * the configuration, see {@link HDFSFileSystemProxy#loginSettingsToAuthority}. Changes to other
      * configuration of the fileset will not affect the cached filesystem.
      */
     @Nullable private final String scheme;
 
     @Nullable private final String authority;
     private final String currentUser;
-    private final Map<String, String> loginSettings;
 
-    FileSystemCacheKey(String scheme, String authority, Map<String, String> loginSettings) {
+    FileSystemCacheKey(String scheme, String authority) {
       this.scheme = scheme;
       this.authority = authority;
       this.currentUser = PrincipalUtils.getCurrentUserName();
-      this.loginSettings = loginSettings;
     }
 
     @Override
@@ -296,8 +295,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       FileSystemCacheKey that = (FileSystemCacheKey) o;
       return Objects.equals(scheme, that.scheme)
           && Objects.equals(authority, that.authority)
-          && Objects.equals(currentUser, that.currentUser)
-          && loginSettings.equals(that.loginSettings);
+          && Objects.equals(currentUser, that.currentUser);
     }
 
     @Override
@@ -305,7 +303,6 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       int result = 31 * (scheme == null ? 0 : scheme.hashCode());
       result = 31 * result + (authority == null ? 0 : authority.hashCode());
       result = 31 * result + currentUser.hashCode();
-      result = 31 * result + loginSettings.hashCode();
       return result;
     }
   }
@@ -318,11 +315,14 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   static class HdfsLogin {
     @Nullable final Configuration configuration;
     final Map<String, String> settings;
+    // The settings serialized once, to build the authority of a cache key on every lookup.
+    final String encodedSettings;
     final long readOrder;
 
     HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings, long readOrder) {
       this.configuration = configuration;
       this.settings = settings;
+      this.encodedSettings = HDFSFileSystemProxy.encodeLoginSettings(settings);
       this.readOrder = readOrder;
     }
   }
@@ -395,18 +395,14 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               .removalListener(
                   (key, value, cause) -> {
                     FileSystemCacheKey cacheKey = (FileSystemCacheKey) key;
+                    // The encoded login settings after the last separator may hold a keytab URI,
+                    // so only what comes before them is logged.
                     LOG.debug(
                         "Removing FileSystem from cache: scheme={}, authority={}, user={}, "
-                            + "authentication={}, principal={}, cause={}",
+                            + "cause={}",
                         cacheKey == null ? null : cacheKey.scheme,
-                        cacheKey == null ? null : cacheKey.authority,
+                        cacheKey == null ? null : withoutLoginSettings(cacheKey.authority),
                         cacheKey == null ? null : cacheKey.currentUser,
-                        cacheKey == null
-                            ? null
-                            : cacheKey.loginSettings.get(AuthenticationConfig.AUTH_TYPE_KEY),
-                        cacheKey == null
-                            ? null
-                            : cacheKey.loginSettings.get(KerberosConfig.PRINCIPAL_KEY),
                         cause);
                     try {
                       ((FileSystem) value).close();
@@ -1558,22 +1554,27 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   @VisibleForTesting
   FileSystem getFileSystemWithCache(Path path, Map<String, String> conf) {
     String scheme = path.toUri().getScheme();
-    FileSystemProvider provider = fileSystemProvidersMap.get(scheme);
-    String authority =
-        provider != null ? provider.getFullAuthority(path, conf) : path.toUri().getAuthority();
+    // A path without a scheme uses the default provider, so that the authority is built by the
+    // provider of the file system that is used, whatever it is.
+    FileSystemProvider provider =
+        scheme != null ? fileSystemProvidersMap.get(scheme) : defaultFileSystemProvider;
     // Only an HDFS file system logs in with the settings of the configuration, see
     // createFileSystem.
+    // TODO: Let a FileSystemProvider tell whether it logs in with settings of the configuration,
+    // instead of checking for HDFS here.
     String fsScheme = scheme != null ? scheme : defaultFileSystemProvider.scheme();
     if (!SCHEME_HDFS.equals(fsScheme)) {
-      return cachedFileSystem(
-          path, conf, new FileSystemCacheKey(scheme, authority, Collections.emptyMap()), null);
+      // Without login settings, so that every authority ends with a separator, see
+      // HDFSFileSystemProxy#loginSettingsToAuthority.
+      String authority =
+          HDFSFileSystemProxy.loginSettingsToAuthority(fullAuthority(provider, path, conf), "");
+      return cachedFileSystem(path, conf, new FileSystemCacheKey(scheme, authority), null);
     }
 
     // A file system is cached only under the settings of the configuration it is created with.
     HdfsLogin login = hdfsLoginSettings(path, conf);
     FileSystem fs =
-        cachedFileSystem(
-            path, conf, new FileSystemCacheKey(scheme, authority, login.settings), login);
+        cachedFileSystem(path, conf, hdfsCacheKey(scheme, provider, path, login), login);
     if (fs == null) {
       // The config.resources files no longer resolve to these settings. Newer settings that
       // another lookup cached meanwhile are kept.
@@ -1582,9 +1583,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           .asMap()
           .computeIfPresent(conf, (k, cached) -> cached.settings.equals(stale) ? null : cached);
       login = hdfsLoginSettings(path, conf);
-      fs =
-          cachedFileSystem(
-              path, conf, new FileSystemCacheKey(scheme, authority, login.settings), login);
+      fs = cachedFileSystem(path, conf, hdfsCacheKey(scheme, provider, path, login), login);
     }
     if (fs == null) {
       throw new GravitinoRuntimeException(
@@ -1593,6 +1592,30 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           path);
     }
     return fs;
+  }
+
+  private static String fullAuthority(
+      @Nullable FileSystemProvider provider, Path path, Map<String, String> conf) {
+    return provider != null ? provider.getFullAuthority(path, conf) : path.toUri().getAuthority();
+  }
+
+  // The authority is built from the resolved settings, not from the properties alone, and ends
+  // with the encoded settings, so the key is (scheme, authority, user) whatever the login is.
+  private static FileSystemCacheKey hdfsCacheKey(
+      @Nullable String scheme, @Nullable FileSystemProvider provider, Path path, HdfsLogin login) {
+    String authority =
+        HDFSFileSystemProxy.loginSettingsToAuthority(
+            fullAuthority(provider, path, login.settings), login.encodedSettings);
+    return new FileSystemCacheKey(scheme, authority);
+  }
+
+  // Drops the encoded login settings that every authority of a key ends with.
+  private static String withoutLoginSettings(@Nullable String authority) {
+    if (authority == null) {
+      return null;
+    }
+    int separator = authority.lastIndexOf(HDFSFileSystemProxy.LOGIN_SETTINGS_SEPARATOR);
+    return separator < 0 ? authority : authority.substring(0, separator);
   }
 
   // Returns null if the configuration no longer resolves to the cached login settings of the
