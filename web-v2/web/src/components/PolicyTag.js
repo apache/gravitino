@@ -150,7 +150,7 @@ export default function PolicyTag({ ...props }) {
   }
 
   const handleClick = name => () => {
-    router.push(`/metadataObjectsForPolicy?policy=${name}&metalake=${currentMetalake}`)
+    router.push(`/compliance/policies?metalake=${currentMetalake}&policy=${name}`)
   }
 
   const tagPlusStyle = {
