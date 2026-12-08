@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -91,7 +92,7 @@ final class ArticleTerms {
   }
 
   /** Rechecks the name, stable ID and current status while the target rows are fenced. */
-  Collection<CheckedEdit> check(long lake, Plan plan) {
+  Collection<CheckedEdit> check(long lake, Plan plan, Set<Binding> bindings) {
     Map<Long, GlossaryTermPO> live = new HashMap<>();
     for (List<Long> batch : Lists.partition(List.copyOf(plan.ids().values()), BATCH_SIZE)) {
       for (var row :
@@ -102,10 +103,28 @@ final class ArticleTerms {
     }
     Map<Long, CheckedEdit> checked = new LinkedHashMap<>();
     for (Edit edit : plan.edits()) {
+      // Editors may remove bound Terms and add approved Terms without reading their definitions.
+      Set<Long> requireRead =
+          edit.names().stream()
+              .map(GlossaryTermNames::key)
+              .map(plan.ids()::get)
+              .map(live::get)
+              .filter(Objects::nonNull)
+              .filter(
+                  row ->
+                      !edit.add() || !GlossaryTerm.Status.APPROVED.name().equals(row.getStatus()))
+              .map(GlossaryTermPO::getTermId)
+              .filter(id -> !bindings.contains(new Binding(TERM, id)))
+              .collect(Collectors.toSet());
+      if (!requireRead.isEmpty()) {
+        readAccess.get().preloadTermDomains(lake, requireRead);
+      }
       for (String name : edit.names()) {
         String key = GlossaryTermNames.key(name);
         GlossaryTermPO row = live.get(plan.ids().get(key));
-        if (row == null || !key.equals(row.getNameKey())) {
+        if (row == null
+            || !key.equals(row.getNameKey())
+            || (requireRead.contains(row.getTermId()) && !readable(readAccess.get(), row))) {
           throw missing(name);
         }
         checked.put(row.getTermId(), new CheckedEdit(edit.add(), row));
@@ -152,11 +171,15 @@ final class ArticleTerms {
   }
 
   static void checkPage(int limit, int offset) {
+    checkLimit(limit);
+    Preconditions.checkArgument(offset >= 0, "offset must not be negative");
+  }
+
+  static void checkLimit(int limit) {
     Preconditions.checkArgument(
         limit > 0 && limit <= ArticleListFilter.MAX_LIMIT,
         "limit must be between 1 and %s",
         ArticleListFilter.MAX_LIMIT);
-    Preconditions.checkArgument(offset >= 0, "offset must not be negative");
   }
 
   record Term(String name, ArticleTermBinding.Status status) implements ArticleTermBinding {}

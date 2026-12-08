@@ -123,21 +123,6 @@ public interface KnowledgeBaseArticleMapper {
       @Param("after") @Nullable Long after,
       @Param("limit") int limit);
 
-  /** Lists the live Term names an Article editor can remove, in stable binding order. */
-  @Select(
-      """
-      SELECT t.name FROM kb_article_relation_meta r
-      JOIN glossary_term_meta t ON t.term_id=r.target_id AND t.metalake_id=r.metalake_id AND t.deleted_at=0
-      WHERE r.metalake_id=#{lake} AND r.article_id=#{article} AND r.target_type='GLOSSARY_TERM'
-        AND r.deleted_at=0
-      ORDER BY r.target_id LIMIT #{limit} OFFSET #{offset}
-      """)
-  List<String> boundTermNames(
-      @Param("lake") long lake,
-      @Param("article") long article,
-      @Param("limit") int limit,
-      @Param("offset") int offset);
-
   /** Selects the readable summary window after applying all resolved filters. */
   @SelectProvider(type = ArticleSearchSQLProvider.class, method = "search")
   List<KnowledgeBaseArticlePO> search(

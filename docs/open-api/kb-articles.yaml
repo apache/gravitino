@@ -123,7 +123,8 @@ paths:
         requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
         The server generates a name from the title if the caller omits it. New Term bindings
         require approved Terms. Article creators can bind an approved Term by exact name
-        even when they lack permission to read its definition.
+        even when they lack permission to read its definition. A request to bind an unreadable,
+        unapproved Term returns the same 404 as a missing Term.
       requestBody:
         required: true
         content:
@@ -185,6 +186,8 @@ paths:
         requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
         Clearing the list moves the Article to General. Article editors may add approved Terms
         and remove existing Term bindings by exact name across Term read scopes.
+        Removing an unreadable, unbound Term returns the same 404 as a missing Term.
+        The same applies when adding an unreadable, unbound Term whose status is not approved.
         A matching no-op preserves the revision.
       requestBody:
         required: true
@@ -299,10 +302,15 @@ paths:
       tags: [knowledge-base]
       summary: List bound Term names for editing an Article
       description: Requires Article edit permission. Returns the names of all live bound Terms
-        in stable binding order, including Terms whose definitions the caller cannot read.
+        in stable Term ID order, including Terms whose definitions the caller cannot read.
+        Omit cursor on the first request. When hasMore is true, pass nextCursor as cursor on
+        the next request for the same Article.
       parameters:
         - $ref: "#/components/parameters/bindingLimit"
-        - $ref: "#/components/parameters/bindingOffset"
+        - name: cursor
+          in: query
+          description: Continuation from the preceding page of bound names.
+          schema: {type: string, minLength: 1}
       responses:
         "200":
           description: Bound names with continuation for the next page.
@@ -315,6 +323,9 @@ paths:
                   code: {type: integer, enum: [0]}
                   names: {$ref: "#/components/schemas/Names"}
                   hasMore: {type: boolean}
+                  nextCursor:
+                    type: string
+                    description: Cursor following the last returned Term. Present only when hasMore is true.
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -779,7 +790,7 @@ components:
           schema:
             $ref: ./openapi.yaml#/components/schemas/ErrorModel
     WriteConflict:
-      description: Conflicting name or revision, a new binding to an unapproved Term, or a metalake that is not in use.
+      description: Conflicting name or revision, a new binding to a readable but unapproved Term, or a metalake that is not in use.
       content:
         application/json:
           schema:

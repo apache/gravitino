@@ -23,6 +23,7 @@ import static org.apache.gravitino.storage.relational.service.GlossaryDomainFixt
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1243,12 +1244,12 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertEquals(1, loaded.article().bindings().size());
           assertFalse(loaded.article().termsHasMore());
           assertTrue(manager.listTermBindings(LAKE, "guide", 1, 1).terms().isEmpty());
+          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, null);
+          assertEquals(List.of("First"), first.names());
+          assertNotNull(first.nextCursor());
           assertEquals(
-              new ArticleManager.TermNamePage(List.of("First"), true),
-              manager.listTermNamesForEdit(LAKE, "guide", 1, 0));
-          assertEquals(
-              new ArticleManager.TermNamePage(List.of("Second"), false),
-              manager.listTermNamesForEdit(LAKE, "guide", 1, 1));
+              new ArticleManager.TermNamePage(List.of("Second"), null),
+              manager.listTermNamesForEdit(LAKE, "guide", 1, first.nextCursor()));
           assertEquals(
               token,
               manager
@@ -1267,7 +1268,8 @@ class TestArticleAuthorization extends TestJDBCBackend {
         "viewer",
         () ->
             assertThrows(
-                ForbiddenException.class, () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0)));
+                ForbiddenException.class,
+                () -> manager.listTermNamesForEdit(LAKE, "guide", 1, null)));
     as(
         "writer2",
         () -> {
@@ -1294,7 +1296,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
               () -> manager.listTermBindings(LAKE, "guide", 1, 0));
           assertThrows(
               NoSuchKnowledgeBaseArticleException.class,
-              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0));
+              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, null));
           assertThrows(
               NoSuchTermException.class,
               () -> manager.listArticlesForTerm(LAKE, "Second", false, 1, 0));
@@ -1336,15 +1338,120 @@ class TestArticleAuthorization extends TestJDBCBackend {
               List.of("Hours"),
               Arrays.stream(summary.terms()).map(ArticleTermBinding::name).toList());
           assertThrows(NoSuchTermException.class, () -> glossary.getTerm(LAKE, "Salary"));
+          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, null);
+          assertEquals(List.of("Salary"), first.names());
+          assertNotNull(first.nextCursor());
           manager.alterArticle(
               LAKE, "guide", null, KnowledgeBaseArticleChange.removeTerms("Salary"));
-          assertEquals(
-              List.of("Hours"), manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names());
+          try (var queries = ArticleQueries.record()) {
+            assertEquals(
+                new ArticleManager.TermNamePage(List.of("Hours"), null),
+                manager.listTermNamesForEdit(LAKE, "guide", 1, first.nextCursor()));
+            assertEquals(1, queries.count("ids"));
+            assertEquals(0, queries.count("joined"));
+          }
+          for (String invalid : List.of("", "-1", "invalid", "9223372036854775808")) {
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> manager.listTermNamesForEdit(LAKE, "guide", 1, invalid));
+          }
           manager.alterArticle(LAKE, "guide", null, KnowledgeBaseArticleChange.addTerms("Salary"));
           assertEquals(
               List.of("Salary", "Hours"),
-              manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names());
+              manager.listTermNamesForEdit(LAKE, "guide", 20, null).names());
           assertThrows(NoSuchTermException.class, () -> glossary.getTerm(LAKE, "Salary"));
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void unboundTermsOutsideTheEditorsReadScopeGetTheMissingTermError() throws Exception {
+    insertDomain(LAKE, "Finance", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    role(
+        "denyFinance",
+        SecurableObjects.parse(
+            "Finance", MetadataObject.Type.DOMAIN, List.of(Privileges.deny("VIEW_DEFINITION"))));
+    user("editor", "manage", "denyFinance");
+    var glossary = new GlossaryManager(ids::incrementAndGet, true);
+    var guide =
+        as(
+            "lakeOwner",
+            () -> {
+              glossary.createTerm(LAKE, TermSpec.builder("Hours").build());
+              manager.createArticle(LAKE, article("guide", ArticleStatus.PUBLISHED));
+              return manager.alterArticle(
+                  LAKE, "guide", null, KnowledgeBaseArticleChange.addTerms("Hours"));
+            });
+    var remove = KnowledgeBaseArticleChange.removeTerms("Hours", "budget");
+    var add = KnowledgeBaseArticleChange.addTerms("forecast");
+    user("creator", "create", "denyFinance");
+    var create =
+        ArticleCreate.builder()
+            .withName("new-guide")
+            .withTitle("New guide")
+            .withBody(ArticleBody.of(ArticleBody.Format.MARKDOWN, "body"))
+            .addTerms("forecast")
+            .build();
+    var missingOnCreate =
+        as(
+            "creator",
+            () ->
+                assertThrows(NoSuchTermException.class, () -> manager.createArticle(LAKE, create)));
+    var missingRemove =
+        as(
+            "editor",
+            () ->
+                assertThrows(
+                    NoSuchTermException.class,
+                    () -> manager.alterArticle(LAKE, "guide", guide.revisionToken(), remove)));
+    var missingAdd =
+        as(
+            "editor",
+            () ->
+                assertThrows(
+                    NoSuchTermException.class,
+                    () -> manager.alterArticle(LAKE, "guide", guide.revisionToken(), add)));
+
+    as(
+        "lakeOwner",
+        () -> {
+          glossary.createTerm(LAKE, TermSpec.builder("Budget").withDomains("Finance").build());
+          return glossary.createTerm(
+              LAKE,
+              TermSpec.builder("Forecast")
+                  .withDomains("Finance")
+                  .withStatus(GlossaryTerm.Status.DRAFT)
+                  .build());
+        });
+    as(
+        "creator",
+        () -> {
+          assertEquals(
+              missingOnCreate.getMessage(),
+              assertThrows(NoSuchTermException.class, () -> manager.createArticle(LAKE, create))
+                  .getMessage());
+          return assertThrows(
+              NoSuchKnowledgeBaseArticleException.class,
+              () -> manager.loadArticle(LAKE, "new-guide"));
+        });
+    as(
+        "editor",
+        () -> {
+          assertEquals(
+              missingRemove.getMessage(),
+              assertThrows(
+                      NoSuchTermException.class,
+                      () -> manager.alterArticle(LAKE, "guide", guide.revisionToken(), remove))
+                  .getMessage());
+          assertEquals(
+              missingAdd.getMessage(),
+              assertThrows(
+                      NoSuchTermException.class,
+                      () -> manager.alterArticle(LAKE, "guide", guide.revisionToken(), add))
+                  .getMessage());
+          assertEquals(
+              List.of("Hours"), manager.listTermNamesForEdit(LAKE, "guide", 20, null).names());
+          assertEquals(guide.revisionToken(), manager.loadArticle(LAKE, "guide").revisionToken());
           return null;
         });
   }
