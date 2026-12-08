@@ -103,7 +103,6 @@ import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
-import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.exceptions.TopicAlreadyExistsException;
 import org.apache.gravitino.exceptions.UnapprovedTermException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
@@ -259,11 +258,6 @@ public class ErrorHandlers {
    */
   public static Consumer<ErrorResponse> domainErrorHandler() {
     return DomainErrorHandler.INSTANCE;
-  }
-
-  /** Returns the error handler for glossary term reads and edits. */
-  static Consumer<ErrorResponse> termErrorHandler() {
-    return TermErrorHandler.INSTANCE;
   }
 
   /** Returns the error handler for Knowledge Base Article operations. */
@@ -1142,38 +1136,6 @@ public class ErrorHandlers {
         default:
           super.accept(errorResponse);
       }
-    }
-  }
-
-  private static final class TermErrorHandler extends RestErrorHandler {
-    private static final TermErrorHandler INSTANCE = new TermErrorHandler();
-
-    @Override
-    public void accept(ErrorResponse response) {
-      String type = response.getType();
-      String message = formatErrorMessage(response);
-      switch (response.getCode()) {
-        case ErrorConstants.NOT_FOUND_CODE:
-          if (NoSuchMetalakeException.class.getSimpleName().equals(type)) {
-            throw new NoSuchMetalakeException("%s", message);
-          }
-          if (NoSuchTermException.class.getSimpleName().equals(type)) {
-            throw new NoSuchTermException("%s", message);
-          }
-          throw new NotFoundException("%s", message);
-        case ErrorConstants.ILLEGAL_ARGUMENTS_CODE:
-          throw new IllegalArgumentException(message);
-        case ErrorConstants.OPTIMISTIC_LOCK_CONFLICT_CODE:
-          if (TermVersionConflictException.class.getSimpleName().equals(type)) {
-            throw new TermVersionConflictException("%s", message);
-          }
-          break;
-        case ErrorConstants.NOT_IN_USE_CODE:
-          throw new MetalakeNotInUseException("%s", message);
-        default:
-          break;
-      }
-      super.accept(response);
     }
   }
 

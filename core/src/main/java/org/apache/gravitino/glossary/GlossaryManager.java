@@ -291,7 +291,10 @@ public final class GlossaryManager {
             && (direction != Direction.REPLACES
                 || term.status() == GlossaryTerm.Status.DEPRECATED)) {
           result.add(term);
-          frontier.add(term.id());
+          if (direction != Direction.REPLACED_BY
+              || term.status() == GlossaryTerm.Status.DEPRECATED) {
+            frontier.add(term.id());
+          }
         }
       }
       if (!transitive || frontier.isEmpty()) {
@@ -2872,7 +2875,7 @@ public final class GlossaryManager {
             plan.edit(edit, id);
           }
           if (endDeprecation) {
-            plan.endDeprecation(visibleIds);
+            plan.endDeprecation();
           }
           plan.validate(depthLimit);
           return work.apply(locked, plan);

@@ -29,7 +29,6 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
-import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.storage.relational.po.GlossaryTermRelPO;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
@@ -124,13 +123,10 @@ final class TermRelations {
     proposed.get(RelationType.REPLACED_BY).clear();
   }
 
-  void endDeprecation(Set<Long> visibleIds) {
+  void endDeprecation() {
     Long target = replacement();
     if (target == null) return;
     Preconditions.checkArgument(!replacementAssigned, "A replacement requires a deprecated source");
-    if (!visibleIds.contains(target)) {
-      throw new NoSuchTermException("Referenced term does not exist");
-    }
     clearReplacement();
   }
 

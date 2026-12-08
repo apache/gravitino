@@ -543,14 +543,13 @@ class TestGlossaryRelations extends TestJDBCBackend {
                 TermChange.setReplacement("Next"),
                 TermChange.setStatus(GlossaryTerm.Status.APPROVED)));
     assertEquals(2, get("Old").version());
-    assertThrows(
-        NoSuchTermException.class,
-        () ->
-            manager
-                .withTermVisibility(t -> !t.name().equals("Next"))
-                .alterTerm(LAKE, "Old", TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
-    edit("Old", TermChange.setStatus(GlossaryTerm.Status.DRAFT));
-    assertEquals(3, get("Old").version());
+    // Leaving DEPRECATED clears the outgoing replacement even when the successor is hidden.
+    GlossaryTermEntity redrafted =
+        manager
+            .withTermVisibility(t -> !t.name().equals("Next"))
+            .alterTerm(LAKE, "Old", TermChange.setStatus(GlossaryTerm.Status.DRAFT));
+    assertEquals(3, redrafted.version());
+    assertEquals(GlossaryTerm.Status.DRAFT, redrafted.status());
     assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
     assertEquals("Next", views.getTermRevision(LAKE, "Old", 2).getReplacedBy());
     assertNull(views.getTermRevision(LAKE, "Old", 3).getReplacedBy());

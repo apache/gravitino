@@ -280,10 +280,6 @@ assignment replaces the previous successor atomically. A published transition fr
 `DEPRECATED` to `APPROVED` or `DRAFT` removes the outgoing link. Earlier revisions
 retain its identity. Saving a private draft under an approval policy preserves the live link.
 Use `clearReplacement` with the expected successor name to remove that assignment.
-The Java SDK exposes `getTermReplacement`, `deprecateTerm` and `clearTermReplacement`
-on `GravitinoClient`. The Python equivalents are `get_term_replacement`, `deprecate_term`
-and `clear_term_replacement`. Both write methods return the resulting revision token.
-Omitting the successor on a repeated deprecation preserves the current assignment.
 
 Existing asset and metric bindings stay on their original term. When editing a pending
 version, send its revision token in the usual `expectedRevision` field.
