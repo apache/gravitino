@@ -71,8 +71,8 @@ public final class GlossaryTermRelService {
     CONTAINS,
     /**
      * A directed replacement link. At assignment the published predecessor must be deprecated and
-     * the published successor approved. Pending status changes take effect on publication. Later
-     * status changes preserve the link.
+     * the published successor approved. Leaving DEPRECATED clears the outgoing link. Deprecating
+     * the successor preserves its incoming links.
      */
     REPLACED_BY
   }

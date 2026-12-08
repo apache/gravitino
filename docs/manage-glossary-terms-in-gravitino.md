@@ -263,8 +263,28 @@ Use `PUT /metalakes/{metalake}/terms/{term}` with the usual `updates` array. For
 `{"updates":[{"@type":"addContains","contained":"Net revenue"}]}` makes the named term
 a direct part of the root. Use `removeContains` with the same field to remove that edge.
 Use `setReplacement` with the `replacement` field on a deprecated root to designate an
-approved successor. A new assignment replaces the previous successor atomically.
+approved successor. To deprecate a term and assign its successor in one revision, send
+both updates in the same request.
+
+```json
+{
+  "updates": [
+    {"@type": "setStatus", "status": "DEPRECATED"},
+    {"@type": "setReplacement", "replacement": "Net revenue"}
+  ]
+}
+```
+
+Omit the second update to deprecate a term without assigning a successor. A later
+assignment replaces the previous successor atomically. A published transition from
+`DEPRECATED` to `APPROVED` or `DRAFT` removes the outgoing link. Earlier revisions
+retain its identity. Saving a private draft under an approval policy preserves the live link.
 Use `clearReplacement` with the expected successor name to remove that assignment.
+The Java SDK exposes `getTermReplacement`, `deprecateTerm` and `clearTermReplacement`
+on `GravitinoClient`. The Python equivalents are `get_term_replacement`, `deprecate_term`
+and `clear_term_replacement`. Both write methods return the resulting revision token.
+Omitting the successor on a repeated deprecation preserves the current assignment.
+
 Existing asset and metric bindings stay on their original term. When editing a pending
 version, send its revision token in the usual `expectedRevision` field.
 

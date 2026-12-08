@@ -30,6 +30,7 @@ import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
 import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.SupportsCatalogs;
 import org.apache.gravitino.authorization.Group;
@@ -38,6 +39,9 @@ import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.authorization.Role;
 import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.User;
+import org.apache.gravitino.dto.requests.TermUpdateRequest;
+import org.apache.gravitino.dto.requests.TermUpdatesRequest;
+import org.apache.gravitino.dto.responses.TermResponse;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogInUseException;
 import org.apache.gravitino.exceptions.ForbiddenException;
@@ -63,6 +67,7 @@ import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.exceptions.RoleAlreadyExistsException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.exceptions.UserAlreadyExistsException;
+import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.job.JobTemplateChange;
@@ -77,6 +82,7 @@ import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyOperations;
 import org.apache.gravitino.policy.PolicyTagAssociation;
+import org.apache.gravitino.rest.RESTUtils;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretReference;
 import org.apache.gravitino.semantic.OssieDocument;
@@ -146,6 +152,59 @@ public class GravitinoClient extends GravitinoClientBase
       }
     }
     return result;
+  }
+
+  /**
+   * Reads the visible replacement of a live glossary term.
+   *
+   * @param name The source term name.
+   * @return The successor name, or empty if none is visible.
+   */
+  public Optional<String> getTermReplacement(String name) {
+    TermResponse response =
+        restClient.get(
+            termPath(name),
+            TermResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.termErrorHandler());
+    response.validate();
+    return Optional.ofNullable(response.getTerm().getReplacedBy());
+  }
+
+  /**
+   * Deprecates a glossary term and optionally assigns an approved successor in one revision.
+   *
+   * @param name The source term name.
+   * @param replacement The successor name, or null to leave the current assignment alone.
+   * @param expectedRevision The optional revision token for a conditional edit.
+   * @return The revision token of the resulting term or approval candidate.
+   */
+  public String deprecateTerm(
+      String name, @Nullable String replacement, @Nullable String expectedRevision) {
+    TermUpdateRequest status =
+        new TermUpdateRequest.SetStatus(GlossaryTerm.Status.DEPRECATED.name());
+    return updateTerm(
+        name,
+        replacement == null
+            ? new TermUpdatesRequest(expectedRevision, status)
+            : new TermUpdatesRequest(
+                expectedRevision, status, new TermUpdateRequest.SetReplacement(replacement)));
+  }
+
+  /**
+   * Removes a term's replacement if it still points to the named successor.
+   *
+   * @param name The source term name.
+   * @param replacement The expected successor name.
+   * @param expectedRevision The optional revision token for a conditional edit.
+   * @return The revision token of the resulting term or approval candidate.
+   */
+  public String clearTermReplacement(
+      String name, String replacement, @Nullable String expectedRevision) {
+    return updateTerm(
+        name,
+        new TermUpdatesRequest(
+            expectedRevision, new TermUpdateRequest.ClearReplacement(replacement)));
   }
 
   @Override
@@ -906,5 +965,25 @@ public class GravitinoClient extends GravitinoClientBase
           properties,
           tlsConfigurer);
     }
+  }
+
+  private String termPath(String name) {
+    return "api/metalakes/"
+        + RESTUtils.encodeString(metalakeName)
+        + "/terms/"
+        + RESTUtils.encodeMetadataObjectName(
+            MetadataObjects.parse(name, MetadataObject.Type.GLOSSARY_TERM));
+  }
+
+  private String updateTerm(String name, TermUpdatesRequest updates) {
+    TermResponse response =
+        restClient.put(
+            termPath(name),
+            updates,
+            TermResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.termErrorHandler());
+    response.validate();
+    return response.getTerm().getRevisionToken();
   }
 }

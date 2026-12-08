@@ -193,6 +193,31 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testCandidateDraftPreservesPublishedReplacement() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    manager.createTerm(LAKE, TermSpec.builder("Old").build());
+    manager.createTerm(LAKE, TermSpec.builder("Next").build());
+    GlossaryManager gated = approvalManager();
+    GlossaryTermViews views = new GlossaryTermViews(gated);
+    GlossaryTermEntity pending =
+        gated.alterTerm(
+            LAKE,
+            "Old",
+            TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+            TermChange.setReplacement("Next"));
+    Assertions.assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
+    gated.publishCandidate(LAKE, pending.id(), pending.publication().revisionId());
+
+    GlossaryTermEntity draft =
+        gated.alterTerm(LAKE, "Old", TermChange.setStatus(GlossaryTerm.Status.DRAFT));
+    Assertions.assertEquals(TermPublication.State.DRAFT, draft.publication().state());
+    Assertions.assertEquals("Next", views.getTerm(LAKE, "Old", null).getReplacedBy());
+    Assertions.assertEquals(
+        "Next",
+        views.getTermRevision(LAKE, "Old", draft.publication().revisionId()).getReplacedBy());
+  }
+
+  @TestTemplate
   void testMissingCandidateSuccessorCanBeClearedBySavedIdentity() throws IOException {
     createAndInsertMakeLake(LAKE);
     GlossaryManager gated = approvalManager();
@@ -617,7 +642,53 @@ class TestGlossaryManager extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testReplacementChainRejectsCycle() throws IOException {
+  void testLegacyReapprovalDoesNotReviveAnOldReplacement() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryTermEntity old = manager.createTerm(LAKE, TermSpec.builder("Old").build());
+    GlossaryTermEntity next = manager.createTerm(LAKE, TermSpec.builder("Next").build());
+    manager.alterTerm(
+        LAKE,
+        "Old",
+        TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+        TermChange.setReplacement("Next"));
+    // Earlier development builds updated the source status and kept the live outgoing edge.
+    GlossaryTermMetaService.getInstance()
+        .<GlossaryTermEntity>update(
+            old.nameIdentifier(),
+            term ->
+                TermEdits.apply(
+                    term,
+                    new TermChange[] {TermChange.setStatus(GlossaryTerm.Status.APPROVED)},
+                    false));
+    long lake = GlossaryManager.resolveMetalakeId(LAKE);
+    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
+    Assertions.assertEquals(next.id(), edges.replacement(lake, old.id()));
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    Assertions.assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
+    Assertions.assertTrue(
+        manager
+            .listRelations(LAKE, "Old", GlossaryManager.Direction.REPLACED_BY, false, null)
+            .isEmpty());
+    Assertions.assertTrue(
+        manager
+            .listRelations(LAKE, "Next", GlossaryManager.Direction.REPLACES, false, null)
+            .isEmpty());
+    Assertions.assertEquals("Next", views.getTermRevision(LAKE, "Old", 2).getReplacedBy());
+    // The store still guards against cycles in legacy graphs.
+    manager.alterTerm(LAKE, "Next", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    Assertions.assertTrue(
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> edges.add(lake, next.id(), old.id(), RelationType.REPLACED_BY))
+            .getMessage()
+            .contains("cycle"));
+    manager.alterTerm(LAKE, "Old", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    Assertions.assertNull(edges.replacement(lake, old.id()));
+    Assertions.assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
+  }
+
+  @TestTemplate
+  void testReapprovalClearsOnlyTheOutgoingReplacement() throws IOException {
     createAndInsertMakeLake(LAKE);
     GlossaryTermEntity first =
         manager.createTerm(
@@ -636,27 +707,18 @@ class TestGlossaryManager extends TestJDBCBackend {
     manager.alterTerm(LAKE, "Second", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
     edges.add(lake, second.id(), third.id(), RelationType.REPLACED_BY);
     manager.alterTerm(LAKE, "Third", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
-    manager.alterTerm(LAKE, "First", TermChange.setStatus(GlossaryTerm.Status.APPROVED));
-    Assertions.assertEquals(
-        List.of(second.id()),
-        manager
-            .listRelations(LAKE, "First", GlossaryManager.Direction.REPLACED_BY, false, null)
-            .stream()
-            .map(GlossaryTermEntity::id)
-            .toList());
-    Assertions.assertEquals(
-        List.of(first.id()),
-        manager
-            .listRelations(LAKE, "Second", GlossaryManager.Direction.REPLACES, false, null)
-            .stream()
-            .map(GlossaryTermEntity::id)
-            .toList());
-    Assertions.assertEquals(third.id(), edges.replacement(lake, second.id()));
+    Assertions.assertEquals(second.id(), edges.replacement(lake, first.id()));
     Assertions.assertThrows(
         IllegalArgumentException.class,
-        () -> edges.add(lake, third.id(), first.id(), RelationType.REPLACED_BY));
+        () -> manager.alterTerm(LAKE, "First", TermChange.setReplacement("Second")));
+    manager.alterTerm(LAKE, "First", TermChange.setStatus(GlossaryTerm.Status.APPROVED));
+    Assertions.assertNull(edges.replacement(lake, first.id()));
     Assertions.assertTrue(
-        edges.neighbors(lake, third.id(), RelationType.REPLACED_BY, false).isEmpty());
+        manager
+            .listRelations(LAKE, "Second", GlossaryManager.Direction.REPLACES, false, null)
+            .isEmpty());
+    Assertions.assertEquals(third.id(), edges.replacement(lake, second.id()));
+    Assertions.assertTrue(edges.add(lake, third.id(), first.id(), RelationType.REPLACED_BY));
   }
 
   @TestTemplate

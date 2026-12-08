@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 from types import MappingProxyType
 from typing import Dict, List, Mapping, Optional
 
@@ -33,6 +34,7 @@ from gravitino.api.job.job_template import JobTemplate
 from gravitino.api.job.job_template_change import JobTemplateChange
 from gravitino.api.job.supports_jobs import SupportsJobs
 from gravitino.api.metadata_object import MetadataObject
+from gravitino.api.metadata_objects import MetadataObjects
 from gravitino.api.ontology.ontology import Ontology
 from gravitino.api.ontology.ontology_change import OntologyChange
 from gravitino.api.policy.policy import Policy
@@ -48,6 +50,10 @@ from gravitino.api.tag.tag_operations import TagOperations
 from gravitino.auth.auth_data_provider import AuthDataProvider
 from gravitino.client.gravitino_client_base import GravitinoClientBase
 from gravitino.client.gravitino_metalake import GravitinoMetalake
+from gravitino.dto.responses.base_response import BaseResponse
+from gravitino.exceptions.handlers.term_error_handler import TERM_ERROR_HANDLER
+from gravitino.rest.rest_utils import encode_metadata_object_name, encode_string
+from gravitino.utils.precondition import Precondition
 from gravitino.name_identifier import NameIdentifier
 
 from ..api.tag.tag import Tag
@@ -104,6 +110,72 @@ class GravitinoClient(
             the GravitinoMetalake object
         """
         return self._metalake
+
+    def get_term_replacement(self, name: str) -> Optional[str]:
+        """Return the visible successor of a live term, or None if absent or hidden."""
+        response = self._rest_client.get(
+            self._term_path(name), error_handler=TERM_ERROR_HANDLER
+        )
+        payload = response.json()
+        BaseResponse.from_dict(payload).validate()
+        return payload["term"].get("replacedBy")
+
+    def deprecate_term(
+        self,
+        name: str,
+        replacement: Optional[str] = None,
+        expected_revision: Optional[str] = None,
+    ) -> str:
+        """Deprecate and optionally assign a successor atomically. Return the resulting revision token.
+
+        Omitting the successor preserves any existing assignment. With an approval policy
+        the token identifies the candidate.
+        """
+        updates = [{"@type": "setStatus", "status": "DEPRECATED"}]
+        if replacement is not None:
+            Precondition.check_argument(
+                isinstance(replacement, str) and replacement.strip(),
+                "Replacement name must not be blank",
+            )
+            updates.append({"@type": "setReplacement", "replacement": replacement})
+        return self._update_term(name, updates, expected_revision)
+
+    def clear_term_replacement(
+        self, name: str, replacement: str, expected_revision: Optional[str] = None
+    ) -> str:
+        """Clear the named successor if still assigned. Return the resulting revision token."""
+        Precondition.check_argument(
+            isinstance(replacement, str) and replacement.strip(),
+            "Replacement name must not be blank",
+        )
+        return self._update_term(
+            name,
+            [{"@type": "clearReplacement", "replacement": replacement}],
+            expected_revision,
+        )
+
+    def _term_path(self, name: str) -> str:
+        term = MetadataObjects.parse(name, MetadataObject.Type.GLOSSARY_TERM)
+        return f"api/metalakes/{encode_string(self.get_metalake().name())}/terms/{encode_metadata_object_name(term)}"
+
+    def _update_term(
+        self, name: str, updates: list[dict], expected_revision: Optional[str]
+    ) -> str:
+        request = {"updates": updates}
+        if expected_revision is not None:
+            Precondition.check_argument(
+                isinstance(expected_revision, str) and expected_revision.strip(),
+                "Expected revision must not be blank",
+            )
+            request["expectedRevision"] = expected_revision
+        response = self._rest_client.put(
+            self._term_path(name),
+            data=json.dumps(request),
+            error_handler=TERM_ERROR_HANDLER,
+        )
+        payload = response.json()
+        BaseResponse.from_dict(payload).validate()
+        return payload["term"]["revisionToken"]
 
     def article_operations(self) -> KnowledgeBaseArticleOperations:
         """Return article operations for the current metalake."""

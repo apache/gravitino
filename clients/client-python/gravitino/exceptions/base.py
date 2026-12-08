@@ -403,6 +403,10 @@ class KnowledgeBaseArticleAlreadyExistsException(AlreadyExistsException):
     """An article with the requested name already exists."""
 
 
+class TermVersionConflictException(OptimisticLockException):
+    """A glossary edit refers to a stale term identity or revision."""
+
+
 class ArticleRevisionConflictException(OptimisticLockException):
     """The supplied article revision no longer matches the current revision."""
 
