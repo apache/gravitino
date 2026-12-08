@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -44,6 +45,11 @@ import org.apache.gravitino.spark.connector.plugin.GravitinoSparkPlugin;
 import org.apache.gravitino.spark.connector.plugin.restcatalog.lance.LanceRESTCatalogProvider;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.spark.SparkConf;
 import org.apache.spark.SparkContext;
 import org.apache.spark.sql.internal.StaticSQLConf;
@@ -190,6 +196,50 @@ public class TestGravitinoLakehouseRESTDiscoveryDriverPlugin {
         }
       }
     }
+  }
+
+  @Test
+  void testExplicitAuthenticationDoesNotWarnAboutOmittedDiscoveryUri() {
+    SparkConf conf = explicitConf("lance", "impl");
+    List<String> warnings =
+        warningsDuring(
+            () ->
+                driver()
+                    .initialize(
+                        conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "alice"));
+    assertTrue(warnings.isEmpty(), warnings.toString());
+    assertEquals(
+        "Basic YWxpY2U6dW51c2Vk", conf.get(CATALOG_PREFIX + "lance.headers.Authorization"));
+  }
+
+  @Test
+  void testExplicitAuthenticationStillWarnsAboutMisspelledDiscoveryUri() {
+    SparkConf conf =
+        explicitConf("lance", "impl")
+            .set("spark.sql.gravitino.lanceRest.uri", "http://localhost:1/lance");
+    List<String> warnings =
+        warningsDuring(
+            () ->
+                driver()
+                    .initialize(
+                        conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "alice"));
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).contains("spark.sql.gravitino.lanceRest.uri"));
+    assertEquals(
+        "Basic YWxpY2U6dW51c2Vk", conf.get(CATALOG_PREFIX + "lance.headers.Authorization"));
+  }
+
+  @Test
+  void testUnmatchedExplicitCatalogStillWarnsAboutMissingDiscoveryUri() {
+    SparkConf conf = explicitConf("lance", "impl").set(CATALOG_PREFIX + "lance.impl", "dir");
+    List<String> warnings =
+        warningsDuring(
+            () ->
+                driver()
+                    .initialize(
+                        conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "alice"));
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).contains("no lakehouse REST catalog is discovered"));
   }
 
   @Test
@@ -794,6 +844,43 @@ public class TestGravitinoLakehouseRESTDiscoveryDriverPlugin {
 
   private static GravitinoLakehouseRESTDiscoveryDriverPlugin driver() {
     return new GravitinoLakehouseRESTDiscoveryDriverPlugin();
+  }
+
+  private static List<String> warningsDuring(Runnable action) {
+    LoggerContext context =
+        (LoggerContext)
+            LogManager.getContext(
+                GravitinoLakehouseRESTDiscoveryDriverPlugin.class.getClassLoader(), false);
+    CapturingAppender appender = new CapturingAppender();
+    appender.start();
+    context
+        .getLogger(GravitinoLakehouseRESTDiscoveryDriverPlugin.class.getName())
+        .addAppender(appender);
+    try {
+      action.run();
+    } finally {
+      context
+          .getLogger(GravitinoLakehouseRESTDiscoveryDriverPlugin.class.getName())
+          .removeAppender(appender);
+      appender.stop();
+    }
+    return new ArrayList<>(appender.warnings);
+  }
+
+  private static final class CapturingAppender extends AbstractAppender {
+
+    private final List<String> warnings = Collections.synchronizedList(new ArrayList<>());
+
+    private CapturingAppender() {
+      super("discovery-warnings", null, null, true, null);
+    }
+
+    @Override
+    public void append(LogEvent event) {
+      if (Level.WARN.equals(event.getLevel())) {
+        warnings.add(event.getMessage().getFormattedMessage());
+      }
+    }
   }
 
   private static SparkConf explicitConf(String name, String implKey) {

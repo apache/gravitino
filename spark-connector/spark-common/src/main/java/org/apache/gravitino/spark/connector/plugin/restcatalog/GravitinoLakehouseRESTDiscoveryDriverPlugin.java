@@ -96,9 +96,12 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
     validatePluginOrder(sparkConf);
     SparkConf userConf = sparkConf.clone();
     Map<String, String> activeFormats = findActiveFormats(userConf);
-    configureExplicitCatalogAuthentication(sparkConf, userConf, providerClassNames, sparkUser);
+    boolean explicitCatalogMatched =
+        configureExplicitCatalogAuthentication(sparkConf, userConf, providerClassNames, sparkUser);
     if (activeFormats.isEmpty()) {
-      warnNoActiveFormat(userConf);
+      if (!explicitCatalogMatched || !similarUriKeys(userConf).isEmpty()) {
+        warnNoActiveFormat(userConf);
+      }
       return;
     }
 
@@ -147,7 +150,7 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
     registerSqlExtensions(sparkConf, extensions);
   }
 
-  private static void configureExplicitCatalogAuthentication(
+  private static boolean configureExplicitCatalogAuthentication(
       SparkConf sparkConf,
       SparkConf userConf,
       Map<String, String> providerClassNames,
@@ -155,8 +158,9 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
     String authType =
         userConf.get(GravitinoSparkConfig.GRAVITINO_AUTH_TYPE, AuthProperties.SIMPLE_AUTH_TYPE);
     if (!AuthProperties.isSimple(authType)) {
-      return;
+      return false;
     }
+    boolean explicitCatalogMatched = false;
     boolean failFast = userConf.getBoolean(GravitinoSparkConfig.GRAVITINO_FAIL_FAST, false);
     for (String format : providerClassNames.keySet()) {
       String suffix = ".gravitino." + format + ".useSparkUser";
@@ -181,6 +185,7 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
           if (!provider.supportsExplicitCatalog(userConf.get(catalogKey, ""), options)) {
             continue;
           }
+          explicitCatalogMatched = true;
           provider.normalizeCatalogProperties(options);
           provider.applyCatalogDefaults(options, authType, sparkUser);
           // Validate a catalog completely before changing any of its headers.
@@ -203,6 +208,7 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
         }
       }
     }
+    return explicitCatalogMatched;
   }
 
   private static boolean isHeaderProperty(String key) {
