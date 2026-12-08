@@ -306,7 +306,7 @@ public class TagIT extends BaseIT {
   @Test
   public void testAssignmentValues() {
     String tagName = GravitinoITUtils.genRandomName("tag_it_assignment_value");
-    TagValueConstraint constraint = TagValueConstraint.ofAllowedValues("finance", "risk");
+    TagValueConstraint constraint = TagValueConstraint.ofAllowedValues("finance", "risk", "audit");
     Tag tag = metalake.createTag(tagName, "comment", Collections.emptyMap(), constraint);
     Assertions.assertEquals(constraint, tag.valueConstraint());
 
@@ -321,8 +321,22 @@ public class TagIT extends BaseIT {
             table
                 .supportsTags()
                 .associateTags(
-                    new TagValue[] {TagValue.of(tagName, "finance"), TagValue.of(tagName, "risk")},
+                    new TagValue[] {TagValue.of(tagName, "finance"), TagValue.of(tagName, "audit")},
                     null));
+    Assertions.assertArrayEquals(
+        new String[] {"risk"},
+        table.supportsTags().getTag(tagName).assignment().orElseThrow().values());
+
+    // Existing pairs are replays; only the new value replaces the assignment, in either order.
+    for (String expectedValue : new String[] {"finance", "risk"}) {
+      table
+          .supportsTags()
+          .associateTags(
+              new TagValue[] {TagValue.of(tagName, "finance"), TagValue.of(tagName, "risk")}, null);
+      Assertions.assertArrayEquals(
+          new String[] {expectedValue},
+          table.supportsTags().getTag(tagName).assignment().orElseThrow().values());
+    }
     metalake.alterTag(tagName, TagChange.setProperty(Tag.PROPERTY_MULTI_VALUE, "true"));
     Assertions.assertThrows(
         IllegalArgumentException.class,
