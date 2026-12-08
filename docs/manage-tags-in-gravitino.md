@@ -132,6 +132,15 @@ Key-only assignments remain supported where the value constraint permits them. A
 key-only assignment converts it to a valued assignment. A key-only add over an existing valued
 assignment preserves its values and succeeds.
 
+Before resuming assignment writes after upgrading from a version that allowed multiple values by
+default, identify tags with existing multi-valued assignments and set `multiValue=true` on those tags
+to retain incremental writes. Existing rows remain readable and are not automatically collapsed.
+Replaying an existing value preserves the other values; adding a different value while the property
+is absent or false replaces them. If any object has more than 10 values, first remove its excess
+pairs explicitly. Enabling multi-value mode is rejected until every object meets the limit. Requests
+that add or replay values must finish within the limit for each affected tag; removal-only requests
+can reduce oversized assignments incrementally.
+
 ### List Tags
 
 Listing returns names, or full tag objects when `details=true` is set.
@@ -358,9 +367,11 @@ the v1 tag-name API and the v2 tag-value API; it bypasses the v1 duplicate-assig
 case. Duplicate valueless assignments keep their existing v1 conflict behavior. Adding a value
 to an assignment without a value converts it into a valued assignment.
 
-Tag values are updated as pairs of tag name and value. Adding a pair preserves the tag's other
-values; removing a pair removes only that value. Omit `value` to represent an assignment without a
-value. The REST operation uses the v2 media type for the request body.
+Tag values are updated as pairs of tag name and value. For a tag with `multiValue=true`, adding a
+pair preserves the tag's other values. In default single-value mode, adding a new value replaces the
+old values; replaying an existing pair is a no-op. Removing a pair removes only that value in either
+mode. Omit `value` to represent an assignment without a value. The multi-value examples below assume
+the tag has `multiValue=true`. The REST operation uses the v2 media type for the request body.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

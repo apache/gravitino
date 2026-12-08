@@ -396,17 +396,29 @@ public class TagManager implements TagDispatcher {
       String metalake, MetadataObject metadataObject, String[] tagsToAdd, String[] tagsToRemove)
       throws NoSuchMetadataObjectException, TagAlreadyAssociatedException {
     return associateTagValuesForMetadataObject(
-        metalake,
-        metadataObject,
-        toNoValue(tagsToAdd),
-        toNoValue(tagsToRemove),
-        TagAssociationMode.TAG_NAMES);
+            metalake,
+            metadataObject,
+            toNoValue(tagsToAdd),
+            toNoValue(tagsToRemove),
+            TagAssociationMode.TAG_NAMES)
+        .tagNames();
   }
 
   @Override
   public String[] associateTagValuesForMetadataObject(
       String metalake, MetadataObject metadataObject, TagValue[] tagsToAdd, TagValue[] tagsToRemove)
       throws NoSuchMetadataObjectException, TagAlreadyAssociatedException {
+    return associateTagValuesForMetadataObject(
+            metalake, metadataObject, tagsToAdd, tagsToRemove, TagAssociationMode.TAG_VALUES)
+        .tagNames();
+  }
+
+  @Override
+  public TagAssociationResult associateTagValuesWithResult(
+      String metalake,
+      MetadataObject metadataObject,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove) {
     return associateTagValuesForMetadataObject(
         metalake, metadataObject, tagsToAdd, tagsToRemove, TagAssociationMode.TAG_VALUES);
   }
@@ -416,7 +428,7 @@ public class TagManager implements TagDispatcher {
     TAG_VALUES
   }
 
-  private String[] associateTagValuesForMetadataObject(
+  private TagAssociationResult associateTagValuesForMetadataObject(
       String metalake,
       MetadataObject metadataObject,
       TagValue[] tagsToAdd,
@@ -470,7 +482,12 @@ public class TagManager implements TagDispatcher {
                     toNameIdentifiers(metalake, tagValuesToAdd),
                     toNameIdentifiers(metalake, tagValuesToRemove));
       }
-      return tags.stream().map(Tag::name).distinct().toArray(String[]::new);
+      String[] names = tags.stream().map(Tag::name).distinct().toArray(String[]::new);
+      if (tags instanceof TagAssignmentUpdateResult) {
+        TagAssignmentUpdateResult result = (TagAssignmentUpdateResult) tags;
+        return new TagAssociationResult(names, result.added(), result.removed());
+      }
+      return new TagAssociationResult(names, tagValuesToAdd, tagValuesToRemove);
     } catch (NoSuchEntityException e) {
       // Tags that do not exist, including ones dropped or renamed while this change ran, are
       // ignored by the store, so a missing entity here is the metadata object itself.
@@ -603,16 +620,22 @@ public class TagManager implements TagDispatcher {
         newComment = ((TagChange.UpdateTagComment) change).getNewComment();
       } else if (change instanceof TagChange.SetProperty) {
         TagChange.SetProperty setProperty = (TagChange.SetProperty) change;
-        Map<String, String> updated = new LinkedHashMap<>(props);
-        updated.put(setProperty.getProperty(), setProperty.getValue());
-        TagAssignmentMode.validateChange(props, updated);
-        props = updated;
+        if (Tag.PROPERTY_MULTI_VALUE.equals(setProperty.getProperty())) {
+          Map<String, String> previous = new LinkedHashMap<>(props);
+          props.put(setProperty.getProperty(), setProperty.getValue());
+          TagAssignmentMode.validateChange(previous, props);
+        } else {
+          props.put(setProperty.getProperty(), setProperty.getValue());
+        }
       } else if (change instanceof TagChange.RemoveProperty) {
         TagChange.RemoveProperty removeProperty = (TagChange.RemoveProperty) change;
-        Map<String, String> updated = new LinkedHashMap<>(props);
-        updated.remove(removeProperty.getProperty());
-        TagAssignmentMode.validateChange(props, updated);
-        props = updated;
+        if (Tag.PROPERTY_MULTI_VALUE.equals(removeProperty.getProperty())) {
+          Map<String, String> previous = new LinkedHashMap<>(props);
+          props.remove(removeProperty.getProperty());
+          TagAssignmentMode.validateChange(previous, props);
+        } else {
+          props.remove(removeProperty.getProperty());
+        }
       } else {
         throw new IllegalArgumentException("Unsupported tag change: " + change);
       }

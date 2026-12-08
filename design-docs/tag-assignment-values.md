@@ -150,8 +150,11 @@ Assignment values follow these rules:
 6. Duplicate pairs in one request are removed while preserving client-provided order. Defensive read
    paths also de-duplicate duplicated active rows if storage contains them.
 7. Exact value lookup is case-sensitive, matching Gravitino's existing binary string comparison.
-8. Adding a value is incremental. It does not replace the other active values for the same tag and
-   metadata object.
+8. Tags default to single-value assignment mode. Adding a new value atomically replaces prior
+   values for the same object. Replaying an existing value is a no-op, including for legacy
+   multi-valued assignments. Setting the permanent tag property `multiValue=true` enables
+   incremental additions, capped at 10 distinct values per object. The property accepts true/false
+   strings, defaults to false, and cannot be disabled or removed after enabling it.
 9. Removing a value removes only that specific pair. Removing the last active value removes the
    direct tag assignment unless the same request adds the valueless pair.
 10. A tag may define optional allowed values. Missing allowed values means assignment values are
@@ -197,7 +200,14 @@ The update semantics are:
    Clients that need to convert valued assignments to valueless assignments should remove the
    active value pairs and add the valueless pair in the same request.
 
-Example sequence for table `t1`:
+On upgrade, existing assignment rows are preserved. Before resuming incremental writes, operators
+must enable `multiValue=true` for existing multi-valued tags. A tag with any object above 10 values
+cannot enable multi-value mode until excess pairs are explicitly removed. Requests that add or
+replay values must leave each affected tag within the limit; removal-only requests can reduce
+oversized assignments incrementally.
+The constraint is checked under the same tag lock as configuration and assignment changes.
+
+Example sequence for table `t1` with `multiValue=true` on `data_domain`:
 
 1. Add `(data_domain, finance)` and `(data_domain, risk)`.
    Active rows: `finance`, `risk`.
@@ -289,7 +299,7 @@ pairs with the same `name` and different `value` fields.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `tagsToAdd` | array of `TagValuePairRequest` | no | Add these tag-value pairs incrementally. |
+| `tagsToAdd` | array of `TagValuePairRequest` | no | Add pairs using the tag's single-value or multi-value mode. |
 | `tagsToRemove` | array of `TagValuePairRequest` | no | Remove these tag-value pairs incrementally. |
 
 `TagValuePairRequest`:
@@ -344,7 +354,8 @@ pairs with the same `name` and different `value` fields.
 **Behavior:**
 
 1. At least one of `tagsToAdd` or `tagsToRemove` must be present.
-2. `tagsToAdd` adds pairs and preserves other active values for the same tag.
+2. With `multiValue=true`, `tagsToAdd` preserves other values. Otherwise a new value replaces
+   them. Existing pairs are idempotent replays. Multiple new values require multi-value mode.
 3. `tagsToRemove` removes only the requested pairs. It does not remove all values for the tag
    unless every active value pair is listed.
 4. Duplicate pairs inside either array are de-duplicated.
@@ -480,9 +491,9 @@ MetadataObject[] objects();
 MetadataObject[] objects(String value);
 ```
 
-`assignTags` applies incremental pair deltas. Multiple values for one tag are passed as multiple
-`TagValuePair` entries. The return value is all tag names directly associated with the metadata
-object after the operation.
+`assignTags` follows each tag's assignment mode. With `multiValue=true`, it applies incremental pair
+deltas; multiple values are passed as multiple `TagValuePair` entries. The return value is all tag
+names directly associated with the metadata object after the operation.
 
 `objects(String value)` returns metadata objects whose direct assignment for this tag contains the
 exact value. It uses the same associated-object response shape as `objects()` and does not introduce

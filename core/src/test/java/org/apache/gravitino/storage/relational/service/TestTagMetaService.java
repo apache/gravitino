@@ -26,6 +26,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -84,11 +85,13 @@ import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.po.CatalogPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
+import org.apache.gravitino.storage.relational.po.TagMetadataObjectRelPO;
 import org.apache.gravitino.storage.relational.po.TagPO;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.Tag;
+import org.apache.gravitino.tag.TagAssignmentUpdateResult;
 import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.tag.TagValueConstraint;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -127,6 +130,9 @@ public class TestTagMetaService extends TestJDBCBackend {
             new TagValue[] {TagValue.of(tag.name(), "new"), TagValue.of(tag.name(), "new")},
             null);
     assertAssignmentValues(tags.get(0), "new");
+    TagAssignmentUpdateResult result = (TagAssignmentUpdateResult) tags;
+    Assertions.assertArrayEquals(new TagValue[] {TagValue.of(tag.name(), "new")}, result.added());
+    Assertions.assertArrayEquals(new TagValue[] {TagValue.of(tag.name(), "old")}, result.removed());
     Assertions.assertEquals(1, countActiveTagRel(tag.id()));
     Assertions.assertThrows(
         IllegalArgumentException.class,
@@ -153,6 +159,135 @@ public class TestTagMetaService extends TestJDBCBackend {
             new TagValue[] {TagValue.noValue(tag.name())},
             null);
     assertAssignmentValues(unchanged.get(0), "new");
+    Assertions.assertEquals(1, countActiveTagRel(tag.id()));
+  }
+
+  /** Preserves upgrade replays and requires excess historical values to be removed first. */
+  @TestTemplate
+  public void testLegacyAssignmentModeUpgrade() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "legacy_catalog");
+    TagMetaService service = TagMetaService.getInstance();
+    for (int count : new int[] {2, 11}) {
+      TagEntity tag =
+          TagEntity.builder()
+              .withId(RandomIdGenerator.INSTANCE.nextId())
+              .withName("legacy_" + count)
+              .withNamespace(NamespaceUtil.ofTag(METALAKE_NAME))
+              .withProperties(props)
+              .withAuditInfo(AUDIT_INFO)
+              .build();
+      service.insertTag(tag, false);
+      List<TagMetadataObjectRelPO> rows = new ArrayList<>();
+      String[] values = new String[count];
+      for (int i = 0; i < count; i++) {
+        values[i] = "value_" + i;
+        rows.add(
+            POConverters.initializeTagMetadataObjectRelPOWithVersion(
+                tag.id(), catalog.id(), catalog.type().toString(), values[i], AUDIT_INFO));
+      }
+      SessionUtils.doWithCommit(
+          TagMetadataObjectRelMapper.class,
+          mapper -> mapper.batchInsertTagMetadataObjectRels(rows));
+      TagValue[] replay = {TagValue.of(tag.name(), values[0])};
+      if (count <= Tag.MAX_ASSIGNMENT_VALUES) {
+        assertAssignmentValues(
+            service
+                .associateTagValuesWithMetadataObject(
+                    catalog.nameIdentifier(), catalog.type(), replay, null)
+                .stream()
+                .filter(t -> t.name().equals(tag.name()))
+                .findFirst()
+                .orElseThrow(),
+            values);
+        TagValue[] allReplays =
+            Arrays.stream(values)
+                .map(value -> TagValue.of(tag.name(), value))
+                .toArray(TagValue[]::new);
+        service.associateTagValuesWithMetadataObject(
+            catalog.nameIdentifier(), catalog.type(), allReplays, null);
+        assertAssignmentValues(
+            service.getTagForMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+            values);
+        service.associateTagValuesWithMetadataObject(
+            catalog.nameIdentifier(),
+            catalog.type(),
+            new TagValue[] {TagValue.of(tag.name(), "new"), replay[0]},
+            null);
+        assertAssignmentValues(
+            service.getTagForMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+            "new");
+      } else {
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                service.associateTagValuesWithMetadataObject(
+                    catalog.nameIdentifier(), catalog.type(), replay, null));
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                service.updateTag(
+                    tag.nameIdentifier(),
+                    (TagEntity old) -> {
+                      old.properties().put(Tag.PROPERTY_MULTI_VALUE, "true");
+                      return old;
+                    }));
+        Assertions.assertEquals(count, countActiveTagRel(tag.id()));
+        Assertions.assertFalse(
+            service
+                .getTagByIdentifier(tag.nameIdentifier())
+                .properties()
+                .containsKey(Tag.PROPERTY_MULTI_VALUE));
+        service.associateTagValuesWithMetadataObject(
+            catalog.nameIdentifier(),
+            catalog.type(),
+            null,
+            new TagValue[] {TagValue.of(tag.name(), values[10])});
+        service.updateTag(
+            tag.nameIdentifier(),
+            (TagEntity old) -> {
+              old.properties().put(Tag.PROPERTY_MULTI_VALUE, "true");
+              return old;
+            });
+        service.associateTagValuesWithMetadataObject(
+            catalog.nameIdentifier(), catalog.type(), replay, null);
+        Assertions.assertEquals(10, countActiveTagRel(tag.id()));
+      }
+    }
+  }
+
+  /** Replacing the same pair repeatedly in one outer transaction preserves soft-delete history. */
+  @TestTemplate
+  public void testRepeatedReplacementInOneTransaction() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "repeated_catalog");
+    TagEntity tag = createAssignmentModeTag("repeated_tag", false);
+    TagMetaService service = TagMetaService.getInstance();
+    service.associateTagValuesWithMetadataObject(
+        catalog.nameIdentifier(),
+        catalog.type(),
+        new TagValue[] {TagValue.of(tag.name(), "A")},
+        null);
+    SessionUtils.doMultipleWithCommit(
+        () -> {
+          try {
+            for (String value : new String[] {"B", "A", "B"}) {
+              service.associateTagValuesWithMetadataObject(
+                  catalog.nameIdentifier(),
+                  catalog.type(),
+                  new TagValue[] {TagValue.of(tag.name(), value)},
+                  null);
+            }
+          } catch (IOException e) {
+            throw new UncheckedIOException(e);
+          }
+        });
+    assertAssignmentValues(
+        service.getTagForMetadataObject(
+            catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+        "B");
     Assertions.assertEquals(1, countActiveTagRel(tag.id()));
   }
 
@@ -281,6 +416,24 @@ public class TestTagMetaService extends TestJDBCBackend {
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> service.updateTag(tag.nameIdentifier(), (TagEntity ignored) -> disabled));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            service.updateTag(
+                tag.nameIdentifier(),
+                (TagEntity mutable) -> {
+                  mutable.properties().put(Tag.PROPERTY_MULTI_VALUE, "false");
+                  return mutable;
+                }));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            service.updateTag(
+                tag.nameIdentifier(),
+                (TagEntity mutable) -> {
+                  mutable.properties().remove(Tag.PROPERTY_MULTI_VALUE);
+                  return mutable;
+                }));
     Assertions.assertEquals(
         "true",
         service

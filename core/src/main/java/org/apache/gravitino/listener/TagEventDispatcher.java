@@ -65,6 +65,7 @@ import org.apache.gravitino.listener.api.event.RemovePolicyFromTagPreEvent;
 import org.apache.gravitino.listener.api.info.TagInfo;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.tag.Tag;
+import org.apache.gravitino.tag.TagAssociationResult;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagDispatcher;
 import org.apache.gravitino.tag.TagValue;
@@ -379,16 +380,17 @@ public class TagEventDispatcher implements TagDispatcher {
             tagsToRemove));
 
     try {
-      String[] associatedTags =
-          dispatcher.associateTagValuesForMetadataObject(
+      TagAssociationResult result =
+          dispatcher.associateTagValuesWithResult(
               metalake, metadataObject, tagsToAdd, tagsToRemove);
+      String[] associatedTags = result.tagNames();
       eventBus.dispatchEvent(
           new AssociateTagsForMetadataObjectEvent(
               PrincipalUtils.getCurrentUserName(),
               metalake,
               metadataObject,
-              tagsToAdd,
-              tagsToRemove,
+              result.added(),
+              result.removed(),
               associatedTags));
       return associatedTags;
     } catch (Exception e) {

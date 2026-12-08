@@ -56,7 +56,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
         + "UPDATE "
         + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL()
         + " WHERE metadata_object_id = #{metadataObjectId}"
         + " AND metadata_object_type = #{metadataObjectType} AND deleted_at = 0"
         + " AND ("
@@ -320,7 +320,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
         + "UPDATE "
         + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL()
         + " WHERE tag_id IN "
         + "<foreach item='tagId' collection='tagIds' open='(' separator=',' close=')'>"
         + "#{tagId}"
@@ -356,5 +356,28 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
         + " WHERE id IN (SELECT id FROM "
         + TagMetadataObjectRelMapper.TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit})";
+  }
+
+  private static String assignmentDeletionTimeSQL() {
+    // CURRENT_TIMESTAMP is fixed throughout a PostgreSQL transaction. Repeated replacements of
+    // the same pair must also advance past its historical rows to keep the soft-delete key unique.
+    return "GREATEST("
+        + DatabaseTimeSQL.POSTGRESQL
+        + ", COALESCE((SELECT MAX(history.deleted_at)"
+        + " FROM "
+        + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
+        + " history"
+        + " WHERE history.tag_id = "
+        + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
+        + ".tag_id"
+        + " AND history.metadata_object_id = "
+        + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
+        + ".metadata_object_id"
+        + " AND history.metadata_object_type = "
+        + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
+        + ".metadata_object_type"
+        + " AND history.tag_value = "
+        + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
+        + ".tag_value), 0) + 1)";
   }
 }

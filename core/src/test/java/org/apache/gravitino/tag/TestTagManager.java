@@ -118,8 +118,11 @@ import org.apache.gravitino.function.FunctionParams;
 import org.apache.gravitino.function.FunctionType;
 import org.apache.gravitino.hook.TagHookDispatcher;
 import org.apache.gravitino.json.PolicyAssociationSelectorSerde;
+import org.apache.gravitino.listener.DummyEventListener;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.TagEventDispatcher;
+import org.apache.gravitino.listener.api.event.AssociateTagsForMetadataObjectEvent;
+import org.apache.gravitino.listener.api.event.AssociateTagsForMetadataObjectPreEvent;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.meta.AuditInfo;
@@ -1266,6 +1269,43 @@ public class TestTagManager {
 
     Assertions.assertEquals(1, tags9.length);
     Assertions.assertEquals(ImmutableSet.of("tag3"), ImmutableSet.copyOf(tags9));
+  }
+
+  /** Verifies committed replacement deltas reach listeners through the hook dispatcher. */
+  @Test
+  public void testReplacementEventMatchesCommittedAssignments() {
+    Tag tag = tagManager.createTag(METALAKE, "replacement_event", null, null);
+    MetadataObject object =
+        NameIdentifierUtil.toMetadataObject(
+            NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE), Entity.EntityType.TABLE);
+    TagValue finance = TagValue.of(tag.name(), "finance");
+    TagValue risk = TagValue.of(tag.name(), "risk");
+    tagManager.associateTagValuesForMetadataObject(
+        METALAKE, object, new TagValue[] {finance}, null);
+    DummyEventListener listener = new DummyEventListener();
+    TagEventDispatcher dispatcher =
+        new TagEventDispatcher(new EventBus(List.of(listener)), new TagHookDispatcher(tagManager));
+    dispatcher.associateTagValuesForMetadataObject(METALAKE, object, new TagValue[] {risk}, null);
+    AssociateTagsForMetadataObjectPreEvent pre =
+        (AssociateTagsForMetadataObjectPreEvent) listener.popPreEvent();
+    Assertions.assertEquals(0, pre.tagValuesToRemove().length);
+    AssociateTagsForMetadataObjectEvent event =
+        (AssociateTagsForMetadataObjectEvent) listener.popPostEvent();
+    Assertions.assertArrayEquals(new TagValue[] {risk}, event.tagValuesToAdd());
+    Assertions.assertArrayEquals(new TagValue[] {finance}, event.tagValuesToRemove());
+    Assertions.assertArrayEquals(
+        new String[] {"risk"},
+        tagManager
+            .getTagForMetadataObject(METALAKE, object, tag.name())
+            .assignment()
+            .orElseThrow()
+            .values());
+    dispatcher.associateTagValuesForMetadataObject(METALAKE, object, new TagValue[] {risk}, null);
+    listener.popPreEvent();
+    AssociateTagsForMetadataObjectEvent replay =
+        (AssociateTagsForMetadataObjectEvent) listener.popPostEvent();
+    Assertions.assertEquals(0, replay.tagValuesToAdd().length);
+    Assertions.assertEquals(0, replay.tagValuesToRemove().length);
   }
 
   /** Verifies the default is replacement and multiple new values require an explicit opt-in. */
