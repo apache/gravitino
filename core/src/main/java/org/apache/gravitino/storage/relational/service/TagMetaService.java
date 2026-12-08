@@ -758,7 +758,7 @@ public class TagMetaService {
 
       for (TagValue tagValue : tagValuesToAdd) {
         TagPO tagPO = tagPOsByName.get(tagValue.name());
-        if (tagPO != null) {
+        if (tagPO != null && tagValue.value().isPresent()) {
           Preconditions.checkArgument(
               activeValuesByTagId.getOrDefault(tagPO.getTagId(), Collections.emptySet()).size()
                   <= Tag.MAX_ASSIGNMENT_VALUES,

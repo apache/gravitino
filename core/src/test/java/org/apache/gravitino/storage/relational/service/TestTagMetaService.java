@@ -220,6 +220,24 @@ public class TestTagMetaService extends TestJDBCBackend {
                 catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
             "new");
       } else {
+        service.associateTagsWithMetadataObject(
+            catalog.nameIdentifier(),
+            catalog.type(),
+            new NameIdentifier[] {tag.nameIdentifier()},
+            null);
+        assertAssignmentValues(
+            service.getTagForMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+            values);
+        service.associateTagValuesWithMetadataObject(
+            catalog.nameIdentifier(),
+            catalog.type(),
+            new TagValue[] {TagValue.noValue(tag.name())},
+            null);
+        assertAssignmentValues(
+            service.getTagForMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tag.nameIdentifier()),
+            values);
         Assertions.assertThrows(
             IllegalArgumentException.class,
             () ->

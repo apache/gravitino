@@ -371,6 +371,16 @@ public class TagEventDispatcher implements TagDispatcher {
       MetadataObject metadataObject,
       TagValue[] tagsToAdd,
       TagValue[] tagsToRemove) {
+    return associateTagValuesWithResult(metalake, metadataObject, tagsToAdd, tagsToRemove)
+        .tagNames();
+  }
+
+  @Override
+  public TagAssociationResult associateTagValuesWithResult(
+      String metalake,
+      MetadataObject metadataObject,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove) {
     eventBus.dispatchEvent(
         new AssociateTagsForMetadataObjectPreEvent(
             PrincipalUtils.getCurrentUserName(),
@@ -392,7 +402,7 @@ public class TagEventDispatcher implements TagDispatcher {
               result.added(),
               result.removed(),
               associatedTags));
-      return associatedTags;
+      return result;
     } catch (Exception e) {
       eventBus.dispatchEvent(
           new AssociateTagsForMetadataObjectFailureEvent(

@@ -1285,7 +1285,8 @@ public class TestTagManager {
     DummyEventListener listener = new DummyEventListener();
     TagEventDispatcher dispatcher =
         new TagEventDispatcher(new EventBus(List.of(listener)), new TagHookDispatcher(tagManager));
-    dispatcher.associateTagValuesForMetadataObject(METALAKE, object, new TagValue[] {risk}, null);
+    TagAssociationResult result =
+        dispatcher.associateTagValuesWithResult(METALAKE, object, new TagValue[] {risk}, null);
     AssociateTagsForMetadataObjectPreEvent pre =
         (AssociateTagsForMetadataObjectPreEvent) listener.popPreEvent();
     Assertions.assertEquals(0, pre.tagValuesToRemove().length);
@@ -1293,6 +1294,9 @@ public class TestTagManager {
         (AssociateTagsForMetadataObjectEvent) listener.popPostEvent();
     Assertions.assertArrayEquals(new TagValue[] {risk}, event.tagValuesToAdd());
     Assertions.assertArrayEquals(new TagValue[] {finance}, event.tagValuesToRemove());
+    Assertions.assertArrayEquals(event.tagValuesToAdd(), result.added());
+    Assertions.assertArrayEquals(event.tagValuesToRemove(), result.removed());
+    Assertions.assertArrayEquals(event.associatedTags(), result.tagNames());
     Assertions.assertArrayEquals(
         new String[] {"risk"},
         tagManager
