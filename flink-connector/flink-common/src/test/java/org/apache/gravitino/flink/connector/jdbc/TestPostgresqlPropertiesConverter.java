@@ -20,8 +20,12 @@
 package org.apache.gravitino.flink.connector.jdbc;
 
 import com.google.common.collect.ImmutableMap;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import org.apache.flink.connector.jdbc.core.database.dialect.JdbcDialect;
+import org.apache.flink.connector.jdbc.postgres.database.dialect.PostgresDialect;
 import org.apache.flink.table.catalog.ObjectPath;
 import org.apache.gravitino.flink.connector.jdbc.postgresql.PostgresqlPropertiesConverter;
 import org.junit.jupiter.api.Assertions;
@@ -67,7 +71,7 @@ public class TestPostgresqlPropertiesConverter extends AbstractJdbcPropertiesCon
         tableProperties.get(JdbcPropertiesConstants.FLINK_JDBC_TABLE_DATABASE_URL));
     // The schema must be carried via the schema-qualified table name instead.
     Assertions.assertEquals(
-        schema + "." + tableName,
+        "\"" + schema + "\".\"" + tableName + "\"",
         tableProperties.get(JdbcPropertiesConstants.FLINK_JDBC_TABLE_NAME));
   }
 
@@ -95,7 +99,8 @@ public class TestPostgresqlPropertiesConverter extends AbstractJdbcPropertiesCon
         flinkUrlWithDomain + "gravitino",
         tableProperties.get(JdbcPropertiesConstants.FLINK_JDBC_TABLE_DATABASE_URL));
     Assertions.assertEquals(
-        schema + ".t", tableProperties.get(JdbcPropertiesConstants.FLINK_JDBC_TABLE_NAME));
+        "\"" + schema + "\".\"t\"",
+        tableProperties.get(JdbcPropertiesConstants.FLINK_JDBC_TABLE_NAME));
   }
 
   @Test
@@ -230,5 +235,100 @@ public class TestPostgresqlPropertiesConverter extends AbstractJdbcPropertiesCon
               .toFlinkTableProperties(
                   flinkCatalogProperties, ImmutableMap.of(), new ObjectPath("public", "t"));
         });
+  }
+
+  @Test
+  public void testTableNameQuotesSchemaAndTable() {
+    // Without double quotes, PostgreSQL folds a name to lower case, takes a dot as the separator
+    // between schema and table, and does not accept a reserved key word such as 'select' as the
+    // name of a schema. A double quote inside a name is doubled.
+    String[][] identifiers = {
+      {"public", "t", "\"public\".\"t\""},
+      {"a_b", "t_1", "\"a_b\".\"t_1\""},
+      {"Analytics", "DailyStats", "\"Analytics\".\"DailyStats\""},
+      {"my.schema", "tbl", "\"my.schema\".\"tbl\""},
+      {"public", "a.b", "\"public\".\"a.b\""},
+      {"My Schema", "Order Details", "\"My Schema\".\"Order Details\""},
+      {" s ", " t ", "\" s \".\" t \""},
+      {"a\"b", "c\"d", "\"a\"\"b\".\"c\"\"d\""},
+      {"a\"b\"c", "d\"e\"f", "\"a\"\"b\"\"c\".\"d\"\"e\"\"f\""},
+      {"\"", "\"\"", "\"\"\"\".\"\"\"\"\"\""},
+      {"a$b", "t#1", "\"a$b\".\"t#1\""},
+      {"select", "user", "\"select\".\"user\""},
+      {"Order", "Group", "\"Order\".\"Group\""},
+      {"schema", "1tbl", "\"schema\".\"1tbl\""},
+      {"1schema", "t", "\"1schema\".\"t\""},
+      {"select", "a\"b", "\"select\".\"a\"\"b\""}
+    };
+    for (String[] identifier : identifiers) {
+      Assertions.assertEquals(
+          identifier[2],
+          tableNameOf(identifier[0], identifier[1]),
+          identifier[0] + "." + identifier[1]);
+    }
+  }
+
+  @Test
+  public void testFlinkJdbcPutsTheTableNameIntoItsStatementsUnchanged() {
+    // The Flink JDBC PostgreSQL dialect puts the table name into its SQL unchanged, so the SQL of
+    // the select, insert, update, delete, row-exists and upsert statements keeps the double quotes
+    // of the table name.
+    JdbcDialect dialect = new PostgresDialect();
+    String[] id = {"id"};
+    String[] idName = {"id", "name"};
+    String[][] identifiers = {
+      {"Analytics", "DailyStats", "\"Analytics\".\"DailyStats\""},
+      {"my.schema", "a.b", "\"my.schema\".\"a.b\""},
+      {"public", "t", "\"public\".\"t\""}
+    };
+    for (String[] identifier : identifiers) {
+      String tableName = tableNameOf(identifier[0], identifier[1]);
+      List<String> statements =
+          Arrays.asList(
+              dialect.getSelectFromStatement(tableName, id, new String[0]),
+              dialect.getInsertIntoStatement(tableName, idName),
+              dialect.getUpdateStatement(tableName, idName, id),
+              dialect.getDeleteStatement(tableName, id),
+              dialect.getRowExistsStatement(tableName, id),
+              dialect.getUpsertStatement(tableName, idName, id).orElse(null));
+      for (String statement : statements) {
+        Assertions.assertNotNull(statement, identifier[2]);
+        Assertions.assertTrue(statement.contains(identifier[2]), statement);
+      }
+    }
+  }
+
+  @Test
+  public void testTableNameKeepsEveryCharacter() {
+    // Every character of these ranges is kept as it is, in the schema and in the table: in the
+    // middle of a name, at its start, at its end, and twice in a row. The double quote is left
+    // out here; testTableNameQuotesSchemaAndTable has it doubled.
+    for (int ch = 0x09; ch <= 0x7e; ch++) {
+      if ((ch < 0x20 && ch > 0x0d) || ch == '"') {
+        continue;
+      }
+      String c = Character.toString((char) ch);
+      for (String name : new String[] {"a" + c + "b", c + "ab", "ab" + c, "a" + c + c + "b"}) {
+        Assertions.assertEquals(
+            '"' + name + "\".\"" + name + '"',
+            tableNameOf(name, name),
+            String.format("U+%04X", ch));
+      }
+    }
+  }
+
+  /** The {@code table-name} option the converter builds for a table path of schema and table. */
+  private String tableNameOf(String schema, String table) {
+    Map<String, String> catalogPropertiesWithDatabase = new HashMap<>(catalogProperties);
+    catalogPropertiesWithDatabase.put(
+        JdbcPropertiesConstants.GRAVITINO_JDBC_URL, gravitinoUrlWithDomain);
+    catalogPropertiesWithDatabase.put(JdbcPropertiesConstants.GRAVITINO_JDBC_DATABASE, "gravitino");
+    Map<String, String> flinkCatalogProperties =
+        getConverter(catalogPropertiesWithDatabase)
+            .toFlinkCatalogProperties(catalogPropertiesWithDatabase);
+    return getConverter(catalogPropertiesWithDatabase)
+        .toFlinkTableProperties(
+            flinkCatalogProperties, ImmutableMap.of(), new ObjectPath(schema, table))
+        .get(JdbcPropertiesConstants.FLINK_JDBC_TABLE_NAME);
   }
 }

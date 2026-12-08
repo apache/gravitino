@@ -90,7 +90,11 @@ public class PostgresqlPropertiesConverter extends JdbcPropertiesConverter {
 
   @Override
   protected String getTableName(ObjectPath tablePath) {
-    return tablePath.getDatabaseName() + "." + tablePath.getObjectName();
+    // Flink JDBC's PostgreSQL dialect puts this name into its SQL unchanged, and PostgreSQL folds
+    // an identifier that is not double-quoted to lower case. So each of the two names is quoted.
+    return quoteIdentifier(tablePath.getDatabaseName())
+        + "."
+        + quoteIdentifier(tablePath.getObjectName());
   }
 
   private static String getDatabaseFromJdbcUrl(String jdbcUrl) {
@@ -99,5 +103,10 @@ public class PostgresqlPropertiesConverter extends JdbcPropertiesConverter {
     }
     Matcher matcher = JDBC_URL_DATABASE_PATTERN.matcher(jdbcUrl);
     return matcher.find() ? matcher.group(1) : null;
+  }
+
+  /** Quotes one identifier with double quotes; a double quote inside it is doubled. */
+  private static String quoteIdentifier(String identifier) {
+    return '"' + identifier.replace("\"", "\"\"") + '"';
   }
 }
