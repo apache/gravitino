@@ -72,8 +72,8 @@ import org.slf4j.LoggerFactory;
  *   <li>Load {@link StrategyProvider}, {@link StatisticsProvider}, {@link TableMetadataProvider},
  *       and {@link JobSubmitter} from {@link java.util.ServiceLoader} using names declared in
  *       {@link OptimizerConfig}.
- *   <li>For each target identifier, fetch its strategies, filter by strategy type, and create a
- *       matching {@link StrategyHandler}.
+ *   <li>For each strategy, create one matching {@link StrategyHandler} and reuse it across target
+ *       identifiers (re-{@link StrategyHandler#initialize initialized} per table).
  *   <li>Collect only the metadata and statistics the handler asked for via {@link
  *       StrategyHandler#dataRequirements()} and build a {@link StrategyHandlerContext}.
  *   <li>Invoke {@link StrategyHandler#shouldTrigger()} followed by {@link
@@ -272,10 +272,20 @@ public class Recommender implements AutoCloseable {
     Strategy strategy = strategyProvider.strategy(strategyName);
 
     PriorityQueue<StrategyEvaluation> scoreQueue = new PriorityQueue<>(evaluationComparator());
+    StrategyHandler strategyHandler = createStrategyHandler(strategy.strategyType());
     for (NameIdentifier identifier : identifiers) {
-      StrategyHandler strategyHandler = createStrategyHandler(strategy.strategyType());
       StrategyHandlerContext context =
           loadStrategyHandlerContext(strategy, identifier, strategyHandler.dataRequirements());
+      // Projection returns empty when stats are missing/stale or rules are invalid. Distinguish
+      // that from a real trigger miss so logs are actionable.
+      if (IcebergRewriteManifestsContent.STRATEGY_TYPE_VALUE.equals(strategy.strategyType())
+          && context.tableStatistics().isEmpty()) {
+        LOG.info(
+            "Skip strategy {} for identifier {} because manifest rewrite statistics are unavailable or stale",
+            strategyName,
+            identifier);
+        continue;
+      }
       try {
         strategyHandler.initialize(context);
         if (!strategyHandler.shouldTrigger()) {

@@ -101,6 +101,30 @@ class TestManifestRewriteTableStatistics {
   }
 
   @Test
+  void testNullTablePropertiesSkipsWithoutThrowing() {
+    Table table = Mockito.mock(Table.class);
+    Mockito.when(table.properties()).thenReturn(null);
+    Assertions.assertTrue(
+        ManifestRewriteTableStatistics.toExpressionStatistics(
+                bySpec(0, 0, 0, -1L),
+                table,
+                PolicyContents.icebergRewriteManifests(null, 0, null).rules())
+            .isEmpty());
+  }
+
+  @Test
+  void testMissingCurrentSnapshotIdSkips() {
+    Table table = Mockito.mock(Table.class);
+    Mockito.when(table.properties()).thenReturn(Map.of("default-spec-id", "0"));
+    Assertions.assertTrue(
+        ManifestRewriteTableStatistics.toExpressionStatistics(
+                bySpec(0, 0, 0, -1L),
+                table,
+                PolicyContents.icebergRewriteManifests(null, 0, null).rules())
+            .isEmpty());
+  }
+
+  @Test
   void testEmptyTableSnapshotMismatchedCurrentIsSkipped() {
     Table table = table("1", "0");
     Assertions.assertTrue(

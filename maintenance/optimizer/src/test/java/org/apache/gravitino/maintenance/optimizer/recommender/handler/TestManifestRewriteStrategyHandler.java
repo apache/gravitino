@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.maintenance.optimizer.api.common.StatisticEntry;
+import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyEvaluation;
 import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyHandlerContext;
 import org.apache.gravitino.maintenance.optimizer.common.StatisticEntryImpl;
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
@@ -60,9 +61,10 @@ class TestManifestRewriteStrategyHandler {
         context(PolicyContents.icebergRewriteManifests(null, 1, null), flat(count, average)));
     Assertions.assertEquals(trigger, handler.shouldTrigger());
     if (trigger) {
-      Assertions.assertEquals(enqueue, handler.evaluate().jobExecutionContext().isPresent());
+      StrategyEvaluation evaluation = handler.evaluate();
+      Assertions.assertEquals(enqueue, evaluation.jobExecutionContext().isPresent());
       if (enqueue) {
-        Assertions.assertTrue(handler.evaluate().score() > 0);
+        Assertions.assertTrue(evaluation.score() > 0);
       }
     }
   }

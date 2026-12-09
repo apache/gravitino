@@ -152,7 +152,11 @@ public final class ManifestRewriteTableStatistics {
     if (!(snapshot instanceof StatisticValues.LongValue)) {
       return false;
     }
-    String currentSnapshot = tableMetadata.properties().get(CURRENT_SNAPSHOT_ID);
+    Map<String, String> properties = tableMetadata.properties();
+    if (properties == null) {
+      return false;
+    }
+    String currentSnapshot = properties.get(CURRENT_SNAPSHOT_ID);
     long collectedSnapshot = ((StatisticValues.LongValue) snapshot).value();
     return collectedSnapshot == -1L
         ? "none".equals(currentSnapshot)
