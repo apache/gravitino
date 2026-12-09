@@ -92,6 +92,21 @@ public class TestDomainAccess {
   }
 
   @Test
+  public void testUsageDenyOnGeneralOverridesManagement() {
+    MetadataObject generalScope =
+        MetadataObjects.of(null, Domain.GENERAL, MetadataObject.Type.DOMAIN);
+    when(authorizer.authorize(
+            any(), eq(METALAKE), eq(generalScope), eq(Privilege.Name.MANAGE_DOMAIN), any()))
+        .thenReturn(true);
+    when(authorizer.deny(
+            any(), eq(METALAKE), eq(generalScope), eq(Privilege.Name.USE_DOMAIN), any()))
+        .thenReturn(true);
+    List<MetadataObject> general = DomainAccess.scopes(METALAKE, domain(Domain.GENERAL, null));
+    Assertions.assertTrue(allowed(general, Privilege.Name.MANAGE_DOMAIN));
+    Assertions.assertFalse(allowed(general, Privilege.Name.USE_DOMAIN));
+  }
+
+  @Test
   public void testUsageDenyOnMetalakeApplies() {
     MetadataObject lake = MetadataObjects.of(null, METALAKE, MetadataObject.Type.METALAKE);
     when(authorizer.deny(any(), eq(METALAKE), eq(lake), eq(Privilege.Name.USE_DOMAIN), any()))

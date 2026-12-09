@@ -497,7 +497,7 @@ public class DomainManager implements DomainDispatcher {
   static void checkUnpublish(LockedDomainState state) {
     Preconditions.checkArgument(
         !Domain.GENERAL.equals(state.domain().name()),
-        "The built-in General domain is always published and cannot be unpublished");
+        "The built-in General domain cannot be unpublished");
     if (state.domain().status() == Domain.Status.DRAFT) {
       return;
     }
