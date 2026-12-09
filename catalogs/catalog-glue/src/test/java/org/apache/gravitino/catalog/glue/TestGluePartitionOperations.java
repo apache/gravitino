@@ -163,7 +163,7 @@ class TestGluePartitionOperations {
     assertEquals("dt=2024-01-01/region=us", names[0]);
     assertEquals("dt=2024-01-02/region=eu", names[1]);
     verify(mockClient, times(2)).getPartitions(captor.capture());
-    assertEquals(null, captor.getAllValues().get(0).nextToken());
+    assertNull(captor.getAllValues().get(0).nextToken());
     assertEquals("tok", captor.getAllValues().get(1).nextToken());
     for (GetPartitionsRequest request : captor.getAllValues()) {
       assertEquals(Boolean.TRUE, request.excludeColumnSchema());
@@ -201,6 +201,7 @@ class TestGluePartitionOperations {
         software.amazon.awssdk.services.glue.model.Partition.builder()
             .values("2024-01-01", "us")
             .parameters(Map.of("p", "v"))
+            .storageDescriptor(StorageDescriptor.builder().location("s3://warehouse/us").build())
             .build();
     software.amazon.awssdk.services.glue.model.Partition p2 =
         software.amazon.awssdk.services.glue.model.Partition.builder()
@@ -224,7 +225,7 @@ class TestGluePartitionOperations {
     IdentityPartition ip = (IdentityPartition) partitions[0];
     assertEquals("dt=2024-01-01/region=us", ip.name());
     assertEquals("us", ip.values()[1].value());
-    assertEquals("v", ip.properties().get("p"));
+    assertEquals(Map.of("p", "v"), ip.properties());
     assertEquals("dt=2024-01-02/region=eu", ((IdentityPartition) partitions[1]).name());
   }
 

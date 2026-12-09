@@ -132,24 +132,6 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
     return partitions.toArray(new Partition[0]);
   }
 
-  /**
-   * The request for one page of the table's partitions. The column schema is left out of the
-   * answer: Glue sends it along with every partition by default, and the listing reads only the
-   * values and the parameters, which come without it.
-   */
-  private GetPartitionsRequest partitionsRequest(@Nullable String nextToken) {
-    GetPartitionsRequest.Builder req =
-        GetPartitionsRequest.builder()
-            .databaseName(dbName)
-            .tableName(tableName)
-            .excludeColumnSchema(true);
-    GlueCatalogOperations.applyCatalogId(catalogId, req::catalogId);
-    if (nextToken != null) {
-      req.nextToken(nextToken);
-    }
-    return req.build();
-  }
-
   @Override
   public Partition getPartition(String partitionName) throws NoSuchPartitionException {
     List<String> values = parsePartitionName(partitionName);
@@ -279,6 +261,20 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
       throw GlueExceptionConverter.toGenericException(
           e, "dropping partition " + partitionName + " of table " + tableName, glueClient);
     }
+  }
+
+  /** Requests one page without the column schema repeated in each partition. */
+  private GetPartitionsRequest partitionsRequest(@Nullable String nextToken) {
+    GetPartitionsRequest.Builder req =
+        GetPartitionsRequest.builder()
+            .databaseName(dbName)
+            .tableName(tableName)
+            .excludeColumnSchema(true);
+    GlueCatalogOperations.applyCatalogId(catalogId, req::catalogId);
+    if (nextToken != null) {
+      req.nextToken(nextToken);
+    }
+    return req.build();
   }
 
   /**
