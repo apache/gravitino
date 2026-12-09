@@ -53,7 +53,7 @@ configurations.configureEach {
         requested.name.startsWith("iceberg-") &&
         (requested.group == "org.apache.iceberg" || requested.group == "com.datastrato")
       ) {
-        useTarget("com.datastrato:experimental-${requested.name}:$datastratoIcebergVersion")
+        useTarget("com.datastrato:${requested.name}:$datastratoIcebergVersion")
         because("Run experimental Iceberg integration tests with the Datastrato distribution")
       }
     }
@@ -157,7 +157,7 @@ dependencies {
     exclude(group = "io.dropwizard.metrics")
     exclude(group = "org.rocksdb")
   }
-  add(experimentalImplementation, "com.datastrato:experimental-iceberg-spark-runtime-${experimentalSparkMajorVersion}_$experimentalScalaVersion:$datastratoIcebergVersion")
+  add(experimentalImplementation, "com.datastrato:iceberg-spark-runtime-${experimentalSparkMajorVersion}_$experimentalScalaVersion:$datastratoIcebergVersion")
   add(experimentalImplementation, "org.scala-lang.modules:scala-collection-compat_$experimentalScalaVersion:${libs.versions.scala.collection.compat.get()}")
   add(experimentalImplementation, libs.hadoop3.client.api)
   add(experimentalImplementation, libs.hadoop3.client.runtime)

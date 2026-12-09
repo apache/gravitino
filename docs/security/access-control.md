@@ -316,7 +316,10 @@ role grants. This version has no built-in PUBLIC role.
 - `VIEW_DEFINITION` reads approved and deprecated terms.
 - `CREATE_DEFINITION` includes view, creates terms, and edits terms owned by the caller or their group.
 - `MANAGE_DEFINITIONS` includes create and view, edits other owners' terms, reads their drafts,
-  approves or deprecates terms, and deletes terms in any status.
+  approves or deprecates terms, and deletes terms. With immediate publication a manager may
+  delete a term in any status. With deferred publication a manager may delete a draft or a
+  deprecated term, including a draft awaiting first publication. A live approved term must be
+  deprecated before deletion.
 
 An explicit view deny hides the term even from its owner. A create deny prevents creation but
 a manager can still edit an existing term. A manage deny leaves an owner's effective create
@@ -328,7 +331,8 @@ and draft moves require effective `CREATE_DEFINITION` at the final destination, 
 `General` when removing the current domain. A proposal to move an approved term requires a reviewer with
 effective `MANAGE_DEFINITIONS` at that destination. Source permissions govern the published term
 until approval. A caller selecting a domain other than `General` must also be able to see it.
-A content edit preserves membership. See [Glossary](../glossary.md#access-and-ownership) for the upgrade procedure.
+A content edit preserves membership. For terms from an earlier version, see
+[Upgrade existing definitions](../manage-glossary-terms-in-gravitino.md#upgrade-existing-definitions).
 
 For example, grant a role access to published terms in Finance and its subdomains:
 

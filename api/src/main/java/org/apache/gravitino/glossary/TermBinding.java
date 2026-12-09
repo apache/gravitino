@@ -62,7 +62,8 @@ public final class TermBinding {
           MetadataObject.Type.COLUMN,
           MetadataObject.Type.FILESET,
           MetadataObject.Type.TOPIC,
-          MetadataObject.Type.MODEL);
+          MetadataObject.Type.MODEL,
+          MetadataObject.Type.SEMANTIC_MODEL);
 
   private final Kind kind;
   private final MetadataObject object;

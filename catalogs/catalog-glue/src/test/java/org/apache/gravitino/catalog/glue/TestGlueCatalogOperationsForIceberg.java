@@ -23,14 +23,20 @@ import static org.apache.gravitino.catalog.glue.GlueConstants.METADATA_LOCATION;
 import static org.apache.gravitino.catalog.glue.GlueConstants.TABLE_TYPE_PARAM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import org.apache.gravitino.NameIdentifier;
@@ -73,6 +79,30 @@ class TestGlueCatalogOperationsForIceberg {
   private static final String DB = "mydb";
   private static final String TABLE = "ice1";
   private static final String LOCATION = "s3://my-bucket/warehouse/ice1";
+
+  // A region and static credentials are enough to build clients without a call to AWS. Without a
+  // warehouse, building the Iceberg catalog is refused after the catalog's own Glue client has
+  // been built.
+  private static final Map<String, String> CONFIG_WITHOUT_WAREHOUSE =
+      Map.of(
+          GlueConstants.AWS_REGION,
+          "us-east-1",
+          GlueConstants.AWS_ACCESS_KEY_ID,
+          "test-access-key",
+          GlueConstants.AWS_SECRET_ACCESS_KEY,
+          "test-secret-key");
+
+  // The same configuration with a warehouse gets through initialize.
+  private static final Map<String, String> CONFIG_WITH_WAREHOUSE =
+      Map.of(
+          GlueConstants.AWS_REGION,
+          "us-east-1",
+          GlueConstants.AWS_ACCESS_KEY_ID,
+          "test-access-key",
+          GlueConstants.AWS_SECRET_ACCESS_KEY,
+          "test-secret-key",
+          GlueConstants.WAREHOUSE,
+          "s3://my-bucket/warehouse");
 
   private GlueClient mockClient;
   private GlueCatalogOperations ops;
@@ -777,5 +807,203 @@ class TestGlueCatalogOperationsForIceberg {
             .parameters(Map.of("table_type", "HIVE"))
             .build();
     assertFalse(GlueIcebergTableHelper.isIcebergTable(hiveTable));
+  }
+
+  // ---------------------------------------------------------------------------
+  // close, and an initialize that fails after the Glue client was built
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void testCloseClosesBothClients() throws IOException {
+    ops.close();
+
+    verify(mockClient).close();
+    verify(mockIcebergCatalog).close();
+    assertNull(ops.glueClient);
+    assertNull(ops.icebergGlueCatalog);
+  }
+
+  @Test
+  void testCloseClosesTheIcebergCatalogWhenTheGlueClientFailsToClose() throws IOException {
+    RuntimeException failure = new RuntimeException("glue client failed to close");
+    doThrow(failure).when(mockClient).close();
+
+    RuntimeException thrown = assertThrows(RuntimeException.class, ops::close);
+
+    assertSame(failure, thrown);
+    verify(mockIcebergCatalog).close();
+    assertNull(ops.glueClient);
+    assertNull(ops.icebergGlueCatalog);
+  }
+
+  @Test
+  void testCloseClosesTheGlueClientWhenTheIcebergCatalogFailsToClose() throws IOException {
+    IOException failure = new IOException("iceberg catalog failed to close");
+    doThrow(failure).when(mockIcebergCatalog).close();
+
+    IOException thrown = assertThrows(IOException.class, ops::close);
+
+    assertSame(failure, thrown);
+    verify(mockClient).close();
+    assertNull(ops.glueClient);
+    assertNull(ops.icebergGlueCatalog);
+  }
+
+  @Test
+  void testCloseAttachesTheSecondFailureToTheFirstWhenBothClientsFailToClose() throws IOException {
+    IOException icebergFailure = new IOException("iceberg catalog failed to close");
+    RuntimeException glueFailure = new RuntimeException("glue client failed to close");
+    doThrow(icebergFailure).when(mockIcebergCatalog).close();
+    doThrow(glueFailure).when(mockClient).close();
+
+    IOException thrown = assertThrows(IOException.class, ops::close);
+
+    // The Iceberg catalog is closed first, so its failure is the one thrown.
+    assertSame(icebergFailure, thrown);
+    assertEquals(1, thrown.getSuppressed().length);
+    assertSame(glueFailure, thrown.getSuppressed()[0]);
+    assertNull(ops.glueClient);
+    assertNull(ops.icebergGlueCatalog);
+  }
+
+  @Test
+  void testCloseCanBeCalledTwice() throws IOException {
+    ops.close();
+    ops.close();
+
+    verify(mockClient).close();
+    verify(mockIcebergCatalog).close();
+  }
+
+  @Test
+  void testSuccessfulInitializeKeepsBothClientsUntilClose() throws IOException {
+    GlueCatalogOperations initialized = Mockito.spy(new GlueCatalogOperations());
+
+    try {
+      initialized.initialize(CONFIG_WITH_WAREHOUSE, null, null);
+
+      // Only a failed initialize cleans up.
+      verify(initialized, never()).close();
+      assertNotNull(initialized.glueClient);
+      assertNotNull(initialized.icebergGlueCatalog);
+      // A spy of the real Iceberg catalog: its close() is still the real one, and the test can see
+      // that close() reaches it.
+      GravitinoGlueCatalog catalogSpy = Mockito.spy(initialized.icebergGlueCatalog);
+      initialized.icebergGlueCatalog = catalogSpy;
+
+      initialized.close();
+
+      verify(catalogSpy).close();
+      assertNull(initialized.glueClient);
+      assertNull(initialized.icebergGlueCatalog);
+    } finally {
+      // Closes whatever a failed assertion left open.
+      initialized.close();
+    }
+  }
+
+  @Test
+  void testFailedInitializeClosesTheGlueClientItBuilt() throws IOException {
+    // The framework never closes an operations object whose initialize failed, so the object has
+    // to clean up after itself.
+    GlueCatalogOperations initializingOps = Mockito.spy(new GlueCatalogOperations());
+
+    try {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> initializingOps.initialize(CONFIG_WITHOUT_WAREHOUSE, null, null));
+
+      verify(initializingOps).close();
+      assertNull(initializingOps.glueClient);
+    } finally {
+      closeWhatIsLeft(initializingOps);
+    }
+  }
+
+  @Test
+  void testFailedInitializeRethrowsTheFailureOfTheIcebergCatalog() throws IOException {
+    IllegalArgumentException failure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> GlueIcebergTableHelper.createGlueCatalog(CONFIG_WITHOUT_WAREHOUSE));
+    GlueCatalogOperations initializingOps = new GlueCatalogOperations();
+
+    try {
+      IllegalArgumentException thrown =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> initializingOps.initialize(CONFIG_WITHOUT_WAREHOUSE, null, null));
+
+      // Not wrapped, not replaced by another failure, and nothing is attached to it.
+      assertEquals(failure.getMessage(), thrown.getMessage());
+      assertEquals(0, thrown.getSuppressed().length);
+    } finally {
+      closeWhatIsLeft(initializingOps);
+    }
+  }
+
+  @Test
+  void testFailedInitializeKeepsItsFailureWhenTheGlueClientCannotBeClosed() throws IOException {
+    RuntimeException closeFailure = new RuntimeException("glue client failed to close");
+    GlueCatalogOperations initializingOps = Mockito.spy(new GlueCatalogOperations());
+    doThrow(closeFailure).when(initializingOps).close();
+
+    try {
+      IllegalArgumentException thrown =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> initializingOps.initialize(CONFIG_WITHOUT_WAREHOUSE, null, null));
+
+      // The failure of the close is attached to the failure of the initialize, which is the one
+      // thrown.
+      assertEquals(1, thrown.getSuppressed().length);
+      assertSame(closeFailure, thrown.getSuppressed()[0]);
+    } finally {
+      // The stubbed close() left whatever client was built open, so the test closes it.
+      closeWhatIsLeft(initializingOps);
+    }
+  }
+
+  @Test
+  void testFailedInitializeClosesTheGlueClientWhateverRuntimeExceptionItFailsWith()
+      throws IOException {
+    // Not an IllegalArgumentException this time: the configuration cannot be read after the Glue
+    // client was built. The cleanup does not depend on the kind of the RuntimeException.
+    IllegalStateException failure = new IllegalStateException("the configuration cannot be read");
+    Map<String, String> config =
+        new HashMap<>(CONFIG_WITH_WAREHOUSE) {
+          @Override
+          public String get(Object key) {
+            if (GlueConstants.WAREHOUSE.equals(key)) {
+              throw failure;
+            }
+            return super.get(key);
+          }
+        };
+    GlueCatalogOperations initializingOps = Mockito.spy(new GlueCatalogOperations());
+
+    try {
+      IllegalStateException thrown =
+          assertThrows(
+              IllegalStateException.class, () -> initializingOps.initialize(config, null, null));
+
+      // The very same exception is rethrown.
+      assertSame(failure, thrown);
+      verify(initializingOps).close();
+      assertNull(initializingOps.glueClient);
+    } finally {
+      closeWhatIsLeft(initializingOps);
+    }
+  }
+
+  // Closes whatever a failed assertion left open, without going through close(), which a test may
+  // have stubbed.
+  private static void closeWhatIsLeft(GlueCatalogOperations ops) throws IOException {
+    if (ops.glueClient != null) {
+      ops.glueClient.close();
+    }
+    if (ops.icebergGlueCatalog != null) {
+      ops.icebergGlueCatalog.close();
+    }
   }
 }
