@@ -935,7 +935,9 @@ class IcebergRewriteManifestsContent(AbstractExecutablePolicyContent):
     STRATEGY_TYPE_KEY: ClassVar[str] = "strategy.type"
     JOB_TEMPLATE_NAME_KEY: ClassVar[str] = "job.template-name"
     TRIGGER_EXPR_KEY: ClassVar[str] = "trigger-expr"
+    SCORE_EXPR_KEY: ClassVar[str] = "score-expr"
     MANIFEST_COUNT_THRESHOLD: ClassVar[str] = "manifest_count_threshold"
+    MANIFEST_TARGET_SIZE_BYTES: ClassVar[str] = "manifest_target_size_bytes"
     SPEC_ID: ClassVar[str] = "spec_id"
     USE_CACHING: ClassVar[str] = "use_caching"
     MANIFEST_NUMBER_METRIC: ClassVar[str] = "custom-manifest-number"
@@ -945,11 +947,16 @@ class IcebergRewriteManifestsContent(AbstractExecutablePolicyContent):
     MANIFEST_PARTITION_SPEC_METRIC: ClassVar[str] = "custom-manifest-partition-spec"
 
     DEFAULT_MANIFEST_COUNT_THRESHOLD: ClassVar[int] = 100
+    DEFAULT_MANIFEST_TARGET_SIZE_BYTES: ClassVar[int] = 8 * 1024 * 1024
 
     STRATEGY_TYPE_VALUE: ClassVar[str] = "iceberg-rewrite-manifests"
     JOB_TEMPLATE_NAME_VALUE: ClassVar[str] = "builtin-iceberg-rewrite-manifests"
     TRIGGER_EXPR: ClassVar[str] = (
         f"{MANIFEST_NUMBER_METRIC} >= {MANIFEST_COUNT_THRESHOLD}"
+    )
+    SCORE_EXPR: ClassVar[str] = (
+        f"{MANIFEST_NUMBER_METRIC} * (1 - {AVG_MANIFEST_SIZE_METRIC} / "
+        f"{MANIFEST_TARGET_SIZE_BYTES})"
     )
 
     _SUPPORTED_OBJECT_TYPES: ClassVar[set] = {
@@ -963,6 +970,7 @@ class IcebergRewriteManifestsContent(AbstractExecutablePolicyContent):
         manifest_count_threshold: int | None = None,
         spec_id: int | None = None,
         use_caching: bool | None = None,
+        manifest_target_size_bytes: int | None = None,
         execution_spec: PolicyExecutionSpec | None = None,
     ):
         super().__init__(execution_spec)
@@ -971,11 +979,19 @@ class IcebergRewriteManifestsContent(AbstractExecutablePolicyContent):
             if manifest_count_threshold is not None
             else self.DEFAULT_MANIFEST_COUNT_THRESHOLD
         )
+        self._manifest_target_size_bytes = (
+            manifest_target_size_bytes
+            if manifest_target_size_bytes is not None
+            else self.DEFAULT_MANIFEST_TARGET_SIZE_BYTES
+        )
         self._spec_id = spec_id
         self._use_caching = use_caching
 
     def manifest_count_threshold(self) -> int:
         return self._manifest_count_threshold
+
+    def manifest_target_size_bytes(self) -> int:
+        return self._manifest_target_size_bytes
 
     def spec_id(self) -> int | None:
         return self._spec_id
@@ -995,7 +1011,9 @@ class IcebergRewriteManifestsContent(AbstractExecutablePolicyContent):
     def rules(self) -> dict[str, object]:
         rules: dict[str, object] = {
             self.MANIFEST_COUNT_THRESHOLD: self._manifest_count_threshold,
+            self.MANIFEST_TARGET_SIZE_BYTES: self._manifest_target_size_bytes,
             self.TRIGGER_EXPR_KEY: self.TRIGGER_EXPR,
+            self.SCORE_EXPR_KEY: self.SCORE_EXPR,
         }
         if self._spec_id is not None:
             rules[self.SPEC_ID] = self._spec_id
@@ -1007,6 +1025,8 @@ class IcebergRewriteManifestsContent(AbstractExecutablePolicyContent):
         super().validate()
         if self._manifest_count_threshold <= 0:
             raise IllegalArgumentException("manifest_count_threshold must be > 0")
+        if self._manifest_target_size_bytes <= 0:
+            raise IllegalArgumentException("manifest_target_size_bytes must be > 0")
         if self._spec_id is not None and self._spec_id < 0:
             raise IllegalArgumentException("spec_id must be >= 0")
 
@@ -1016,6 +1036,7 @@ class IcebergRewriteManifestsContent(AbstractExecutablePolicyContent):
         return (
             self._execution_fields_equal(other)
             and self._manifest_count_threshold == other._manifest_count_threshold
+            and self._manifest_target_size_bytes == other._manifest_target_size_bytes
             and self._spec_id == other._spec_id
             and self._use_caching == other._use_caching
         )
@@ -1025,6 +1046,7 @@ class IcebergRewriteManifestsContent(AbstractExecutablePolicyContent):
             (
                 self._execution_fields_hash_code(),
                 self._manifest_count_threshold,
+                self._manifest_target_size_bytes,
                 self._spec_id,
                 self._use_caching,
             )

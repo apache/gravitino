@@ -27,13 +27,17 @@ The typed content for `system_iceberg_rewrite_manifests` supports the following 
 | Field                      | Required | Default                   | Description                                                                                                                     |
 | -------------------------- | -------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `manifest_count_threshold` | No       | `100`                     | Trigger when manifest count is at least this value. Aligns with Iceberg `commit.manifest.min-count-to-merge`. Must be positive. |
+| `manifest_target_size_bytes` | No   | `8388608` (8 MiB)         | Target manifest size for the default `score-expr`. Aligns with Iceberg `commit.manifest.target-size-bytes`. Must be positive.   |
 | `spec_id`                  | No       | Iceberg's current default | Existing partition spec to evaluate. Omission resolves the current default from Iceberg metadata.                               |
 | `use_caching`              | No       | Omitted                   | Optional boolean forwarded to Iceberg; omission preserves the runtime default. JSON booleans only.                              |
 
-Spec IDs must be non-negative 32-bit integers. Recommendations are ranked by the selected
-spec's manifest count. Average manifest size is collected for observability but does not
-affect the trigger. At the default threshold, 99 manifests never trigger and 100 or more
-trigger regardless of average manifest size.
+Spec IDs must be non-negative 32-bit integers. After the trigger passes, recommendations are
+ranked by `score-expr` (higher scores run first). The default expression estimates manifests
+removed by a rewrite:
+`custom-manifest-number * (1 - custom-avg-manifest-size / manifest_target_size_bytes)`.
+Scores of zero or below are not enqueued. At the default threshold, 99 manifests never trigger;
+100 or more trigger on count alone, but a score above zero still requires average manifest size
+below the target (for example 100 manifests at 8 MiB average score 0 and are not candidates).
 
 ## Generated Rules and Properties
 
@@ -54,6 +58,7 @@ Derived properties:
 Derived rules:
 
 - `trigger-expr=custom-manifest-number >= manifest_count_threshold`
+- `score-expr=custom-manifest-number * (1 - custom-avg-manifest-size / manifest_target_size_bytes)`
 - optional `spec_id` and `use_caching` job options when set
 
 ## Collect, evaluate, and submit

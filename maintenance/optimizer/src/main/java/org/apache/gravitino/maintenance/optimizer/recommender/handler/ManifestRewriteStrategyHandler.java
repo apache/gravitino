@@ -35,6 +35,7 @@ import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyEvalua
 import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyHandler;
 import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyHandlerContext;
 import org.apache.gravitino.maintenance.optimizer.common.IcebergManifestStatistics;
+import org.apache.gravitino.maintenance.optimizer.recommender.handler.manifest.ManifestRewriteScoreEvaluator;
 import org.apache.gravitino.maintenance.optimizer.recommender.handler.manifest.ManifestRewriteTriggerEvaluator;
 import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
 import org.apache.gravitino.policy.PolicyContents;
@@ -90,7 +91,8 @@ public final class ManifestRewriteStrategyHandler implements StrategyHandler {
         PolicyContents.icebergRewriteManifests(
             longRule(rules, IcebergRewriteManifestsContent.MANIFEST_COUNT_THRESHOLD),
             requestedSpec,
-            booleanRule(rules, IcebergRewriteManifestsContent.USE_CACHING));
+            booleanRule(rules, IcebergRewriteManifestsContent.USE_CACHING),
+            longRule(rules, IcebergRewriteManifestsContent.MANIFEST_TARGET_SIZE_BYTES));
     content.validate();
     Map<String, StatisticValue<?>> statistics = new LinkedHashMap<>();
     for (StatisticEntry<?> entry : context.tableStatistics()) {
@@ -123,11 +125,14 @@ public final class ManifestRewriteStrategyHandler implements StrategyHandler {
     metrics.put(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC, values.count());
     metrics.put(IcebergRewriteManifestsContent.AVG_MANIFEST_SIZE_METRIC, values.averageSize());
     if (ManifestRewriteTriggerEvaluator.shouldMaintain(evalRules, metrics)) {
-      evaluation =
-          new StrategyEvaluationImpl(
-              values.count(),
-              new ManifestRewriteJobContext(
-                  context.nameIdentifier(), resolvedSpec, content.useCaching()));
+      long score = ManifestRewriteScoreEvaluator.score(evalRules, metrics);
+      if (score > 0) {
+        evaluation =
+            new StrategyEvaluationImpl(
+                score,
+                new ManifestRewriteJobContext(
+                    context.nameIdentifier(), resolvedSpec, content.useCaching()));
+      }
     }
   }
 

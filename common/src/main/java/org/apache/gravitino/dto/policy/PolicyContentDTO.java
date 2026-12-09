@@ -703,6 +703,10 @@ public interface PolicyContentDTO extends PolicyContent {
     @JsonDeserialize(using = StrictLongDeserializer.class)
     private Long manifestCountThreshold;
 
+    @JsonProperty("manifest_target_size_bytes")
+    @JsonDeserialize(using = StrictLongDeserializer.class)
+    private Long manifestTargetSizeBytes;
+
     @JsonProperty("spec_id")
     @JsonDeserialize(using = StrictIntegerDeserializer.class)
     private Integer specId;
@@ -764,6 +768,17 @@ public interface PolicyContentDTO extends PolicyContent {
       return manifestCountThreshold == null
           ? IcebergRewriteManifestsContent.DEFAULT_MANIFEST_COUNT_THRESHOLD
           : manifestCountThreshold;
+    }
+
+    /**
+     * Returns manifest_target_size_bytes.
+     *
+     * @return manifest_target_size_bytes
+     */
+    public Long manifestTargetSizeBytes() {
+      return manifestTargetSizeBytes == null
+          ? IcebergRewriteManifestsContent.DEFAULT_MANIFEST_TARGET_SIZE_BYTES
+          : manifestTargetSizeBytes;
     }
 
     /**
@@ -850,6 +865,7 @@ public interface PolicyContentDTO extends PolicyContent {
           manifestCountThreshold(),
           specId(),
           useCaching(),
+          manifestTargetSizeBytes(),
           spec.timeTrigger(),
           spec.commitTrigger(),
           spec.minIntervalMs(),

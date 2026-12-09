@@ -267,6 +267,7 @@ public final class ExecutablePolicyContentSerde {
         throws IOException {
       gen.writeStartObject();
       gen.writeNumberField("manifestCountThreshold", value.manifestCountThreshold());
+      gen.writeNumberField("manifestTargetSizeBytes", value.manifestTargetSizeBytes());
       if (value.specId() != null) {
         gen.writeNumberField("specId", value.specId());
       }
@@ -293,6 +294,7 @@ public final class ExecutablePolicyContentSerde {
           longOrNull(node, "manifestCountThreshold"),
           integerOrNull(node, "specId"),
           booleanOrNull(node, "useCaching"),
+          longOrNull(node, "manifestTargetSizeBytes"),
           textOrNull(node, "timeTrigger"),
           booleanOrNull(node, "commitTrigger"),
           longOrNull(node, "minIntervalMs"),
