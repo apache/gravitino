@@ -128,6 +128,58 @@ public class DomainAuthorizationIT extends DomainIT {
   }
 
   @Test
+  void testGeneralDomainOwnerAndVisibility() {
+    MetadataObject general = MetadataObjects.of(null, Domain.GENERAL, MetadataObject.Type.DOMAIN);
+    // The metalake owner, the service admin here, also owns General.
+    Owner owner = metalake.getOwner(general).orElseThrow();
+    assertEquals("anonymous", owner.name());
+    assertEquals(Owner.Type.USER, owner.type());
+
+    for (String user : List.of("plain", "denied", "steward")) {
+      metalake.addUser(user);
+    }
+    grant("denied", List.of(scope(Domain.GENERAL, Privileges.UseDomain.deny())));
+    try (GravitinoAdminClient plainClient = userClient("plain");
+        GravitinoAdminClient deniedClient = userClient("denied");
+        GravitinoAdminClient stewardClient = userClient("steward")) {
+      GravitinoMetalake plain = plainClient.loadMetalake(metalake.name());
+      GravitinoMetalake denied = deniedClient.loadMetalake(metalake.name());
+      GravitinoMetalake steward = stewardClient.loadMetalake(metalake.name());
+
+      // Everyone can use General without a grant, but not manage it.
+      assertEquals(Set.of(Domain.GENERAL), Set.of(plain.listDomains()));
+      assertEquals(1, plain.listDomainsInfo().length);
+      assertEquals(Domain.Status.PUBLISHED, plain.getDomain(Domain.GENERAL).status());
+      assertThrows(
+          ForbiddenException.class,
+          () -> plain.alterDomain(Domain.GENERAL, DomainChange.updateComment("plain")));
+      assertThrows(
+          ForbiddenException.class,
+          () ->
+              plain
+                  .getDomain(Domain.GENERAL)
+                  .createSubdomain("Plain_Child", null, null, "plain child", true));
+
+      // An explicit usage deny on General still applies.
+      assertEquals(0, denied.listDomains().length);
+      assertThrows(ForbiddenException.class, () -> denied.getDomain(Domain.GENERAL));
+
+      // The owner can be transferred; the new owner manages General.
+      assertThrows(
+          ForbiddenException.class,
+          () -> steward.alterDomain(Domain.GENERAL, DomainChange.updateComment("steward")));
+      metalake.setOwner(general, "steward", Owner.Type.USER);
+      assertEquals("steward", metalake.getOwner(general).orElseThrow().name());
+      assertEquals(
+          "steward",
+          steward.alterDomain(Domain.GENERAL, DomainChange.updateComment("steward")).comment());
+      // Owning General does not lift its rules.
+      assertThrows(
+          IllegalArgumentException.class, () -> steward.getDomain(Domain.GENERAL).unpublish());
+    }
+  }
+
+  @Test
   void testBackingTagOwnershipAndCreationPermissions() {
     metalake.addUser("creator");
     grant(
