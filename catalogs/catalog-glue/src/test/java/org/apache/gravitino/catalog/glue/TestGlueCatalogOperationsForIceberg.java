@@ -20,6 +20,7 @@ package org.apache.gravitino.catalog.glue;
 
 import static org.apache.gravitino.catalog.glue.GlueConstants.ICEBERG_TABLE_TYPE_VALUE;
 import static org.apache.gravitino.catalog.glue.GlueConstants.METADATA_LOCATION;
+import static org.apache.gravitino.catalog.glue.GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM;
 import static org.apache.gravitino.catalog.glue.GlueConstants.TABLE_TYPE_PARAM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,6 +41,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -48,8 +50,10 @@ import java.util.Map;
 import java.util.Set;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
@@ -81,6 +85,7 @@ import software.amazon.awssdk.services.glue.model.GetTableRequest;
 import software.amazon.awssdk.services.glue.model.GetTableResponse;
 import software.amazon.awssdk.services.glue.model.GlueException;
 import software.amazon.awssdk.services.glue.model.StorageDescriptor;
+import software.amazon.awssdk.services.glue.model.ThrottlingException;
 import software.amazon.awssdk.services.glue.model.UpdateTableRequest;
 import software.amazon.awssdk.services.glue.model.UpdateTableResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
@@ -366,6 +371,8 @@ class TestGlueCatalogOperationsForIceberg {
             RuntimeException.class, () -> ops.alterTable(ident, TableChange.updateComment(null)));
 
     assertTrue(e.getMessage().contains("altering table " + TABLE), e.getMessage());
+    assertTrue(e.getMessage().contains("the alter was committed"), e.getMessage());
+    assertTrue(e.getMessage().contains("retry the comment removal only"), e.getMessage());
     // The alter was committed before the clear failed; nothing else is written.
     assertTrue(events.contains("iceberg.commit"), events.toString());
     verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
@@ -396,6 +403,9 @@ class TestGlueCatalogOperationsForIceberg {
     assertEquals(TABLE, clear.tableInput().name());
     assertEquals(DB, clear.databaseName());
     assertEquals("4", clear.versionId());
+    assertTrue(clear.skipArchive());
+    verify(mockIcebergCatalog, times(2))
+        .loadStaticTable(TableIdentifier.of(DB, TABLE), AFTER.get(METADATA_LOCATION));
     assertEquals(AFTER, clear.tableInput().parameters());
     // Glue replaces the whole table definition, so the clearing write carries the rest of it.
     assertEquals("EXTERNAL_TABLE", clear.tableInput().tableType());
@@ -506,6 +516,118 @@ class TestGlueCatalogOperationsForIceberg {
   }
 
   @Test
+  void testAlterIcebergTableKeepsANewerGlueDescription() {
+    stubGlueTableSequence(
+        glueTable("3", BEFORE, "old comment"), glueTable("4", AFTER, "new Glue description"));
+    stubPropertyTransaction(stubIcebergTable(OTHER_PROPERTIES));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    GlueTable result = ops.alterTable(ident, TableChange.updateComment(null));
+
+    assertEquals("new Glue description", result.comment());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableKeepsTheCommentOfAReplacementTable() {
+    var before =
+        glueTable("3", BEFORE, "old comment").toBuilder().createTime(Instant.EPOCH).build();
+    var registered =
+        glueTable(
+                "4",
+                Map.of(
+                    TABLE_TYPE_PARAM,
+                    ICEBERG_TABLE_TYPE_VALUE,
+                    METADATA_LOCATION,
+                    AFTER.get(METADATA_LOCATION),
+                    REGISTERED_ICEBERG_TABLE_PARAM,
+                    "true"),
+                "old comment")
+            .toBuilder()
+            .createTime(Instant.EPOCH)
+            .build();
+    var newTable =
+        glueTable("4", AFTER, "old comment").toBuilder()
+            .createTime(Instant.EPOCH.plusSeconds(1))
+            .build();
+    stubPropertyTransaction(stubIcebergTable(OTHER_PROPERTIES));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    for (var replacement : List.of(registered, newTable)) {
+      stubGlueTableSequence(before, replacement);
+      GlueTable result = ops.alterTable(ident, TableChange.updateComment(null));
+      assertEquals("old comment", result.comment());
+    }
+
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterIcebergTableReportsCommittedAlterWhenCleanupIsThrottled() {
+    stubCommentRemovalInGlue();
+    Transaction transaction = stubPropertyTransaction(stubIcebergTable(OTHER_PROPERTIES));
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenThrow(ThrottlingException.builder().message("Slow down").build());
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    GravitinoRuntimeException error =
+        assertThrows(
+            GravitinoRuntimeException.class,
+            () ->
+                ops.alterTable(
+                    ident,
+                    TableChange.updateComment(null),
+                    TableChange.setProperty("key", "value")));
+
+    assertEquals(GravitinoRuntimeException.class, error.getClass());
+    assertTrue(error.getMessage().contains("the alter was committed"), error.getMessage());
+    assertTrue(error.getMessage().contains("retry the comment removal only"), error.getMessage());
+    verify(transaction).commitTransaction();
+  }
+
+  @Test
+  void testAlterIcebergTableReportsCommittedAlterWhenFinalLoadIsThrottled() {
+    stubCommentRemovalInGlue();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(glueTable("3", BEFORE, "old comment")).build())
+        .thenReturn(GetTableResponse.builder().table(glueTable("4", AFTER, "old comment")).build())
+        .thenThrow(ThrottlingException.builder().message("Slow down").build());
+    Transaction transaction = stubPropertyTransaction(stubIcebergTable(OTHER_PROPERTIES));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    GravitinoRuntimeException error =
+        assertThrows(
+            GravitinoRuntimeException.class,
+            () ->
+                ops.alterTable(
+                    ident,
+                    TableChange.updateComment(null),
+                    TableChange.setProperty("key", "value")));
+
+    assertEquals(GravitinoRuntimeException.class, error.getClass());
+    assertTrue(error.getMessage().contains("the alter was committed"), error.getMessage());
+    assertTrue(error.getMessage().contains("reload the table"), error.getMessage());
+    verify(transaction).commitTransaction();
+    assertNull(singleGlueWrite().tableInput().description());
+  }
+
+  @Test
+  void testAlterIcebergTableDoesNotClearCommentWithoutVersionId() {
+    stubGlueTableSequence(
+        glueTable("3", BEFORE, "old comment"), glueTable(null, AFTER, "old comment"));
+    stubPropertyTransaction(stubIcebergTable(OTHER_PROPERTIES));
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    GravitinoRuntimeException error =
+        assertThrows(
+            GravitinoRuntimeException.class,
+            () -> ops.alterTable(ident, TableChange.updateComment(null)));
+
+    assertTrue(error.getCause().getMessage().contains("version ID"), error.toString());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
   void testAlterIcebergTableKeepsTheCommentSetAgainByTheSameRequest() {
     stubGlueTableSequence(glueTable("3", BEFORE, "old comment"), glueTable("4", AFTER, "again"));
     Table table = stubIcebergTable();
@@ -595,6 +717,33 @@ class TestGlueCatalogOperationsForIceberg {
     assertEquals("v", captor.getAllValues().get(0).tableInput().parameters().get("k"));
     assertEquals(registeredParams(), captor.getAllValues().get(1).tableInput().parameters());
     verify(table, never()).newTransaction();
+  }
+
+  @Test
+  void testRegisteredIcebergCommentPropertyRemovalKeepsExistingReadBackHandling() {
+    Map<String, String> parameters =
+        Map.of(
+            TABLE_TYPE_PARAM,
+            ICEBERG_TABLE_TYPE_VALUE,
+            METADATA_LOCATION,
+            AFTER.get(METADATA_LOCATION),
+            REGISTERED_ICEBERG_TABLE_PARAM,
+            "true",
+            "comment",
+            "ordinary Glue parameter");
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(glueTable("4", parameters, "description")).build())
+        .thenThrow(ThrottlingException.builder().message("Slow down").build());
+    stubIcebergTable(OTHER_PROPERTIES);
+
+    assertThrows(
+        ServiceUnavailableException.class,
+        () ->
+            ops.alterTable(
+                NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.removeProperty("comment")));
+
+    assertEquals("description", singleGlueWrite().tableInput().description());
   }
 
   @Test

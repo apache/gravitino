@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -46,12 +47,14 @@ import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
@@ -1011,10 +1014,38 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       levels[levels.length - 1] = newDbName;
       finalIdent = NameIdentifier.of(Namespace.of(levels), finalId.name());
     }
-    if (removesTheCommentProperty(changes)) {
-      clearCommentLeftInGlue(finalIdent, newDbName);
+    boolean clearsComment = removesTheCommentProperty(changes);
+    if (clearsComment) {
+      String cleanupFailure =
+          "altering table %s: the alter was committed, but clearing the comment Glue kept failed;"
+              + " retry the comment removal only";
+      try {
+        clearCommentLeftInGlue(finalIdent, newDbName, rawGlueTable);
+      } catch (OptimisticLockException e) {
+        throw new OptimisticLockException(e, cleanupFailure, finalIdent.name());
+      } catch (RuntimeException e) {
+        throw new GravitinoRuntimeException(e, cleanupFailure, finalIdent.name());
+      }
     }
-    return loadTable(finalIdent);
+    return clearsComment || updatesTheComment(changes)
+        ? loadTableAfterCommentAlter(finalIdent)
+        : loadTable(finalIdent);
+  }
+
+  private GlueTable loadTableAfterCommentAlter(NameIdentifier ident) {
+    try {
+      return loadTable(ident);
+    } catch (ServiceUnavailableException e) {
+      throw new GravitinoRuntimeException(
+          e,
+          "altering table %s: the alter was committed, but reloading the table failed;"
+              + " reload the table to get its current definition",
+          ident.name());
+    }
+  }
+
+  private static boolean updatesTheComment(TableChange... changes) {
+    return Arrays.stream(changes).anyMatch(TableChange.UpdateComment.class::isInstance);
   }
 
   /**
@@ -1042,15 +1073,17 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
    * but keeps the old description when the property is removed, and a loaded table takes its
    * comment from the description.
    *
-   * <p>The table is read from Glue before the property is read again, and the clearing write
-   * carries the version id of that read. So it cannot remove a comment another engine sets after
-   * this request was committed: when the property is there again, the description is left alone;
-   * otherwise such a comment either sits in Glue behind a newer version id, which makes Glue refuse
-   * the write, or is not written to Glue yet.
+   * <p>Compare the Glue description and creation time with the snapshot from before the alter. If
+   * the description still matches, read the metadata referred to by that Glue version. Send the
+   * version with the clearing write to guard against updates after the read.
    */
-  private void clearCommentLeftInGlue(NameIdentifier ident, String dbName) {
+  private void clearCommentLeftInGlue(NameIdentifier ident, String dbName, Table beforeAlter) {
     Table raw = getRawTable(dbName, ident.name());
-    if (raw.description() == null) {
+    if (raw.description() == null
+        || !Objects.equals(beforeAlter.description(), raw.description())
+        || !Objects.equals(beforeAlter.createTime(), raw.createTime())
+        || !GlueIcebergTableHelper.isIcebergTable(raw)
+        || isRegisteredIcebergTable(raw)) {
       return;
     }
     Map<String, String> properties;
@@ -1067,21 +1100,16 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     if (properties.containsKey(GlueIcebergTableHelper.COMMENT_PROPERTY)) {
       return;
     }
+    Preconditions.checkState(
+        StringUtils.isNotBlank(raw.versionId()), "Glue did not provide a table version ID");
     LOG.info("Clearing the comment Glue keeps for Iceberg table {}.{}", dbName, ident.name());
-    try {
-      executeUpdateTable(
-          ident,
-          UpdateTableRequest.builder()
-              .databaseName(dbName)
-              .tableInput(tableInputFrom(raw).description(null).build())
-              .versionId(raw.versionId()));
-    } catch (OptimisticLockException e) {
-      throw new OptimisticLockException(
-          e,
-          "altering table %s: the alter was committed, but clearing the comment Glue kept failed;"
-              + " retry the comment removal only",
-          ident.name());
-    }
+    executeUpdateTable(
+        ident,
+        UpdateTableRequest.builder()
+            .databaseName(dbName)
+            .tableInput(tableInputFrom(raw).description(null).build())
+            .versionId(raw.versionId())
+            .skipArchive(true));
   }
 
   /**
@@ -1258,7 +1286,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
             .tableInput(input)
             .versionId(rawGlueTable.versionId()));
     LOG.info("Altered registered Iceberg table {}.{} in Glue", dbName, ident.name());
-    return loadTable(ident);
+    return updatesTheComment(changes) ? loadTableAfterCommentAlter(ident) : loadTable(ident);
   }
 
   private static void checkIcebergTableParameterKey(String property) {
