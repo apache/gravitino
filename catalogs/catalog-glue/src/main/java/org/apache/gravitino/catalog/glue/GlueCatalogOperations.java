@@ -46,11 +46,13 @@ import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
@@ -456,40 +458,33 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   @Override
   public GlueTable loadTable(NameIdentifier ident) throws NoSuchTableException {
     String dbName = schemaName(ident.namespace());
-    GetTableRequest.Builder req = GetTableRequest.builder().databaseName(dbName).name(ident.name());
-    applyCatalogId(catalogId, req::catalogId);
-    try {
-      software.amazon.awssdk.services.glue.model.Table rawGlueTable =
-          callGlue(() -> glueClient.getTable(req.build()), "table " + ident.name()).table();
-      rejectIfView(rawGlueTable, ident, dbName);
-      rejectIfFormatHidden(rawGlueTable, ident, dbName);
-      GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
-      rejectDuplicateColumns(table, dbName);
+    return loadTable(ident, dbName, getRawTable(dbName, ident.name()));
+  }
 
-      // The Iceberg metadata is the only source of the columns, partitioning and sort order of an
-      // Iceberg table; the Glue columns are a Hive-style copy. A table whose metadata cannot be
-      // read is reported as an error rather than with the Glue copy.
-      if (GlueIcebergTableHelper.isIcebergTable(rawGlueTable)) {
-        String metadataLocation = rawGlueTable.parameters().get(GlueConstants.METADATA_LOCATION);
-        try {
-          GlueIcebergTableHelper.loadTable(
-              icebergGlueCatalog, dbName, ident.name(), metadataLocation, table);
-        } catch (RuntimeException e) {
-          throw GlueExceptionConverter.toIcebergException(
-              e,
-              metadataLocation == null
-                  ? "Iceberg metadata of table " + ident.name()
-                  : String.format(
-                      "Iceberg metadata %s of table %s", metadataLocation, ident.name()));
-        }
+  private GlueTable loadTable(NameIdentifier ident, String dbName, Table rawGlueTable) {
+    rejectIfView(rawGlueTable, ident, dbName);
+    rejectIfFormatHidden(rawGlueTable, ident, dbName);
+    GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
+    rejectDuplicateColumns(table, dbName);
+
+    // Iceberg metadata is the source of its current columns, partitioning and sort order.
+    if (GlueIcebergTableHelper.isIcebergTable(rawGlueTable)) {
+      String metadataLocation = rawGlueTable.parameters().get(GlueConstants.METADATA_LOCATION);
+      try {
+        GlueIcebergTableHelper.loadTable(
+            icebergGlueCatalog, dbName, ident.name(), metadataLocation, table);
+      } catch (RuntimeException e) {
+        throw GlueExceptionConverter.toIcebergException(
+            e,
+            metadataLocation == null
+                ? "Iceberg metadata of table " + ident.name()
+                : String.format("Iceberg metadata %s of table %s", metadataLocation, ident.name()));
       }
-
-      table.initOpsContext(glueClient, catalogId, dbName);
-      LOG.info("Loaded Glue table {}.{}", dbName, ident.name());
-      return table;
-    } catch (GlueException e) {
-      throw GlueExceptionConverter.toTableException(e, "table " + ident.name());
     }
+
+    table.initOpsContext(glueClient, catalogId, dbName);
+    LOG.info("Loaded Glue table {}.{}", dbName, ident.name());
+    return table;
   }
 
   @Override
@@ -590,7 +585,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         throw GlueExceptionConverter.toIcebergException(e, "table " + ident.name());
       }
       LOG.info("Created Iceberg table {}.{} via Iceberg SDK", dbName, ident.name());
-      return loadAfterIcebergWrite(ident, dbName, definition);
+      return loadCreatedIcebergTable(ident, dbName, definition);
     }
 
     TableInput input =
@@ -634,20 +629,18 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   }
 
   /**
-   * Reads back an Iceberg table that the SDK has just created, as a later load does. The table is
-   * committed at this point, so a failed read returns the table as the create was told to write it,
-   * without another read, rather than reporting the create as failed: unless someone drops the
-   * table meanwhile, a retry of the create would end in a table-already-exists error, whatever the
-   * failed read said. Compared with the next load, that table lacks the properties Iceberg adds to
-   * the metadata, the metadata location and the audit times.
+   * Loads a committed SDK create. A transient Glue read failure can return the submitted
+   * definition. Once Glue responds, use its current metadata pointer for the load. The SDK's
+   * committed pointer is unavailable without another read.
    */
-  private GlueTable loadAfterIcebergWrite(
+  private GlueTable loadCreatedIcebergTable(
       NameIdentifier ident,
       String dbName,
       GlueIcebergTableHelper.IcebergTableDefinition definition) {
+    Table raw;
     try {
-      return loadTable(ident);
-    } catch (RuntimeException e) {
+      raw = getRawTable(dbName, ident.name());
+    } catch (ServiceUnavailableException | ConnectionFailedException e) {
       LOG.warn(
           "Created Iceberg table {}.{}, but failed to read it back; returning it as it was defined",
           dbName,
@@ -658,6 +651,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       table.initOpsContext(glueClient, catalogId, dbName);
       return table;
     }
+    return loadTable(ident, dbName, raw);
   }
 
   private static Table toTable(String dbName, TableInput input) {

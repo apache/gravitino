@@ -541,19 +541,7 @@ final class GlueIcebergTableHelper {
       tableProps.put("write.format.default", format.toLowerCase(Locale.ROOT));
     }
 
-    // Iceberg keeps no table property for its reserved keys: it reads format-version and drops
-    // the others, so a load does not report them. The definition leaves them out too; the SDK
-    // still gets them, as it reads the format version from them.
-    Map<String, String> keptProps = new HashMap<>(tableProps);
-    keptProps.keySet().removeAll(TableProperties.RESERVED_PROPERTIES);
-
     TableIdentifier tableId = TableIdentifier.of(dbName, tableName);
-    // The definition of the table. It is taken before the create, so that a failure here comes
-    // before anything is created.
-    IcebergTableDefinition definition =
-        new IcebergTableDefinition(
-            schema, spec, icebergSortOrder, ImmutableMap.copyOf(keptProps), location);
-
     LOG.info("Creating Iceberg table {} at location {} via Iceberg SDK", tableId, location);
 
     try {
@@ -570,9 +558,11 @@ final class GlueIcebergTableHelper {
     } catch (ValidationException e) {
       throw new IllegalArgumentException("Invalid table definition: " + e.getMessage(), e);
     }
-    // The table that the create returned is left alone: reading its data would go to Glue and to
-    // the metadata file again.
-    return definition;
+    // The SDK validates the properties during create and omits the reserved keys from metadata.
+    Map<String, String> keptProps = new HashMap<>(tableProps);
+    keptProps.keySet().removeAll(TableProperties.RESERVED_PROPERTIES);
+    return new IcebergTableDefinition(
+        schema, spec, icebergSortOrder, ImmutableMap.copyOf(keptProps), location);
   }
 
   /**

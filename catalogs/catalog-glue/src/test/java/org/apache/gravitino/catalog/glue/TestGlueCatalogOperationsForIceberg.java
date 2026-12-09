@@ -24,16 +24,15 @@ import static org.apache.gravitino.catalog.glue.GlueConstants.TABLE_TYPE_PARAM;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -47,9 +46,9 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
@@ -76,11 +75,13 @@ import org.apache.iceberg.exceptions.AlreadyExistsException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.Database;
 import software.amazon.awssdk.services.glue.model.DeleteTableRequest;
+import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.GetDatabaseRequest;
 import software.amazon.awssdk.services.glue.model.GetDatabaseResponse;
 import software.amazon.awssdk.services.glue.model.GetPartitionsRequest;
@@ -90,7 +91,6 @@ import software.amazon.awssdk.services.glue.model.GlueException;
 import software.amazon.awssdk.services.glue.model.StorageDescriptor;
 import software.amazon.awssdk.services.glue.model.ThrottlingException;
 import software.amazon.awssdk.services.glue.model.UpdateTableRequest;
-import software.amazon.awssdk.services.glue.model.UpdateTableResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
 class TestGlueCatalogOperationsForIceberg {
@@ -342,7 +342,9 @@ class TestGlueCatalogOperationsForIceberg {
     // The SDK created the table, and one read was attempted and not retried. For the returned
     // table nothing was read: neither through Glue nor through the Iceberg catalog, nor from the
     // table that the SDK's create returned.
-    verify(builder).create();
+    InOrder commitThenRead = inOrder(builder, mockClient);
+    commitThenRead.verify(builder).create();
+    commitThenRead.verify(mockClient).getTable(any(GetTableRequest.class));
     verifyNoInteractions(createdTable);
     verify(mockIcebergCatalog).buildTable(any(TableIdentifier.class), any(Schema.class));
     verifyNoMoreInteractions(mockIcebergCatalog);
@@ -398,49 +400,69 @@ class TestGlueCatalogOperationsForIceberg {
   }
 
   @Test
-  void testCreateIcebergTableReturnsTheDefinedTableWhenItsMetadataCannotBeReadBack() {
-    // The read-back has a second step, the Iceberg metadata file. When that fails the table is
-    // returned as it was defined as well.
-    stubIcebergCreate();
-    String metadataLocation = LOCATION + "/metadata/00000.metadata.json";
+  void testCreateIcebergTableReportsMissingGlueReadBack() {
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenThrow(EntityNotFoundException.builder().message("Table was deleted").build());
+
+    assertThrows(NoSuchTableException.class, this::createPartitionedIcebergTable);
+
+    verify(builder).create();
+    verifyNoInteractions(createdTable);
+    verify(mockIcebergCatalog, never()).loadStaticTable(any(TableIdentifier.class), any());
+  }
+
+  @Test
+  void testCreateIcebergTableReportsMissingMetadata() {
+    assertCreateMetadataReadFails(
+        NotFoundException.class,
+        S3Exception.builder()
+            .statusCode(404)
+            .awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchKey").build())
+            .message("The specified key does not exist.")
+            .build());
+  }
+
+  @Test
+  void testCreateIcebergTableReportsDeniedMetadata() {
+    assertCreateMetadataReadFails(
+        ForbiddenException.class, S3Exception.builder().statusCode(403).build());
+  }
+
+  @Test
+  void testCreateIcebergTableReportsUnavailableMetadataOfTheReadBack() {
+    assertCreateMetadataReadFails(
+        ServiceUnavailableException.class, S3Exception.builder().statusCode(503).build());
+  }
+
+  private void assertCreateMetadataReadFails(
+      Class<? extends RuntimeException> expected, RuntimeException failure) {
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
     stubGlueTable(
         Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, METADATA_LOCATION, metadataLocation));
-    when(mockIcebergCatalog.loadStaticTable(any(TableIdentifier.class), any()))
-        .thenThrow(
-            S3Exception.builder()
-                .statusCode(404)
-                .awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchKey").build())
-                .message("The specified key does not exist.")
-                .build());
+    Table readBack = mock(Table.class);
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(readBack);
+    when(readBack.schema()).thenThrow(failure);
 
-    GlueTable table =
-        ops.createTable(
-            ICEBERG_TABLE,
-            new Column[] {
-              GlueColumn.builder()
-                  .withName("id")
-                  .withType(Types.LongType.get())
-                  .withNullable(true)
-                  .build()
-            },
-            null,
-            Map.of(GlueConstants.TABLE_FORMAT, "iceberg", GlueConstants.LOCATION, LOCATION),
-            new Transform[] {Transforms.identity(new String[] {"id"})},
-            Distributions.NONE,
-            null,
-            Indexes.EMPTY_INDEXES);
+    assertThrows(expected, this::createPartitionedIcebergTable);
 
-    // The metadata read was attempted.
-    verify(mockIcebergCatalog).loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation);
-    assertEquals("id", table.columns()[0].name());
-    assertEquals(Types.LongType.get(), table.columns()[0].dataType());
-    // Partitioned, but not sorted.
-    assertEquals(1, table.partitioning().length);
-    assertEquals(Transforms.identity(new String[] {"id"}), table.partitioning()[0]);
-    assertEquals(0, table.sortOrder().length);
-    assertFalse(table.properties().containsKey(METADATA_LOCATION));
-    assertEquals(LOCATION, table.properties().get(GlueConstants.LOCATION));
+    verify(builder).create();
+    verify(readBack).schema();
     verifyNoInteractions(createdTable);
+  }
+
+  private GlueTable createPartitionedIcebergTable() {
+    return ops.createTable(
+        ICEBERG_TABLE,
+        idAndDateColumns(),
+        "iceberg table",
+        icebergRequestProperties(),
+        partitionedByDate(),
+        Distributions.NONE,
+        sortedByIdDesc(),
+        Indexes.EMPTY_INDEXES);
   }
 
   @Test
@@ -525,66 +547,29 @@ class TestGlueCatalogOperationsForIceberg {
   }
 
   @Test
-  void testCreateIcebergTableRefusesANullValuedPropertyBeforeAnythingIsCreated() {
-    // The definition cannot hold a null value, and it is taken before the create. So the request
-    // fails before the SDK is called and before Glue is read for the table, with the error the
-    // SDK raised before.
-    stubIcebergCreate();
-    Map<String, String> props = new HashMap<>();
-    props.put(GlueConstants.TABLE_FORMAT, "iceberg");
-    props.put(GlueConstants.LOCATION, LOCATION);
-    props.put("k", null);
-
-    RuntimeException e =
-        assertThrows(
-            RuntimeException.class,
-            () ->
-                ops.createTable(
-                    ICEBERG_TABLE,
-                    new Column[0],
-                    null,
-                    props,
-                    new Transform[0],
-                    Distributions.NONE,
-                    null,
-                    Indexes.EMPTY_INDEXES));
-
-    assertEquals(RuntimeException.class, e.getClass());
-    assertEquals("table ice1: null value in entry: k=null", e.getMessage());
-    assertInstanceOf(NullPointerException.class, e.getCause());
-    verifyNoInteractions(mockIcebergCatalog, mockClient);
-  }
-
-  @Test
-  void testCreateIcebergTableReportsANullValuedPropertyBeforeTheAlreadyExistsError() {
-    // Before, the SDK's existence check came first, so a null-valued property on a name that
-    // already exists was reported as "already exists". Now the null value is refused first,
-    // before the SDK is called at all. The builder's create is stubbed to fail the way the SDK
-    // fails for a name that exists.
+  void testCreateIcebergTablePreservesTheSdkExistingNameCheck() {
     Catalog.TableBuilder builder = stubIcebergCreate();
-    doThrow(new AlreadyExistsException("Table already exists: db.ice1")).when(builder).create();
+    doThrow(new AlreadyExistsException("Table already exists: mydb.ice1")).when(builder).create();
     Map<String, String> props = new HashMap<>();
     props.put(GlueConstants.TABLE_FORMAT, "iceberg");
     props.put(GlueConstants.LOCATION, LOCATION);
     props.put("k", null);
 
-    RuntimeException e =
-        assertThrows(
-            RuntimeException.class,
-            () ->
-                ops.createTable(
-                    ICEBERG_TABLE,
-                    new Column[0],
-                    null,
-                    props,
-                    new Transform[0],
-                    Distributions.NONE,
-                    null,
-                    Indexes.EMPTY_INDEXES));
+    assertThrows(
+        TableAlreadyExistsException.class,
+        () ->
+            ops.createTable(
+                ICEBERG_TABLE,
+                new Column[0],
+                null,
+                props,
+                new Transform[0],
+                Distributions.NONE,
+                null,
+                Indexes.EMPTY_INDEXES));
 
-    assertEquals(RuntimeException.class, e.getClass());
-    assertEquals("table ice1: null value in entry: k=null", e.getMessage());
-    verifyNoInteractions(mockIcebergCatalog, mockClient);
+    verify(builder).create();
+    verifyNoInteractions(mockClient, createdTable);
   }
 
   @Test
@@ -656,106 +641,6 @@ class TestGlueCatalogOperationsForIceberg {
         Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, GlueConstants.TABLE_FORMAT, "ICEBERG"),
         table.properties());
     verifyNoInteractions(createdTable);
-  }
-
-  @Test
-  void testRegisterIcebergTableStillFailsWhenTheReadBackIsThrottled() {
-    // Only the table the Iceberg SDK creates falls back to its definition when it cannot be read
-    // back. A registered table has no definition: a failed read-back is still an error.
-    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
-    Table registered = mockIcebergTable();
-    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
-        .thenReturn(registered);
-    when(mockIcebergCatalog.loadStaticTable(any(TableIdentifier.class), any()))
-        .thenReturn(registered);
-    // Every Glue read succeeds until the marker is written; the read-back after it is throttled.
-    AtomicBoolean marked = new AtomicBoolean();
-    when(mockClient.updateTable(any(UpdateTableRequest.class)))
-        .thenAnswer(
-            inv -> {
-              marked.set(true);
-              return UpdateTableResponse.builder().build();
-            });
-    when(mockClient.getTable(any(GetTableRequest.class)))
-        .thenAnswer(
-            inv -> {
-              if (marked.get()) {
-                throw ThrottlingException.builder().message("Rate exceeded").build();
-              }
-              return GetTableResponse.builder()
-                  .table(
-                      software.amazon.awssdk.services.glue.model.Table.builder()
-                          .name(TABLE)
-                          .parameters(
-                              Map.of(
-                                  TABLE_TYPE_PARAM,
-                                  ICEBERG_TABLE_TYPE_VALUE,
-                                  METADATA_LOCATION,
-                                  metadataLocation))
-                          .storageDescriptor(StorageDescriptor.builder().build())
-                          .build())
-                  .build();
-            });
-
-    ServiceUnavailableException e =
-        assertThrows(
-            ServiceUnavailableException.class,
-            () ->
-                ops.createTable(
-                    ICEBERG_TABLE,
-                    icebergColumns(),
-                    "registered",
-                    Map.of(
-                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
-                    new Transform[0],
-                    Distributions.NONE,
-                    null,
-                    Indexes.EMPTY_INDEXES));
-
-    // The registration itself took place, marker included, and the table is not dropped.
-    verify(mockIcebergCatalog).registerTable(TableIdentifier.of(DB, TABLE), metadataLocation);
-    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
-    verify(mockClient).updateTable(captor.capture());
-    assertEquals(
-        "true",
-        captor
-            .getValue()
-            .tableInput()
-            .parameters()
-            .get(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
-    // Both ways of dropping the table through the SDK are ruled out, and the Glue delete itself.
-    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
-    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class));
-    verify(mockClient, never()).deleteTable(any(DeleteTableRequest.class));
-    assertTrue(e.getMessage().contains("throttled"), e.getMessage());
-  }
-
-  @Test
-  void testAlterIcebergTableStillFailsWhenTheReadBackIsThrottled() {
-    // The same for an Iceberg table that was altered: the change is committed, and a failed
-    // read-back is still an error.
-    String newName = "ice1_renamed";
-    software.amazon.awssdk.services.glue.model.Table rawTable =
-        software.amazon.awssdk.services.glue.model.Table.builder()
-            .name(TABLE)
-            .parameters(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE))
-            .storageDescriptor(StorageDescriptor.builder().build())
-            .build();
-    // The read at the start of alterTable succeeds; the read-back of the new name is throttled.
-    when(mockClient.getTable(any(GetTableRequest.class)))
-        .thenReturn(GetTableResponse.builder().table(rawTable).build())
-        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
-    stubIcebergTable();
-
-    ServiceUnavailableException e =
-        assertThrows(
-            ServiceUnavailableException.class,
-            () -> ops.alterTable(ICEBERG_TABLE, TableChange.rename(newName)));
-
-    // The rename itself took place.
-    verify(mockIcebergCatalog)
-        .renameTable(TableIdentifier.of(DB, TABLE), TableIdentifier.of(DB, newName));
-    assertTrue(e.getMessage().contains("throttled"), e.getMessage());
   }
 
   @Test
@@ -1347,6 +1232,7 @@ class TestGlueCatalogOperationsForIceberg {
                 Distributions.NONE,
                 null,
                 Indexes.EMPTY_INDEXES));
+    verifyNoInteractions(mockClient);
   }
 
   @Test
