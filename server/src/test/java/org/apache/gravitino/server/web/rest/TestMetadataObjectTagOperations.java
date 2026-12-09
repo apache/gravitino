@@ -21,6 +21,7 @@ package org.apache.gravitino.server.web.rest;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.Sets;
@@ -1198,6 +1199,43 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
     Assertions.assertArrayEquals(
         new String[] {"pii", "data_domain"},
         response.readEntity(NameListResponse.class).getNames());
+  }
+
+  /** Allows exact removal of a stored legacy value and rejects re-adding it over REST. */
+  @Test
+  public void testRemoveLegacyTagValuesForObjectV2() {
+    MetadataObject catalog = MetadataObjects.parse("object1", MetadataObject.Type.CATALOG);
+    TagValue[] legacy = {TagValue.of("data_domain", "risk ")};
+    when(tagManager.associateTagValuesForMetadataObject(metalake, catalog, new TagValue[0], legacy))
+        .thenReturn(new String[0]);
+    try (Response response =
+        target(basePath(metalake))
+            .path(catalog.type().toString())
+            .path(catalog.fullName())
+            .path("tags")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v2+json")
+            .post(
+                Entity.entity(
+                    new TagValuesAssociateRequest(null, legacy),
+                    "application/vnd.gravitino.v2+json"))) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    }
+    verify(tagManager)
+        .associateTagValuesForMetadataObject(metalake, catalog, new TagValue[0], legacy);
+    try (Response response =
+        target(basePath(metalake))
+            .path(catalog.type().toString())
+            .path(catalog.fullName())
+            .path("tags")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v2+json")
+            .post(
+                Entity.entity(
+                    new TagValuesAssociateRequest(legacy, null),
+                    "application/vnd.gravitino.v2+json"))) {
+      Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    }
   }
 
   @Test

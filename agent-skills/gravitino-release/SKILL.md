@@ -235,7 +235,7 @@ Check each required environment variable before running any stage. If unset, ask
 | `ASF_PASSWORD` | tag, package, publish, finalize | Apache committer password |
 | `GPG_KEY` | package, publish, finalize | GPG key ID (typically `user@apache.org`) |
 | `GPG_PASSPHRASE` | package, publish, finalize | GPG key passphrase |
-| `PYPI_API_TOKEN` | tag, package, finalize | PyPI API token (starts with `pypi-`) |
+| `PYPI_API_TOKEN` | finalize | PyPI API token (starts with `pypi-`). Only the final release goes to PyPI; RCs never do |
 | `GH_TOKEN` | docker, docker-final | GitHub token with `repo`+`workflow` scope |
 
 Collect only what is needed for the stage(s) about to run. This applies equally in mock mode — all credentials are validated by the mock scripts exactly as in the real scripts.
@@ -348,7 +348,7 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
 "$RELEASE_SCRIPTS_DIR/do-release.sh" -s tag -y -b "$GIT_BRANCH" -r "$RC_COUNT"
 ```
 
-**Required env vars:** `ASF_USERNAME`, `ASF_PASSWORD`, `GPG_KEY`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN`
+**Required env vars:** `ASF_USERNAME`, `ASF_PASSWORD`, `GPG_KEY`, `GPG_PASSPHRASE`
 
 **What it does:**
 - Clones the repo from gitbox.apache.org
@@ -370,7 +370,7 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
 "$RELEASE_SCRIPTS_DIR/do-release.sh" -s build -y -b "$GIT_BRANCH" -r "$RC_COUNT"
 ```
 
-**Required env vars:** `ASF_USERNAME`, `ASF_PASSWORD`, `GPG_KEY`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN`
+**Required env vars:** `ASF_USERNAME`, `ASF_PASSWORD`, `GPG_KEY`, `GPG_PASSPHRASE`
 
 **What it does:**
 - Clones from the release tag
@@ -378,8 +378,7 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
 - Builds binary tarballs: server, iceberg-rest-server, lance-rest-server, trino connectors
 - Builds Python client package
 - GPG-signs all artifacts; generates SHA512 checksums
-- Uploads Python RC package to PyPI as `{VERSION}rc{RC}`
-- Uploads all artifacts to ASF SVN staging:
+- Uploads all artifacts, including the Python RC sdist `apache_gravitino-{VERSION}rc{RC}.tar.gz` (with `.asc`/`.sha512`), to ASF SVN staging:
   `https://dist.apache.org/repos/dist/dev/gravitino/v{VERSION}-rc{RC}/`
 
 **Log:** `$RELEASE_SCRIPTS_DIR/build.log`
@@ -453,7 +452,9 @@ export MOCK_STAGE_DELAY=180   # stage sleeps 3 minutes before completing
 
 No script covers this stage.
 
-**Send `[VOTE]` to dev@gravitino.apache.org** once the RC artifacts, PyPI staging, Maven staging and Docker images are all verified. The mail must carry the git tag and commit, the `dist/dev` URL, the staging repository, the KEYS URL, and how to verify signatures.
+**Send `[VOTE]` to dev@gravitino.apache.org** once the RC artifacts, Maven staging and Docker images are all verified. The mail must carry the git tag and commit, the `dist/dev` URL, the staging repository, the KEYS URL, and how to verify signatures.
+
+**The Python RC is not on PyPI.** Release candidates must not be published to PyPI. Point voters at the sdist in the `dist/dev` directory instead, Voters download `apache_gravitino-{VERSION}rc{RC}.tar.gz` from there, verify its signature and checksum, then install the verified file, e.g. `pip install "./apache_gravitino-{VERSION}rc{RC}.tar.gz[storage]"`. The `[storage]` extra pulls in the GVFS dependencies; drop it to test only the metadata client.
 
 **The rules** ([ASF release policy](https://www.apache.org/legal/release-policy.html#release-approval)):
 - Open at least **72 hours**. A shorter period must be justified in the mail.
@@ -477,7 +478,7 @@ No script covers this stage.
 finalize will permanently:
   - Create git tag v{VERSION} (no rc suffix)
   - Upload final Python package to PyPI (without rc suffix)
-  - Move SVN artifacts: dev/gravitino/v{VERSION}-rc{RC} → release/gravitino/{VERSION}
+  - Move SVN artifacts: dev/gravitino/v{VERSION}-rc{RC} → release/gravitino/{VERSION}, leaving out the RC Python sdist (one SVN commit, needs `svnmucc`)
   - Update the public KEYS file
 
 This cannot be undone. Type 'yes' to proceed:
@@ -557,13 +558,13 @@ The `--state-key docker-final` flag causes `publish-docker.sh` to write `docker-
 
 Every past release has a GitHub release page carrying the same artifacts as `dist/release`. Nothing in `dev/release/` creates it.
 
-**Independent of the `svn mv`.** It needs only the pushed `v{VERSION}` tag and the RC artifacts, so it can be done while waiting on PMC karma for `dist/release`.
+**Run after `finalize`.** It needs the `v{VERSION}` tag that `finalize` creates, and the artifacts come from `dist/release`: `finalize` moves the RC directory there, so the `dist/dev` RC URL no longer exists (`svn export` fails with `E170000`).
 
-**Artifacts:** export the RC directory into a clean directory and upload exactly what is in it. Do not glob the release working directory — that also holds the Python sdists, which are not part of the ASF distribution.
+**Artifacts:** export the release directory into a clean directory and upload exactly what is in it. Do not glob the release working directory — it holds other build leftovers. `finalize` already left out the RC Python sdist, and the final Python package is published to PyPI.
 
 ```bash
 mkdir -p ~/v{VERSION}-assets && cd ~/v{VERSION}-assets
-svn export --force https://dist.apache.org/repos/dist/dev/gravitino/v{VERSION}-rc{RC} .
+svn export --force https://dist.apache.org/repos/dist/release/gravitino/{VERSION} .
 ls | wc -l                   # note this count; the release page must end up matching it
 shasum -a 512 -c *.sha512    # all must print OK
 ```
@@ -614,7 +615,7 @@ To test the skill without any real build, publish, or git operations, use the mo
 
 The mock scripts:
 - Accept **identical flags and env vars** as the real scripts
-- **Validate all credentials** exactly as the real scripts do — `ASF_PASSWORD`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN`, and `GH_TOKEN` are all required and checked
+- **Validate all credentials** exactly as the real scripts do — `ASF_PASSWORD`, `GPG_PASSPHRASE`, `PYPI_API_TOKEN` (finalize only), and `GH_TOKEN` are required and checked for the stages that use them
 - Use the real `release-util.sh` for state management — guard checks and `.done` files behave exactly as in production
 - Print what each stage *would* do instead of executing it
 - Support `MOCK_FAIL_STAGE=<stage>` to simulate a failure at any stage and test error handling

@@ -36,6 +36,7 @@ import org.apache.gravitino.Schema;
 import org.apache.gravitino.SupportsSchemas;
 import org.apache.gravitino.client.GravitinoClient;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.rel.ViewCatalog;
 import org.apache.gravitino.spark.connector.PropertiesConverter;
 import org.apache.gravitino.spark.connector.SparkTransformConverter;
 import org.apache.gravitino.spark.connector.SparkTypeConverter;
@@ -171,6 +172,57 @@ public class TestBaseCatalog {
   void tableExistsReturnsFalseForInvalidDataSourceName() {
     Identifier ident = Identifier.of(new String[] {FORMAT_NAMESPACE}, "s3a://bucket/file.parquet");
     assertFalse(catalog.tableExists(ident));
+  }
+
+  @Test
+  void tableExistsReturnsFalseWhenSchemaDoesNotExist() {
+    Identifier ident = Identifier.of(new String[] {"missing_schema"}, "missing_table");
+    when(gravitinoTableCatalog.loadTable(any(NameIdentifier.class), anySet()))
+        .thenThrow(new NoSuchSchemaException("Schema missing_schema does not exist"));
+    ViewCatalog viewCatalog = mock(ViewCatalog.class);
+    when(AnalyzerCatalog.gravitinoCatalog.asViewCatalog()).thenReturn(viewCatalog);
+    when(viewCatalog.viewExists(any(NameIdentifier.class))).thenReturn(false);
+    assertFalse(catalog.tableExists(ident));
+  }
+
+  @Test
+  void tableExistsReturnsFalseWhenViewCheckReportsMissingSchema() {
+    Identifier ident = Identifier.of(new String[] {"missing_schema"}, "missing_table");
+    when(gravitinoTableCatalog.loadTable(any(NameIdentifier.class), anySet()))
+        .thenThrow(new NoSuchSchemaException("Schema missing_schema does not exist"));
+    ViewCatalog viewCatalog = mock(ViewCatalog.class);
+    when(AnalyzerCatalog.gravitinoCatalog.asViewCatalog()).thenReturn(viewCatalog);
+    when(viewCatalog.viewExists(any(NameIdentifier.class)))
+        .thenThrow(new NoSuchSchemaException("Schema missing_schema does not exist"));
+    assertFalse(catalog.tableExists(ident));
+  }
+
+  @Test
+  void loadTableThrowsNoSuchTableWhenSchemaDoesNotExist() {
+    Identifier ident = Identifier.of(new String[] {"missing_schema"}, "missing_table");
+    when(gravitinoTableCatalog.loadTable(any(NameIdentifier.class), anySet()))
+        .thenThrow(new NoSuchSchemaException("Schema missing_schema does not exist"));
+    ViewCatalog viewCatalog = mock(ViewCatalog.class);
+    when(AnalyzerCatalog.gravitinoCatalog.asViewCatalog()).thenReturn(viewCatalog);
+    when(viewCatalog.loadView(any(NameIdentifier.class)))
+        .thenThrow(new NoSuchSchemaException("Schema missing_schema does not exist"));
+    assertThrows(NoSuchTableException.class, () -> catalog.loadTable(ident));
+  }
+
+  @Test
+  void loadGravitinoTableTranslatesNoSuchSchemaToNoSuchTable() {
+    Identifier ident = Identifier.of(new String[] {"missing_schema"}, "missing_table");
+    when(gravitinoTableCatalog.loadTable(any(NameIdentifier.class), anySet()))
+        .thenThrow(new NoSuchSchemaException("Schema missing_schema does not exist"));
+    assertThrows(NoSuchTableException.class, () -> catalog.loadGravitinoTable(ident));
+  }
+
+  @Test
+  void loadGravitinoTableForWritingTranslatesNoSuchSchemaToNoSuchTable() {
+    Identifier ident = Identifier.of(new String[] {"missing_schema"}, "missing_table");
+    when(gravitinoTableCatalog.loadTable(any(NameIdentifier.class), anySet()))
+        .thenThrow(new NoSuchSchemaException("Schema missing_schema does not exist"));
+    assertThrows(NoSuchTableException.class, () -> catalog.loadGravitinoTableForWriting(ident));
   }
 
   @Test

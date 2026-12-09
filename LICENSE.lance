@@ -206,6 +206,7 @@
 
    Apache Commons Codec
    Apache Commons Collections
+   Apache Commons IO
    Apache Commons Lang
    Apache Log4j 1.x Compatibility API
    Apache Log4j API
@@ -223,12 +224,10 @@
    Error Prone Annotations
    Guava InternalFutureFailureAccess and InternalFutures
    Guava: Google Core Libraries For Java
-   Google Guice Core Library
    J2ObjC Annotations
    Jackson Annotations
    Jackson Core
    Jackson Databind
-   Jackson Datatype Guava
    JJWT
    Jackson Datatype JDK8
    Jackson Datatype JSR310
@@ -240,12 +239,10 @@
    LanceDB Lance Namespace Apache Client
    Apache Arrow Vector
    Apache Arrow Memory Core
-   Apache Arrow Memory Netty
    Apache Arrow Format
    Apache HttpComponents Client5
    Apache HttpComponents Core5
    Apache HttpComponents Core5 H2
-   The Netty Project
    Prometheus instrumentation library
    Prometheus Simpleclient
    Prometheus Simpleclient Common
@@ -256,11 +253,11 @@
    Helger Profiler
    OpenAPI Tools Jackson Databind Nullable
    GSON
+   Jakarta Bean Validation API
 
    This product bundles various third-party components also under the
    MIT license
 
-   Checker Framework
    FastDoubleParser
    fast_float
    Schubfach
@@ -272,30 +269,28 @@
    ANTLR4
    ASM
    bigint
-   JSR305
+   Jakarta Activation API (Eclipse Distribution License 1.0)
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5,
+     see licenses/CC-BY-2.5.txt and NOTICE)
 
    This product bundles various third-party components also under the
-   Boost Software License 1.0
+   Boost Software License 1.0 (see licenses/FastDoubleParser-thirdparty.txt)
 
    fast_double_parser
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.0
+   Common Development and Distribution License 1.0 (see licenses/CDDL1.0.txt)
 
-   Javax Activation
    Java Servlet API
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.1
+   Common Development and Distribution License 1.1 (see licenses/CDDL1.1.txt)
 
-   JavaServlet
-   Eclipse Jersey
+   JAXB API (javax.xml.bind)
 
    This product bundles various third-party components also under the
-   Eclipse Public License 1.0
+   Eclipse Public License 1.0 (see licenses/EPL1.0.txt)
 
-   Eclipse Collections
-   Eclipse Collections API
    Eclipse Jetty
    Eclipse Jetty Continuation
    Eclipse Jetty Security
@@ -306,13 +301,13 @@
    Eclipse Jetty Utilities JSON
    Eclipse Jetty Webapp
    Eclipse Jetty XML
-   AOP Alliance Repackaged
-   OSGi Resource Locator
 
    This product bundles various third-party components also under the
-   Eclipse Public License 2.0
+   Eclipse Public License 2.0 (see licenses/EPL2.0.txt)
 
    Eclipse GlassFish
+   AOP Alliance Repackaged
+   OSGi Resource Locator
    Eclipse Jersey
    Eclipse Jersey Containers Jetty HTTP
    Eclipse Jersey Container Servlet Core
@@ -324,16 +319,20 @@
    HK2 API Module
    HK2 Service Locator
    HK2 Utils
-   Jakarta Activation API
    Jakarta Annotations API
    Jakarta Inject
-   Jakarta Validation API
    Jakarta RESTful WS API
-   Jakarta XML Binding API
 
    This product bundles various third-party components also under the
    Mozilla Public License
 
+   Public Suffix List (data file bundled in Apache HttpClient 5; see licenses/MPL.txt).
+     Guava embeds a table generated from the list
+     (com.google.thirdparty.publicsuffix.PublicSuffixPatterns); its source for each
+     bundled Guava version is
+     https://github.com/google/guava/tree/v<VERSION>/guava/src/com/google/thirdparty/publicsuffix
+     with <VERSION>:
+     33.8.0 (Guava)
    Javassist
 
    This product bundles various third-party components also placed in
