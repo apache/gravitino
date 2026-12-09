@@ -20,6 +20,10 @@
 # Labels issues with the release their fix ships in. Used by
 # .github/workflows/label-fix-version.yml.
 #
+#   label_fix_version.sh push   Commits were pushed to a branch. Run merge
+#                               for each PR into that branch that merged one
+#                               of the pushed commits.
+#                               Env: REPO, BRANCH, BEFORE_SHA, AFTER_SHA.
 #   label_fix_version.sh merge  A PR was merged. Label its issues with the
 #                               release of the merge commit, and assign the
 #                               PR and its issues to the PR author if they
@@ -171,6 +175,80 @@ assign_author_if_unassigned() {
   fi
 }
 
+# Runs on_merge for each PR into BRANCH that merged a commit pushed between
+# BEFORE_SHA and AFTER_SHA. A squash merge pushes one commit and a rebase merge
+# several, which all resolve to the same PR, so each PR is handled once.
+on_push() {
+  : "${BRANCH:?}" "${BEFORE_SHA:?}" "${AFTER_SHA:?}"
+  if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
+    echo "Branch $BRANCH was created, nothing was merged."
+    return 0
+  fi
+  if [[ "$AFTER_SHA" =~ ^0+$ ]]; then
+    echo "Branch $BRANCH was deleted, nothing was merged."
+    return 0
+  fi
+
+  local compare status total shas count sha json prs pr rc
+  local seen_prs=" " failed_prs=""
+  compare=$(gh api "repos/$REPO/compare/$BEFORE_SHA...$AFTER_SHA?per_page=1" \
+    --jq '"\(.status) \(.total_commits)"')
+  read -r status total <<< "$compare"
+  if [ "$status" != "ahead" ]; then
+    echo "Push to $BRANCH is not ahead of the previous head ($status), skipping."
+    return 0
+  fi
+  # An unpaginated compare lists at most 250 commits, so page through them all.
+  shas=$(gh api --paginate "repos/$REPO/compare/$BEFORE_SHA...$AFTER_SHA?per_page=100" \
+    --jq '.commits[].sha')
+  count=$(wc -w <<< "$shas" | tr -d '[:space:]')
+  if [ "$count" != "$total" ]; then
+    echo "Listed $count of the $total pushed commits." >&2
+    return 1
+  fi
+
+  for sha in $shas; do
+    json=$(gh api "repos/$REPO/commits/$sha/pulls" \
+      --jq '[.[] | select(.merged_at != null and .base.ref == env.BRANCH)]')
+    prs=$(jq -r '.[].number' <<< "$json")
+    for pr in $prs; do
+      [[ "$seen_prs" == *" $pr "* ]] && continue
+      seen_prs="$seen_prs$pr "
+      # Keep going when one PR fails so the others still get labeled. errexit
+      # is ignored inside a condition, so re-enable it in the subshell instead.
+      set +e
+      (set -e; merge_pr "$(jq -c --argjson n "$pr" '.[] | select(.number == $n)' <<< "$json")")
+      rc=$?
+      set -e
+      if [ "$rc" != "0" ]; then
+        echo "Failed to handle PR #$pr." >&2
+        failed_prs="$failed_prs #$pr"
+      fi
+    done
+  done
+  if [ "$seen_prs" = " " ]; then
+    echo "No PR into $BRANCH merged the pushed commits, skipping."
+  fi
+  if [ -n "$failed_prs" ]; then
+    echo "Failed to handle PRs:$failed_prs." >&2
+    return 1
+  fi
+}
+
+# Runs on_merge for the given merged PR, as listed by the commits/{sha}/pulls API.
+merge_pr() {
+  local json=$1 pr
+  pr=$(jq -r '.number' <<< "$json")
+  echo "Handling PR #$pr."
+  PR_NUMBER=$pr \
+    PR_TITLE=$(jq -r '.title' <<< "$json") \
+    PR_BODY=$(jq -r '.body // ""' <<< "$json") \
+    MERGE_SHA=$(jq -r '.merge_commit_sha' <<< "$json") \
+    PR_AUTHOR=$(jq -r '.user.login' <<< "$json") \
+    PR_AUTHOR_TYPE=$(jq -r '.user.type' <<< "$json") \
+    on_merge
+}
+
 # Prints the issues referenced by the commits in the given git log range.
 # Each commit is resolved to the PR that merged it, the same source the
 # merge job uses, since rebase-merged commits don't carry the PR title.
@@ -248,10 +326,11 @@ on_rc() {
 }
 
 case "${1:-}" in
+  push) on_push ;;
   merge) on_merge ;;
   rc) on_rc ;;
   *)
-    echo "Usage: $0 merge|rc" >&2
+    echo "Usage: $0 push|merge|rc" >&2
     exit 1
     ;;
 esac

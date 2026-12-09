@@ -479,14 +479,11 @@ public class TagOperations {
       return;
     }
 
-    if (StringUtils.isBlank(value)) {
-      throw new IllegalArgumentException("Tag assignment value must not be null or empty");
-    }
-
-    if (value.length() > MAX_TAG_VALUE_LENGTH) {
-      throw new IllegalArgumentException(
-          "Tag assignment value must not exceed " + MAX_TAG_VALUE_LENGTH + " characters");
-    }
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(value), "Tag assignment value must not be null or blank");
+    Preconditions.checkArgument(
+        value.length() <= MAX_TAG_VALUE_LENGTH,
+        "Tag assignment value must not exceed " + MAX_TAG_VALUE_LENGTH + " UTF-16 code units");
   }
 
   /**

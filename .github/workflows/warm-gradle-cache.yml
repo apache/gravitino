@@ -26,62 +26,84 @@ permissions:
   contents: read
 
 concurrency:
-  group: warm-gradle-cache
+  group: warm-gradle-cache-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   warm:
-    if: github.event.repository.fork && vars.DISABLE_FORK_CI != 'true'
+    if: github.event.repository.fork && github.ref_type == 'branch' && vars.DISABLE_FORK_CI != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+      repository: ${{ github.ref_name == github.event.repository.default_branch && 'apache/gravitino' || github.repository }}
+      key: ${{ steps.warm.outputs.key }}
+      paths: ${{ steps.warm.outputs.paths }}
     steps:
-      - name: Verify default branch
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          REF: ${{ github.ref }}
-        run: |
-          if [ "${REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
-            echo "::error::Warm Gradle cache must run on the fork's default branch (${DEFAULT_BRANCH}), got ${REF}."
-            exit 1
-          fi
+      # Warm upstream main on the default branch. A manual feature-branch run warms its own ref.
+      - uses: actions/checkout@v4
+        id: checkout
+        with:
+          repository: ${{ github.ref_name == github.event.repository.default_branch && 'apache/gravitino' || github.repository }}
+          ref: ${{ github.ref_name == github.event.repository.default_branch && 'main' || github.sha }}
+          persist-credentials: false
 
-      # Fork CI merges feature branches onto upstream main before setup-java hashes the build files.
+      - id: warm
+        uses: ./.github/actions/lookup-warm-gradle-cache
+        with:
+          allow-prefix: 'false'
+
+      - uses: actions/setup-java@v4
+        if: steps.warm.outputs.cache-hit != 'true'
+        with: &java-toolchains
+          distribution: temurin
+          # Trino dependency resolution needs 24 and 25. Run Gradle on 17 as in Fork CI.
+          java-version: |
+            24
+            25
+            17
+
+      - name: Free up disk space
+        if: steps.warm.outputs.cache-hit != 'true'
+        run: dev/ci/util_free_space.sh
+
+      # Start new archives on a fresh runner. Even setup-java caches can contain an older verified fallback.
+      - name: Warm and verify dependencies against the CI builds
+        if: steps.warm.outputs.cache-hit != 'true'
+        run: bash dev/ci/gradle-cache/warm.sh
+
+      - name: Save the verified Gradle dependencies
+        if: steps.warm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          key: ${{ steps.warm.outputs.key }}
+          path: ${{ steps.warm.outputs.paths }}
+
+  restore-and-build:
+    name: Restore the saved cache and build offline
+    needs: warm
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
       - uses: actions/checkout@v4
         with:
-          repository: apache/gravitino
-          ref: main
+          repository: ${{ needs.warm.outputs.repository }}
+          ref: ${{ needs.warm.outputs.commit }}
           persist-credentials: false
 
       - uses: actions/setup-java@v4
-        id: java
-        with:
-          distribution: temurin
-          java-version: 17
-          cache: gradle
+        with: *java-toolchains
 
-      - name: Resolve Gradle dependencies across modules to populate the cache
-        if: steps.java.outputs.cache-hit != 'true'
-        run: |
-          cat <<'EOF' > "${RUNNER_TEMP}/warm-gradle-cache.init.gradle.kts"
-          allprojects {
-            tasks.register("warmGradleDependencies") {
-              doLast {
-                configurations
-                  .filter { it.isCanBeResolved && !it.name.startsWith("lanceSparkBundle_") }
-                  .forEach { cfg ->
-                    cfg.incoming.artifactView {
-                      componentFilter {
-                        it is org.gradle.api.artifacts.component.ModuleComponentIdentifier
-                      }
-                    }.files.files
-                  }
-              }
-            }
-          }
-          EOF
-          ./gradlew --init-script "${RUNNER_TEMP}/warm-gradle-cache.init.gradle.kts" \
-            warmGradleDependencies -PskipWeb=true --max-workers=2
-          ./gradlew --init-script "${RUNNER_TEMP}/warm-gradle-cache.init.gradle.kts" \
-            :spark-connector:spark-3.5:warmGradleDependencies \
-            -PscalaVersion=2.13 -PskipWeb=true --max-workers=2
-          ./gradlew --stop
+      - name: Free up disk space
+        run: dev/ci/util_free_space.sh
+
+      - name: Restore the exact archive
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          key: ${{ needs.warm.outputs.key }}
+          path: ${{ needs.warm.outputs.paths }}
+          fail-on-cache-miss: true
+
+      - name: Build with the restored dependencies offline
+        run: bash dev/ci/gradle-cache/warm.sh --offline
