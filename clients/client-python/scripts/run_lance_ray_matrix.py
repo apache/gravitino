@@ -95,6 +95,34 @@ LANCE_REST_CONF = Path("conf") / "gravitino.conf"
 LANCE_REST_METALAKE_BINDING = (
     "gravitino.lance-rest.gravitino-metalake = lance_ray_test_metalake"
 )
+_SAFE_VERSION_COMPONENT_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._+!-]*[A-Za-z0-9])?$"
+)
+
+
+def _validate_version_component(version: str) -> None:
+    """Reject versions that are not a single safe path component."""
+    if not _SAFE_VERSION_COMPONENT_RE.fullmatch(version):
+        raise ValueError(
+            f"invalid lance-ray version {version!r}: "
+            "must be a single safe path component"
+        )
+
+
+def venv_dir_for_version(matrix_dir: Path, version: str) -> Path:
+    """Return the per-version venv path constrained directly under ``matrix_dir``."""
+    _validate_version_component(version)
+    resolved_root = matrix_dir.resolve()
+    venv_dir = resolved_root / f".venv-{version}"
+    if venv_dir.is_symlink():
+        raise ValueError(
+            f"refusing to use symlinked venv path {venv_dir} for version {version!r}"
+        )
+    if venv_dir.parent != resolved_root or venv_dir.resolve().parent != resolved_root:
+        raise ValueError(
+            f"lance-ray version {version!r} resolves outside {resolved_root}"
+        )
+    return venv_dir
 
 
 @dataclass
@@ -122,7 +150,7 @@ def parse_version_specs(
     ``<lance-ray-version>=<lance-namespace-version>``. An entry without a
     pairing falls back to ``default_lance_namespace_spec``, so the plain
     ``--versions 0.4.2,0.3.0`` form keeps working. Blank entries are ignored;
-    a malformed or repeated entry raises :class:`ValueError`.
+    a malformed, unsafe, or repeated entry raises :class:`ValueError`.
     """
     specs: List[VersionSpec] = []
     seen = set()
@@ -135,6 +163,7 @@ def parse_version_specs(
         lance_namespace_version = lance_namespace_version.strip()
         if not version:
             raise ValueError(f"missing lance-ray version in entry {entry!r}")
+        _validate_version_component(version)
         if separator and not lance_namespace_version:
             raise ValueError(
                 f"missing lance-namespace version after '=' in entry {entry!r}"
@@ -228,15 +257,18 @@ def python_minor_version(python: str) -> tuple[int, int] | None:
                 "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')",
             ],
             capture_output=True,
-            text=True,
             check=False,
         )
     except OSError:
         return None
     if result.returncode != 0:
         return None
-    parts = result.stdout.strip().split(".")
-    if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
+    try:
+        stdout = result.stdout.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return None
+    parts = stdout.split(".")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
         return None
     try:
         return int(parts[0]), int(parts[1])
@@ -501,8 +533,8 @@ def main() -> int:
                 f"\n========== lance-ray=={version} "
                 f"({spec.lance_namespace_spec}) =========="
             )
-            venv_dir = matrix_dir / f".venv-{version}"
             try:
+                venv_dir = venv_dir_for_version(matrix_dir, version)
                 venv_python = ensure_venv(args.python, venv_dir)
                 install_deps(
                     venv_python,
