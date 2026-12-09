@@ -453,13 +453,17 @@ public class DomainManager implements DomainDispatcher {
   }
 
   /**
-   * Checks a delete against the locked domain: only a draft domain can be deleted. The check runs
-   * before the sub-domain check, so a published domain with sub-domains fails here.
+   * Checks a delete against the locked domain: the built-in General domain cannot be deleted, and
+   * only a draft domain can be deleted. The check runs before the sub-domain check, so a published
+   * domain with sub-domains fails here.
    *
    * @param state The locked state of the delete.
    */
   @VisibleForTesting
   static void checkDelete(LockedDomainState state) {
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(state.domain().name()),
+        "The built-in General domain cannot be deleted");
     Preconditions.checkArgument(
         state.domain().status() == Domain.Status.DRAFT,
         "Domain %s cannot be deleted while it is published, unpublish it first",

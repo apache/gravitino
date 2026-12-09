@@ -674,8 +674,8 @@ public class TestDomainManager {
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> domainManager.attachDomain(METALAKE, Domain.GENERAL, "Finance"));
-    Assertions.assertThrows(
-        IllegalArgumentException.class, () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
+    assertGeneralRule(
+        "cannot be deleted", () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
 
     // General cannot be unpublished.
     IllegalArgumentException unpublish =
@@ -724,20 +724,26 @@ public class TestDomainManager {
   @Test
   public void testDraftGeneralFromEarlierReleaseCanBePublishedOnce() throws IOException {
     // Gravitino 2.0.0 allowed unpublishing General; write that state directly to the store.
-    entityStore
-        .domainOperations()
-        .updateDomainStatusAndGet(
-            NameIdentifierUtil.ofDomain(METALAKE, Domain.GENERAL),
-            Domain.Status.DRAFT,
-            AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build(),
-            state -> {});
+    DomainEntity legacy =
+        entityStore
+            .domainOperations()
+            .updateDomainStatusAndGet(
+                NameIdentifierUtil.ofDomain(METALAKE, Domain.GENERAL),
+                Domain.Status.DRAFT,
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build(),
+                state -> {});
     try {
       Assertions.assertEquals(
           Domain.Status.DRAFT, domainManager.getDomain(METALAKE, Domain.GENERAL).status());
-      // Unpublishing it is rejected even while it is a draft.
+      // Unpublishing or deleting it is rejected even while it is a draft.
       Assertions.assertThrows(
           IllegalArgumentException.class,
           () -> domainManager.unpublishDomain(METALAKE, Domain.GENERAL));
+      assertGeneralRule(
+          "cannot be deleted", () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
+      DomainEntity draft = domainManager.getDomain(METALAKE, Domain.GENERAL);
+      Assertions.assertEquals(legacy.id(), draft.id());
+      Assertions.assertEquals(Domain.Status.DRAFT, draft.status());
 
       // An administrator can publish it again, and then cannot unpublish it.
       Assertions.assertEquals(
@@ -791,6 +797,19 @@ public class TestDomainManager {
   @Test
   public void testGeneralRulesOnLockedState() {
     DomainEntity general = domain(Domain.GENERAL, null, Domain.Status.PUBLISHED);
+    assertGeneralRule(
+        "cannot be deleted",
+        () ->
+            DomainManager.checkDelete(
+                new LockedDomainState(general, null, Collections.emptyList())));
+    assertGeneralRule(
+        "cannot be deleted",
+        () ->
+            DomainManager.checkDelete(
+                new LockedDomainState(
+                    domain(Domain.GENERAL, null, Domain.Status.DRAFT),
+                    null,
+                    Collections.emptyList())));
     DomainEntity finance = domain("Finance", null, Domain.Status.DRAFT);
     DomainEntity trading = domain("Trading", "Finance", Domain.Status.DRAFT);
 

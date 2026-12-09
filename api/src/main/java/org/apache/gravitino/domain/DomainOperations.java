@@ -39,8 +39,9 @@ import org.apache.gravitino.exceptions.TagAlreadyExistsException;
  * omitted from lists, and getting it throws {@link NoSuchDomainException}.
  *
  * <p>The built-in {@link Domain#GENERAL} domain is created published, and every user of the
- * metalake can use it unless {@code USE_DOMAIN} is denied to them. It cannot be renamed, deleted,
- * unpublished or given sub-domains; see {@link Domain#GENERAL} for all of its rules.
+ * metalake can use it unless {@code USE_DOMAIN} is denied to them and they own neither it nor the
+ * metalake. It cannot be renamed, deleted, unpublished or given sub-domains; see {@link
+ * Domain#GENERAL} for all of its rules.
  */
 @Evolving
 public interface DomainOperations {

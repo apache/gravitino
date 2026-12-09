@@ -286,13 +286,16 @@ draft = domain.unpublish()
 
 Every metalake has a built-in `General` domain. It is created published and cannot be renamed,
 deleted or unpublished. It stays top-level, and no subdomain can be created under it or attached
-to it. Every user of the metalake can use a published `General` without a `USE_DOMAIN` grant;
-an explicit `USE_DOMAIN` deny still applies, and managing it still requires `MANAGE_DOMAIN` or
-ownership. Its comment, properties and backing tag can be changed as for any domain.
+to it. Every user of the metalake can use a published `General` without a `USE_DOMAIN` grant.
+An explicit `USE_DOMAIN` deny on `General` or the metalake hides it from callers who own neither
+`General` nor the metalake; owners bypass the deny, as for any domain. Managing `General` still
+requires `MANAGE_DOMAIN` or ownership. Its comment, properties and backing tag can be changed as
+for any domain.
 
 On a new metalake, the owner of `General` starts as the metalake owner and can be transferred
-like the owner of any domain. The two owners are independent: transferring the metalake does not
-transfer `General`.
+like the owner of any domain. If that assignment fails, the metalake is still created and
+`General` has no owner until the metalake owner sets one. The two owners are independent:
+transferring the metalake does not transfer `General`.
 
 Removing a term or KB Article from its governing domain moves it to `General`.
 An immediate move requires edit access to the definition and effective `CREATE_DEFINITION`
@@ -305,7 +308,16 @@ and a steward with effective `MANAGE_DEFINITIONS` on `General` decides it. A `US
 Gravitino 2.0.0 did not enforce these rules, and upgrading does not change existing data. Check
 the `General` domain of each upgraded metalake and adjust it yourself:
 
-- **Owner.** `General` has no owner. The metalake owner can set one, for example:
+- **Owner.** `General` usually has no owner, but the metalake owner may already have set one in
+  2.0.0. Read the current owner first:
+
+  ```shell
+  curl --fail-with-body -u anonymous:dummy \
+    http://127.0.0.1:8090/api/metalakes/test/owners/domain/General
+  ```
+
+  Only if the response has no `owner`, the metalake owner sets one. Setting an owner replaces
+  any existing one:
 
   ```shell
   curl --fail-with-body -u anonymous:dummy -X PUT -H 'Content-Type: application/json' \

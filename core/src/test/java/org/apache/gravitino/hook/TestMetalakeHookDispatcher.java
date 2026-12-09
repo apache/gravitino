@@ -19,6 +19,7 @@
 package org.apache.gravitino.hook;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -117,6 +118,31 @@ public class TestMetalakeHookDispatcher {
             MetadataObjects.of(null, Domain.GENERAL, MetadataObject.Type.DOMAIN),
             "creator",
             Owner.Type.USER);
+  }
+
+  @Test
+  public void testCreateMetalakeSucceedsWhenGeneralOwnerFails() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("test_metalake");
+    Metalake created = mock(Metalake.class);
+    when(mockDispatcher.createMetalake(any(), any(), any())).thenReturn(created);
+    MetadataObject general = MetadataObjects.of(null, Domain.GENERAL, MetadataObject.Type.DOMAIN);
+    doThrow(new RuntimeException("Set General owner failed"))
+        .when(mockOwnerDispatcher)
+        .setOwner(eq("test_metalake"), eq(general), any(), any());
+
+    // The metalake and its owner are committed; General is left without an owner.
+    Metalake result =
+        PrincipalUtils.doAs(
+            new UserPrincipal("creator"),
+            () -> hookDispatcher.createMetalake(ident, "comment", Collections.emptyMap()));
+    Assertions.assertSame(created, result);
+    verify(mockOwnerDispatcher)
+        .setOwner(
+            "test_metalake",
+            MetadataObjects.of(null, "test_metalake", MetadataObject.Type.METALAKE),
+            "creator",
+            Owner.Type.USER);
+    verify(mockOwnerDispatcher).setOwner("test_metalake", general, "creator", Owner.Type.USER);
   }
 
   @Test

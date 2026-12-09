@@ -65,14 +65,16 @@ public interface Domain extends Auditable {
    *
    * <ul>
    *   <li>It is created {@link Status#PUBLISHED} and cannot be unpublished.
-   *   <li>Everyone in the metalake can use it while it is published, unless {@code USE_DOMAIN} is
-   *       denied to them on it or on the metalake. Managing it needs a grant or ownership, as for
-   *       any domain.
+   *   <li>Everyone in the metalake can use it while it is published. A {@code USE_DOMAIN} deny on
+   *       it or on the metalake hides it from a caller who owns neither it nor the metalake; owners
+   *       bypass the deny, as for any domain. Managing it needs a grant or ownership.
    *   <li>It cannot be renamed or deleted.
    *   <li>It is always top-level: it cannot be attached to another domain, and no domain can be
    *       created under it or attached to it.
-   *   <li>On a new metalake, its owner starts as the owner of the metalake. The owner can be
-   *       transferred like the owner of any domain, and does not follow a transfer of the metalake.
+   *   <li>On a new metalake, its owner starts as the owner of the metalake; if that assignment
+   *       fails, the metalake is still created and General has no owner until the metalake owner
+   *       sets one. The owner can be transferred like the owner of any domain, and does not follow
+   *       a transfer of the metalake.
    *   <li>It has no backing tag by default; one can be set as for any domain.
    * </ul>
    *
@@ -80,8 +82,9 @@ public interface Domain extends Auditable {
    * comment and properties can be changed.
    *
    * <p>Gravitino 2.0.0 did not enforce these rules, and upgrading does not change existing data. A
-   * General domain from 2.0.0 has no owner, and may be a draft or have sub-domains, until an
-   * administrator sets its owner, publishes it or detaches its sub-domains.
+   * General domain from 2.0.0 may have no owner, unless the metalake owner already set one, and may
+   * be a draft or have sub-domains, until an administrator sets a missing owner, publishes it or
+   * detaches its sub-domains.
    */
   String GENERAL = "General";
 
