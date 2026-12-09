@@ -27,6 +27,27 @@ import org.junit.jupiter.api.Test;
 
 public class TestTagValuesAssociateRequest {
 
+  /** Validates and converts legacy removal values without allowing them in new assignments. */
+  @Test
+  public void testLegacyValuesCanBeRemoved() throws JsonProcessingException {
+    for (String value : new String[] {"risk ", " finance", "\u00A0audit", "x".repeat(257)}) {
+      TagValuesAssociateRequest request =
+          new TagValuesAssociateRequest(null, new TagValue[] {TagValue.of("tag", value)});
+      TagValuesAssociateRequest restored =
+          JsonUtils.objectMapper()
+              .readValue(
+                  JsonUtils.objectMapper().writeValueAsString(request),
+                  TagValuesAssociateRequest.class);
+      restored.validate();
+      Assertions.assertArrayEquals(
+          new TagValue[] {TagValue.of("tag", value)}, restored.tagValuesToRemove());
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          new TagValuesAssociateRequest(new TagValue[] {TagValue.of("tag", value)}, null)
+              ::validate);
+    }
+  }
+
   @Test
   public void testTagValuesAssociateRequestSerDe() throws JsonProcessingException {
     TagValuesAssociateRequest request =

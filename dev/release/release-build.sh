@@ -103,6 +103,10 @@ if [[ "$1" == "finalize" ]]; then
   if [[ -z "$PYPI_API_TOKEN" ]]; then
     error 'The environment variable PYPI_API_TOKEN is not set. Exiting.'
   fi
+  # Check before any publication step (tag push, PyPI upload) so finalize cannot stop half done.
+  if ! command -v svnmucc &> /dev/null; then
+    error 'svnmucc (part of Subversion) is required to finalize. Exiting.'
+  fi
 
   git config --global user.name "$GIT_NAME"
   git config --global user.email "$GIT_EMAIL"
@@ -141,10 +145,22 @@ if [[ "$1" == "finalize" ]]; then
   echo "Python Gravitino package uploaded"
   rm -fr gravitino
 
-  # Moves the binaries from dev directory to release directory.
+  # The RC Python package was staged for voting only; the final Python package is published
+  # to PyPI above. Drop the RC sdist and move the rest of the RC directory to dist/release in
+  # one SVN commit, so the RC sdist never appears in dist/release (or archive.apache.org) and
+  # is not lost from dist/dev if the write to dist/release is rejected.
+  rc_dir_url="$RELEASE_STAGING_LOCATION/$RELEASE_TAG"
+  rc_dir_files=$(svn ls "$rc_dir_url") || error "Failed to list $rc_dir_url"
+  rc_py_files=$(echo "$rc_dir_files" | grep "^apache_gravitino-${RELEASE_VERSION}rc[0-9][0-9]*\.tar\.gz" || true)
+  # svnmucc applies the operations in order within a single commit.
+  svnmucc_ops=(mv "$rc_dir_url" "$RELEASE_LOCATION/$RELEASE_VERSION")
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && svnmucc_ops+=(rm "$RELEASE_LOCATION/$RELEASE_VERSION/$f")
+  done <<< "$rc_py_files"
+
   echo "Moving Gravitino binaries to the release directory"
-  svn mv --username "$ASF_USERNAME" --password "$ASF_PASSWORD" -m"Apache Gravitino $RELEASE_VERSION" \
-    --no-auth-cache "$RELEASE_STAGING_LOCATION/$RELEASE_TAG" "$RELEASE_LOCATION/$RELEASE_VERSION"
+  svnmucc --username "$ASF_USERNAME" --password "$ASF_PASSWORD" --no-auth-cache \
+    -m"Apache Gravitino $RELEASE_VERSION" "${svnmucc_ops[@]}"
   echo "Gravitino binaries moved"
 
   # Update the KEYS file.
@@ -268,22 +284,16 @@ if [[ "$1" == "package" ]]; then
   rm -rf gravitino-$GRAVITINO_VERSION-bin/
 
   if ! is_dry_run; then
-    if [[ -z "$PYPI_API_TOKEN" ]]; then
-      error 'The environment variable PYPI_API_TOKEN is not set. Exiting.'
-    fi
-
-    echo "Uploading Gravitino Python package $RC_PYGRAVITINO_VERSION to PyPi"
-    twine upload -u __token__  -p $PYPI_API_TOKEN \
-      --repository-url https://upload.pypi.org/legacy/ \
-      --skip-existing \
-      "apache_gravitino-$RC_PYGRAVITINO_VERSION.tar.gz"
-
+    # The RC Python package is staged with the other release candidate artifacts in the
+    # ASF dev dist directory. It must not be uploaded to PyPI: only the final release is
+    # published to PyPI, in the finalize step.
     svn co --depth=empty $RELEASE_STAGING_LOCATION svn-gravitino
     rm -rf "svn-gravitino/${DEST_DIR_NAME}"
     mkdir -p "svn-gravitino/${DEST_DIR_NAME}"
 
     echo "Copying release tarballs"
     cp gravitino-* "svn-gravitino/${DEST_DIR_NAME}/"
+    cp apache_gravitino-$RC_PYGRAVITINO_VERSION.tar.gz* "svn-gravitino/${DEST_DIR_NAME}/"
     svn add "svn-gravitino/${DEST_DIR_NAME}"
 
     cd svn-gravitino

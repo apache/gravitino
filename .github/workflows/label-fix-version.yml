@@ -27,16 +27,31 @@
 #   so when a later RC is tagged, the issues fixed since the previous RC are
 #   moved to that release, e.g. v1.3.1-rc2 moves them from "1.3.2" to "1.3.1".
 #
-# The merge job uses pull_request_target so that PRs from forks get a token
-# that can write labels. It never checks out PR code, and all PR-controlled
-# values are passed through env to avoid script injection.
+# GitHub blocks pull_request_target in public repositories by default, so the
+# merge job runs on the push of the merged commits to the PR's base branch
+# instead and looks up the PRs that merged them. That push already happens in this
+# repository, so it gets a token that can write labels for PRs from forks too.
+# All event values are passed through env to avoid script injection.
+#
+# GitHub skips push workflows when a pushed commit message contains a skip
+# marker such as "[skip ci]" or "skip-checks: true", which can come in with
+# copied release notes. The next push then starts after that commit, so its PRs
+# are never labeled. To
+# replay a missed push, take the commits before and after it on the branch and
+# run, with a token that can write issues:
+#
+#   REPO=apache/gravitino BRANCH=main BEFORE_SHA=<sha before> \
+#     AFTER_SHA=<sha after> dev/ci/label_fix_version.sh push
+#
+# Set DRY_RUN=true first to print the writes instead of running them.
 
 name: Label issues with fix version
 
 on:
-  pull_request_target:
-    types: [closed]
   push:
+    # PRs can merge into any branch, including feature branches.
+    branches-ignore:
+      - 'dependabot/**'
     tags:
       - 'v*-rc*'
 
@@ -47,30 +62,25 @@ permissions:
 
 jobs:
   label-on-merge:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    if: github.repository == 'apache/gravitino' && github.ref_type == 'branch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # Only the trusted default branch, never the PR head.
-          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Label linked issues and assign the PR author
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
-        run: dev/ci/label_fix_version.sh merge
+          BRANCH: ${{ github.ref_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+        run: dev/ci/label_fix_version.sh push
 
   label-on-rc:
-    if: github.event_name == 'push'
+    if: github.repository == 'apache/gravitino' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
