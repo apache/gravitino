@@ -29,7 +29,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -101,30 +100,27 @@ final class ArticleTerms {
         live.put(row.getTermId(), row);
       }
     }
+    Set<Long> readTargets = new HashSet<>();
+    for (Edit edit : plan.edits()) {
+      for (String name : edit.names()) {
+        GlossaryTermPO row = live.get(plan.ids().get(GlossaryTermNames.key(name)));
+        if (row != null && requiresRead(edit, row, bindings)) {
+          readTargets.add(row.getTermId());
+        }
+      }
+    }
+    if (!readTargets.isEmpty()) {
+      readAccess.get().preloadTermDomains(lake, readTargets);
+    }
+
     Map<Long, CheckedEdit> checked = new LinkedHashMap<>();
     for (Edit edit : plan.edits()) {
-      // Editors may remove bound Terms and add approved Terms without reading their definitions.
-      Set<Long> requireRead =
-          edit.names().stream()
-              .map(GlossaryTermNames::key)
-              .map(plan.ids()::get)
-              .map(live::get)
-              .filter(Objects::nonNull)
-              .filter(
-                  row ->
-                      !edit.add() || !GlossaryTerm.Status.APPROVED.name().equals(row.getStatus()))
-              .map(GlossaryTermPO::getTermId)
-              .filter(id -> !bindings.contains(new Binding(TERM, id)))
-              .collect(Collectors.toSet());
-      if (!requireRead.isEmpty()) {
-        readAccess.get().preloadTermDomains(lake, requireRead);
-      }
       for (String name : edit.names()) {
         String key = GlossaryTermNames.key(name);
         GlossaryTermPO row = live.get(plan.ids().get(key));
         if (row == null
             || !key.equals(row.getNameKey())
-            || (requireRead.contains(row.getTermId()) && !readable(readAccess.get(), row))) {
+            || (requiresRead(edit, row, bindings) && !readable(readAccess.get(), row))) {
           throw missing(name);
         }
         checked.put(row.getTermId(), new CheckedEdit(edit.add(), row));
@@ -275,6 +271,12 @@ final class ArticleTerms {
       }
       after = rows.get(rows.size() - 1).getTermId();
     }
+  }
+
+  private static boolean requiresRead(Edit edit, GlossaryTermPO row, Set<Binding> bindings) {
+    // Editors may remove bound Terms and add approved Terms without reading their definitions.
+    return (!edit.add() || !GlossaryTerm.Status.APPROVED.name().equals(row.getStatus()))
+        && !bindings.contains(new Binding(TERM, row.getTermId()));
   }
 
   private static boolean readable(GlossaryAccess access, GlossaryTermPO row) {

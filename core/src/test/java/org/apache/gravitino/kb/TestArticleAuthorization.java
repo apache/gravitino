@@ -1449,9 +1449,56 @@ class TestArticleAuthorization extends TestJDBCBackend {
                       NoSuchTermException.class,
                       () -> manager.alterArticle(LAKE, "guide", guide.revisionToken(), add))
                   .getMessage());
+          // The later removal requires a read check on Budget. Its earlier approved add does not.
+          assertEquals(
+              "Term Unknown does not exist",
+              assertThrows(
+                      NoSuchTermException.class,
+                      () ->
+                          manager.alterArticle(
+                              LAKE,
+                              "guide",
+                              guide.revisionToken(),
+                              KnowledgeBaseArticleChange.addTerms("Budget", "Unknown"),
+                              KnowledgeBaseArticleChange.removeTerms("Budget")))
+                  .getMessage());
           assertEquals(
               List.of("Hours"), manager.listTermNamesForEdit(LAKE, "guide", 20, null).names());
           assertEquals(guide.revisionToken(), manager.loadArticle(LAKE, "guide").revisionToken());
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void splitTermRemovalsShareOneDomainLookup() throws Exception {
+    var glossary = new GlossaryManager(ids::incrementAndGet, true);
+    String[] names = {"Budget", "Cost", "Forecast", "Revenue"};
+    as(
+        "lakeOwner",
+        () -> {
+          for (String name : names) {
+            glossary.createTerm(LAKE, TermSpec.builder(name).build());
+          }
+          return manager.createArticle(LAKE, article("guide", ArticleStatus.PUBLISHED));
+        });
+    as(
+        "admin",
+        () -> {
+          var revision = manager.loadArticle(LAKE, "guide").revisionToken();
+          var grouped =
+              new KnowledgeBaseArticleChange[] {KnowledgeBaseArticleChange.removeTerms(names)};
+          var split =
+              Arrays.stream(names)
+                  .map(KnowledgeBaseArticleChange::removeTerms)
+                  .toArray(KnowledgeBaseArticleChange[]::new);
+          for (var changes : List.of(grouped, split)) {
+            try (var queries = ArticleQueries.record()) {
+              var result = manager.alterArticle(LAKE, "guide", revision, changes);
+              assertEquals(revision, result.revisionToken());
+              assertEquals(1, queries.count("listDomainNames"));
+            }
+            assertTrue(manager.listTermNamesForEdit(LAKE, "guide", 20, null).names().isEmpty());
+          }
           return null;
         });
   }

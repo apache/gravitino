@@ -134,8 +134,8 @@ public interface KnowledgeBaseArticleOperations {
    * @return the updated article with its editing token
    * @throws org.apache.gravitino.exceptions.NoSuchTermException if a named Term is missing, or an
    *     unreadable, unbound Term is requested for removal or for addition while unapproved
-   * @throws org.apache.gravitino.exceptions.UnapprovedTermException if a readable Term to bind is
-   *     not approved
+   * @throws org.apache.gravitino.exceptions.UnapprovedTermException if a new binding would be
+   *     created for a readable Term that is not approved
    * @throws ArticleRevisionConflictException if the token refers to another identity or a stale
    *     revision
    * @throws IllegalArgumentException if the token is malformed
