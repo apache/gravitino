@@ -18,53 +18,39 @@
  */
 package org.apache.gravitino.maintenance.optimizer.recommender.handler;
 
+import com.google.common.base.Preconditions;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
-import javax.annotation.Nullable;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.maintenance.optimizer.api.common.PartitionPath;
 import org.apache.gravitino.maintenance.optimizer.api.common.Strategy;
 import org.apache.gravitino.maintenance.optimizer.api.recommender.JobExecutionContext;
-import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyHandlerContext;
-import org.apache.gravitino.maintenance.optimizer.recommender.handler.manifest.ManifestRewriteExpressionContext;
+import org.apache.gravitino.maintenance.optimizer.recommender.statistics.ManifestRewriteTableStatistics;
 import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
 import org.apache.gravitino.rel.Table;
 
 /**
- * Strategy handler for Iceberg rewrite-manifests.
+ * Strategy handler that builds rewrite-manifests job contexts from table metadata and strategy
+ * settings.
  *
- * <p>Manifest-specific preparation (spec resolution, snapshot check, by-spec flattening) lives in
- * {@link ManifestRewriteExpressionContext}. Trigger and score evaluation reuse {@link
- * BaseExpressionStrategyHandler}, matching compaction / snapshot / orphan handlers.
+ * <p>By-spec collector output is projected to flat expression metrics by {@link
+ * ManifestRewriteTableStatistics} before this handler runs (same shape as compaction stats).
  */
-public final class ManifestRewriteStrategyHandler extends BaseExpressionStrategyHandler {
+public class ManifestRewriteStrategyHandler extends BaseExpressionStrategyHandler {
 
-  private int resolvedSpec;
-  @Nullable private Boolean useCaching;
+  /** Registered strategy type. */
+  public static final String NAME = IcebergRewriteManifestsContent.STRATEGY_TYPE_VALUE;
 
   @Override
   public Set<DataRequirement> dataRequirements() {
-    // Table-level only: keep isPartitionTable() false so evaluation uses flattened table stats.
-    return Set.of(DataRequirement.TABLE_METADATA, DataRequirement.TABLE_STATISTICS);
+    return EnumSet.of(DataRequirement.TABLE_METADATA, DataRequirement.TABLE_STATISTICS);
   }
 
   @Override
   public String strategyType() {
-    return IcebergRewriteManifestsContent.STRATEGY_TYPE_VALUE;
-  }
-
-  @Override
-  protected Optional<StrategyHandlerContext> prepareContext(StrategyHandlerContext context) {
-    Optional<ManifestRewriteExpressionContext.Prepared> prepared =
-        ManifestRewriteExpressionContext.prepare(context);
-    if (prepared.isEmpty()) {
-      return Optional.empty();
-    }
-    resolvedSpec = prepared.get().resolvedSpec();
-    useCaching = prepared.get().useCaching();
-    return Optional.of(prepared.get().handlerContext());
+    return NAME;
   }
 
   @Override
@@ -74,6 +60,11 @@ public final class ManifestRewriteStrategyHandler extends BaseExpressionStrategy
       Table tableMetadata,
       List<PartitionPath> partitions,
       Map<String, String> jobOptions) {
-    return new ManifestRewriteJobContext(nameIdentifier, resolvedSpec, useCaching);
+    Integer specId =
+        ManifestRewriteTableStatistics.resolveSpecId(strategy.rules(), tableMetadata.properties());
+    Preconditions.checkArgument(
+        specId != null, "spec_id must be set on the policy or resolvable from default-spec-id");
+    return new ManifestRewriteJobContext(
+        nameIdentifier, specId, ManifestRewriteTableStatistics.useCaching(strategy.rules()));
   }
 }

@@ -53,6 +53,7 @@ import org.apache.gravitino.maintenance.optimizer.recommender.handler.ManifestRe
 import org.apache.gravitino.maintenance.optimizer.recommender.handler.compaction.CompactionStrategyHandler;
 import org.apache.gravitino.maintenance.optimizer.recommender.handler.orphan.OrphanFileRemovalStrategyHandler;
 import org.apache.gravitino.maintenance.optimizer.recommender.handler.snapshot.SnapshotExpirationStrategyHandler;
+import org.apache.gravitino.maintenance.optimizer.recommender.statistics.ManifestRewriteTableStatistics;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
 import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
@@ -350,6 +351,15 @@ public class Recommender implements AutoCloseable {
     // Read metadata after statistics so the freshness check sees intervening snapshot changes.
     if (requirements.contains(DataRequirement.TABLE_METADATA)) {
       tableMetadata = tableMetadataProvider.tableMetadata(nameIdentifier);
+    }
+
+    // Rewrite-manifests collectors store by-spec maps; project to flat expression metrics so the
+    // handler matches compaction (BaseExpressionStrategyHandler + flat statistic names).
+    if (IcebergRewriteManifestsContent.STRATEGY_TYPE_VALUE.equals(strategy.strategyType())
+        && requirements.contains(DataRequirement.TABLE_STATISTICS)) {
+      statistics =
+          ManifestRewriteTableStatistics.toExpressionStatistics(
+              statistics, tableMetadata, strategy.rules());
     }
 
     return StrategyHandlerContext.builder(nameIdentifier, strategy)

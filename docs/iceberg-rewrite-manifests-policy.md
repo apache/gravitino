@@ -74,8 +74,10 @@ mismatched snapshot IDs produce no recommendation; recollect before evaluating a
 For a table without a snapshot, the collector publishes `-1` and Iceberg table metadata
 reports `none`. The provider must expose this metadata property to verify freshness.
 
-The handler reads the chosen spec's count and average from the same statistics response.
-A missing map or key produces no recommendation. An empty spec has count and average zero.
+Before strategy evaluation, the recommender projects the chosen spec's count and average into
+flat expression metrics (`custom-manifest-number` / `custom-avg-manifest-size`), matching how
+compaction stats are consumed by `BaseExpressionStrategyHandler`. A missing map or key produces
+no recommendation. An empty spec has count and average zero.
 Invalid policy rules or malformed measurements are logged and skipped for that table without
 aborting recommendations for other tables. Counts from other specs are ignored.
 
