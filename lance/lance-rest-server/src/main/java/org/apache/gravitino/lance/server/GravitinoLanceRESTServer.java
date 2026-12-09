@@ -89,7 +89,8 @@ public class GravitinoLanceRESTServer {
             new Thread(
                 () ->
                     shutdownWaiter.awaitStopped(
-                        serverConfig.get(ServerConfig.SERVER_SHUTDOWN_TIMEOUT))));
+                        ServerConfig.getServiceShutdownTimeout(
+                            serverConfig, LanceConfig.LANCE_CONFIG_PREFIX))));
     lanceRESTServer.join();
 
     LOG.info("Shutting down Gravitino Lance REST Server ... ");

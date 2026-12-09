@@ -44,12 +44,37 @@ public class ServerConfig extends Config {
           .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
           .createWithDefault(2000L);
 
+  /** The key, relative to a service prefix, of a standalone service's shutdown timeout. */
+  public static final String SHUTDOWN_TIMEOUT_KEY = "shutdown.timeout";
+
   public ServerConfig(boolean loadDefaults) {
     super(loadDefaults);
   }
 
   public ServerConfig() {
     this(true);
+  }
+
+  /**
+   * Returns the shutdown timeout of a standalone service, such as the Iceberg or Lance REST server.
+   * The service reads {@code <servicePrefix>shutdown.timeout}, for example {@code
+   * gravitino.iceberg-rest.shutdown.timeout}, and falls back to {@link #SERVER_SHUTDOWN_TIMEOUT}
+   * when that key is not set.
+   *
+   * @param config the configuration of the service
+   * @param servicePrefix the prefix of the service's keys, for example {@code
+   *     gravitino.iceberg-rest.}
+   * @return the shutdown timeout in milliseconds
+   */
+  public static int getServiceShutdownTimeout(Config config, String servicePrefix) {
+    ConfigEntry<Integer> entry =
+        new ConfigBuilder(servicePrefix + SHUTDOWN_TIMEOUT_KEY)
+            .doc("The stop idle timeout(millis) of a standalone Gravitino service")
+            .version("0.1.0")
+            .intConf()
+            .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
+            .createWithDefault(config.get(SERVER_SHUTDOWN_TIMEOUT));
+    return config.get(entry);
   }
 
   public static ServerConfig loadConfig(String confPath, String defaultConfigName) {

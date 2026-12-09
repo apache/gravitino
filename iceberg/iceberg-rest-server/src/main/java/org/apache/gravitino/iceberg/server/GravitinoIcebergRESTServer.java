@@ -92,7 +92,8 @@ public class GravitinoIcebergRESTServer {
             new Thread(
                 () ->
                     shutdownWaiter.awaitStopped(
-                        serverConfig.get(ServerConfig.SERVER_SHUTDOWN_TIMEOUT))));
+                        ServerConfig.getServiceShutdownTimeout(
+                            serverConfig, IcebergConfig.ICEBERG_CONFIG_PREFIX))));
     icebergRESTServer.join();
 
     LOG.info("Shutting down Gravitino Iceberg REST Server ... ");

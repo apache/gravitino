@@ -36,6 +36,40 @@ import org.junit.jupiter.api.Test;
 
 public class TestServerConfig {
 
+  private static final String SERVICE_PREFIX = "gravitino.iceberg-rest.";
+
+  @Test
+  public void testServiceShutdownTimeoutReadsServiceKey() {
+    ServerConfig config = new ServerConfig(false);
+    config.set(ServerConfig.SERVER_SHUTDOWN_TIMEOUT, 5000);
+    Properties properties = new Properties();
+    properties.setProperty(SERVICE_PREFIX + ServerConfig.SHUTDOWN_TIMEOUT_KEY, "12000");
+    config.loadFromProperties(properties);
+
+    Assertions.assertEquals(12000, ServerConfig.getServiceShutdownTimeout(config, SERVICE_PREFIX));
+  }
+
+  @Test
+  public void testServiceShutdownTimeoutFallsBackToServerKey() {
+    ServerConfig config = new ServerConfig(false);
+    Assertions.assertEquals(3000, ServerConfig.getServiceShutdownTimeout(config, SERVICE_PREFIX));
+
+    config.set(ServerConfig.SERVER_SHUTDOWN_TIMEOUT, 5000);
+    Assertions.assertEquals(5000, ServerConfig.getServiceShutdownTimeout(config, SERVICE_PREFIX));
+  }
+
+  @Test
+  public void testServiceShutdownTimeoutRejectsInvalidValue() {
+    ServerConfig config = new ServerConfig(false);
+    Properties properties = new Properties();
+    properties.setProperty(SERVICE_PREFIX + ServerConfig.SHUTDOWN_TIMEOUT_KEY, "0");
+    config.loadFromProperties(properties);
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> ServerConfig.getServiceShutdownTimeout(config, SERVICE_PREFIX));
+  }
+
   @Test
   public void checkGravitinoConfFile()
       throws NoSuchFieldException, IllegalAccessException, IOException {
