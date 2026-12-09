@@ -170,7 +170,8 @@ public interface Domain extends Auditable {
   /**
    * Unpublishes the domain, making it visible only to the users who can manage it. A domain can be
    * unpublished only when it has no published sub-domains. Unpublishing a draft domain has no
-   * effect. The built-in {@link #GENERAL} domain cannot be unpublished.
+   * effect, except that unpublishing the built-in {@link #GENERAL} domain is always rejected, even
+   * when it is a draft from an earlier release.
    *
    * @return The unpublished domain.
    * @throws NoSuchDomainException If the domain does not exist or is not visible to the caller.
@@ -182,7 +183,8 @@ public interface Domain extends Auditable {
   /**
    * Attaches this domain as a sub-domain of the given parent. If this domain is a sub-domain of
    * another domain, it is moved under the given parent. Attaching to the current parent has no
-   * effect. The backing tag is not renamed.
+   * effect, except that attaching to the built-in {@link #GENERAL} domain is always rejected, even
+   * for a sub-domain that an earlier release put under it. The backing tag is not renamed.
    *
    * <p>Since privileges on a parent, and its ownership, apply to its sub-domains, attaching or
    * moving changes who can see and manage this domain without any grant changing: those of the old

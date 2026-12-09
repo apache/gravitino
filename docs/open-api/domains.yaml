@@ -27,7 +27,7 @@ paths:
       summary: List domains
       operationId: listDomains
       description: >-
-        List all visible top-level domains and subdomains in this metalake. Names are unique across both levels and are literal strings, not hierarchy paths. Published domains require USE_DOMAIN, except the built-in General domain, which every metalake user can read unless USE_DOMAIN is denied; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
+        List all visible top-level domains and subdomains in this metalake. Names are unique across both levels and are literal strings, not hierarchy paths. Published domains require USE_DOMAIN, except a published built-in General domain, which every metalake user can read unless USE_DOMAIN is denied; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
       parameters:
         - name: details
           in: query
@@ -117,7 +117,7 @@ paths:
       summary: Get a domain
       operationId: getDomain
       description: >-
-        Get a domain. MANAGE_DOMAIN includes USE_DOMAIN. Owners of the domain, its current parent or the metalake bypass privilege denies. Published domains require USE_DOMAIN, except the built-in General domain, which every metalake user can read unless USE_DOMAIN is denied; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
+        Get a domain. MANAGE_DOMAIN includes USE_DOMAIN. Owners of the domain, its current parent or the metalake bypass privilege denies. Published domains require USE_DOMAIN, except a published built-in General domain, which every metalake user can read unless USE_DOMAIN is denied; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
       responses:
         "200":
           description: Successful domain operation.
@@ -195,7 +195,7 @@ paths:
       summary: Publish or unpublish a domain
       operationId: setDomainStatus
       description: >-
-        Sets the domain status and returns its snapshot. Publishing requires a published parent; unpublishing requires no published subdomains. The built-in General domain cannot be unpublished. Setting the current status is a no-op. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Hidden drafts return 404; other permission failures return 403.
+        Sets the domain status and returns its snapshot. Publishing requires a published parent; unpublishing requires no published subdomains. Setting the current status is a no-op, except that unpublishing the built-in General domain is always rejected, even when it is a draft from an earlier release. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:
@@ -421,7 +421,7 @@ paths:
       summary: List subdomains
       operationId: listSubdomains
       description: >-
-        List subdomains. Published domains require USE_DOMAIN, except the built-in General domain, which every metalake user can read unless USE_DOMAIN is denied; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
+        List subdomains. Published domains require USE_DOMAIN; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
       parameters:
         - name: details
           in: query

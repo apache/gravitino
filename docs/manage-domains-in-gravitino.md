@@ -316,7 +316,8 @@ the `General` domain of each upgraded metalake and adjust it yourself:
 - **Status.** If `General` was unpublished, it is a draft and only its managers can see it.
   Publish it again; it then cannot be unpublished.
 - **Subdomains.** If domains were created under or attached to `General`, they stay there.
-  Detach them or attach them to another parent; no new subdomain can be added under `General`.
+  Detach them or attach them to another parent. No subdomain can be added under `General`, and
+  attaching one of them to `General` again is rejected even though it is already the parent.
 
 ### Delete a Domain
 
@@ -453,7 +454,8 @@ Attach Planning_US under Finance, replacing any current parent. The destination 
 and cannot be the domain itself. The built-in `General` domain and domains with children must
 stay top-level, and no domain can be attached under `General`. A published child requires a
 published destination. Tags and assignments remain intact. Membership roll-ups and inherited
-permissions follow the new parent immediately. Attaching to the current parent is a no-op.
+permissions follow the new parent immediately. Attaching to the current parent is a no-op, except
+that attaching to `General` is always rejected.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

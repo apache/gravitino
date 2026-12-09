@@ -230,7 +230,7 @@ public class DomainIT extends BaseIT {
     assertTrue(general.backingTag().isEmpty());
     assertTrue(Arrays.asList(metalake.listDomains()).contains(Domain.GENERAL));
 
-    // It is always published: publishing again changes nothing, unpublishing is rejected.
+    // It cannot be unpublished; publishing it again changes nothing.
     assertEquals(Domain.Status.PUBLISHED, general.publish().status());
     assertThrows(IllegalArgumentException.class, general::unpublish);
     assertEquals(Domain.Status.PUBLISHED, metalake.getDomain(Domain.GENERAL).status());

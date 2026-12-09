@@ -677,7 +677,7 @@ public class TestDomainManager {
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
 
-    // General is always published.
+    // General cannot be unpublished.
     IllegalArgumentException unpublish =
         Assertions.assertThrows(
             IllegalArgumentException.class,
@@ -731,17 +731,26 @@ public class TestDomainManager {
             Domain.Status.DRAFT,
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build(),
             state -> {});
-    Assertions.assertEquals(
-        Domain.Status.DRAFT, domainManager.getDomain(METALAKE, Domain.GENERAL).status());
+    try {
+      Assertions.assertEquals(
+          Domain.Status.DRAFT, domainManager.getDomain(METALAKE, Domain.GENERAL).status());
+      // Unpublishing it is rejected even while it is a draft.
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> domainManager.unpublishDomain(METALAKE, Domain.GENERAL));
 
-    // An administrator can publish it again, and then cannot unpublish it.
-    Assertions.assertEquals(
-        Domain.Status.PUBLISHED, domainManager.publishDomain(METALAKE, Domain.GENERAL).status());
-    Assertions.assertThrows(
-        IllegalArgumentException.class,
-        () -> domainManager.unpublishDomain(METALAKE, Domain.GENERAL));
-    Assertions.assertEquals(
-        Domain.Status.PUBLISHED, domainManager.getDomain(METALAKE, Domain.GENERAL).status());
+      // An administrator can publish it again, and then cannot unpublish it.
+      Assertions.assertEquals(
+          Domain.Status.PUBLISHED, domainManager.publishDomain(METALAKE, Domain.GENERAL).status());
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> domainManager.unpublishDomain(METALAKE, Domain.GENERAL));
+      Assertions.assertEquals(
+          Domain.Status.PUBLISHED, domainManager.getDomain(METALAKE, Domain.GENERAL).status());
+    } finally {
+      // Later tests expect a published General.
+      domainManager.publishDomain(METALAKE, Domain.GENERAL);
+    }
   }
 
   @Test

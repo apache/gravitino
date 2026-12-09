@@ -239,7 +239,7 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         self.assertIsNone(general.backing_tag())
         self.assertIn(GENERAL, self.lake.list_domains())
 
-        # It is always published: publishing again changes nothing, unpublishing fails.
+        # It cannot be unpublished; publishing it again changes nothing.
         self.assertEqual(Domain.Status.PUBLISHED, general.publish().status())
         with self.assertRaises(IllegalArgumentException):
             general.unpublish()
