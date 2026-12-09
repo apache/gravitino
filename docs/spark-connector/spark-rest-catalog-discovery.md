@@ -178,3 +178,16 @@ an invalid opted-in catalog is logged and skipped without changing its headers o
 catalog initialization. Explicit header keys keep their original spelling, so credentials can be
 updated through `SparkSession.conf` before the catalog is first used. With `failFast=true`, invalid
 configuration aborts initialization.
+
+If no explicit Authorization header was configured at startup, the plugin generates
+`headers.Authorization`. To override that generated default before the first catalog access, use
+that exact key spelling:
+
+```java
+spark.conf().set("spark.sql.catalog.sales.headers.Authorization", "Bearer replacement-token");
+```
+
+Using another spelling such as `headers.AUTHORIZATION` adds a separate Spark configuration key;
+its precedence over the generated default is undefined. If an explicit header was already present
+at startup, update its original key spelling instead. Changes after Spark has initialized the catalog
+are not applied to that catalog instance.

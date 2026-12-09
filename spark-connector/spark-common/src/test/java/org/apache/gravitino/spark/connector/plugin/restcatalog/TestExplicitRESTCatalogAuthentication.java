@@ -22,6 +22,7 @@ package org.apache.gravitino.spark.connector.plugin.restcatalog;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.net.URL;
@@ -81,6 +82,24 @@ public class TestExplicitRESTCatalogAuthentication {
                 .filter(key -> "headers.x-region".equalsIgnoreCase(key))
                 .count());
       }
+    }
+  }
+
+  @Test
+  void testGeneratedAuthorizationCanBeOverriddenBeforeFirstCatalogUse() throws IOException {
+    try (SparkSession session = sessionBuilder().getOrCreate()) {
+      String authorizationKey = CATALOG_PREFIX + "headers.Authorization";
+      assertTrue(session.conf().get(authorizationKey).startsWith("Basic "));
+      session.conf().set(authorizationKey, "Bearer replacement");
+      session.conf().set("spark.sql.catalog.sales", InspectingCatalog.class.getName());
+      InspectingCatalog catalog =
+          (InspectingCatalog) session.sessionState().catalogManager().catalog("sales");
+      assertEquals("Bearer replacement", catalog.options.get("headers.Authorization"));
+      assertEquals(
+          1,
+          catalog.options.asCaseSensitiveMap().keySet().stream()
+              .filter(key -> "headers.Authorization".equalsIgnoreCase(key))
+              .count());
     }
   }
 

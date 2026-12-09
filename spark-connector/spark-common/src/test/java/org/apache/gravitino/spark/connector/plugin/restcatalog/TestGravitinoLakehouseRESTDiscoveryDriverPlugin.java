@@ -149,6 +149,27 @@ public class TestGravitinoLakehouseRESTDiscoveryDriverPlugin {
   }
 
   @Test
+  void testExplicitCatalogOptionsAreGroupedWithoutMixingCatalogNames() {
+    SparkConf conf = new SparkConf(false).set("spark.plugins", DISCOVERY_PLUGIN);
+    List<String> names = Arrays.asList("sales", "sales.eu", "sales_eu", "other");
+    for (String name : names) {
+      SparkConf catalog = explicitConf(name, "impl");
+      for (Tuple2<String, String> option : catalog.getAllWithPrefix(CATALOG_PREFIX)) {
+        conf.set(CATALOG_PREFIX + option._1(), option._2());
+      }
+      if ("sales_eu".equals(name)) {
+        conf.set(CATALOG_PREFIX + name + ".headers.Authorization", "Bearer explicit");
+      }
+    }
+    driver().initialize(conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "alice");
+    for (String name : names) {
+      assertEquals(
+          "sales_eu".equals(name) ? "Bearer explicit" : "Basic YWxpY2U6dW51c2Vk",
+          conf.get(CATALOG_PREFIX + name + ".headers.Authorization"));
+    }
+  }
+
+  @Test
   void testExplicitAuthenticationFailuresAreIsolatedPerCatalog() {
     for (String failure : Arrays.asList("headers", "boolean", "user")) {
       for (boolean failFast : Arrays.asList(false, true)) {
