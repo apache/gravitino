@@ -105,7 +105,7 @@ public interface GlossaryTermBindingMapper {
   List<GlossaryTermBindingPO> listByTable(
       @Param("metalakeId") long metalakeId, @Param("tableId") long tableId);
 
-  /** Lists live bindings belonging to all live metrics of a semantic model. */
+  /** Lists live bindings on a semantic model and its live metrics. */
   @Options(useCache = false, flushCache = FlushCachePolicy.TRUE)
   @SelectProvider(
       type = GlossaryTermBindingSQLProviderFactory.class,

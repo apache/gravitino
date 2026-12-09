@@ -112,6 +112,8 @@ dependencies {
   testImplementation(libs.testcontainers.postgresql)
 
   testRuntimeOnly(libs.junit.jupiter.engine)
+
+  "sharedLibGroup"(project(":catalogs:hadoop3-client-libs"))
 }
 
 tasks {
