@@ -122,7 +122,9 @@ paths:
         Creation requires effective CREATE_DEFINITION at the destination. Selecting a domain other than General also
         requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
         The server generates a name from the title if the caller omits it. New Term bindings
-        require approved Terms.
+        require approved Terms. Article creators can bind an approved Term by exact name
+        even when they lack permission to read its definition. A request to bind an unreadable,
+        unapproved Term returns the same 404 as a missing Term.
       requestBody:
         required: true
         content:
@@ -182,7 +184,10 @@ paths:
         the Article identity and revision. Changing the governing domain requires Article edit access and
         effective CREATE_DEFINITION at the final destination. A new destination other than General also
         requires domain read access (USE_DOMAIN for a published domain or MANAGE_DOMAIN for a draft).
-        Clearing the list moves the Article to General.
+        Clearing the list moves the Article to General. Article editors may add approved Terms
+        and remove existing Term bindings by exact name across Term read scopes.
+        Removing an unreadable, unbound Term returns the same 404 as a missing Term.
+        The same applies when adding an unreadable, unbound Term whose status is not approved.
         A matching no-op preserves the revision.
       requestBody:
         required: true
@@ -228,6 +233,76 @@ paths:
           $ref: "#/components/responses/MetalakeNotInUse"
         5XX:
           $ref: "#/components/responses/ServerError"
+  "/metalakes/{metalake}/kb-articles/{article}/revisions":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - $ref: "#/components/parameters/article"
+    get:
+      operationId: listKnowledgeBaseArticleRevisions
+      tags: [knowledge-base]
+      summary: List committed Article revision summaries
+      description: Returns readable revisions newest first. OSS retains only the current revision.
+      parameters:
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 20}
+        - in: query
+          name: offset
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        "200":
+          description: A page of visible revisions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArticleRevisionListResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: ./openapi.yaml#/components/responses/ForbiddenErrorResponse
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
+        5XX:
+          $ref: "#/components/responses/ServerError"
+
+  "/metalakes/{metalake}/kb-articles/{article}/revisions/{revision}":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - $ref: "#/components/parameters/article"
+      - in: path
+        name: revision
+        required: true
+        schema: {type: integer, format: int64, minimum: 1}
+    get:
+      operationId: getKnowledgeBaseArticleRevision
+      tags: [knowledge-base]
+      summary: Read a committed Article revision
+      description: Returns the stored source and visible relation previews from one snapshot.
+        A missing or hidden revision returns 404.
+      responses:
+        "200":
+          description: The selected revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArticleRevisionResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: ./openapi.yaml#/components/responses/ForbiddenErrorResponse
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
+        5XX:
+          $ref: "#/components/responses/ServerError"
+
   "/metalakes/{metalake}/kb-articles/{article}/content":
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/metalake
@@ -276,6 +351,51 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ArticleTermBindingsResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: ./openapi.yaml#/components/responses/ForbiddenErrorResponse
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
+        5XX:
+          $ref: "#/components/responses/ServerError"
+  "/metalakes/{metalake}/kb-articles/{article}/terms/names":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - $ref: "#/components/parameters/article"
+    get:
+      operationId: listKnowledgeBaseArticleTermNamesForEdit
+      tags: [knowledge-base]
+      summary: List bound Term names for editing an Article
+      description: Requires Article edit permission. Returns the names of all live bound Terms
+        in stable Term ID order, including Terms whose definitions the caller cannot read.
+        Omit cursor on the first request. When hasMore is true, pass nextCursor as cursor on
+        the next request for the same Article.
+      parameters:
+        - $ref: "#/components/parameters/bindingLimit"
+        - name: cursor
+          in: query
+          description: Continuation from the preceding page of bound names.
+          schema: {type: string, minLength: 1}
+      responses:
+        "200":
+          description: Bound names with continuation for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, names, hasMore]
+                properties:
+                  code: {type: integer, enum: [0]}
+                  names: {$ref: "#/components/schemas/Names"}
+                  hasMore: {type: boolean}
+                  nextCursor:
+                    type: string
+                    description: Cursor following the last returned Term. Present only when hasMore is true.
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -366,12 +486,12 @@ components:
     bindingLimit:
       in: query
       name: limit
-      description: Maximum number of readable entries per binding list.
+      description: Maximum number of entries in the requested binding view.
       schema: {type: integer, format: int32, minimum: 1, maximum: 1000, default: 20}
     bindingOffset:
       in: query
       name: offset
-      description: Number of readable entries to skip in each binding list.
+      description: Number of entries to skip in the requested binding view.
       schema: {type: integer, format: int32, minimum: 0, default: 0}
     article:
       in: path
@@ -640,10 +760,10 @@ components:
           items:
             $ref: "#/components/schemas/ArticleSummary"
         hasMore: {type: boolean}
-    ArticleMetadata:
+    ArticleSnapshotMetadata:
       type: object
       required: [name, title, status, domains, terms, termsHasMore, objects, objectsHasMore,
-                 synonyms, properties, owner, audit_info, revisionToken]
+                 synonyms, properties, owner, audit_info]
       properties:
         name: {type: string}
         title: {type: string}
@@ -667,9 +787,43 @@ components:
           $ref: "#/components/schemas/ArticleOwner"
         audit_info:
           $ref: ./openapi.yaml#/components/schemas/Audit
-        revisionToken:
-          type: string
-          description: Opaque token for conditional updates.
+    ArticleMetadata:
+      allOf:
+        - $ref: "#/components/schemas/ArticleSnapshotMetadata"
+        - type: object
+          required: [revisionToken]
+          properties:
+            revisionToken:
+              type: string
+              description: Opaque token for conditional updates.
+    ArticleRevisionResponse:
+      type: object
+      required: [code, revision, article, body]
+      properties:
+        code: {type: integer, enum: [0]}
+        revision: {type: integer, format: int64, minimum: 1}
+        article:
+          $ref: "#/components/schemas/ArticleSnapshotMetadata"
+        body:
+          $ref: "#/components/schemas/ArticleBody"
+    ArticleRevisionListResponse:
+      type: object
+      required: [code, revisions, hasMore]
+      properties:
+        code: {type: integer, enum: [0]}
+        hasMore: {type: boolean}
+        revisions:
+          type: array
+          items:
+            type: object
+            required: [revision, title, status, audit_info]
+            properties:
+              revision: {type: integer, format: int64, minimum: 1}
+              title: {type: string}
+              status:
+                $ref: "#/components/schemas/ArticleStatus"
+              audit_info:
+                $ref: ./openapi.yaml#/components/schemas/Audit
     ArticleResponse:
       type: object
       required: [code, article]
@@ -740,7 +894,7 @@ components:
           schema:
             $ref: ./openapi.yaml#/components/schemas/ErrorModel
     WriteConflict:
-      description: Conflicting name or revision, a new binding to an unapproved Term, or a metalake that is not in use.
+      description: Conflicting name or revision, a new binding to a readable but unapproved Term, or a metalake that is not in use.
       content:
         application/json:
           schema:
