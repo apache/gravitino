@@ -23,35 +23,47 @@ import static org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants.DE
 
 import com.google.common.base.Preconditions;
 import java.math.BigInteger;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
+import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.maintenance.optimizer.api.common.PartitionPath;
 import org.apache.gravitino.maintenance.optimizer.api.common.StatisticEntry;
+import org.apache.gravitino.maintenance.optimizer.api.common.Strategy;
+import org.apache.gravitino.maintenance.optimizer.api.recommender.JobExecutionContext;
 import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyEvaluation;
-import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyHandler;
 import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyHandlerContext;
 import org.apache.gravitino.maintenance.optimizer.common.IcebergManifestStatistics;
-import org.apache.gravitino.maintenance.optimizer.recommender.handler.manifest.ManifestRewriteScoreEvaluator;
-import org.apache.gravitino.maintenance.optimizer.recommender.handler.manifest.ManifestRewriteTriggerEvaluator;
+import org.apache.gravitino.maintenance.optimizer.common.StatisticEntryImpl;
 import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
 import org.apache.gravitino.policy.PolicyContents;
+import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.stats.StatisticValue;
 import org.apache.gravitino.stats.StatisticValues;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Evaluates a complete manifest measurement for exactly one resolved partition spec. */
-public final class ManifestRewriteStrategyHandler implements StrategyHandler {
+/**
+ * Evaluates a complete manifest measurement for exactly one resolved partition spec.
+ *
+ * <p>Resolves the target Iceberg partition spec, verifies snapshot freshness, and flattens by-spec
+ * statistics into {@code custom-manifest-number} / {@code custom-avg-manifest-size} so trigger and
+ * score expressions share {@link BaseExpressionStrategyHandler} with other maintenance strategies.
+ */
+public final class ManifestRewriteStrategyHandler extends BaseExpressionStrategyHandler {
   private static final Logger LOG = LoggerFactory.getLogger(ManifestRewriteStrategyHandler.class);
 
-  private StrategyEvaluation evaluation = StrategyEvaluation.NO_EXECUTION;
+  private boolean ready;
+  private int resolvedSpec;
+  @Nullable private Boolean useCaching;
 
   @Override
   public Set<DataRequirement> dataRequirements() {
+    // Table-level only: keep isPartitionTable() false so evaluation uses flattened table stats.
     return Set.of(DataRequirement.TABLE_METADATA, DataRequirement.TABLE_STATISTICS);
   }
 
@@ -62,7 +74,7 @@ public final class ManifestRewriteStrategyHandler implements StrategyHandler {
 
   @Override
   public void initialize(StrategyHandlerContext context) {
-    evaluation = StrategyEvaluation.NO_EXECUTION;
+    ready = false;
     Objects.requireNonNull(context, "context");
     Preconditions.checkArgument(
         strategyType().equals(context.strategy().strategyType()),
@@ -72,14 +84,19 @@ public final class ManifestRewriteStrategyHandler implements StrategyHandler {
         IcebergRewriteManifestsContent.JOB_TEMPLATE_NAME_VALUE.equals(
             context.strategy().jobTemplateName()),
         "Unexpected manifest rewrite job template");
+    if (context.tableMetadata().isEmpty()) {
+      LOG.info(
+          "Skipping manifest rewrite for {}: table metadata is required", context.nameIdentifier());
+      return;
+    }
+
     Map<String, Object> rules = context.strategy().rules();
     Integer requestedSpec = requestedSpec(rules);
-    Integer resolvedSpec =
+    Integer resolved =
         requestedSpec != null
             ? requestedSpec
-            : parseDefaultSpecId(
-                context.tableMetadata().map(table -> table.properties()).orElse(null));
-    if (resolvedSpec == null) {
+            : parseDefaultSpecId(context.tableMetadata().get().properties());
+    if (resolved == null) {
       LOG.warn(
           "Skipping manifest rewrite policy {} for {}: cannot resolve Iceberg {} from table metadata",
           context.strategy().name(),
@@ -87,6 +104,7 @@ public final class ManifestRewriteStrategyHandler implements StrategyHandler {
           DEFAULT_SPEC_ID);
       return;
     }
+
     IcebergRewriteManifestsContent content =
         PolicyContents.icebergRewriteManifests(
             longRule(rules, IcebergRewriteManifestsContent.MANIFEST_COUNT_THRESHOLD),
@@ -94,6 +112,7 @@ public final class ManifestRewriteStrategyHandler implements StrategyHandler {
             booleanRule(rules, IcebergRewriteManifestsContent.USE_CACHING),
             longRule(rules, IcebergRewriteManifestsContent.MANIFEST_TARGET_SIZE_BYTES));
     content.validate();
+
     Map<String, StatisticValue<?>> statistics = new LinkedHashMap<>();
     for (StatisticEntry<?> entry : context.tableStatistics()) {
       Preconditions.checkArgument(
@@ -108,42 +127,94 @@ public final class ManifestRewriteStrategyHandler implements StrategyHandler {
       return;
     }
     Optional<IcebergManifestStatistics> measurement =
-        IcebergManifestStatistics.fromStatistics(statistics, resolvedSpec);
+        IcebergManifestStatistics.fromStatistics(statistics, resolved);
     if (measurement.isEmpty()) {
       LOG.info(
           "Collect manifest statistics for spec {} of {} before evaluating",
-          resolvedSpec,
+          resolved,
           context.nameIdentifier());
       return;
     }
+
     IcebergManifestStatistics values = measurement.get();
-    // Default rules from typed content, then overlay strategy rules so a custom trigger-expr
-    // matches the TMS in-Spark gate (ManifestRewriteTriggerEvaluator / MaintenanceTriggerGate).
-    Map<String, Object> evalRules = new LinkedHashMap<>(content.rules());
-    evalRules.putAll(rules);
-    Map<String, Object> metrics = new HashMap<>();
-    metrics.put(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC, values.count());
-    metrics.put(IcebergRewriteManifestsContent.AVG_MANIFEST_SIZE_METRIC, values.averageSize());
-    if (ManifestRewriteTriggerEvaluator.shouldMaintain(evalRules, metrics)) {
-      long score = ManifestRewriteScoreEvaluator.score(evalRules, metrics);
-      if (score > 0) {
-        evaluation =
-            new StrategyEvaluationImpl(
-                score,
-                new ManifestRewriteJobContext(
-                    context.nameIdentifier(), resolvedSpec, content.useCaching()));
-      }
-    }
+    // Typed defaults first so custom content can override trigger-expr / score-expr while keeping
+    // numeric bindings and default score when omitted (matches prior evalRules overlay).
+    Map<String, Object> defaults = new LinkedHashMap<>(content.rules());
+    Strategy strategyWithDefaults = withMergedRules(context.strategy(), defaults);
+    List<StatisticEntry<?>> flattened =
+        List.of(
+            new StatisticEntryImpl<>(
+                IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC,
+                StatisticValues.longValue(values.count())),
+            new StatisticEntryImpl<>(
+                IcebergRewriteManifestsContent.AVG_MANIFEST_SIZE_METRIC,
+                StatisticValues.doubleValue(values.averageSize())));
+
+    resolvedSpec = resolved;
+    useCaching = content.useCaching();
+    super.initialize(
+        StrategyHandlerContext.builder(context.nameIdentifier(), strategyWithDefaults)
+            .withTableMetadata(context.tableMetadata().get())
+            .withTableStatistics(flattened)
+            .build());
+    ready = true;
   }
 
   @Override
   public boolean shouldTrigger() {
-    return evaluation.jobExecutionContext().isPresent();
+    return ready && super.shouldTrigger();
   }
 
   @Override
   public StrategyEvaluation evaluate() {
-    return evaluation;
+    return ready ? super.evaluate() : StrategyEvaluation.NO_EXECUTION;
+  }
+
+  @Override
+  protected JobExecutionContext buildJobExecutionContext(
+      NameIdentifier nameIdentifier,
+      Strategy strategy,
+      Table tableMetadata,
+      List<PartitionPath> partitions,
+      Map<String, String> jobOptions) {
+    return new ManifestRewriteJobContext(nameIdentifier, resolvedSpec, useCaching);
+  }
+
+  private static Strategy withMergedRules(Strategy base, Map<String, Object> defaults) {
+    Map<String, Object> merged = new LinkedHashMap<>(defaults);
+    merged.putAll(base.rules());
+    Map<String, Object> rules = Map.copyOf(merged);
+    return new Strategy() {
+      @Override
+      public String name() {
+        return base.name();
+      }
+
+      @Override
+      public String strategyType() {
+        return base.strategyType();
+      }
+
+      @Override
+      public Map<String, String> properties() {
+        return base.properties();
+      }
+
+      @Override
+      public Map<String, Object> rules() {
+        return rules;
+      }
+
+      @Override
+      public Map<String, String> jobOptions() {
+        return base.jobOptions();
+      }
+
+      @Override
+      public String jobTemplateName() {
+        return base.jobTemplateName();
+      }
+    };
   }
 
   private static boolean hasCurrentSnapshot(

@@ -20,6 +20,7 @@ package org.apache.gravitino.maintenance.optimizer.recommender.handler;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.NameIdentifier;
@@ -45,23 +46,28 @@ import org.mockito.Mockito;
 class TestManifestRewriteStrategyHandler {
   @ParameterizedTest
   @CsvSource({
-    "0,0,false",
-    "99,1,false",
-    "99,8388608,false",
-    "100,1,true",
-    "100,8388608,false",
-    "500,1,true",
-    "500,8388608,false",
-    "501,1048576,true"
+    // count, averageBytes, trigger, enqueue (score > 0)
+    "0,0,false,false",
+    "99,1,false,false",
+    "99,8388608,false,false",
+    "100,1,true,true",
+    "100,8388608,true,false",
+    "500,1,true,true",
+    "500,8388608,true,false",
+    "501,1048576,true,true"
   })
-  void testBoundaries(long count, double average, boolean trigger) {
+  void testBoundaries(long count, double average, boolean trigger, boolean enqueue) {
     ManifestRewriteStrategyHandler handler = new ManifestRewriteStrategyHandler();
     handler.initialize(
         context(PolicyContents.icebergRewriteManifests(null, 1, null), statistics(count, average)));
     Assertions.assertEquals(trigger, handler.shouldTrigger());
-    Assertions.assertEquals(trigger, handler.evaluate().jobExecutionContext().isPresent());
+    // BaseExpressionStrategyHandler evaluates score independently of trigger; Recommender gates on
+    // shouldTrigger() first. Only assert enqueue when the trigger gate would open.
     if (trigger) {
-      Assertions.assertTrue(handler.evaluate().score() > 0);
+      Assertions.assertEquals(enqueue, handler.evaluate().jobExecutionContext().isPresent());
+      if (enqueue) {
+        Assertions.assertTrue(handler.evaluate().score() > 0);
+      }
     }
   }
 
@@ -364,8 +370,11 @@ class TestManifestRewriteStrategyHandler {
   }
 
   private static PolicyContent customContent(Map<String, Object> rules) {
+    Map<String, Object> merged =
+        new LinkedHashMap<>(PolicyContents.icebergRewriteManifests().rules());
+    merged.putAll(rules);
     return PolicyContents.custom(
-        rules,
+        merged,
         PolicyContents.icebergRewriteManifests().supportedObjectTypes(),
         PolicyContents.icebergRewriteManifests().properties());
   }

@@ -74,8 +74,9 @@ class TestManifestRewriteRecommendation {
                     StatisticValues.objectValue(Map.of("7", StatisticValues.longValue(500)))),
                 new StatisticEntryImpl<>(
                     IcebergManifestStatistics.AVG_MANIFEST_SIZE,
+                    // Below default target (8 MiB) so default score-expr is positive.
                     StatisticValues.objectValue(
-                        Map.of("7", StatisticValues.doubleValue(16 * 1024 * 1024)))),
+                        Map.of("7", StatisticValues.doubleValue(1024 * 1024)))),
                 new StatisticEntryImpl<>(
                     IcebergManifestStatistics.SNAPSHOT_ID, StatisticValues.longValue(1))));
     TableMetadataProvider metadata = Mockito.mock(TableMetadataProvider.class);
