@@ -26,6 +26,7 @@ import io.delta.kernel.types.DataType;
 import io.delta.kernel.types.DateType;
 import io.delta.kernel.types.DecimalType;
 import io.delta.kernel.types.DoubleType;
+import io.delta.kernel.types.FieldMetadata;
 import io.delta.kernel.types.FloatType;
 import io.delta.kernel.types.IntegerType;
 import io.delta.kernel.types.LongType;
@@ -37,30 +38,91 @@ import io.delta.kernel.types.StructType;
 import io.delta.kernel.types.TimestampNTZType;
 import io.delta.kernel.types.TimestampType;
 import io.delta.kernel.types.VariantType;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 
 /** Converts Delta Kernel schemas into Gravitino columns, retaining nested nullability. */
 final class DeltaSchema {
-  private static final Map<Class<? extends DataType>, Type> PRIMITIVES =
+  private static final Map<DataType, Type> PRIMITIVES =
       Map.ofEntries(
-          Map.entry(BooleanType.class, Types.BooleanType.get()),
-          Map.entry(ByteType.class, Types.ByteType.get()),
-          Map.entry(ShortType.class, Types.ShortType.get()),
-          Map.entry(IntegerType.class, Types.IntegerType.get()),
-          Map.entry(LongType.class, Types.LongType.get()),
-          Map.entry(FloatType.class, Types.FloatType.get()),
-          Map.entry(DoubleType.class, Types.DoubleType.get()),
-          Map.entry(StringType.class, Types.StringType.get()),
-          Map.entry(BinaryType.class, Types.BinaryType.get()),
-          Map.entry(DateType.class, Types.DateType.get()),
-          Map.entry(VariantType.class, Types.VariantType.get()),
-          Map.entry(TimestampType.class, Types.TimestampType.withTimeZone()),
-          Map.entry(TimestampNTZType.class, Types.TimestampType.withoutTimeZone()));
+          Map.entry(BooleanType.BOOLEAN, Types.BooleanType.get()),
+          Map.entry(ByteType.BYTE, Types.ByteType.get()),
+          Map.entry(ShortType.SHORT, Types.ShortType.get()),
+          Map.entry(IntegerType.INTEGER, Types.IntegerType.get()),
+          Map.entry(LongType.LONG, Types.LongType.get()),
+          Map.entry(FloatType.FLOAT, Types.FloatType.get()),
+          Map.entry(DoubleType.DOUBLE, Types.DoubleType.get()),
+          Map.entry(StringType.STRING, Types.StringType.get()),
+          Map.entry(BinaryType.BINARY, Types.BinaryType.get()),
+          Map.entry(DateType.DATE, Types.DateType.get()),
+          Map.entry(VariantType.VARIANT, Types.VariantType.get()),
+          Map.entry(TimestampType.TIMESTAMP, Types.TimestampType.withTimeZone()),
+          Map.entry(TimestampNTZType.TIMESTAMP_NTZ, Types.TimestampType.withoutTimeZone()));
+
+  private static final Map<Type, DataType> DELTA_TYPES =
+      PRIMITIVES.entrySet().stream()
+          .collect(Collectors.toUnmodifiableMap(Map.Entry::getValue, Map.Entry::getKey));
 
   private DeltaSchema() {}
+
+  static StructType schema(Column[] columns) {
+    if (columns.length == 0) {
+      throw new IllegalArgumentException("A managed Delta table requires at least one column");
+    }
+    return new StructType(
+        Arrays.stream(columns)
+            .map(
+                column -> {
+                  if (column.autoIncrement()
+                      || !Column.DEFAULT_VALUE_NOT_SET.equals(column.defaultValue())
+                      || !Column.INITIAL_DEFAULT_VALUE_NOT_SET.equals(
+                          column.initialDefaultValue())) {
+                    throw new IllegalArgumentException(
+                        "Unsupported default or auto-increment on " + column.name());
+                  }
+                  return field(
+                      column.name(), column.dataType(), column.nullable(), column.comment());
+                })
+            .toList());
+  }
+
+  private static StructField field(
+      String name, Type type, boolean nullable, @Nullable String comment) {
+    FieldMetadata metadata =
+        comment == null
+            ? FieldMetadata.empty()
+            : FieldMetadata.builder().putString("comment", comment).build();
+    return new StructField(name, deltaType(type), nullable, metadata);
+  }
+
+  private static DataType deltaType(Type type) {
+    DataType primitive = DELTA_TYPES.get(type);
+    if (primitive != null) {
+      return primitive;
+    }
+    if (type instanceof Types.DecimalType decimal) {
+      return new DecimalType(decimal.precision(), decimal.scale());
+    }
+    if (type instanceof Types.ListType list) {
+      return new ArrayType(deltaType(list.elementType()), list.elementNullable());
+    }
+    if (type instanceof Types.MapType map) {
+      return new MapType(deltaType(map.keyType()), deltaType(map.valueType()), map.valueNullable());
+    }
+    if (type instanceof Types.StructType struct) {
+      return new StructType(
+          Arrays.stream(struct.fields())
+              .map(f -> field(f.name(), f.type(), f.nullable(), f.comment()))
+              .toList());
+    }
+    throw new IllegalArgumentException(
+        "Unsupported type for managed Delta table: " + type.simpleString());
+  }
 
   static Column[] columns(StructType schema) {
     return schema.fields().stream()
@@ -81,7 +143,7 @@ final class DeltaSchema {
   }
 
   private static Type type(DataType delta) {
-    Type primitive = PRIMITIVES.get(delta.getClass());
+    Type primitive = PRIMITIVES.get(delta);
     if (primitive != null) {
       return primitive;
     }

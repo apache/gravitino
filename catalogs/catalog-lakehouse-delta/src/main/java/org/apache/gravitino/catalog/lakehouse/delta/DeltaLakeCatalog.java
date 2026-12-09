@@ -29,9 +29,20 @@ import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
 import org.apache.gravitino.rel.Table;
 
-/** Relational catalog for registering existing Delta Lake tables. */
+/** Relational catalog for creating and registering Delta Lake tables. */
 public class DeltaLakeCatalog extends BaseCatalog<DeltaLakeCatalog> {
   static final String DELTA_ID = "gravitino.delta.table-id";
+  static final String WAREHOUSE = "warehouse";
+  private static final PropertiesMetadata CATALOG_PROPERTIES =
+      new BaseCatalogPropertiesMetadata() {
+        @Override
+        protected Map<String, PropertyEntry<?>> specificPropertyEntries() {
+          return Map.of(
+              WAREHOUSE,
+              PropertyEntry.stringOptionalPropertyEntry(
+                  WAREHOUSE, "Root URI for managed Delta tables", true, null, false));
+        }
+      };
   private static final PropertiesMetadata SCHEMA_PROPERTIES =
       new BasePropertiesMetadata() {
         @Override
@@ -45,12 +56,16 @@ public class DeltaLakeCatalog extends BaseCatalog<DeltaLakeCatalog> {
         protected Map<String, PropertyEntry<?>> specificPropertyEntries() {
           return Map.of(
               Table.PROPERTY_LOCATION,
-              PropertyEntry.stringRequiredPropertyEntry(
-                  Table.PROPERTY_LOCATION, "Location of the existing Delta table", true, false),
+              PropertyEntry.stringOptionalPropertyEntry(
+                  Table.PROPERTY_LOCATION,
+                  "Location for an external registration",
+                  true,
+                  null,
+                  false),
               Table.PROPERTY_EXTERNAL,
               PropertyEntry.booleanPropertyEntry(
                   Table.PROPERTY_EXTERNAL,
-                  "Register an existing external table",
+                  "Register an existing table (true) or create a managed table (false)",
                   true,
                   true,
                   null,
@@ -90,7 +105,7 @@ public class DeltaLakeCatalog extends BaseCatalog<DeltaLakeCatalog> {
 
   @Override
   public PropertiesMetadata catalogPropertiesMetadata() {
-    return BaseCatalogPropertiesMetadata.BASIC_CATALOG_PROPERTIES_METADATA;
+    return CATALOG_PROPERTIES;
   }
 
   @Override

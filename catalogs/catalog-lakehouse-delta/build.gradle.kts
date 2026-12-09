@@ -32,6 +32,10 @@ dependencies {
   implementation(libs.delta.kernel.defaults)
   implementation(libs.hadoop3.client.api)
   runtimeOnly(libs.hadoop3.client.runtime)
+  runtimeOnly(libs.hadoop3.aws) {
+    exclude("software.amazon.awssdk", "bundle")
+  }
+  runtimeOnly(libs.bundles.hadoop.aws.sdk)
   testImplementation(project(":api"))
   testImplementation(project(":common"))
   testImplementation(project(":core"))
