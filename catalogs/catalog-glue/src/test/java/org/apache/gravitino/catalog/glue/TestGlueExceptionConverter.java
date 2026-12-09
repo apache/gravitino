@@ -433,7 +433,7 @@ public class TestGlueExceptionConverter {
   }
 
   @Test
-  public void testIcebergCreateKeepsUnknownCommitOutcome() {
+  void testIcebergCreateKeepsUnknownCommitOutcome() {
     RuntimeException failure =
         new RuntimeException(
             "wrapped",
@@ -449,7 +449,7 @@ public class TestGlueExceptionConverter {
   }
 
   @Test
-  public void testIcebergCreateKeepsCommitFailure() {
+  void testIcebergCreateKeepsCommitFailure() {
     RuntimeException failure =
         new CommitFailedException(
             new NoSuchIcebergTableException("Input Glue table is not an iceberg table"),
