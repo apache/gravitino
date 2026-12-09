@@ -366,7 +366,8 @@ public class CatalogHive2IT extends BaseIT {
       sparkSession.close();
     }
 
-    ContainerSuite.getInstance().close();
+    // Keep the containers for the next test class: ContainerSuite replaces the Hive container
+    // when a class needs another version, and Testcontainers removes them when the JVM exits.
 
     if (fileSystem != null) {
       fileSystem.close();

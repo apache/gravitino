@@ -1946,6 +1946,10 @@ gradle.projectsEvaluated {
     if (runsIntegrationTestsOnly || hasDockerTests) {
       tasks.withType<Test>().configureEach {
         usesService(sharedTestEnvironmentLock)
+        // These tests depend on containers, servers and settings that are not task inputs, such as
+        // the jdbcBackend and testMode values set in doFirst. A cached result from another backend
+        // or mode would skip the run, so never take them from the build cache.
+        outputs.doNotCacheIf("Integration tests depend on state that is not a task input") { true }
       }
     }
 

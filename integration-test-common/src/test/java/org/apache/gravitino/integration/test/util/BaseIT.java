@@ -442,7 +442,7 @@ public class BaseIT {
               + "/metrics";
       Awaitility.await()
           .atMost(60, TimeUnit.SECONDS)
-          .pollInterval(1, TimeUnit.SECONDS)
+          .pollInterval(200, TimeUnit.MILLISECONDS)
           .until(() -> HttpUtils.isHttpServerUp(checkServerUrl));
     }
 

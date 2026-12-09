@@ -62,8 +62,7 @@ public class GravitinoITUtils {
       CommandExecutor.executeCommandLocalHost(
           gravitinoStartShell + " start", false, ProcessData.TypesOfData.OUTPUT);
     }
-    // wait for server to start.
-    sleep(3000, false);
+    // Callers wait for the server with a readiness probe, so no fixed sleep is needed here.
   }
 
   public static void stopGravitinoServer() {
@@ -71,8 +70,7 @@ public class GravitinoITUtils {
         System.getenv("GRAVITINO_HOME") + "/bin/gravitino.sh stop",
         false,
         ProcessData.TypesOfData.OUTPUT);
-    // wait for server to stop.
-    sleep(1000, false);
+    // The stop script returns once the server process has exited, so no fixed sleep is needed here.
   }
 
   public static void sleep(long millis, boolean logOutput) {

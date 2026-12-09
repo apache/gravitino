@@ -24,6 +24,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network.Ipam.Config;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import java.io.Closeable;
@@ -109,6 +110,9 @@ public class ContainerSuite implements Closeable {
    */
   private static volatile HiveContainer hiveContainerWithS3;
 
+  // The environment variables the running `hiveContainer` was started with.
+  private static volatile Map<String, String> hiveContainerEnv = ImmutableMap.of();
+
   protected static final CloseableGroup closer = CloseableGroup.create();
 
   private static void initIfNecessary() {
@@ -148,26 +152,43 @@ public class ContainerSuite implements Closeable {
     return network;
   }
 
+  /**
+   * Starts the shared Hive container, or reuses the running one when it was started with every
+   * requested environment variable. A running container with a different value, for example another
+   * Hive version, is stopped and replaced, so test classes do not have to close the whole suite to
+   * switch versions.
+   *
+   * @param env the environment variables the Hive container needs
+   */
   public void startHiveContainer(Map<String, String> env) {
     ImmutableMap.Builder<String, String> builder = ImmutableMap.builder();
     builder.putAll(env);
     builder.put("HADOOP_USER_NAME", "anonymous");
+    Map<String, String> envVars = builder.build();
 
     ITUtils.cleanDisk();
-    if (hiveContainer == null) {
-      synchronized (ContainerSuite.class) {
-        if (hiveContainer == null) {
-          initIfNecessary();
-          // Start Hive container
-          HiveContainer.Builder hiveBuilder =
-              HiveContainer.builder()
-                  .withHostName("gravitino-ci-hive")
-                  .withEnvVars(builder.build())
-                  .withNetwork(network);
-          HiveContainer container = closer.register(hiveBuilder.build());
-          container.start();
-          hiveContainer = container;
-        }
+    synchronized (ContainerSuite.class) {
+      if (hiveContainer != null && !isStartedWith(hiveContainerEnv, envVars)) {
+        LOG.info(
+            "Replacing the Hive container started with {} by one with {}",
+            hiveContainerEnv,
+            envVars);
+        stopHiveContainer();
+      }
+
+      if (hiveContainer == null) {
+        initIfNecessary();
+        // The Hive container with S3 uses the same host name.
+        stopHiveContainerWithS3();
+        HiveContainer.Builder hiveBuilder =
+            HiveContainer.builder()
+                .withHostName("gravitino-ci-hive")
+                .withEnvVars(envVars)
+                .withNetwork(network);
+        HiveContainer container = closer.register(hiveBuilder.build());
+        container.start();
+        hiveContainer = container;
+        hiveContainerEnv = envVars;
       }
     }
   }
@@ -181,6 +202,8 @@ public class ContainerSuite implements Closeable {
       synchronized (ContainerSuite.class) {
         if (hiveContainerWithS3 == null) {
           initIfNecessary();
+          // The plain Hive container uses the same host name.
+          stopHiveContainer();
           // Start Hive container
           HiveContainer.Builder hiveBuilder =
               HiveContainer.builder()
@@ -956,6 +979,34 @@ public class ContainerSuite implements Closeable {
     return new long[] {startIp, endIp};
   }
 
+  /**
+   * Returns whether a container started with {@code runningEnv} also satisfies a request for {@code
+   * requestedEnv}, that is whether it has every requested variable with the same value.
+   *
+   * @param runningEnv the environment variables the running container was started with
+   * @param requestedEnv the environment variables a test class asks for
+   * @return true if the running container can be reused
+   */
+  @VisibleForTesting
+  static boolean isStartedWith(Map<String, String> runningEnv, Map<String, String> requestedEnv) {
+    return runningEnv.entrySet().containsAll(requestedEnv.entrySet());
+  }
+
+  private static void stopHiveContainer() {
+    if (hiveContainer != null) {
+      hiveContainer.stop();
+      hiveContainer = null;
+      hiveContainerEnv = ImmutableMap.of();
+    }
+  }
+
+  private static void stopHiveContainerWithS3() {
+    if (hiveContainerWithS3 != null) {
+      hiveContainerWithS3.stop();
+      hiveContainerWithS3 = null;
+    }
+  }
+
   @Override
   public void close() throws IOException {
     try {
@@ -963,6 +1014,8 @@ public class ContainerSuite implements Closeable {
       mySQLContainer = null;
       mySQLVersion5Container = null;
       hiveContainer = null;
+      hiveContainerEnv = ImmutableMap.of();
+      hiveContainerWithS3 = null;
       hiveRangerContainer = null;
       trinoContainer = null;
       trinoITContainers = null;

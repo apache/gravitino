@@ -76,20 +76,20 @@ function wait_for_gravitino_server_to_die() {
   currentTime=$(date "+%s")
   forceKill=1
 
+  # Send SIGTERM once, then poll briefly so a quick shutdown is not padded by a fixed sleep.
+  local pid=$(found_gravitino_server_pid)
+  if [[ -n "${pid}" ]]; then
+    kill ${pid} > /dev/null 2> /dev/null
+  fi
+
   while [[ $currentTime -lt $timeoutTime ]]; do
-    local pid=$(found_gravitino_server_pid)
+    pid=$(found_gravitino_server_pid)
     if [[ -z "${pid}" ]]; then
       forceKill=0
       break
     fi
 
-    kill ${pid} > /dev/null 2> /dev/null
-    if kill -0 ${pid} > /dev/null 2>&1; then
-      sleep 3
-    else
-      forceKill=0
-      break
-    fi
+    sleep 0.2
     currentTime=$(date "+%s")
   done
 
