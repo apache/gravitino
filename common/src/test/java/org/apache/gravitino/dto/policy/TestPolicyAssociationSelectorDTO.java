@@ -71,7 +71,27 @@ public class TestPolicyAssociationSelectorDTO {
         () -> new PolicyAssociationSelectorDTO(TagValueSelector.TYPE, " ").validate());
     Assertions.assertThrows(
         IllegalArgumentException.class,
-        () -> new PolicyAssociationSelectorDTO(TagValueSelector.TYPE, "a".repeat(257)).validate());
+        () ->
+            new PolicyAssociationSelectorDTO(TagValueSelector.TYPE, "a".repeat(257))
+                .validateForWrite());
     Assertions.assertThrows(IllegalArgumentException.class, new PolicyTagAddRequest()::validate);
+  }
+
+  /** Preserves legacy selectors in responses while rejecting them in new association requests. */
+  @Test
+  public void testLegacySelectorReadAndWriteValidation() throws JsonProcessingException {
+    for (String value : new String[] {"finance ", "\u00A0audit", "x".repeat(257)}) {
+      PolicyAssociationSelectorDTO original =
+          new PolicyAssociationSelectorDTO(TagValueSelector.TYPE, value);
+      PolicyAssociationSelectorDTO restored =
+          JsonUtils.objectMapper()
+              .readValue(
+                  JsonUtils.objectMapper().writeValueAsString(original),
+                  PolicyAssociationSelectorDTO.class);
+      restored.validate();
+      Assertions.assertEquals(TagValueSelector.of(value), restored.toSelector());
+      Assertions.assertThrows(
+          IllegalArgumentException.class, new PolicyTagAddRequest(restored)::validate);
+    }
   }
 }

@@ -351,6 +351,9 @@ class DTOConverters:
         Returns:
             TagUpdateRequestBase: the TagUpdateRequestBase corresponding to the change.
         """
+        if isinstance(change, TagChange.AddAllowedValues):
+            return TagUpdateRequest.AddAllowedValuesRequest(list(change.values))
+
         if isinstance(change, TagChange.RenameTag):
             return TagUpdateRequest.RenameTagRequest(change.new_name)
 

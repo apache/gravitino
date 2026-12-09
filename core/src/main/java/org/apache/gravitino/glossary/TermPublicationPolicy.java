@@ -19,17 +19,40 @@
 
 package org.apache.gravitino.glossary;
 
+import com.google.common.base.Preconditions;
+import java.util.Iterator;
+import java.util.ServiceLoader;
+import org.slf4j.LoggerFactory;
+
 /** Server-owned publication policy. Decisions apply to an exact immutable candidate of one term. */
 @FunctionalInterface
 public interface TermPublicationPolicy {
+  /**
+   * Discovers the server policy on the context class loader. With no provider, writes publish on
+   * save. Registering more than one provider is a startup configuration error.
+   */
+  static TermPublicationPolicy load() {
+    Iterator<TermPublicationPolicy> providers =
+        ServiceLoader.load(TermPublicationPolicy.class).iterator();
+    if (!providers.hasNext()) {
+      return metalake -> false;
+    }
+    TermPublicationPolicy policy = providers.next();
+    Preconditions.checkState(
+        !providers.hasNext(), "Multiple glossary term publication policies are registered");
+    LoggerFactory.getLogger(TermPublicationPolicy.class)
+        .info("Loaded glossary term publication policy {}", policy.getClass().getName());
+    return policy;
+  }
+
   /** Returns whether new definitions and edits in the metalake require a server decision. */
   boolean requiresApproval(String metalake);
 
   /**
-   * Authorizes the current authenticated actor to publish or reject this exact submitted version.
+   * Authorizes the current authenticated actor to publish or reject this exact submitted revision.
    */
   default boolean canPublishOrRejectCandidate(
-      String metalake, long termId, long candidateVersionId) {
+      String metalake, long termId, long candidateRevisionId) {
     return false;
   }
 }
