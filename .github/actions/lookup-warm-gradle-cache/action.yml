@@ -1,0 +1,62 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Look up the verified Gradle dependency cache
+description: Find a distribution-tested archive for this build or the latest compatible runner
+inputs:
+  allow-prefix:
+    description: Look up an older verified key when the exact key is missing
+    default: 'true'
+  paths:
+    description: Gradle directories included in the verified archive
+    default: |
+      ~/.gradle/caches/modules-2
+      ~/.gradle/wrapper
+outputs:
+  key:
+    description: Exact key for this checkout and warm-up recipe
+    value: ${{ steps.exact.outputs.cache-primary-key }}
+  matched-key:
+    description: Existing key selected by the cache service
+    value: ${{ steps.exact.outputs.cache-matched-key || steps.fallback.outputs.cache-matched-key }}
+  cache-hit:
+    description: Whether the exact verified key exists
+    value: ${{ steps.exact.outputs.cache-hit == 'true' || steps.fallback.outputs.cache-hit == 'true' }}
+  paths:
+    description: Gradle directories included in the verified archive
+    value: ${{ inputs.paths }}
+runs:
+  using: composite
+  steps:
+    # GitHub searches the current branch before the default branch, including restore-keys.
+    # Check the exact key in both scopes before accepting a branch-local prefix match.
+    - id: exact
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        lookup-only: true
+        path: ${{ inputs.paths }}
+        key: verified-gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml', '**/versions.properties', 'buildSrc/**', 'dev/ci/gradle-cache/**', '.github/workflows/warm-gradle-cache.yml') }}
+
+    - id: fallback
+      if: steps.exact.outputs.cache-hit != 'true' && inputs.allow-prefix == 'true'
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        lookup-only: true
+        path: ${{ inputs.paths }}
+        key: ${{ steps.exact.outputs.cache-primary-key }}
+        restore-keys: |
+          verified-gradle-${{ runner.os }}-${{ runner.arch }}-

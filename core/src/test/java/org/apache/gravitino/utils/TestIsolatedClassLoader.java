@@ -19,15 +19,21 @@
 
 package org.apache.gravitino.utils;
 
+import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.stream.Collectors;
@@ -296,6 +302,139 @@ public class TestIsolatedClassLoader {
       } finally {
         pool.release(second);
       }
+    }
+  }
+
+  @Test
+  public void testBuildClassLoaderAddsSharedLibGroupOnce() throws Exception {
+    Path root = Files.createTempDirectory(tempDir, "shared-libs");
+    Path sharedLibsDir = root.resolve(IsolatedClassLoader.SHARED_LIBS_DIR);
+    Path sharedJar =
+        Files.createDirectories(sharedLibsDir.resolve("fixture"))
+            .resolve("classloader-fixture.jar");
+    Files.copy(Paths.get(fixtureJar.toURI()), sharedJar);
+    Path catalogLibs = Files.createDirectories(root.resolve("catalogs/fileset/libs"));
+    Path authorizationLibs = Files.createDirectories(root.resolve("authorizations/ranger/libs"));
+    Files.write(
+        catalogLibs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+        Arrays.asList("# shared library groups", "", "fixture"),
+        StandardCharsets.UTF_8);
+    Files.write(
+        authorizationLibs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+        Collections.singletonList(" fixture "),
+        StandardCharsets.UTF_8);
+
+    try (IsolatedClassLoader loader =
+        IsolatedClassLoader.buildClassLoader(
+            Arrays.asList(catalogLibs.toString(), authorizationLibs.toString()),
+            sharedLibsDir.toFile())) {
+      Assertions.assertEquals("loaded", loadValue(loader));
+      URL[] urls = loader.getInternalClassLoader().getURLs();
+      URL expected = sharedJar.toFile().toURI().toURL();
+      Assertions.assertEquals(
+          1,
+          Arrays.stream(urls).filter(url -> url.equals(expected)).count(),
+          Arrays.toString(urls));
+    }
+  }
+
+  @Test
+  public void testBuildClassLoaderRejectsMissingSharedLibGroup() throws Exception {
+    Path root = Files.createTempDirectory(tempDir, "missing-shared-group");
+    Path libs = Files.createDirectories(root.resolve("libs"));
+    Files.createDirectories(root.resolve("shared-libs/empty-group"));
+    File sharedLibsDir = root.resolve("shared-libs").toFile();
+
+    for (String group : Arrays.asList("no-such-group", "empty-group")) {
+      Files.write(
+          libs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+          Collections.singletonList(group),
+          StandardCharsets.UTF_8);
+      IllegalArgumentException exception =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  IsolatedClassLoader.buildClassLoader(
+                      Collections.singletonList(libs.toString()), sharedLibsDir));
+      Assertions.assertTrue(exception.getMessage().contains(group), exception.getMessage());
+    }
+  }
+
+  @Test
+  public void testBuildClassLoaderRejectsInvalidSharedLibGroup() throws Exception {
+    Path root = Files.createTempDirectory(tempDir, "invalid-shared-group");
+    Path libs = Files.createDirectories(root.resolve("libs"));
+    Path outside = Files.createDirectories(root.resolve("outside"));
+    Files.copy(Paths.get(fixtureJar.toURI()), outside.resolve("classloader-fixture.jar"));
+    Files.write(
+        libs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+        Collections.singletonList("../outside"),
+        StandardCharsets.UTF_8);
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                IsolatedClassLoader.buildClassLoader(
+                    Collections.singletonList(libs.toString()),
+                    root.resolve("shared-libs").toFile()));
+    Assertions.assertTrue(exception.getMessage().contains("../outside"), exception.getMessage());
+  }
+
+  @Test
+  public void testBuildClassLoaderRequiresSharedLibsDirForManifest() throws Exception {
+    Path libs = Files.createTempDirectory(tempDir, "no-shared-libs-dir");
+    Files.write(
+        libs.resolve(IsolatedClassLoader.SHARED_LIBS_MANIFEST),
+        Collections.singletonList("fixture"),
+        StandardCharsets.UTF_8);
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                IsolatedClassLoader.buildClassLoader(
+                    Collections.singletonList(libs.toString()), null));
+    Assertions.assertTrue(
+        exception.getMessage().contains("GRAVITINO_HOME"), exception.getMessage());
+  }
+
+  /**
+   * Closing a loader closes the resource streams it opened, but not those of another loader that
+   * reads the same jar.
+   */
+  @Test
+  public void testCloseLoaderClosesOnlyItsOwnResourceStreams() throws Exception {
+    String resource = PROVIDER.replace('.', '/') + ".class";
+    IsolatedClassLoader first = newFixtureLoader();
+    IsolatedClassLoader second = newFixtureLoader();
+    try (InputStream firstStream = first.withClassLoader(cl -> cl.getResourceAsStream(resource));
+        InputStream secondStream = second.withClassLoader(cl -> cl.getResourceAsStream(resource))) {
+      Assertions.assertNotNull(firstStream);
+      Assertions.assertNotNull(secondStream);
+
+      first.close();
+
+      Assertions.assertThrows(IOException.class, firstStream::read);
+      Assertions.assertTrue(secondStream.readAllBytes().length > 0);
+    } finally {
+      second.close();
+    }
+  }
+
+  @Test
+  public void testClosedResourceStreamIsNoLongerTracked() throws Exception {
+    String resource = PROVIDER.replace('.', '/') + ".class";
+    try (IsolatedClassLoader loader = newFixtureLoader()) {
+      for (int i = 0; i < 3; i++) {
+        try (InputStream stream = loader.withClassLoader(cl -> cl.getResourceAsStream(resource))) {
+          Assertions.assertTrue(stream.readAllBytes().length > 0);
+        }
+      }
+      Field field =
+          loader.getInternalClassLoader().getClass().getDeclaredField("openResourceStreams");
+      field.setAccessible(true);
+      Assertions.assertTrue(((Set<?>) field.get(loader.getInternalClassLoader())).isEmpty());
     }
   }
 

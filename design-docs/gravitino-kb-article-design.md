@@ -75,7 +75,7 @@ can search for an article, read it, and follow its bindings under their existing
 7. **Metric bindings and version pinning**: bind a Semantic Model as an object, not an individual
    metric. A binding points to the target's identity and resolves its current state.
 8. **Content history, comparison, rollback and article hierarchy**: only current content is stored
-   and exposed. There is no history table or history API. Articles form a flat list.
+   and exposed. The revisions API lists and reads the current revision. Articles form a flat list.
 
 ---
 
@@ -349,14 +349,21 @@ An article may have no bindings. Bindings point to object identity, not to one t
 Article→Term, Article→Asset and Term→Asset are independent. There is no inheritance from a table
 to columns or from a term to its assets. A binding may cross catalogs or Domains.
 
-- Adding a binding requires Article edit permission and read access to the target. A missing or
-  invisible target fails the complete request; no partial binding changes are stored.
-- A new Term binding requires the Term to be `APPROVED`; otherwise return `409`. Check target
-  visibility before returning details of that conflict. Existing bindings remain if a Term
+- Article editors can add and remove Term bindings by exact name. Asset bindings also require
+  target read access. A missing target fails the complete request.
+- A new Term binding requires the Term to be `APPROVED`. If the editor cannot read an
+  unapproved Term, return the same `404` as for a missing Term. Otherwise return `409`
+  for a new binding to an unapproved Term.
+  Editors can page through live bound names with `GET /kb-articles/{article}/terms/names`.
+  Successfully creating a binding by exact name confirms that the Term exists and is approved.
+  An explicit denial of `VIEW_DEFINITION` on the Term's Domain hides the definition. Article
+  creators and editors can still bind that approved Term, and editors can remove an existing binding.
+  Glossary authorization governs access to Term definitions. Existing bindings remain if a Term
   becomes `DRAFT` or `DEPRECATED`; returned Term details carry its current status.
-- Add/remove sets apply atomically. Duplicate adds and absent removals are no-ops; an effective
-  mixed request advances the Article revision once.
-- Reads resolve target identity, liveness and visibility before pagination, previews and
+- Add/remove sets apply atomically. Duplicate adds and absent removals are no-ops after target
+  validation. Removing an unreadable, unbound Term returns the same `404` as for a missing
+  Term. An effective mixed request advances the Article revision once.
+- Ordinary reads resolve target identity, liveness and visibility before pagination, previews and
   continuation. Missing targets are omitted even before background cleanup; unreadable live
   targets remain stored, with no hidden-target counts in responses.
 - Extend `OrphanedMetadataObjectRelationService` and its mappers to batch-soft-delete Article
@@ -515,21 +522,22 @@ decodes it once, then the service applies NFC before name validation and lookup.
 clients must preserve Chinese and mixed-language names through
 create, load, alter, delete and binding calls. Percent-encoded length is not the name length.
 
-| Method and path                                  | Request                                                     | Response fields         | Behavior                                           |
-| ------------------------------------------------ | ----------------------------------------------------------- | ----------------------- | -------------------------------------------------- |
-| `POST /kb-articles`                              | Create fields below                                         | `article`               | Create current content and initial relations       |
-| `GET /kb-articles`                               | List filters below                                          | `articles`, `hasMore`   | Read visible summaries only                        |
-| `GET /kb-articles/{article}`                     | Binding `limit`, `offset`                                   | `article`               | Read current content with bounded binding previews |
-| `PUT /kb-articles/{article}`                     | `updates` with optional `expectedRevision`                  | `article`               | Apply Article and binding changes atomically       |
-| `DELETE /kb-articles/{article}`                  | No body                                                     | `DropResponse` (`200`)  | Soft-delete Article and related rows atomically    |
-| `DELETE /kb-articles/{article}/domains/{domain}` | No body                                                     | `code: 0` (`200`)       | Detach the Article from this Domain                |
-| `GET /kb-articles/{article}/terms`               | `limit`, `offset`                                           | `terms`, `hasMore`      | Page visible current Term bindings                 |
-| `GET /kb-articles/{article}/objects`             | `limit`, `offset`                                           | `objects`, `hasMore`    | Page visible current asset bindings                |
-| `GET /domains/{domain}/definition-members`       | `limit`, `offset`                                           | `members`, `hasMore`    | List names and types of direct definition members  |
+| Method and path                                  | Request                                                     | Response fields                           | Behavior                                           |
+| ------------------------------------------------ | ----------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------- |
+| `POST /kb-articles`                              | Create fields below                                         | `article`                                 | Create current content and initial relations       |
+| `GET /kb-articles`                               | List filters below                                          | `articles`, `hasMore`                     | Read visible summaries only                        |
+| `GET /kb-articles/{article}`                     | Binding `limit`, `offset`                                   | `article`                                 | Read current content with bounded binding previews |
+| `PUT /kb-articles/{article}`                     | `updates` with optional `expectedRevision`                  | `article`                                 | Apply Article and binding changes atomically       |
+| `DELETE /kb-articles/{article}`                  | No body                                                     | `DropResponse` (`200`)                    | Soft-delete Article and related rows atomically    |
+| `DELETE /kb-articles/{article}/domains/{domain}` | No body                                                     | `code: 0` (`200`)                         | Detach the Article from this Domain                |
+| `GET /kb-articles/{article}/terms`               | `limit`, `offset`                                           | `terms`, `hasMore`                        | Page visible current Term bindings                 |
+| `GET /kb-articles/{article}/terms/names`         | `limit`, optional `cursor`                                  | `names`, `hasMore`, optional `nextCursor` | List live bound Term names for Article editors     |
+| `GET /kb-articles/{article}/objects`             | `limit`, `offset`                                           | `objects`, `hasMore`                      | Page visible current asset bindings                |
+| `GET /domains/{domain}/definition-members`       | `limit`, `offset`                                           | `members`, `hasMore`                      | List names and types of direct definition members  |
 
 #### Pagination and binding previews
 
-Use ordinary `limit` and `offset`, without a cursor token. Article and binding lists
+The Article list, ordinary Term and asset binding pages, and binding previews use `limit` and `offset`. These lists
 default to `limit=20`, `offset=0`; accept limits from 1 through 1,000 and nonnegative
 offsets, rejecting invalid values with `400`. Order bindings by stable `(target_id, target_type)`.
 Article summaries retain the title/name ordering described below. Apply root authorization,
@@ -539,6 +547,14 @@ results after the offset, returning at most `limit`; the extra readable result s
 Do not infer continuation merely from a full page or from unreadable rows. Clients continue with
 the same filters, adding the returned item count to offset. Concurrent edits can move results
 between pages.
+
+The editor-only `/terms/names` endpoint uses the same limit and orders all live bound Terms
+by stable Term ID, including Terms whose definitions the editor cannot read. Start without
+a cursor. When another name is available, the response sets `hasMore` to true and returns
+`nextCursor` for the last name on the page. Pass that string as `cursor` on the next request
+for the same Article. Each page reads current bindings after the cursor, so removing a binding
+from an earlier page does not shift later names. Bindings added at or before the cursor appear
+on a fresh traversal. The final page sets `hasMore` to false and omits `nextCursor`.
 
 Article list pages return `articles`; binding pages return `terms` or `objects`. All
 pages include `hasMore`, without a `total` or total-page count. Term entries contain
@@ -787,7 +803,7 @@ binding changes and let callers pass `expectedRevision` on any alter. On
 `ArticleRevisionConflictException`, reload the Article, reconcile the edit and explicitly resubmit
 with the new token.
 
-Both clients expose current Article content; content history is outside this API.
+The revisions collection lists the current revision and its audit summary. A numbered read returns the current metadata, visible relation previews and body in one snapshot. Earlier revisions return 404.
 
 ### Agent integration
 
@@ -924,7 +940,7 @@ Storage and lifecycle operations preserve the following invariants:
 
 1. A live Article has one current row with its stable identity, title, body format and body.
    There is no historical-content table or pointer, and same-name recreation gets a new Article ID.
-2. Relation tables hold current bindings and Domain memberships. Reads omit retired or unreadable
+2. Relation tables hold current bindings and Domain memberships. Ordinary reads omit retired or unreadable
    targets; orphan rows can remain until cleanup. Article deletion removes its relations atomically.
 3. Article names are unique within a metalake. Articles may share display titles. Only actual
    memberships appear in the shared table.

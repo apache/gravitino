@@ -698,6 +698,7 @@ public class DomainManager implements DomainDispatcher {
     TagValue binding =
         value.map(v -> TagValue.of(tag.name(), v)).orElseGet(() -> TagValue.noValue(tag.name()));
     try {
+      value.ifPresent(TagValue::validateValue);
       tag.validateAllowedValue(binding);
     } catch (IllegalArgumentException e) {
       throw new IllegalArgumentException(

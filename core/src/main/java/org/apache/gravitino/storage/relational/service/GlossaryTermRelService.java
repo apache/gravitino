@@ -20,6 +20,7 @@
 package org.apache.gravitino.storage.relational.service;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -29,9 +30,14 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Supplier;
+import javax.annotation.Nullable;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
+import org.apache.gravitino.glossary.GlossaryTerm;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermRelMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
+import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.po.GlossaryTermRelPO;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 
@@ -41,9 +47,9 @@ import org.apache.gravitino.storage.relational.utils.SessionUtils;
  * <p>Writes join an enclosing SessionUtils transaction or commit their own. Lock order is the live
  * metalake fence, hierarchy mutex, then live term rows in ascending ID order. A missing metalake or
  * endpoint throws NoSuchEntityException. Duplicate additions and absent removals return false.
- * RELATED pairs are stored with the lower ID first. Self-links are rejected with
- * IllegalArgumentException; cycles, depth, ancestor/RELATED overlap, authorization, revisions and
- * audit changes belong to the manager (T4/T5), not this storage layer.
+ * RELATED pairs are stored with the lower ID first. The store rejects self-links, cycles in
+ * CONTAINS or REPLACED_BY, and invalid replacement assignments. The manager validates the broader
+ * hierarchy, checks authorization and records revisions and audit changes.
  *
  * <p>Use withHierarchyLock around the complete read/validate/write operation, before locking any
  * terms. Multiple changes must plan and lock all their term IDs in order before making changes.
@@ -55,12 +61,20 @@ public final class GlossaryTermRelService {
   private static final int FRONTIER_BATCH_SIZE = 500;
   private static final GlossaryTermRelService INSTANCE = new GlossaryTermRelService();
 
-  /** The two persisted edge kinds. BROADER points from child to parent. */
+  /** Persisted edge kinds. Only RELATED is symmetric. */
   public enum RelationType {
     /** A directed child-to-parent edge. */
     BROADER,
     /** An undirected pair stored in ascending ID order. */
-    RELATED
+    RELATED,
+    /** A directed whole-to-part edge. */
+    CONTAINS,
+    /**
+     * A directed replacement link. At assignment the published predecessor must be deprecated and
+     * the published successor approved. Leaving DEPRECATED clears the outgoing link. Deprecating
+     * the successor preserves its incoming links.
+     */
+    REPLACED_BY
   }
 
   private GlossaryTermRelService() {}
@@ -125,8 +139,9 @@ public final class GlossaryTermRelService {
   }
 
   /**
-   * Adds an edge if absent, verifying both live endpoints in this metalake. Graph semantic checks
-   * and revision changes are the caller's responsibility under withHierarchyLock.
+   * Adds an edge if absent, verifying both live endpoints in this metalake. The store checks
+   * containment and replacement cycles, and the cardinality and statuses of a new replacement. The
+   * caller validates the broader hierarchy and records revisions under withHierarchyLock.
    */
   public boolean add(long metalakeId, long fromId, long toId, RelationType type) {
     checkEdge(fromId, toId, type);
@@ -141,6 +156,9 @@ public final class GlossaryTermRelService {
                 mapper -> {
                   if (mapper.exists(metalakeId, from, to, type.name()) != 0) {
                     return false;
+                  }
+                  if (type == RelationType.CONTAINS || type == RelationType.REPLACED_BY) {
+                    validateDirectedEdge(metalakeId, from, to, type);
                   }
                   mapper.insert(metalakeId, from, to, type.name());
                   return true;
@@ -162,6 +180,23 @@ public final class GlossaryTermRelService {
                     mapper.remove(
                             metalakeId, from, to, type.name(), nextDeletedAt(mapper, metalakeId))
                         == 1));
+  }
+
+  /**
+   * Lists outgoing or incoming direct IDs of a typed edge. RELATED has the same result both ways.
+   */
+  public Set<Long> neighbors(long lake, long termId, RelationType type, boolean reverse) {
+    boolean incoming = reverse && type != RelationType.RELATED;
+    return neighbors(
+        readEdges(lake, Set.of(termId), type, incoming),
+        termId,
+        incoming,
+        type == RelationType.RELATED);
+  }
+
+  /** Returns the single designated successor, or null when the term has none. */
+  public @Nullable Long replacement(long lake, long termId) {
+    return Iterables.getOnlyElement(neighbors(lake, termId, RelationType.REPLACED_BY, false), null);
   }
 
   /** Returns the live direct broader IDs, or an empty set when none exist. */
@@ -206,12 +241,12 @@ public final class GlossaryTermRelService {
    * are visited once, even for diamonds or malformed cycles; the root is excluded.
    */
   public Set<Long> ancestors(long metalakeId, long termId) {
-    return walk(metalakeId, termId, false);
+    return walk(metalakeId, termId, RelationType.BROADER, false);
   }
 
   /** Walks all live descendants with the same snapshot and deduplication rules as ancestors. */
   public Set<Long> descendants(long metalakeId, long termId) {
-    return walk(metalakeId, termId, true);
+    return walk(metalakeId, termId, RelationType.BROADER, true);
   }
 
   /** Purges at most limit retired edges older than cutoff without touching live replacements. */
@@ -265,8 +300,10 @@ public final class GlossaryTermRelService {
         });
   }
 
-  private List<GlossaryTermRelPO> readEdges(
+  /** Reads live edges of one kind touching the requested frontier in the selected direction. */
+  public List<GlossaryTermRelPO> readEdges(
       long metalakeId, Set<Long> ids, RelationType type, boolean reverse) {
+    boolean incoming = reverse && type != RelationType.RELATED;
     checkIds(ids);
     if (ids.isEmpty()) {
       return Collections.emptyList();
@@ -275,7 +312,7 @@ public final class GlossaryTermRelService {
         GlossaryTermRelMapper.class,
         mapper -> {
           if (ids.size() <= FRONTIER_BATCH_SIZE) {
-            return mapper.listEdges(metalakeId, ids, type.name(), reverse, null, null);
+            return mapper.listEdges(metalakeId, ids, type.name(), incoming, null, null);
           }
           // A symmetric pair can match one endpoint in each of two batches.
           Set<GlossaryTermRelPO> edges =
@@ -283,21 +320,71 @@ public final class GlossaryTermRelService {
                   Comparator.comparing(GlossaryTermRelPO::getFromTermId)
                       .thenComparing(GlossaryTermRelPO::getToTermId));
           for (List<Long> batch : Lists.partition(List.copyOf(ids), FRONTIER_BATCH_SIZE)) {
-            edges.addAll(mapper.listEdges(metalakeId, batch, type.name(), reverse, null, null));
+            edges.addAll(mapper.listEdges(metalakeId, batch, type.name(), incoming, null, null));
           }
           return new ArrayList<>(edges);
         });
   }
 
-  private Set<Long> walk(long metalakeId, long root, boolean reverse) {
+  /**
+   * Checks a candidate's outgoing edge before saving it. Publication rechecks the current endpoint
+   * statuses while holding both endpoint locks.
+   *
+   * @throws NoSuchTermException if the proposed successor no longer exists
+   * @throws IllegalArgumentException if the replacement statuses are invalid or the edge forms a
+   *     cycle
+   */
+  public void validateProposedEdge(
+      long lake, long from, long to, RelationType type, GlossaryTerm.Status proposedStatus) {
+    if (type == RelationType.REPLACED_BY) {
+      List<GlossaryTermPO> targets =
+          SessionUtils.getWithoutCommit(
+              GlossaryTermMetaMapper.class,
+              mapper -> mapper.listLookupEndpoints(lake, List.of(to)));
+      if (targets.isEmpty()) {
+        throw new NoSuchTermException("Referenced term is no longer visible");
+      }
+      validateReplacementStatus(proposedStatus.name(), targets.get(0).getStatus());
+    }
+    checkDirectedCycle(lake, from, to, type);
+  }
+
+  private void validateDirectedEdge(long lake, long from, long to, RelationType type) {
+    if (type == RelationType.REPLACED_BY) {
+      Preconditions.checkArgument(
+          neighbors(lake, from, type, false).isEmpty(),
+          "A glossary term can have only one replacement");
+      SessionUtils.doWithoutCommit(
+          GlossaryTermMetaMapper.class,
+          mapper ->
+              validateReplacementStatus(
+                  mapper.getByIdForUpdate(lake, from).getStatus(),
+                  mapper.getByIdForUpdate(lake, to).getStatus()));
+    }
+    checkDirectedCycle(lake, from, to, type);
+  }
+
+  private static void validateReplacementStatus(String source, String successor) {
+    Preconditions.checkArgument(
+        GlossaryTerm.Status.DEPRECATED.name().equals(source)
+            && GlossaryTerm.Status.APPROVED.name().equals(successor),
+        "A replacement requires a deprecated source and an approved successor");
+  }
+
+  private void checkDirectedCycle(long lake, long from, long to, RelationType type) {
+    // A new replacement must point to an approved term. Only deprecated terms have an effective
+    // outgoing replacement, so the path ends at the successor even if it retains a legacy row.
+    boolean cycle =
+        type == RelationType.REPLACED_BY ? from == to : walk(lake, to, type, false).contains(from);
+    Preconditions.checkArgument(!cycle, "%s would create a cycle", type);
+  }
+
+  private Set<Long> walk(long metalakeId, long root, RelationType type, boolean reverse) {
     Set<Long> visited = new LinkedHashSet<>();
     visited.add(root);
     Set<Long> frontier = Set.of(root);
     while (!frontier.isEmpty()) {
-      List<GlossaryTermRelPO> edges =
-          reverse
-              ? listNarrowerEdges(metalakeId, frontier)
-              : listBroaderEdges(metalakeId, frontier);
+      List<GlossaryTermRelPO> edges = readEdges(metalakeId, frontier, type, reverse);
       Set<Long> next = new LinkedHashSet<>();
       for (GlossaryTermRelPO edge : edges) {
         long id = reverse ? edge.getFromTermId() : edge.getToTermId();

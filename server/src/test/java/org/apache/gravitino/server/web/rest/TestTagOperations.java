@@ -77,6 +77,7 @@ import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.apache.gravitino.rest.RESTUtils;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
@@ -394,6 +395,42 @@ public class TestTagOperations extends BaseOperationsTest {
       Assertions.assertEquals(selector, association.getSelector().toSelector());
     }
     Mockito.verify(tagManager).addPolicyForTag(metalake, "tag1", "policy1", selector);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"[2025]", "[true]", "[null]", "[{}]", "\"east\""})
+  void testAddPolicyForTagRejectsNonStringJsonValues(String values) {
+    String json = "{\"selector\":{\"type\":\"TAG_VALUES\",\"values\":" + values + "}}";
+    try (Response response =
+        target(tagPath(metalake) + "/tag1/policies/policy1")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .post(Entity.entity(json, MediaType.APPLICATION_JSON_TYPE))) {
+      Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    }
+    Mockito.verify(tagManager, Mockito.never())
+        .addPolicyForTag(
+            Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any());
+  }
+
+  @Test
+  void testAddPolicyForTagNamedValues() {
+    PolicyAssociationSelector selector = TagValuesSelector.of("finance", "risk");
+    try (Response response = addPolicyForTag(selector)) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      PolicyTagAssociationResponse association =
+          response.readEntity(PolicyTagAssociationResponse.class);
+      association.validate();
+      Assertions.assertEquals(selector, association.getSelector().toSelector());
+    }
+    Mockito.verify(tagManager).addPolicyForTag(metalake, "tag1", "policy1", selector);
+    for (String value : new String[] {"finance ", "x".repeat(257)}) {
+      try (Response response = addPolicyForTag(TagValuesSelector.of("risk", value))) {
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      }
+      Mockito.verify(tagManager, Mockito.never())
+          .addPolicyForTag(metalake, "tag1", "policy1", TagValuesSelector.of("risk", value));
+    }
   }
 
   @Test
@@ -1347,6 +1384,48 @@ public class TestTagOperations extends BaseOperationsTest {
     ErrorResponse errorResponse1 = response3.readEntity(ErrorResponse.class);
     Assertions.assertEquals(ErrorConstants.INTERNAL_ERROR_CODE, errorResponse1.getCode());
     Assertions.assertEquals(RuntimeException.class.getSimpleName(), errorResponse1.getType());
+  }
+
+  /** Verifies blank and overlong UTF-16 filters return a client error before dispatch. */
+  @Test
+  public void testInvalidObjectValueFilter() throws Exception {
+    TagOperations operations = new TagOperations(tagManager);
+    FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
+    for (String value :
+        new String[] {"", " ", "\t\n", "v".repeat(257), "\uD83D\uDE00".repeat(129)}) {
+      try (Response response = operations.listMetadataObjectsForTag(metalake, "tag1", value)) {
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      }
+    }
+    Mockito.verifyNoInteractions(tagManager);
+  }
+
+  /**
+   * Verifies exact-value queries preserve whitespace in legacy assignments.
+   *
+   * @param value The legacy assignment value.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {" finance", "finance ", "\tfinance", "finance\n", " finance "})
+  public void testLegacyObjectValueFilter(String value) {
+    MetadataObject object = MetadataObjects.parse("catalog1", MetadataObject.Type.CATALOG);
+    when(tagManager.listMetadataObjectsForTag(metalake, "tag1", value))
+        .thenReturn(new MetadataObject[] {object});
+
+    try (Response response =
+        target(tagPath(metalake))
+            .path("tag1")
+            .path("objects")
+            .queryParam("value", value)
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get()) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      MetadataObjectListResponse result = response.readEntity(MetadataObjectListResponse.class);
+      Assertions.assertEquals(1, result.getMetadataObjects().length);
+      Assertions.assertEquals(object.fullName(), result.getMetadataObjects()[0].fullName());
+      Mockito.verify(tagManager).listMetadataObjectsForTag(metalake, "tag1", value);
+    }
   }
 
   @Test
