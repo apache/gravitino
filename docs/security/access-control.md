@@ -976,7 +976,9 @@ these privilege denies. Service administrators retain administrative access.
 
 Every user of the metalake can use the built-in `General` domain without a `USE_DOMAIN` grant.
 An explicit `USE_DOMAIN` deny on `General` or the metalake still applies. Managing `General`
-requires `MANAGE_DOMAIN` or ownership, as for any domain. Its owner starts as the metalake owner.
+requires `MANAGE_DOMAIN` or ownership, as for any domain. On a new metalake its owner starts as the
+metalake owner; a `General` domain created by an earlier release has no owner until the metalake owner sets
+one.
 
 A draft is omitted from lists for callers who cannot manage it; direct access returns
 `NoSuchDomainException` (404). A published domain without use permission is omitted from lists,

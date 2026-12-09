@@ -70,7 +70,9 @@ public interface Domain extends Auditable {
    *   <li>It cannot be renamed or deleted.
    *   <li>It is always top-level and has no sub-domains: it cannot be attached to another domain,
    *       and no domain can be created under it or attached to it.
-   *   <li>Its owner starts as the owner of the metalake and can be transferred.
+   *   <li>On a new metalake, its owner starts as the owner of the metalake. A General domain from
+   *       an earlier release has no owner until the metalake owner sets one. The owner can be
+   *       transferred like the owner of any domain.
    *   <li>It has no backing tag by default; one can be set as for any domain.
    * </ul>
    *

@@ -287,8 +287,11 @@ draft = domain.unpublish()
 Every metalake has a built-in `General` domain. It is created published and cannot be renamed,
 deleted or unpublished. It always stays top-level and has no subdomains. Every user of the
 metalake can use it unless `USE_DOMAIN` is denied to them; managing it still requires
-`MANAGE_DOMAIN` or ownership. Its owner starts as the metalake owner and can be transferred like
-the owner of any domain. Its comment and properties can be changed. Removing a term or KB Article from its governing domain moves it to `General`.
+`MANAGE_DOMAIN` or ownership. On a new metalake its owner starts as the metalake owner and can be
+transferred like the owner of any domain. A `General` domain created by an earlier release has no owner
+until the metalake owner sets one, for example with
+`PUT /api/metalakes/{metalake}/owners/domain/General`. Its comment and properties can be changed.
+Removing a term or KB Article from its governing domain moves it to `General`.
 An immediate move requires edit access to the definition and effective `CREATE_DEFINITION`
 on `General`. For an approved term under a review policy, a source editor can propose the move
 and a steward with effective `MANAGE_DEFINITIONS` on `General` decides it.
