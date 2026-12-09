@@ -694,7 +694,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     Map<String, String> params =
         raw.hasParameters() ? new HashMap<>(raw.parameters()) : new HashMap<>();
     SerDeInfo rawSerde = rawSd != null ? rawSd.serdeInfo() : null;
-    String location = rawSd != null ? rawSd.location() : null;
+    String originalLocation = rawSd != null ? rawSd.location() : null;
+    String location = originalLocation;
     String serdeName = rawSerde != null ? rawSerde.name() : null;
     Map<String, String> serdeParams =
         rawSerde != null && rawSerde.hasParameters()
@@ -702,6 +703,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
             : new HashMap<>();
     boolean storageChanged = false;
     boolean changed = false;
+    TableChange lastLocationChange = null;
 
     for (TableChange change : changes) {
       if (change instanceof TableChange.RenameTable) {
@@ -718,13 +720,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
           params.remove(property);
         }
         if (GlueConstants.LOCATION.equals(property)) {
-          // A table without a location takes no partitions. createTable derives a location when
-          // none or a blank one is given; here a blank value is refused rather than stored.
-          Preconditions.checkArgument(
-              StringUtils.isNotBlank(sp.getValue()),
-              "Property %s of a Glue table cannot be blank; set it to a new location instead",
-              property);
           location = sp.getValue();
+          lastLocationChange = change;
           storageChanged = true;
         } else if (GlueConstants.SERDE_NAME.equals(property)) {
           serdeName = sp.getValue();
@@ -740,18 +737,16 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         changed = true;
       } else if (change instanceof TableChange.RemoveProperty) {
         String property = ((TableChange.RemoveProperty) change).getProperty();
-        // A Glue table without a location takes no partitions, so the location can be moved with
-        // SetProperty but not removed.
-        Preconditions.checkArgument(
-            !GlueConstants.LOCATION.equals(property),
-            "Property %s of a Glue table cannot be removed; set it to a new location instead",
-            property);
         // A table parameter of the same name is shown when the storage descriptor has no value, so
         // it is removed as well.
         if (isStorageProperty(property)) {
           changed |= params.remove(property) != null;
         }
-        if (GlueConstants.SERDE_NAME.equals(property)) {
+        if (GlueConstants.LOCATION.equals(property)) {
+          storageChanged |= location != null;
+          location = null;
+          lastLocationChange = change;
+        } else if (GlueConstants.SERDE_NAME.equals(property)) {
           storageChanged |= serdeName != null;
           serdeName = null;
         } else if (property.startsWith(GlueConstants.SERDE_PARAMETER_PREFIX)) {
@@ -769,6 +764,19 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         throw new IllegalArgumentException(
             "Unsupported table change: " + change.getClass().getSimpleName());
       }
+    }
+
+    // Glue receives one table definition. Validate the final location after staging all changes.
+    if (lastLocationChange instanceof TableChange.SetProperty) {
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(location),
+          "Property %s of a Glue table cannot be blank; set it to a new location instead",
+          GlueConstants.LOCATION);
+    } else if (lastLocationChange instanceof TableChange.RemoveProperty) {
+      Preconditions.checkArgument(
+          StringUtils.isBlank(originalLocation),
+          "Property %s of a Glue table cannot be removed; set it to a new location instead",
+          GlueConstants.LOCATION);
     }
 
     if (!changed) {

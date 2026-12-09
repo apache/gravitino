@@ -1519,6 +1519,26 @@ class TestGlueCatalogTableOperations {
   }
 
   @Test
+  void testAlterAllowsRemovingAndReplacingLocationInOneRequest() {
+    UpdateTableRequest request =
+        alterAndCapture(
+            TableChange.removeProperty(GlueConstants.LOCATION),
+            TableChange.setProperty(GlueConstants.LOCATION, "s3://bucket/moved"));
+
+    assertEquals("s3://bucket/moved", request.tableInput().storageDescriptor().location());
+  }
+
+  @Test
+  void testAlterAllowsReplacingABlankLocationInOneRequest() {
+    UpdateTableRequest request =
+        alterAndCapture(
+            TableChange.setProperty(GlueConstants.LOCATION, " "),
+            TableChange.setProperty(GlueConstants.LOCATION, "s3://bucket/moved"));
+
+    assertEquals("s3://bucket/moved", request.tableInput().storageDescriptor().location());
+  }
+
+  @Test
   void testAlterSetsALocationOnATableWithoutLocation() {
     // The remedy for a table without a location: setting a path gives it one, and the alter
     // sends nothing else to Glue but that update.
@@ -1579,18 +1599,28 @@ class TestGlueCatalogTableOperations {
   }
 
   @Test
-  void testAlterRefusesRemovingLocationOfATableWithoutLocation() {
-    // The refusal does not depend on the table having a location. What createTable derives is
-    // not a stored default: deriving it here could point the table at a path without its data.
+  void testAlterRemovingAbsentLocationDoesNotWrite() {
     useFakeGlueTable(Table.builder().name("native").build());
 
-    IllegalArgumentException error =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> ops.alterTable(ALTER_IDENT, TableChange.removeProperty(GlueConstants.LOCATION)));
+    ops.alterTable(ALTER_IDENT, TableChange.removeProperty(GlueConstants.LOCATION));
 
-    assertTrue(error.getMessage().contains("cannot be removed"), error.getMessage());
     verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterRemovesLocationParameterFromATableWithoutStorageLocation() {
+    useFakeGlueTable(
+        Table.builder()
+            .name("native")
+            .parameters(Map.of(GlueConstants.LOCATION, "s3://bucket/stale"))
+            .build());
+
+    ops.alterTable(ALTER_IDENT, TableChange.removeProperty(GlueConstants.LOCATION));
+
+    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
+    verify(mockClient).updateTable(captor.capture());
+    assertFalse(captor.getValue().tableInput().parameters().containsKey(GlueConstants.LOCATION));
+    assertNull(captor.getValue().tableInput().storageDescriptor());
   }
 
   @Test

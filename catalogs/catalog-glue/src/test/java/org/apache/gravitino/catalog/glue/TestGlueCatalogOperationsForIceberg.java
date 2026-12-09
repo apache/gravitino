@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -621,17 +622,15 @@ class TestGlueCatalogOperationsForIceberg {
     when(mockTransaction.updateProperties()).thenReturn(mockUpdateProperties);
 
     NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
-    ops.alterTable(
-        ident,
-        TableChange.removeProperty(GlueConstants.LOCATION),
-        TableChange.setProperty(GlueConstants.LOCATION, ""),
-        TableChange.setProperty(GlueConstants.LOCATION, "s3://bucket/moved"));
+    ops.alterTable(ident, TableChange.removeProperty(GlueConstants.LOCATION));
+    ops.alterTable(ident, TableChange.setProperty(GlueConstants.LOCATION, ""));
+    ops.alterTable(ident, TableChange.setProperty(GlueConstants.LOCATION, "s3://bucket/moved"));
 
     verify(mockUpdateProperties).remove(GlueConstants.LOCATION);
     verify(mockUpdateProperties).set(GlueConstants.LOCATION, "");
     verify(mockUpdateProperties).set(GlueConstants.LOCATION, "s3://bucket/moved");
-    verify(mockUpdateProperties).commit();
-    verify(mockTransaction).commitTransaction();
+    verify(mockUpdateProperties, times(3)).commit();
+    verify(mockTransaction, times(3)).commitTransaction();
   }
 
   private static Map<String, String> registeredParams() {
