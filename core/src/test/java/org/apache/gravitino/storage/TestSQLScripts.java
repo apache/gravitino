@@ -186,6 +186,45 @@ public class TestSQLScripts extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testGeneralBackfillGivesGeneralTheMetalakeOwner() throws Exception {
+    Path scripts = upgradeScriptDirectory();
+    String suffix = "-" + backendType.toLowerCase(Locale.ROOT) + ".sql";
+    File upgrade = scripts.resolve("upgrade-1.3.0-to-2.0.0" + suffix).toFile();
+    dropAllTables();
+    executeScript(scripts.resolve("schema-1.3.0" + suffix).toFile());
+    String owner =
+        "INSERT INTO owner_meta (metalake_id, owner_id, owner_type, metadata_object_id,"
+            + " metadata_object_type, audit_info, current_version, last_version, deleted_at,"
+            + " updated_at) VALUES (%d, %d, '%s', %d, '%s', '{}', 1, 1, %d, 0)";
+    executeStatements(
+        List.of(
+            "INSERT INTO metalake_meta (metalake_id,metalake_name,audit_info,schema_version) VALUES (17,'user_lake','{}','{}'), (18,'group_lake','{}','{}'), (19,'unowned_lake','{}','{}')",
+            String.format(owner, 17, 100, "USER", 17, "METALAKE", 0),
+            // A former owner is not copied.
+            String.format(owner, 17, 101, "USER", 17, "METALAKE", 5),
+            String.format(owner, 18, 200, "GROUP", 18, "METALAKE", 0)),
+        "seed metalakes with owners");
+
+    executeScript(upgrade);
+    Assertions.assertEquals(
+        List.of("user_lake/USER/100", "group_lake/GROUP/200"), liveGeneralOwners());
+
+    // A transferred owner is kept when the upgrade runs again.
+    executeStatements(
+        List.of(
+            "UPDATE owner_meta SET deleted_at = 7 WHERE metadata_object_type = 'DOMAIN'"
+                + " AND owner_id = 100 AND deleted_at = 0",
+            "INSERT INTO owner_meta (metalake_id, owner_id, owner_type, metadata_object_id,"
+                + " metadata_object_type, audit_info, current_version, last_version, deleted_at,"
+                + " updated_at) SELECT 17, 300, 'USER', domain_id, 'DOMAIN', '{}', 1, 1, 0, 0"
+                + " FROM domain_meta WHERE metalake_id = 17 AND is_general = TRUE"),
+        "transfer the owner of General");
+    executeScript(upgrade);
+    Assertions.assertEquals(
+        List.of("user_lake/USER/300", "group_lake/GROUP/200"), liveGeneralOwners());
+  }
+
+  @TestTemplate
   void testReimportedIdentifiersWithFreshAndUpgradedSchemas() throws SQLException, IOException {
     Path scripts = upgradeScriptDirectory();
     String suffix = "-" + backendType.toLowerCase(Locale.ROOT) + ".sql";
@@ -899,6 +938,25 @@ public class TestSQLScripts extends TestJDBCBackend {
           readSchemaIndexes(Set.of("table_version_info")).stream()
               .anyMatch(index -> index.contains("uk_table_id_version_deleted_at")),
           "Failed conversion must preserve the existing indexes");
+    }
+  }
+
+  private List<String> liveGeneralOwners() throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
+        Statement query = session.getConnection().createStatement();
+        ResultSet rows =
+            query.executeQuery(
+                "SELECT m.metalake_name, o.owner_type, o.owner_id FROM owner_meta o"
+                    + " JOIN domain_meta d ON d.domain_id = o.metadata_object_id"
+                    + " JOIN metalake_meta m ON m.metalake_id = d.metalake_id"
+                    + " WHERE o.metadata_object_type = 'DOMAIN' AND o.deleted_at = 0"
+                    + " AND d.is_general = TRUE ORDER BY m.metalake_id")) {
+      List<String> owners = new ArrayList<>();
+      while (rows.next()) {
+        owners.add(rows.getString(1) + "/" + rows.getString(2) + "/" + rows.getLong(3));
+      }
+      return owners;
     }
   }
 

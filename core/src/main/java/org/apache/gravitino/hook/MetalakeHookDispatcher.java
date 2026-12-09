@@ -22,6 +22,8 @@ import java.util.Map;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityFieldLimits;
 import org.apache.gravitino.GravitinoEnv;
+import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.Metalake;
 import org.apache.gravitino.MetalakeChange;
 import org.apache.gravitino.NameIdentifier;
@@ -29,6 +31,7 @@ import org.apache.gravitino.authorization.AccessControlDispatcher;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.authorization.OwnerDispatcher;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.MetalakeAlreadyExistsException;
 import org.apache.gravitino.exceptions.MetalakeInUseException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
@@ -88,6 +91,13 @@ public class MetalakeHookDispatcher implements MetalakeDispatcher {
       ownerDispatcher.setOwner(
           ident.name(),
           NameIdentifierUtil.toMetadataObject(ident, Entity.EntityType.METALAKE),
+          PrincipalUtils.getCurrentUserName(),
+          Owner.Type.USER);
+      // The built-in General domain is created with the metalake, so its owner starts as the
+      // metalake owner. It can be transferred later like the owner of any domain.
+      ownerDispatcher.setOwner(
+          ident.name(),
+          MetadataObjects.of(null, Domain.GENERAL, MetadataObject.Type.DOMAIN),
           PrincipalUtils.getCurrentUserName(),
           Owner.Type.USER);
     }

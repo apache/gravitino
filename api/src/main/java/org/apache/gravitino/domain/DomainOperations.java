@@ -37,6 +37,10 @@ import org.apache.gravitino.exceptions.TagAlreadyExistsException;
  * <p>A domain in {@link Domain.Status#DRAFT} status is returned only to the users who can manage
  * it, including through its parent or the metalake (see {@link Domain}). For other users it is
  * omitted from lists, and getting it throws {@link NoSuchDomainException}.
+ *
+ * <p>The built-in {@link Domain#GENERAL} domain is always published and every user of the metalake
+ * can use it, unless {@code USE_DOMAIN} is denied to them. It cannot be renamed, deleted,
+ * unpublished or given sub-domains; see {@link Domain#GENERAL} for all of its rules.
  */
 @Evolving
 public interface DomainOperations {
@@ -113,7 +117,8 @@ public interface DomainOperations {
    * @throws NoSuchDomainException If the domain does not exist or is not visible to the caller.
    * @throws DomainAlreadyExistsException If the domain is renamed and a domain with the new name
    *     already exists.
-   * @throws IllegalArgumentException If the changes cannot be applied to the domain.
+   * @throws IllegalArgumentException If the changes cannot be applied to the domain, for example
+   *     renaming the built-in General domain.
    */
   Domain alterDomain(String name, DomainChange... changes)
       throws NoSuchDomainException, DomainAlreadyExistsException, IllegalArgumentException;

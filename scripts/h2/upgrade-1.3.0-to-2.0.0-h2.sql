@@ -704,6 +704,20 @@ WHERE m.`deleted_at` = 0
       WHERE d.`metalake_id` = m.`metalake_id` AND d.`is_general` = TRUE AND d.`deleted_at` = 0
   );
 
+-- Each General domain without a live owner gets the owner of its metalake. The owner can be
+-- transferred later like the owner of any domain.
+INSERT INTO `owner_meta` (`metalake_id`, `metadata_object_id`, `metadata_object_type`, `owner_id`, `owner_type`, `audit_info`, `current_version`, `last_version`, `deleted_at`, `updated_at`)
+SELECT d.`metalake_id`, d.`domain_id`, 'DOMAIN', o.`owner_id`, o.`owner_type`, o.`audit_info`, 1, 1, 0, ((UNIX_TIMESTAMP() * 1000.0) + EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(3)) / 1000)
+FROM `domain_meta` d
+JOIN `owner_meta` o ON o.`metalake_id` = d.`metalake_id` AND o.`metadata_object_id` = d.`metalake_id`
+  AND o.`metadata_object_type` = 'METALAKE' AND o.`deleted_at` = 0
+WHERE d.`is_general` = TRUE AND d.`deleted_at` = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM `owner_meta` x
+      WHERE x.`metadata_object_id` = d.`domain_id` AND x.`metadata_object_type` = 'DOMAIN'
+        AND x.`deleted_at` = 0
+  );
+
 INSERT INTO `domain_member_rel` (`metalake_id`, `domain_id`, `member_type`, `member_id`, `audit_info`)
 SELECT t.`metalake_id`, d.`domain_id`, 'GLOSSARY_TERM', t.`term_id`, t.`audit_info`
 FROM `glossary_term_meta` t

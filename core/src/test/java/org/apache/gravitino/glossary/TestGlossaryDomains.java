@@ -1591,7 +1591,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     GlossaryTermEntity removed =
         as("writer", () -> manager.alterTerm(LAKE, "Churn", TermChange.removeDomain("Sales")));
     assertEquals(3, removed.version());
-    assertArrayEquals(new String[0], removed.domains());
+    assertArrayEquals(new String[] {Domain.GENERAL}, removed.domains());
     GlossaryTermEntity noop =
         as("writer", () -> manager.alterTerm(LAKE, "Churn", TermChange.removeDomain("Sales")));
     assertEquals(3, noop.version());
@@ -1611,7 +1611,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     TermChange.addDomain("Sales"),
                     TermChange.removeDomain("Sales")));
     assertEquals(1, first.version());
-    assertArrayEquals(new String[0], first.domains());
+    assertArrayEquals(new String[] {Domain.GENERAL}, first.domains());
     as("writer", () -> manager.alterTerm(LAKE, "Churn", TermChange.addDomain("Sales")));
     GlossaryTermEntity second =
         as(
@@ -2886,7 +2886,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     GlossaryTermEntity after = as("writer", () -> manager.getTerm(LAKE, draft.name()));
     assertEquals(draft.id(), after.id());
     assertEquals("original", after.definition());
-    assertArrayEquals(new String[0], after.domains());
+    assertArrayEquals(new String[] {Domain.GENERAL}, after.domains());
   }
 
   @TestTemplate
@@ -2896,7 +2896,8 @@ class TestGlossaryDomains extends TestJDBCBackend {
         () -> manager.createTerm(LAKE, TermSpec.builder("Churn").withDomains("Finance").build()));
     assertTrue(as("admin", () -> manager.dropTerm(LAKE, "Churn")));
     as("admin", () -> manager.createTerm(LAKE, TermSpec.builder("Churn").build()));
-    assertArrayEquals(new String[0], as("admin", () -> manager.getTerm(LAKE, "Churn")).domains());
+    assertArrayEquals(
+        new String[] {Domain.GENERAL}, as("admin", () -> manager.getTerm(LAKE, "Churn")).domains());
     as("lakeOwner", () -> env.internalDomainDispatcher().unpublishDomain(LAKE, "Finance"));
     assertTrue(as("lakeOwner", () -> env.internalDomainDispatcher().deleteDomain(LAKE, "Finance")));
   }

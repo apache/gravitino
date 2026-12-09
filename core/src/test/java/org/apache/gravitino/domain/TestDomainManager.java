@@ -673,14 +673,92 @@ public class TestDomainManager {
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> domainManager.attachDomain(METALAKE, Domain.GENERAL, "Finance"));
-    domainManager.unpublishDomain(METALAKE, Domain.GENERAL);
-    try {
-      Assertions.assertThrows(
-          IllegalArgumentException.class,
-          () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
-    } finally {
-      domainManager.publishDomain(METALAKE, Domain.GENERAL);
-    }
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
+
+    // General is always published.
+    IllegalArgumentException unpublish =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> domainManager.unpublishDomain(METALAKE, Domain.GENERAL));
+    Assertions.assertTrue(
+        unpublish.getMessage().contains("cannot be unpublished"), unpublish.getMessage());
+    Assertions.assertEquals(
+        Domain.Status.PUBLISHED, domainManager.getDomain(METALAKE, Domain.GENERAL).status());
+    // Publishing it again changes nothing.
+    Assertions.assertEquals(
+        Domain.Status.PUBLISHED, domainManager.publishDomain(METALAKE, Domain.GENERAL).status());
+
+    // General has no sub-domains: none can be created under it or attached to it.
+    IllegalArgumentException create =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                domainManager.createSubdomain(
+                    METALAKE, Domain.GENERAL, "Desk", null, null, TagValue.noValue("Desk"), true));
+    Assertions.assertTrue(
+        create.getMessage().contains("built-in General domain"), create.getMessage());
+    Assertions.assertThrows(
+        NoSuchDomainException.class, () -> domainManager.getDomain(METALAKE, "Desk"));
+    IllegalArgumentException attach =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> domainManager.attachDomain(METALAKE, "Finance", Domain.GENERAL));
+    Assertions.assertTrue(
+        attach.getMessage().contains("built-in General domain"), attach.getMessage());
+    Assertions.assertFalse(domainManager.getDomain(METALAKE, "Finance").parent().isPresent());
+    Assertions.assertEquals(0, domainManager.listSubdomains(METALAKE, Domain.GENERAL).length);
+
+    // Its comment and properties can still be changed.
+    DomainEntity altered =
+        domainManager.alterDomain(
+            METALAKE,
+            Domain.GENERAL,
+            DomainChange.updateComment("Shared definitions"),
+            DomainChange.setProperty("k", "v"));
+    Assertions.assertEquals("Shared definitions", altered.comment());
+    Assertions.assertEquals(ImmutableMap.of("k", "v"), altered.properties());
+  }
+
+  @Test
+  public void testGeneralRulesOnLockedState() {
+    DomainEntity general = domain(Domain.GENERAL, null, Domain.Status.PUBLISHED);
+    DomainEntity finance = domain("Finance", null, Domain.Status.DRAFT);
+    DomainEntity trading = domain("Trading", "Finance", Domain.Status.DRAFT);
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            DomainManager.checkUnpublish(
+                new LockedDomainState(general, null, Collections.emptyList())));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            DomainManager.checkNewDomain(
+                new LockedDomainState(
+                    domain("Desk", Domain.GENERAL, Domain.Status.DRAFT),
+                    general,
+                    Collections.emptyList())));
+    // A new top-level domain, or a move from another parent, is checked the same way.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            DomainManager.checkAttach(
+                new LockedDomainState(finance, general, Collections.emptyList())));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            DomainManager.checkAttach(
+                new LockedDomainState(trading, general, Collections.emptyList())));
+    // Attaching to General fails even when General is already the stored parent.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            DomainManager.checkAttach(
+                new LockedDomainState(
+                    domain("Desk", Domain.GENERAL, Domain.Status.DRAFT),
+                    general,
+                    Collections.emptyList())));
   }
 
   @Test

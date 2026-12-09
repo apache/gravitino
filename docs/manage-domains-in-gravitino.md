@@ -253,7 +253,8 @@ published = domain.publish()
 
 ### Unpublish a Domain
 
-Unpublish children before their parent. A draft is visible only to its managers and owners.
+Unpublish children before their parent. The built-in `General` domain cannot be unpublished.
+A draft is visible only to its managers and owners.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -283,8 +284,11 @@ draft = domain.unpublish()
 
 ### Delete a Domain
 
-Every metalake has a built-in `General` domain. It is created published and cannot be renamed
-or deleted. Removing a term or KB Article from its governing domain moves it to `General`.
+Every metalake has a built-in `General` domain. It is created published and cannot be renamed,
+deleted or unpublished. It always stays top-level and has no subdomains. Every user of the
+metalake can use it unless `USE_DOMAIN` is denied to them; managing it still requires
+`MANAGE_DOMAIN` or ownership. Its owner starts as the metalake owner and can be transferred like
+the owner of any domain. Its comment and properties can be changed. Removing a term or KB Article from its governing domain moves it to `General`.
 An immediate move requires edit access to the definition and effective `CREATE_DEFINITION`
 on `General`. For an approved term under a review policy, a source editor can propose the move
 and a steward with effective `MANAGE_DEFINITIONS` on `General` decides it.
@@ -327,7 +331,8 @@ A child is addressed by its own literal name, without a parent prefix.
 
 ### Create a Subdomain
 
-Create a draft and its parent link atomically. `domain` is the top-level Finance parent.
+Create a draft and its parent link atomically. `domain` is the top-level Finance parent. The
+built-in `General` domain cannot be a parent.
 The explicit backing-tag creation and binding rules are the same as for a top-level domain.
 
 <Tabs groupId='language' queryString>
@@ -419,7 +424,7 @@ children = domain.list_subdomains_info()
 
 Attach Planning_US under Finance, replacing any current parent. The destination must be top-level
 and cannot be the domain itself. The built-in `General` domain and domains with children must
-stay top-level. A published child requires a published destination. Tags and assignments remain
+stay top-level, and no domain can be attached under `General`. A published child requires a published destination. Tags and assignments remain
 intact. Membership roll-ups and inherited permissions follow the new parent immediately. Attaching
 to the current parent is a no-op.
 

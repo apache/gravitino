@@ -69,7 +69,7 @@ paths:
       summary: Create a domain
       operationId: createDomain
       description: >-
-        Creates a DRAFT domain, its optional parent edge and an optional new backing tag atomically. A failure leaves no new domain or tag behind. Requires MANAGE_DOMAIN on the metalake and, when specified, the parent. The backing tag must be explicit: create=true creates a new valueless tag and never adopts an existing tag; create=false binds an existing tag that accepts an assignment without a value; a tag with an allowed-values list returns 400. Bindings use tag identity, so tag rename preserves a binding while delete/recreate does not. A tag backs at most one domain. An object is a member only through an assignment of the tag without a value; an assignment with a value does not count. A new tag additionally requires CREATE_TAG on the metalake; an existing tag requires ownership of that tag or the metalake. Hidden drafts return 404; other permission failures return 403.
+        Creates a DRAFT domain, its optional parent edge and an optional new backing tag atomically. A failure leaves no new domain or tag behind. Requires MANAGE_DOMAIN on the metalake and, when specified, the parent. The built-in General domain cannot be a parent. The backing tag must be explicit: create=true creates a new valueless tag and never adopts an existing tag; create=false binds an existing tag that accepts an assignment without a value; a tag with an allowed-values list returns 400. Bindings use tag identity, so tag rename preserves a binding while delete/recreate does not. A tag backs at most one domain. An object is a member only through an assignment of the tag without a value; an assignment with a value does not count. A new tag additionally requires CREATE_TAG on the metalake; an existing tag requires ownership of that tag or the metalake. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:
@@ -195,7 +195,7 @@ paths:
       summary: Publish or unpublish a domain
       operationId: setDomainStatus
       description: >-
-        Sets the domain status and returns its snapshot. Publishing requires a published parent; unpublishing requires no published subdomains. Setting the current status is a no-op. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Hidden drafts return 404; other permission failures return 403.
+        Sets the domain status and returns its snapshot. Publishing requires a published parent; unpublishing requires no published subdomains. The built-in General domain cannot be unpublished. Setting the current status is a no-op. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:
@@ -290,7 +290,7 @@ paths:
       summary: Attach or move a domain
       operationId: setDomainParent
       description: >-
-        Attaches the child addressed by this path under a top-level parent, replacing its current parent. The backing tag and member assignments are unchanged; inherited permissions and membership roll-ups follow the new parent. The destination must be top-level, not this domain, and published if the child is published. The built-in General domain and domains with children must stay top-level. Requires MANAGE_DOMAIN on both the domain and the new parent, inherited from their current scopes. Hidden drafts return 404; other permission failures return 403.
+        Attaches the child addressed by this path under a top-level parent, replacing its current parent. The backing tag and member assignments are unchanged; inherited permissions and membership roll-ups follow the new parent. The destination must be top-level, not this domain, and published if the child is published. The built-in General domain and domains with children must stay top-level, and General cannot be the new parent. Requires MANAGE_DOMAIN on both the domain and the new parent, inherited from their current scopes. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:
