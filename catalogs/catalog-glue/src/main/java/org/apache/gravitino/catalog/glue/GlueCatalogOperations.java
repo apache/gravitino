@@ -33,10 +33,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
@@ -46,11 +48,13 @@ import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
@@ -456,41 +460,34 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   @Override
   public GlueTable loadTable(NameIdentifier ident) throws NoSuchTableException {
     String dbName = schemaName(ident.namespace());
-    GetTableRequest.Builder req = GetTableRequest.builder().databaseName(dbName).name(ident.name());
-    applyCatalogId(catalogId, req::catalogId);
-    try {
-      software.amazon.awssdk.services.glue.model.Table rawGlueTable =
-          callGlue(() -> glueClient.getTable(req.build()), "table " + ident.name()).table();
-      rejectIfView(rawGlueTable, ident, dbName);
-      rejectIfFormatHidden(rawGlueTable, ident, dbName);
-      GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
-      boolean icebergTable = GlueIcebergTableHelper.isIcebergTable(rawGlueTable);
+    return loadTable(ident, dbName, getRawTable(dbName, ident.name()));
+  }
 
-      // The Iceberg metadata is the only source of the columns, partitioning and sort order of an
-      // Iceberg table; the Glue columns are a Hive-style copy. A table whose metadata cannot be
-      // read is reported as an error rather than with the Glue copy.
-      if (icebergTable) {
-        String metadataLocation = rawGlueTable.parameters().get(GlueConstants.METADATA_LOCATION);
-        try {
-          GlueIcebergTableHelper.loadTable(
-              icebergGlueCatalog, dbName, ident.name(), metadataLocation, table);
-        } catch (RuntimeException e) {
-          throw GlueExceptionConverter.toIcebergException(
-              e,
-              metadataLocation == null
-                  ? "Iceberg metadata of table " + ident.name()
-                  : String.format(
-                      "Iceberg metadata %s of table %s", metadataLocation, ident.name()));
-        }
+  private GlueTable loadTable(NameIdentifier ident, String dbName, Table rawGlueTable) {
+    rejectIfView(rawGlueTable, ident, dbName);
+    rejectIfFormatHidden(rawGlueTable, ident, dbName);
+    GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
+    boolean icebergTable = GlueIcebergTableHelper.isIcebergTable(rawGlueTable);
+
+    // Iceberg metadata is the source of its current columns, partitioning and sort order.
+    if (icebergTable) {
+      String metadataLocation = rawGlueTable.parameters().get(GlueConstants.METADATA_LOCATION);
+      try {
+        GlueIcebergTableHelper.loadTable(
+            icebergGlueCatalog, dbName, ident.name(), metadataLocation, table);
+      } catch (RuntimeException e) {
+        throw GlueExceptionConverter.toIcebergException(
+            e,
+            metadataLocation == null
+                ? "Iceberg metadata of table " + ident.name()
+                : String.format("Iceberg metadata %s of table %s", metadataLocation, ident.name()));
       }
-      rejectDuplicateColumns(table, dbName, icebergTable);
-
-      table.initOpsContext(glueClient, catalogId, dbName);
-      LOG.info("Loaded Glue table {}.{}", dbName, ident.name());
-      return table;
-    } catch (GlueException e) {
-      throw GlueExceptionConverter.toTableException(e, "table " + ident.name());
     }
+    rejectDuplicateColumns(table, dbName, icebergTable);
+
+    table.initOpsContext(glueClient, catalogId, dbName);
+    LOG.info("Loaded Glue table {}.{}", dbName, ident.name());
+    return table;
   }
 
   @Override
@@ -1018,8 +1015,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
    * Registers an existing Iceberg table from its metadata file. Iceberg reads the file before the
    * Glue table is created, and takes the Glue columns and location from it. The Glue table is then
    * marked as registered, so that later changes through Gravitino touch only its Glue parameters
-   * and never write into the files it shares with the table it was registered from. The table is
-   * read back like a load; if that read fails, it is returned as it was registered.
+   * and never write into the files it shares with the table it was registered from. A transient
+   * read-back failure can return the prepared registration snapshot.
    */
   private GlueTable registerIcebergTable(
       NameIdentifier ident,
@@ -1060,7 +1057,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     // Iceberg writes only its own Glue parameters during registration, so the marker takes a second
     // update. A process stopped between the two leaves an unmarked table, which has to be marked by
     // hand.
-    GlueTable asRegistered;
+    GlueTable asRegistered = null;
     try {
       checkRegisteredColumns(columns, registered.schema(), metadataLocation);
       checkRegisteredProperties(props, registered.properties(), metadataLocation);
@@ -1073,9 +1070,11 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
               .description(comment != null ? comment : raw.description())
               .parameters(params)
               .build();
-      // Built before the marker is written, where a failure still removes the Glue table, so that
-      // nothing is left to fail once the marker update has returned but the read-back.
-      asRegistered = tableAsRegistered(dbName, input, registered);
+      // A replacement or updated metadata pointer can make the registered schema stale.
+      if (GlueIcebergTableHelper.isIcebergTable(raw)
+          && metadataLocation.equals(raw.parameters().get(GlueConstants.METADATA_LOCATION))) {
+        asRegistered = tableAsRegistered(dbName, input, registered);
+      }
       executeUpdateTable(
           ident,
           UpdateTableRequest.builder()
@@ -1098,38 +1097,48 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
 
   /**
    * Builds the Gravitino table of a registration from what is sent to Glue for the marker update
-   * and from the Iceberg table the SDK's registration returned, without reading Glue or a metadata
-   * file again. The table is checked for columns that share a name before the Iceberg columns
-   * replace the Glue ones, as a load checks it; a table Gravitino cannot represent is thus refused
-   * before the marker update is written. The columns and the Iceberg properties are those of the
-   * Iceberg table, and its partitioning and sort order where it has any; what Glue holds about the
-   * table is what the marker update sends, so that compared with a load the audit times are
-   * missing.
+   * and from the Iceberg table the SDK's registration returned. Like a load, it checks names on the
+   * current Iceberg schema. A failure here precedes the marker write. The returned snapshot
+   * includes the partitioning, sort order and properties available from the Iceberg table and the
+   * marker input. A subsequent load adds the Glue audit times.
    */
   private GlueTable tableAsRegistered(
       String dbName, TableInput input, org.apache.iceberg.Table registered) {
     GlueTable table = GlueTable.fromGlueTable(toTable(dbName, input), typeConverter);
-    rejectDuplicateColumns(table, dbName, true);
     GlueIcebergTableHelper.applyIcebergTable(
         registered.schema(),
         registered.spec(),
         registered.sortOrder(),
         registered.properties(),
         table);
+    rejectDuplicateColumns(table, dbName, true);
     return table;
   }
 
   /**
    * Reads back an Iceberg table that has just been registered and marked, as a later load does.
-   * Both writes are committed at this point, so a failed read returns the table as it was
-   * registered instead of reporting the registration as failed: unless someone drops the table
-   * meanwhile, a retry would end in a table-already-exists error, whatever the failed read said.
+   * Both writes are committed at this point. A temporary service or connection failure can use the
+   * prepared snapshot. A read that reports a missing table or denied access retains its error.
    */
   private GlueTable loadRegisteredTable(
-      NameIdentifier ident, String dbName, GlueTable asRegistered) {
-    try {
+      NameIdentifier ident, String dbName, @Nullable GlueTable asRegistered) {
+    if (asRegistered == null) {
       return loadTable(ident);
-    } catch (RuntimeException e) {
+    }
+    boolean canUseSnapshot = true;
+    try {
+      Table raw = getRawTable(dbName, ident.name());
+      canUseSnapshot =
+          GlueIcebergTableHelper.isIcebergTable(raw)
+              && isRegisteredIcebergTable(raw)
+              && Objects.equals(
+                  raw.parameters().get(GlueConstants.METADATA_LOCATION),
+                  asRegistered.properties().get(GlueConstants.METADATA_LOCATION));
+      return loadTable(ident, dbName, raw);
+    } catch (ServiceUnavailableException | ConnectionFailedException e) {
+      if (!canUseSnapshot) {
+        throw e;
+      }
       LOG.warn(
           "Registered Iceberg table {}.{}, but failed to read it back; returning it as it was"
               + " registered",
