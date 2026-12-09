@@ -701,19 +701,23 @@ class TestGlueCatalogTableOperations {
                     GlueConstants.METADATA_LOCATION,
                     "s3://bucket/metadata/v1.metadata.json",
                     GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
-                    "true"))
+                    "true",
+                    "owner-tag",
+                    "keep"))
             .build());
 
-    ops.alterTable(
-        ALTER_IDENT,
-        TableChange.removeProperty(GlueConstants.METADATA_LOCATION),
-        TableChange.removeProperty(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
+    GlueTable table =
+        ops.alterTable(
+            ALTER_IDENT,
+            TableChange.removeProperty(GlueConstants.METADATA_LOCATION),
+            TableChange.removeProperty(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
 
     ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
     verify(mockClient).updateTable(captor.capture());
-    Map<String, String> parameters = captor.getValue().tableInput().parameters();
-    assertFalse(parameters.containsKey(GlueConstants.METADATA_LOCATION));
-    assertFalse(parameters.containsKey(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
+    assertEquals(Map.of("owner-tag", "keep"), captor.getValue().tableInput().parameters());
+    assertEquals("keep", table.properties().get("owner-tag"));
+    assertFalse(table.properties().containsKey(GlueConstants.METADATA_LOCATION));
+    assertFalse(table.properties().containsKey(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
   }
 
   @Test
