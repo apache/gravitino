@@ -70,32 +70,15 @@ function found_gravitino_server_pid() {
 }
 
 function wait_for_gravitino_server_to_die() {
-  timeout=10
-  timeoutTime=$(date "+%s")
-  let "timeoutTime+=$timeout"
-  currentTime=$(date "+%s")
-  forceKill=1
-
-  # Send SIGTERM once, then poll briefly so a quick shutdown is not padded by a fixed sleep.
-  local pid=$(found_gravitino_server_pid)
-  if [[ -n "${pid}" ]]; then
-    kill ${pid} > /dev/null 2> /dev/null
-  fi
-
-  while [[ $currentTime -lt $timeoutTime ]]; do
-    pid=$(found_gravitino_server_pid)
-    if [[ -z "${pid}" ]]; then
-      forceKill=0
-      break
+  # Stop the processes found now, by PID, so that a server started meanwhile is not killed.
+  local pid
+  local result=0
+  for pid in $(found_gravitino_server_pid); do
+    if [[ "${pid}" =~ ^[0-9]+$ ]]; then
+      stop_process_and_wait "${pid}" 10 || result=1
     fi
-
-    sleep 0.2
-    currentTime=$(date "+%s")
   done
-
-  if [[ $forceKill -ne 0 ]]; then
-    kill -9 ${pid} > /dev/null 2> /dev/null
-  fi
+  return ${result}
 }
 
 function start() {
@@ -139,8 +122,12 @@ function stop() {
   if [[ -z "${pid}" ]]; then
     echo "Gravitino Server is not running"
   else
-    wait_for_gravitino_server_to_die
-    echo "Gravitino Server stop"
+    if wait_for_gravitino_server_to_die; then
+      echo "Gravitino Server stop"
+    else
+      echo "Gravitino Server did not stop"
+      return 1
+    fi
   fi
 }
 

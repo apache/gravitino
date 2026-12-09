@@ -26,49 +26,70 @@ import org.junit.jupiter.api.Test;
 
 class TestContainerSuite {
 
-  private static final Map<String, String> HIVE2_WITH_SERDE_TESTS =
+  private static final Map<String, String> HIVE3_WITH_SERDE_TESTS =
       ImmutableMap.of(
           HiveContainer.HIVE_RUNTIME_VERSION,
-          HiveContainer.HIVE2,
+          HiveContainer.HIVE3,
           HiveContainer.ENABLE_SERDE_SCHEMA_TESTS,
           "true",
           "HADOOP_USER_NAME",
           "anonymous");
 
+  private static final Map<String, String> DEFAULT_ENV =
+      ImmutableMap.of("HADOOP_USER_NAME", "anonymous");
+
   @Test
-  void testReusesContainerForSameOrNarrowerEnvironment() {
+  void testReusesContainerWithSameSettings() {
     Assertions.assertTrue(
-        ContainerSuite.isStartedWith(HIVE2_WITH_SERDE_TESTS, HIVE2_WITH_SERDE_TESTS));
+        ContainerSuite.hasSameHiveSettings(HIVE3_WITH_SERDE_TESTS, HIVE3_WITH_SERDE_TESTS));
+    Assertions.assertTrue(ContainerSuite.hasSameHiveSettings(DEFAULT_ENV, DEFAULT_ENV));
+  }
+
+  @Test
+  void testOmittedSettingsMatchTheirDefaults() {
     Assertions.assertTrue(
-        ContainerSuite.isStartedWith(
-            HIVE2_WITH_SERDE_TESTS,
+        ContainerSuite.hasSameHiveSettings(
+            DEFAULT_ENV,
             ImmutableMap.of(
                 HiveContainer.HIVE_RUNTIME_VERSION,
                 HiveContainer.HIVE2,
+                HiveContainer.ENABLE_SERDE_SCHEMA_TESTS,
+                "false",
                 "HADOOP_USER_NAME",
                 "anonymous")));
-    Assertions.assertTrue(
-        ContainerSuite.isStartedWith(
-            HIVE2_WITH_SERDE_TESTS, ImmutableMap.of("HADOOP_USER_NAME", "anonymous")));
+  }
+
+  @Test
+  void testDefaultRequestDoesNotReuseHive3Container() {
+    // A request without settings must get what a fresh start gives: Hive 2 without SerDe tests.
+    Assertions.assertFalse(ContainerSuite.hasSameHiveSettings(HIVE3_WITH_SERDE_TESTS, DEFAULT_ENV));
+    Assertions.assertFalse(
+        ContainerSuite.hasSameHiveSettings(
+            HIVE3_WITH_SERDE_TESTS,
+            ImmutableMap.of(
+                HiveContainer.HIVE_RUNTIME_VERSION,
+                HiveContainer.HIVE3,
+                "HADOOP_USER_NAME",
+                "anonymous")));
   }
 
   @Test
   void testReplacesContainerForDifferentOrExtraVariables() {
     Assertions.assertFalse(
-        ContainerSuite.isStartedWith(
-            HIVE2_WITH_SERDE_TESTS,
+        ContainerSuite.hasSameHiveSettings(
+            DEFAULT_ENV,
             ImmutableMap.of(
                 HiveContainer.HIVE_RUNTIME_VERSION,
                 HiveContainer.HIVE3,
                 "HADOOP_USER_NAME",
                 "anonymous")));
     Assertions.assertFalse(
-        ContainerSuite.isStartedWith(
+        ContainerSuite.hasSameHiveSettings(
+            DEFAULT_ENV,
             ImmutableMap.of(
-                HiveContainer.HIVE_RUNTIME_VERSION,
-                HiveContainer.HIVE2,
+                HiveContainer.ENABLE_SQL_BASE_AUTHORIZATION,
+                "true",
                 "HADOOP_USER_NAME",
-                "anonymous"),
-            HIVE2_WITH_SERDE_TESTS));
+                "anonymous")));
   }
 }

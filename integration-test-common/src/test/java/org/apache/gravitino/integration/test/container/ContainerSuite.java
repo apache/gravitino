@@ -42,6 +42,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -156,10 +157,10 @@ public class ContainerSuite implements Closeable {
   }
 
   /**
-   * Starts the shared Hive container, or reuses the running one when it was started with every
-   * requested environment variable. A running container with a different value, for example another
-   * Hive version, is stopped and replaced, so test classes do not have to close the whole suite to
-   * switch versions.
+   * Starts the shared Hive container, or reuses the running one when it runs with the same
+   * settings. Omitted settings count as their defaults, for example Hive 2 when no Hive version is
+   * given. A running container with other settings, for example another Hive version, is stopped
+   * and replaced, so test classes do not have to close the whole suite to switch versions.
    *
    * @param env the environment variables the Hive container needs
    */
@@ -171,7 +172,7 @@ public class ContainerSuite implements Closeable {
 
     ITUtils.cleanDisk();
     synchronized (ContainerSuite.class) {
-      if (hiveContainer != null && !isStartedWith(hiveContainerEnv, envVars)) {
+      if (hiveContainer != null && !hasSameHiveSettings(hiveContainerEnv, envVars)) {
         LOG.info(
             "Replacing the Hive container started with {} by one with {}",
             hiveContainerEnv,
@@ -197,9 +198,9 @@ public class ContainerSuite implements Closeable {
   }
 
   /**
-   * Starts the Hive container with S3 support, or reuses the running one if it was started with
-   * every requested environment variable. Otherwise the running container is replaced, so a test
-   * class never inherits another class's storage settings.
+   * Starts the Hive container with S3 support, or reuses the running one if it runs with the same
+   * settings, omitted settings counting as their defaults. Otherwise the running container is
+   * replaced, so a test class never inherits another class's storage settings.
    *
    * @param env the environment variables the Hive container needs
    */
@@ -211,7 +212,7 @@ public class ContainerSuite implements Closeable {
 
     ITUtils.cleanDisk();
     synchronized (ContainerSuite.class) {
-      if (hiveContainerWithS3 != null && !isStartedWith(hiveContainerWithS3Env, envVars)) {
+      if (hiveContainerWithS3 != null && !hasSameHiveSettings(hiveContainerWithS3Env, envVars)) {
         LOG.info("Replacing the Hive container with S3 for a class with other settings");
         stopHiveContainerWithS3();
       }
@@ -995,21 +996,40 @@ public class ContainerSuite implements Closeable {
   }
 
   /**
-   * Returns whether a container started with {@code runningEnv} also satisfies a request for {@code
-   * requestedEnv}, that is whether it has every requested variable with the same value.
+   * Returns whether a Hive container started with {@code runningEnv} behaves like one started with
+   * {@code requestedEnv}. The environments are compared with the image defaults filled in, so an
+   * omitted Hive version or SerDe setting matches its default and not whatever is running.
    *
    * @param runningEnv the environment variables the running container was started with
    * @param requestedEnv the environment variables a test class asks for
    * @return true if the running container can be reused
    */
   @VisibleForTesting
-  static boolean isStartedWith(Map<String, String> runningEnv, Map<String, String> requestedEnv) {
-    return runningEnv.entrySet().containsAll(requestedEnv.entrySet());
+  static boolean hasSameHiveSettings(
+      Map<String, String> runningEnv, Map<String, String> requestedEnv) {
+    return effectiveHiveEnv(runningEnv).equals(effectiveHiveEnv(requestedEnv));
+  }
+
+  private static Map<String, String> effectiveHiveEnv(Map<String, String> env) {
+    Map<String, String> effective = new HashMap<>(env);
+    // The image runs Hive 3 only for "hive3" and Hive 2 otherwise.
+    effective.put(
+        HiveContainer.HIVE_RUNTIME_VERSION,
+        HiveContainer.HIVE3.equals(env.get(HiveContainer.HIVE_RUNTIME_VERSION))
+            ? HiveContainer.HIVE3
+            : HiveContainer.HIVE2);
+    // HiveContainer enables the SerDe overrides only for "true".
+    effective.put(
+        HiveContainer.ENABLE_SERDE_SCHEMA_TESTS,
+        String.valueOf("true".equals(env.get(HiveContainer.ENABLE_SERDE_SCHEMA_TESTS))));
+    return effective;
   }
 
   private static void stopHiveContainer() {
     if (hiveContainer != null) {
-      // close() also copies the container's logs to the CI artifacts.
+      // close() also copies the container's logs to the CI artifacts. Unregister it first, so that
+      // closing the suite does not close it, and copy its logs, a second time.
+      closer.unregister(hiveContainer);
       hiveContainer.close();
       hiveContainer = null;
       hiveContainerEnv = ImmutableMap.of();
@@ -1018,6 +1038,7 @@ public class ContainerSuite implements Closeable {
 
   private static void stopHiveContainerWithS3() {
     if (hiveContainerWithS3 != null) {
+      closer.unregister(hiveContainerWithS3);
       hiveContainerWithS3.close();
       hiveContainerWithS3 = null;
       hiveContainerWithS3Env = ImmutableMap.of();

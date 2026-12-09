@@ -154,6 +154,34 @@ else
   export JAVA_RUNNER=java
 fi
 
+# Stops one process by PID: sends SIGTERM, waits up to the timeout (in seconds) for it to exit,
+# then sends SIGKILL. Only this PID is signalled, so a process started meanwhile is not touched.
+# Returns 0 once the process has exited, 1 if it is still running.
+function stop_process_and_wait() {
+  local pid=$1
+  local timeout=${2:-10}
+  local deadline=$(( $(date "+%s") + timeout ))
+
+  kill "${pid}" > /dev/null 2>&1
+  while kill -0 "${pid}" > /dev/null 2>&1; do
+    if [[ $(date "+%s") -ge ${deadline} ]]; then
+      kill -9 "${pid}" > /dev/null 2>&1
+      break
+    fi
+    sleep 0.2
+  done
+
+  # SIGKILL is asynchronous, so confirm that the process is gone.
+  local attempt
+  for attempt in $(seq 1 25); do
+    if ! kill -0 "${pid}" > /dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
 function printArt() {
   local lineLength=70
   local versionText="Version: ${GRAVITINO_VERSION}  "
