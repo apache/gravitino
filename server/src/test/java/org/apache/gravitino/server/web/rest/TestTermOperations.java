@@ -59,6 +59,7 @@ import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.ObjectTermsResponse;
 import org.apache.gravitino.dto.responses.TermListResponse;
 import org.apache.gravitino.dto.responses.TermResponse;
+import org.apache.gravitino.dto.responses.TermRevisionListResponse;
 import org.apache.gravitino.dto.responses.TermTreeResponse;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.LookupTooBroadException;
@@ -70,9 +71,11 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
 import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.GlossaryOperations.RelationDirection;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.glossary.TermBinding;
+import org.apache.gravitino.glossary.TermChange;
 import org.apache.gravitino.glossary.TermPublication;
 import org.apache.gravitino.glossary.TermSpec;
 import org.apache.gravitino.json.JsonUtils;
@@ -96,6 +99,8 @@ public class TestTermOperations extends BaseOperationsTest {
 
   private static final String BASE = "/metalakes/test/terms";
   private static final String TABLE_TERMS = "/metalakes/test/objects/table/dw.sales.table/terms";
+  private static final String MODEL_TERMS =
+      "/metalakes/test/objects/semantic_model/dw.sales.model/terms";
   private static final String METRIC_TERMS =
       "/metalakes/test/objects/semantic_model/dw.sales.model/metrics/revenue%20net/terms";
   private static final String ACCEPT_V1 = "application/vnd.gravitino.v1+json";
@@ -254,8 +259,8 @@ public class TestTermOperations extends BaseOperationsTest {
   void testCreateReturnsSubmittedVersionOnTheWire() throws Exception {
     String pending =
         """
-        {"name":"Term","status":"DRAFT","publication":{"termId":"2345678912345678901","versionId":1,
-        "state":"SUBMITTED","publishedVersionId":null,"candidateVersionId":1}}
+        {"name":"Term","status":"DRAFT","publication":{"termId":"2345678912345678901","revisionId":1,
+        "state":"SUBMITTED","publishedRevisionId":null,"candidateRevisionId":1}}
         """;
     TermDTO term = JsonUtils.objectMapper().readValue(pending, TermDTO.class);
     when(dispatcher.createTerm("test", TermSpec.builder("Term").build())).thenReturn(term);
@@ -272,15 +277,98 @@ public class TestTermOperations extends BaseOperationsTest {
   }
 
   @Test
+  void testRevisionHistoryResources() throws Exception {
+    String revisions = BASE + "/Term/revisions";
+    when(dispatcher.listTermRevisions("test", "Term", null, 100)).thenReturn(new long[] {4, 2});
+    when(dispatcher.listTermRevisions("test", "Term", 2L, 1)).thenReturn(new long[] {1});
+    try (Response page = target(revisions).request(ACCEPT_V1).get();
+        Response next =
+            target(revisions)
+                .queryParam("beforeRevisionId", 2)
+                .queryParam("limit", 1)
+                .request()
+                .get()) {
+      assertEquals(200, page.getStatus());
+      assertArrayEquals(
+          new long[] {4, 2}, page.readEntity(TermRevisionListResponse.class).getRevisions());
+      assertEquals(200, next.getStatus());
+      assertArrayEquals(
+          new long[] {1}, next.readEntity(TermRevisionListResponse.class).getRevisions());
+    }
+    TermDTO saved =
+        JsonUtils.objectMapper()
+            .readValue(
+                """
+        {"name":"Old name","publication":{"termId":"123","state":"PUBLISHED","revisionId":2,
+         "publishedRevisionId":4,"candidateRevisionId":null}}
+        """,
+                TermDTO.class);
+    when(dispatcher.getTermRevision("test", "Term", 2)).thenReturn(saved);
+    when(dispatcher.getTermRevision("test", "Term", 3))
+        .thenThrow(new NoSuchTermException("Glossary revision does not exist"));
+    try (Response response = target(revisions + "/2").request().get();
+        Response hidden = target(revisions + "/3").request().get()) {
+      assertEquals(200, response.getStatus());
+      TermDTO term = response.readEntity(TermResponse.class).getTerm();
+      assertEquals("Old name", term.getName());
+      assertEquals(2L, term.getPublication().getRevisionId());
+      assertEquals(404, hidden.getStatus());
+    }
+  }
+
+  @Test
+  void testHistoryNotFoundResponses() throws Exception {
+    String history = BASE + "/Term/revisions";
+    when(dispatcher.listTermRevisions("test", "Term", null, 100))
+        .thenThrow(new NoSuchTermException("Missing term"))
+        .thenThrow(new NoSuchTermException("Private term"));
+    when(dispatcher.getTermRevision("test", "Term", 1))
+        .thenThrow(new NoSuchTermException("Missing version"))
+        .thenThrow(new NoSuchTermException("Hidden version"));
+    try (Response absentTerm = target(history).request().get();
+        Response hiddenTerm = target(history).request().get();
+        Response absentVersion = target(history + "/1").request().get();
+        Response hiddenVersion = target(history + "/1").request().get()) {
+      assertEquals(404, absentTerm.getStatus());
+      JsonNode expected = JsonUtils.objectMapper().readTree(absentTerm.readEntity(String.class));
+      assertEquals("NoSuchTermException", expected.path("type").asText());
+      assertFalse(expected.hasNonNull("stack"));
+      for (Response response : List.of(hiddenTerm, absentVersion, hiddenVersion)) {
+        assertEquals(404, response.getStatus());
+        assertEquals(
+            expected, JsonUtils.objectMapper().readTree(response.readEntity(String.class)));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"0", "-1", "bad", "9223372036854775808"})
+  void testInvalidRevisionIdentifiers(String invalid) {
+    String revisions = BASE + "/T/revisions";
+    try (Response exact = target(revisions + "/" + invalid).request().get();
+        Response cursor =
+            target(revisions).queryParam("beforeRevisionId", invalid).request().get();
+        Response limit = target(revisions).queryParam("limit", invalid).request().get();
+        Response oversized = target(revisions).queryParam("limit", 101).request().get()) {
+      assertEquals(400, exact.getStatus());
+      assertEquals(400, cursor.getStatus());
+      assertEquals(400, limit.getStatus());
+      assertEquals(400, oversized.getStatus());
+    }
+  }
+
+  @Test
   void testCreateAndFilter() throws Exception {
     TermDTO term = JsonUtils.objectMapper().readValue("{\"name\":\"Term\"}", TermDTO.class);
-    when(dispatcher.createTerm("test", TermSpec.builder("Term").build())).thenReturn(term);
+    when(dispatcher.createTerm("test", TermSpec.builder("Term").withContains("Part").build()))
+        .thenReturn(term);
     when(dispatcher.listTerms(
             "test", "Sales", "erm", GlossaryTerm.Status.APPROVED, List.of(), false))
         .thenReturn(new TermDTO[] {term});
     when(dispatcher.listTermNames("test", "Sales", "erm", GlossaryTerm.Status.APPROVED, List.of()))
         .thenReturn(new String[] {"Term"});
-    try (Response r = target(BASE).request().post(Entity.json("{\"name\":\"Term\"}"))) {
+    try (Response r =
+        target(BASE).request().post(Entity.json("{\"name\":\"Term\",\"contains\":[\"Part\"]}"))) {
       assertEquals(200, r.getStatus());
       assertTrue(MediaType.APPLICATION_JSON_TYPE.isCompatible(r.getMediaType()));
       assertEquals("Term", r.readEntity(TermResponse.class).getTerm().getName());
@@ -559,6 +647,87 @@ public class TestTermOperations extends BaseOperationsTest {
   }
 
   @Test
+  void testDeprecateWithReplacementOverHttp() throws Exception {
+    TermDTO term =
+        JsonUtils.objectMapper()
+            .readValue(
+                """
+        {"name":"Old","status":"DEPRECATED","replacedBy":"Next"}
+        """,
+                TermDTO.class);
+    when(dispatcher.alterTerm(
+            "test",
+            "Old",
+            "token",
+            new TermChange[] {
+              TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+              TermChange.setReplacement("Next")
+            }))
+        .thenReturn(term);
+    try (Response response =
+        target(BASE + "/Old")
+            .request()
+            .put(
+                Entity.json(
+                    """
+        {"expectedRevision":"token","updates":[{"@type":"setStatus","status":"DEPRECATED"},
+        {"@type":"setReplacement","replacement":"Next"}]}
+        """))) {
+      assertEquals(200, response.getStatus());
+      assertEquals("Next", response.readEntity(TermResponse.class).getTerm().getReplacedBy());
+    }
+
+    when(dispatcher.getTerm("test", "Old", null))
+        .thenReturn(
+            JsonUtils.objectMapper()
+                .readValue(
+                    """
+        {"name":"Old","status":"DEPRECATED"}
+        """, TermDTO.class));
+    try (Response response = target(BASE + "/Old").request().get()) {
+      assertEquals(200, response.getStatus());
+      assertFalse(
+          JsonUtils.objectMapper()
+              .readTree(response.readEntity(String.class))
+              .get("term")
+              .has("replacedBy"));
+    }
+  }
+
+  @Test
+  void testDirectTermRelationsOverHttp() throws Exception {
+    TermDTO term =
+        JsonUtils.objectMapper()
+            .readValue(
+                "{\"name\":\"Whole\",\"status\":\"APPROVED\",\"version\":1,\"revisionToken\":\"v\"}",
+                TermDTO.class);
+    when(dispatcher.listTermRelations(
+            "test", "Part", RelationDirection.CONTAINED_BY, GlossaryTerm.Status.APPROVED))
+        .thenReturn(new TermDTO[] {term});
+    try (Response r =
+        target(BASE + "/Part/relations")
+            .queryParam("direction", "contained_by")
+            .queryParam("status", "approved")
+            .request()
+            .get()) {
+      assertEquals(200, r.getStatus());
+      TermDTO[] neighbors = r.readEntity(TermListResponse.class).getTerms();
+      assertEquals(1, neighbors.length);
+      assertEquals("Whole", neighbors[0].getName());
+    }
+    try (Response r = target(BASE + "/Part/relations").request().get()) {
+      assertEquals(400, r.getStatus());
+    }
+    try (Response r =
+        target(BASE + "/Part/relations").queryParam("direction", "unknown").request().get()) {
+      assertEquals(400, r.getStatus());
+      String message = r.readEntity(ErrorResponse.class).getMessage();
+      assertTrue(message.contains("unknown"), message);
+      assertTrue(message.contains(Arrays.toString(RelationDirection.values())), message);
+    }
+  }
+
+  @Test
   void testCaseInsensitiveHierarchyDirection() throws Exception {
     TermDTO term =
         JsonUtils.objectMapper()
@@ -633,6 +802,8 @@ public class TestTermOperations extends BaseOperationsTest {
     ObjectTermsResponse detail =
         new ObjectTermsResponse(
             new TermDTO[] {term}, List.of(new ObjectTermsResponse.Child("amount", List.of(term))));
+    when(dispatcher.listTargetTermNames("test", model, null, null)).thenReturn(names);
+    when(dispatcher.associateTerms("test", model, null, names, null)).thenReturn(names);
     when(dispatcher.listTargetTermNames("test", table, null, null)).thenReturn(names);
     when(dispatcher.listTargetTermNames("test", model, "revenue net", null)).thenReturn(names);
     when(dispatcher.listTargetTermsWithChildren("test", table, GlossaryTerm.Status.APPROVED))
@@ -656,7 +827,7 @@ public class TestTermOperations extends BaseOperationsTest {
       assertEquals("Revenue", direct.getTerms()[0].getName());
       assertTrue(direct.getChildren().isEmpty());
     }
-    for (String path : List.of(TABLE_TERMS, METRIC_TERMS)) {
+    for (String path : List.of(TABLE_TERMS, MODEL_TERMS, METRIC_TERMS)) {
       for (String accept : List.of(MediaType.APPLICATION_JSON, ACCEPT_V1, NORMALIZED_JSON_ACCEPT)) {
         MediaType expected =
             accept.equals(ACCEPT_V1)

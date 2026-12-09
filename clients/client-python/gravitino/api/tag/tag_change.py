@@ -23,10 +23,31 @@ from dataclasses import dataclass, field
 
 from dataclasses_json import config
 
+from gravitino.api.tag.tag_value import TagValue
+from gravitino.utils.precondition import Precondition
+
 
 class TagChange(ABC):
     """Interface for supporting tag changes.
     This interface will be used to provide tag modification operations for each tag."""
+
+    @staticmethod
+    def add_allowed_values(*values: str) -> AddAllowedValues:
+        """Append values to an existing allowed-values list without changing assignments."""
+        return TagChange.AddAllowedValues(tuple(values))
+
+    @dataclass(frozen=True)
+    class AddAllowedValues:
+        """An append-only change to an allowed-values constraint."""
+
+        values: tuple[str, ...]
+
+        def __post_init__(self) -> None:
+            Precondition.check_argument(
+                bool(self.values), "Allowed values must not be empty"
+            )
+            for value in self.values:
+                TagValue.validate_value(value)
 
     @staticmethod
     def rename(new_name: str) -> RenameTag:
