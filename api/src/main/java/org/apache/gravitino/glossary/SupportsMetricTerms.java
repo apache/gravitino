@@ -25,8 +25,8 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
 
 /**
  * Interface for listing and binding the glossary terms of the metrics of a semantic model. A metric
- * uses the bound terms ({@link TermBinding.Kind#USED_BY}). A semantic model itself has no terms;
- * only its metrics do.
+ * uses the bound terms ({@link TermBinding.Kind#USED_BY}). Direct model bindings use {@link
+ * SupportsTerms}.
  *
  * <p>API inputs identify metrics by their exact name within this semantic model. The server
  * resolves them to existing live metric IDs for storage; model/name is not the physical binding

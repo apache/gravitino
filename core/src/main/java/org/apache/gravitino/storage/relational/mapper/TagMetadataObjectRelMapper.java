@@ -37,6 +37,20 @@ public interface TagMetadataObjectRelMapper {
   String TAG_METADATA_OBJECT_RELATION_TABLE_NAME = "tag_relation_meta";
 
   /**
+   * Counts objects whose active valued assignments exceed a tag's limit.
+   *
+   * @param tagId The locked tag ID.
+   * @param limit The maximum number of valued assignments per object.
+   * @return The number of objects requiring cleanup before multi-value mode can be enabled.
+   */
+  @Select(
+      "SELECT COUNT(*) FROM (SELECT metadata_object_id, metadata_object_type FROM "
+          + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
+          + " WHERE tag_id = #{tagId} AND deleted_at = 0 AND tag_value <> ''"
+          + " GROUP BY metadata_object_id, metadata_object_type HAVING COUNT(*) > #{limit}) oversized")
+  int countObjectsOverAssignmentLimit(@Param("tagId") Long tagId, @Param("limit") int limit);
+
+  /**
    * Reads selected domain assignments before resolving object names. An assignment matches a
    * binding only with the same value; a binding without a value matches only assignments without a
    * value, which are stored as an empty value.

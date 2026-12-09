@@ -29,8 +29,8 @@ from gravitino.exceptions.handlers.error_handler import ErrorHandler
 from gravitino.exceptions.handlers.tag_error_handler import TAG_ERROR_HANDLER
 from gravitino.rest.rest_utils import encode_string
 from gravitino.utils import HTTPClient
-from gravitino.utils.precondition import Precondition
 from gravitino.utils.http_client import Response
+from gravitino.utils.precondition import Precondition
 
 
 class GenericTag(Tag, Tag.AssociatedObjects):
@@ -149,8 +149,10 @@ class GenericTag(Tag, Tag.AssociatedObjects):
             response = self.get_response(url, TAG_ERROR_HANDLER)
         else:
             Precondition.check_argument(
-                value.strip() != "" and len(value) <= 256,
-                "value must not be empty or longer than 256 characters",
+                isinstance(value, str)
+                and bool(value.strip())
+                and len(value.encode("utf-16-le", errors="surrogatepass")) // 2 <= 256,
+                "Tag assignment value must be nonblank and at most 256 UTF-16 code units",
             )
             response = self.get_response(url, TAG_ERROR_HANDLER, {"value": value})
         objects_resp = MetadataObjectListResponse.from_json(

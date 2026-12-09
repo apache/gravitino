@@ -26,14 +26,18 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -46,6 +50,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.apache.gravitino.domain.Domain;
+import org.apache.gravitino.dto.glossary.TermDTO;
 import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
 import org.apache.gravitino.exceptions.TermVersionConflictException;
@@ -54,6 +59,7 @@ import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
 import org.apache.gravitino.storage.relational.service.GlossaryDomainFixtures;
 import org.apache.gravitino.storage.relational.service.GlossaryInvariants;
+import org.apache.gravitino.storage.relational.service.GlossaryTermRelService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.junit.jupiter.api.AfterEach;
@@ -327,10 +333,13 @@ class TestGlossaryRelations extends TestJDBCBackend {
               GlossaryTermEntity before,
               GlossaryTermEntity after,
               GlossaryTermEntity removed,
-              RelationType type,
+              Set<RelationType> types,
               Runnable persist) {
             persist.run();
-            losses.add(after.name() + "/" + removed.name() + "/" + type + "/" + after.version());
+            types.forEach(
+                type ->
+                    losses.add(
+                        after.name() + "/" + removed.name() + "/" + type + "/" + after.version()));
             if (losses.size() == 2) throw new IllegalStateException("abort cleanup");
           }
         };
@@ -345,6 +354,207 @@ class TestGlossaryRelations extends TestJDBCBackend {
         new HashSet<>(losses.subList(2, losses.size())));
     assertEquals(List.of("C"), names(manager.listRelations(LAKE, "A", BROADER, false, null)));
     assertEquals(1, get("C").version());
+  }
+
+  @TestTemplate
+  void testPublicDirectionalChangesAndVisibility() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    create("Whole", "Part", "Leaf", "Next");
+    manager.createTerm(
+        LAKE, TermSpec.builder("Old").withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    edit("Whole", TermChange.addContains("Part"));
+    edit("Part", TermChange.addContains("Leaf"));
+    long version = get("Whole").version();
+    edit("Whole", TermChange.addContains("Part"));
+    assertEquals(version, get("Whole").version());
+    assertThrows(
+        IllegalArgumentException.class, () -> edit("Part", TermChange.addContains("Whole")));
+    edit("Part", TermChange.rename("Piece"));
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    assertEquals(
+        List.of("Piece"),
+        Arrays.stream(
+                views.listTermRelations(
+                    LAKE, "Whole", GlossaryOperations.RelationDirection.CONTAINS, null))
+            .map(TermDTO::getName)
+            .toList());
+    assertEquals(
+        List.of("Whole"),
+        names(
+            manager.listRelations(
+                LAKE, "Piece", GlossaryManager.Direction.CONTAINED_BY, false, null)));
+    GlossaryTermViews restricted =
+        new GlossaryTermViews(manager.withTermVisibility(t -> !t.name().equals("Piece")));
+    assertEquals(
+        0,
+        restricted.listTermRelations(
+                LAKE, "Whole", GlossaryOperations.RelationDirection.CONTAINS, null)
+            .length);
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            restricted.listTermRelations(
+                LAKE, "Piece", GlossaryOperations.RelationDirection.CONTAINED_BY, null));
+    edit("Old", TermChange.setReplacement("Piece"));
+    manager.createTerm(
+        LAKE, TermSpec.builder("Draft successor").withStatus(GlossaryTerm.Status.DRAFT).build());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> edit("Old", TermChange.setReplacement("Draft successor")));
+    assertEquals("Piece", views.getTerm(LAKE, "Old", null).getReplacedBy());
+    assertNull(restricted.getTerm(LAKE, "Old", null).getReplacedBy());
+    assertThrows(
+        NoSuchTermException.class,
+        () ->
+            restricted.alterTerm(
+                LAKE, "Old", null, new TermChange[] {TermChange.setReplacement("Next")}));
+    assertEquals("Piece", views.getTerm(LAKE, "Old", null).getReplacedBy());
+
+    assertEquals(
+        List.of("Old"),
+        names(
+            manager.listRelations(LAKE, "Piece", GlossaryManager.Direction.REPLACES, false, null)));
+    assertThrows(
+        IllegalArgumentException.class, () -> edit("Old", TermChange.setReplacement("Old")));
+    edit("Old", TermChange.setReplacement("Next"));
+    edit("Old", TermChange.clearReplacement("Piece"));
+    assertEquals(
+        List.of("Next"),
+        names(
+            manager.listRelations(
+                LAKE, "Old", GlossaryManager.Direction.REPLACED_BY, false, null)));
+    edit("Old", TermChange.clearReplacement("Next"));
+    assertTrue(
+        manager
+            .listRelations(LAKE, "Next", GlossaryManager.Direction.REPLACES, false, null)
+            .isEmpty());
+    edit("Whole", TermChange.removeContains("Piece"));
+    assertTrue(
+        manager
+            .listRelations(LAKE, "Whole", GlossaryManager.Direction.CONTAINS, false, null)
+            .isEmpty());
+  }
+
+  @TestTemplate
+  void testDropPartAndSuccessorRecordsOneLossPerSurvivor() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    create("Part and successor", "Whole");
+    long target = get("Part and successor").id();
+    for (String name : List.of("Predecessor", "Both")) {
+      manager.createTerm(
+          LAKE, TermSpec.builder(name).withStatus(GlossaryTerm.Status.DEPRECATED).build());
+    }
+    Map<String, Set<RelationType>> expected =
+        Map.of(
+            "Whole", Set.of(RelationType.CONTAINS),
+            "Predecessor", Set.of(RelationType.REPLACED_BY),
+            "Both", Set.of(RelationType.CONTAINS, RelationType.REPLACED_BY));
+    GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
+    long lake = GlossaryManager.resolveMetalakeId(LAKE);
+    for (var entry : expected.entrySet()) {
+      long id = get(entry.getKey()).id();
+      for (RelationType kind : entry.getValue()) {
+        assertTrue(edges.add(lake, id, target, kind));
+      }
+      edit(entry.getKey(), TermChange.updateDefinition("Before deletion"));
+    }
+
+    Map<String, Set<RelationType>> losses = new HashMap<>();
+    TermChangeHandler audit =
+        new TermChangeHandler() {
+          @Override
+          public void handle(
+              GlossaryTermEntity before, GlossaryTermEntity after, Runnable persist) {
+            persist.run();
+          }
+
+          @Override
+          public void handleRelationLoss(
+              GlossaryTermEntity before,
+              GlossaryTermEntity after,
+              GlossaryTermEntity removed,
+              Set<RelationType> types,
+              Runnable persist) {
+            assertEquals(target, removed.id());
+            assertEquals(before.version() + 1, after.version());
+            assertNull(losses.put(after.name(), Set.copyOf(types)));
+            persist.run();
+          }
+        };
+    GlossaryManager observed = new GlossaryManager(ids::incrementAndGet, false, audit);
+    assertTrue(observed.dropTerm(LAKE, "Part and successor"));
+    assertEquals(expected, losses);
+
+    create("Part and successor");
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    assertNull(views.getTerm(LAKE, "Predecessor", null).getReplacedBy());
+
+    for (var entry : expected.entrySet()) {
+      GlossaryTermEntity survivor = get(entry.getKey());
+      assertEquals(3, survivor.version());
+      assertEquals(List.of(3L, 2L, 1L), manager.listTermRevisions(LAKE, survivor.id()));
+      GlossaryManager.TermRevision before = manager.getTermRevision(LAKE, survivor.id(), 2);
+      if (entry.getValue().contains(RelationType.CONTAINS)) {
+        assertEquals(Set.of(target), before.contains());
+      }
+      if (entry.getValue().contains(RelationType.REPLACED_BY)) {
+        assertEquals(target, before.replacedBy());
+      }
+      GlossaryManager.TermRevision after = manager.getTermRevision(LAKE, survivor.id(), 3);
+      assertTrue(after.contains().isEmpty());
+      assertNull(after.replacedBy());
+      for (RelationType kind : entry.getValue()) {
+        assertTrue(edges.neighbors(lake, survivor.id(), kind, false).isEmpty());
+      }
+    }
+  }
+
+  @TestTemplate
+  void testDeprecationAndReplacementShareOneRevision() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    create("Old", "Next");
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            edit(
+                "Old",
+                TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+                TermChange.setReplacement("Old")));
+    assertEquals(GlossaryTerm.Status.APPROVED, get("Old").status());
+    assertEquals(1, get("Old").version());
+
+    edit(
+        "Old",
+        TermChange.setReplacement("Next"),
+        TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    assertEquals(2, get("Old").version());
+    assertEquals("Next", views.getTerm(LAKE, "Old", null).getReplacedBy());
+    edit(
+        "Old",
+        TermChange.setStatus(GlossaryTerm.Status.DRAFT),
+        TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    assertEquals(2, get("Old").version());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            edit(
+                "Old",
+                TermChange.setReplacement("Next"),
+                TermChange.setStatus(GlossaryTerm.Status.APPROVED)));
+    assertEquals(2, get("Old").version());
+    // Leaving DEPRECATED clears the outgoing replacement even when the successor is hidden.
+    GlossaryTermEntity redrafted =
+        manager
+            .withTermVisibility(t -> !t.name().equals("Next"))
+            .alterTerm(LAKE, "Old", TermChange.setStatus(GlossaryTerm.Status.DRAFT));
+    assertEquals(3, redrafted.version());
+    assertEquals(GlossaryTerm.Status.DRAFT, redrafted.status());
+    assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
+    assertEquals("Next", views.getTermRevision(LAKE, "Old", 2).getReplacedBy());
+    assertNull(views.getTermRevision(LAKE, "Old", 3).getReplacedBy());
+    edit("Old", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
   }
 
   /** Covers T5.8. */

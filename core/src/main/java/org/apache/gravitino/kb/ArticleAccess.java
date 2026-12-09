@@ -174,22 +174,21 @@ public final class ArticleAccess {
     }
   }
 
-  void requireEdit(KnowledgeBaseArticleEntity article) {
-    if (!authorizeMutation(article)) {
-      throw new NoSuchKnowledgeBaseArticleException(
-          "Article %s does not exist", article.nameIdentifier());
+  void requireEdit(NameIdentifier ident, long id, ArticleStatus status) {
+    if (!authorizeMutation(id, status)) {
+      throw new NoSuchKnowledgeBaseArticleException("Article %s does not exist", ident);
     }
   }
 
   /** Returns false for hidden Articles and rejects writes to visible read-only Articles. */
-  boolean authorizeMutation(KnowledgeBaseArticleEntity article) {
-    if (!allowed(article.id(), Name.VIEW_DEFINITION)) {
+  boolean authorizeMutation(long id, ArticleStatus status) {
+    if (!allowed(id, Name.VIEW_DEFINITION)) {
       return false;
     }
-    if (canEdit(article.id())) {
+    if (canEdit(id)) {
       return true;
     }
-    if (article.status() == ArticleStatus.DRAFT) {
+    if (status == ArticleStatus.DRAFT) {
       return false;
     }
     throw new ForbiddenException(
