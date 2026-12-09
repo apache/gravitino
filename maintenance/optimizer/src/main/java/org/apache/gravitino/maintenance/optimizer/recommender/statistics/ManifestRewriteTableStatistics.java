@@ -62,6 +62,21 @@ public final class ManifestRewriteTableStatistics {
       List<StatisticEntry<?>> rawStatistics,
       @Nullable Table tableMetadata,
       Map<String, Object> rules) {
+    // Invalid policy rules / collector payload must skip this table only. Recommender calls this
+    // outside the per-table try/catch that wraps handler.initialize (same skip contract as
+    // compaction once initialize runs).
+    try {
+      return projectOrEmpty(rawStatistics, tableMetadata, rules);
+    } catch (IllegalArgumentException e) {
+      LOG.warn("Skipping manifest rewrite projection: invalid rules or statistics", e);
+      return List.of();
+    }
+  }
+
+  private static List<StatisticEntry<?>> projectOrEmpty(
+      List<StatisticEntry<?>> rawStatistics,
+      @Nullable Table tableMetadata,
+      Map<String, Object> rules) {
     if (tableMetadata == null) {
       LOG.info("Skipping manifest rewrite projection: table metadata is required");
       return List.of();
@@ -86,21 +101,15 @@ public final class ManifestRewriteTableStatistics {
           "Skipping manifest rewrite projection: verify table snapshot metadata and recollect manifest statistics");
       return List.of();
     }
-    try {
-      return IcebergManifestStatistics.fromStatistics(statistics, resolved)
-          .map(ManifestRewriteTableStatistics::toFlatEntries)
-          .orElseGet(
-              () -> {
-                LOG.info(
-                    "Skipping manifest rewrite projection: collect manifest statistics for spec {} first",
-                    resolved);
-                return List.of();
-              });
-    } catch (IllegalArgumentException e) {
-      // Malformed collector output must skip this table, not fail the whole recommend batch.
-      LOG.warn("Skipping manifest rewrite projection: invalid manifest measurements", e);
-      return List.of();
-    }
+    return IcebergManifestStatistics.fromStatistics(statistics, resolved)
+        .map(ManifestRewriteTableStatistics::toFlatEntries)
+        .orElseGet(
+            () -> {
+              LOG.info(
+                  "Skipping manifest rewrite projection: collect manifest statistics for spec {} first",
+                  resolved);
+              return List.of();
+            });
   }
 
   /**

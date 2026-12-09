@@ -88,6 +88,53 @@ class TestManifestRewriteTableStatistics {
             Map.of("default-spec-id", "1")));
   }
 
+  @Test
+  void testEmptyTableSnapshotNoneIsAccepted() {
+    Table table = table("none", "0");
+    List<StatisticEntry<?>> projected =
+        ManifestRewriteTableStatistics.toExpressionStatistics(
+            bySpec(0, 0, 0, -1L),
+            table,
+            PolicyContents.icebergRewriteManifests(null, 0, null).rules());
+    Assertions.assertEquals(2, projected.size());
+    Assertions.assertEquals(0L, projected.get(0).value().value());
+  }
+
+  @Test
+  void testEmptyTableSnapshotMismatchedCurrentIsSkipped() {
+    Table table = table("1", "0");
+    Assertions.assertTrue(
+        ManifestRewriteTableStatistics.toExpressionStatistics(
+                bySpec(0, 0, 0, -1L),
+                table,
+                PolicyContents.icebergRewriteManifests(null, 0, null).rules())
+            .isEmpty());
+  }
+
+  @Test
+  void testInvalidSpecIdRuleSkipsWithoutThrowing() {
+    Table table = table("1", "1");
+    Assertions.assertTrue(
+        ManifestRewriteTableStatistics.toExpressionStatistics(
+                bySpec(1, 500, 1), table, Map.of("spec_id", "not-an-int"))
+            .isEmpty());
+  }
+
+  @Test
+  void testDuplicateStatisticNamesSkipWithoutThrowing() {
+    Table table = table("1", "1");
+    List<StatisticEntry<?>> dup =
+        List.of(
+            bySpec(1, 500, 1).get(0),
+            bySpec(1, 500, 1).get(0),
+            bySpec(1, 500, 1).get(1),
+            bySpec(1, 500, 1).get(2));
+    Assertions.assertTrue(
+        ManifestRewriteTableStatistics.toExpressionStatistics(
+                dup, table, PolicyContents.icebergRewriteManifests(null, 1, null).rules())
+            .isEmpty());
+  }
+
   private static Table table(String snapshotId, String defaultSpecId) {
     Table table = Mockito.mock(Table.class);
     Map<String, String> properties =
@@ -99,6 +146,11 @@ class TestManifestRewriteTableStatistics {
   }
 
   private static List<StatisticEntry<?>> bySpec(int specId, long count, double average) {
+    return bySpec(specId, count, average, 1L);
+  }
+
+  private static List<StatisticEntry<?>> bySpec(
+      int specId, long count, double average, long snapshotId) {
     String key = Integer.toString(specId);
     return List.of(
         new StatisticEntryImpl<>(
@@ -108,6 +160,6 @@ class TestManifestRewriteTableStatistics {
             IcebergManifestStatistics.AVG_MANIFEST_SIZE,
             StatisticValues.objectValue(Map.of(key, StatisticValues.doubleValue(average)))),
         new StatisticEntryImpl<>(
-            IcebergManifestStatistics.SNAPSHOT_ID, StatisticValues.longValue(1)));
+            IcebergManifestStatistics.SNAPSHOT_ID, StatisticValues.longValue(snapshotId)));
   }
 }
