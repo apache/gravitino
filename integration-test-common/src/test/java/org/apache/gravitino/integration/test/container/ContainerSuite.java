@@ -113,6 +113,9 @@ public class ContainerSuite implements Closeable {
   // The environment variables the running `hiveContainer` was started with.
   private static volatile Map<String, String> hiveContainerEnv = ImmutableMap.of();
 
+  // The environment variables the running `hiveContainerWithS3` was started with.
+  private static volatile Map<String, String> hiveContainerWithS3Env = ImmutableMap.of();
+
   protected static final CloseableGroup closer = CloseableGroup.create();
 
   private static void initIfNecessary() {
@@ -193,27 +196,55 @@ public class ContainerSuite implements Closeable {
     }
   }
 
+  /**
+   * Starts the Hive container with S3 support, or reuses the running one if it was started with
+   * every requested environment variable. Otherwise the running container is replaced, so a test
+   * class never inherits another class's storage settings.
+   *
+   * @param env the environment variables the Hive container needs
+   */
   public void startHiveContainerWithS3(Map<String, String> env) {
     ImmutableMap.Builder<String, String> builder = ImmutableMap.builder();
     builder.putAll(env);
     builder.put("HADOOP_USER_NAME", "anonymous");
+    Map<String, String> envVars = builder.build();
+
     ITUtils.cleanDisk();
-    if (hiveContainerWithS3 == null) {
-      synchronized (ContainerSuite.class) {
-        if (hiveContainerWithS3 == null) {
-          initIfNecessary();
-          // The plain Hive container uses the same host name.
-          stopHiveContainer();
-          // Start Hive container
-          HiveContainer.Builder hiveBuilder =
-              HiveContainer.builder()
-                  .withHostName("gravitino-ci-hive")
-                  .withEnvVars(builder.build())
-                  .withNetwork(network);
-          HiveContainer container = closer.register(hiveBuilder.build());
-          container.start();
-          hiveContainerWithS3 = container;
-        }
+    synchronized (ContainerSuite.class) {
+      if (hiveContainerWithS3 != null && !isStartedWith(hiveContainerWithS3Env, envVars)) {
+        LOG.info("Replacing the Hive container with S3 for a class with other settings");
+        stopHiveContainerWithS3();
+      }
+
+      if (hiveContainerWithS3 == null) {
+        initIfNecessary();
+        // The plain Hive container uses the same host name.
+        stopHiveContainer();
+        HiveContainer.Builder hiveBuilder =
+            HiveContainer.builder()
+                .withHostName("gravitino-ci-hive")
+                .withEnvVars(envVars)
+                .withNetwork(network);
+        HiveContainer container = closer.register(hiveBuilder.build());
+        container.start();
+        hiveContainerWithS3 = container;
+        hiveContainerWithS3Env = envVars;
+      }
+    }
+  }
+
+  /**
+   * Copies the logs of the running Hive containers to the CI artifacts directory without stopping
+   * them. Test classes that keep the containers for the next class call this instead of {@link
+   * #close()}, so the logs of the last class are still collected.
+   */
+  public void exportHiveLogs() {
+    synchronized (ContainerSuite.class) {
+      if (hiveContainer != null) {
+        hiveContainer.exportLogs();
+      }
+      if (hiveContainerWithS3 != null) {
+        hiveContainerWithS3.exportLogs();
       }
     }
   }
@@ -994,7 +1025,8 @@ public class ContainerSuite implements Closeable {
 
   private static void stopHiveContainer() {
     if (hiveContainer != null) {
-      hiveContainer.stop();
+      // close() also copies the container's logs to the CI artifacts.
+      hiveContainer.close();
       hiveContainer = null;
       hiveContainerEnv = ImmutableMap.of();
     }
@@ -1002,8 +1034,9 @@ public class ContainerSuite implements Closeable {
 
   private static void stopHiveContainerWithS3() {
     if (hiveContainerWithS3 != null) {
-      hiveContainerWithS3.stop();
+      hiveContainerWithS3.close();
       hiveContainerWithS3 = null;
+      hiveContainerWithS3Env = ImmutableMap.of();
     }
   }
 
@@ -1016,6 +1049,7 @@ public class ContainerSuite implements Closeable {
       hiveContainer = null;
       hiveContainerEnv = ImmutableMap.of();
       hiveContainerWithS3 = null;
+      hiveContainerWithS3Env = ImmutableMap.of();
       hiveRangerContainer = null;
       trinoContainer = null;
       trinoITContainers = null;
