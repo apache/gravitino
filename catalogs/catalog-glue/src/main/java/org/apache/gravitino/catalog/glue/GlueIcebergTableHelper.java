@@ -537,22 +537,14 @@ final class GlueIcebergTableHelper {
   }
 
   /**
-   * Applies the table changes through the Iceberg SDK, and gives {@code committed} the table as the
-   * SDK committed it when the changes went through a transaction: its columns, partition spec, sort
-   * order and properties are those after the change, in memory. A rename loads no table, so nothing
-   * is given for it, nor for a change that leaves the metadata as it is: the SDK writes nothing to
-   * Glue for such a change, as for a property set to the value it has. When another writer changed
-   * the table before the commit and something was staged, the SDK applies the pending updates again
-   * on what it read: a request of property changes only is handed out whether that leaves the
-   * metadata as it is, although the SDK then writes nothing, or the SDK commits; a request with a
-   * column change makes the commit fail. A table that is not a {@link HasTableOperations} is taken
-   * for one that changed.
+   * Applies the changes through Iceberg and exposes its in-memory transaction table when the
+   * transaction returns with changed metadata. A concurrent writer may have already applied an
+   * equivalent property change. Renames and unchanged transactions yield no snapshot.
    *
    * @param icebergCatalog the Iceberg Glue catalog
    * @param dbName the Glue database name
    * @param tableName the table name
-   * @param committed receives the table of the transaction once the change is in effect, also when
-   *     another writer applied it and the SDK wrote nothing
+   * @param committed receives the resulting in-memory transaction table
    * @param changes the table changes to apply
    * @return the final {@link TableIdentifier} (differs from the input only when a rename is
    *     applied, including cross-schema renames)
@@ -678,30 +670,15 @@ final class GlueIcebergTableHelper {
     }
 
     transaction.commitTransaction();
-    // As a rule, the SDK commits the metadata of the transaction's table when it is another
-    // object than the one the transaction started from, and writes nothing to Glue otherwise. A
-    // change that leaves the metadata as it is leaves that object, whatever other writers do.
-    // When another writer changed the table before the commit and something was staged, the SDK
-    // refreshes the table and applies the pending updates again on what it read: a request of
-    // property changes only is handed out when that leaves the metadata as it is, although the
-    // SDK then writes nothing; a request with a column change makes the commit fail, and nothing
-    // is handed out then.
-    if (metadataBefore == null || metadataOf(transactionTable) != metadataBefore) {
+    TableMetadata metadataAfter = metadataOf(transactionTable);
+    if (metadataBefore != null && metadataAfter != null && metadataAfter != metadataBefore) {
       committed.accept(transactionTable);
     }
     LOG.info("Altered Iceberg table {}.{} via Iceberg SDK", dbName, tableName);
     return TableIdentifier.of(dbName, tableName);
   }
 
-  /**
-   * Returns the metadata the operations of the table give, or {@code null} when the table is not a
-   * {@link HasTableOperations}, so that a change to it is taken for one that changed something.
-   *
-   * @param table the table of a transaction; the tables the SDK gives as a transaction's table give
-   *     their operations
-   * @return the metadata the table works on, or {@code null} when the table is not a {@link
-   *     HasTableOperations}
-   */
+  /** Returns the metadata of the transaction table when its operations are available. */
   @Nullable
   private static TableMetadata metadataOf(@Nullable Table table) {
     return table instanceof HasTableOperations

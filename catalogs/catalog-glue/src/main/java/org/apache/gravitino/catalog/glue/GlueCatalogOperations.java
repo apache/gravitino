@@ -36,8 +36,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
@@ -47,11 +49,14 @@ import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.exceptions.ConnectionFailedException;
+import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
@@ -70,7 +75,6 @@ import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.utils.PrincipalUtils;
-import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -458,41 +462,32 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   @Override
   public GlueTable loadTable(NameIdentifier ident) throws NoSuchTableException {
     String dbName = schemaName(ident.namespace());
-    GetTableRequest.Builder req = GetTableRequest.builder().databaseName(dbName).name(ident.name());
-    applyCatalogId(catalogId, req::catalogId);
-    try {
-      software.amazon.awssdk.services.glue.model.Table rawGlueTable =
-          callGlue(() -> glueClient.getTable(req.build()), "table " + ident.name()).table();
-      rejectIfView(rawGlueTable, ident, dbName);
-      rejectIfFormatHidden(rawGlueTable, ident, dbName);
-      GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
-      boolean icebergTable = GlueIcebergTableHelper.isIcebergTable(rawGlueTable);
+    return loadTable(ident, dbName, getRawTable(dbName, ident.name()));
+  }
 
-      // The Iceberg metadata is the only source of the columns, partitioning and sort order of an
-      // Iceberg table; the Glue columns are a Hive-style copy. A table whose metadata cannot be
-      // read is reported as an error rather than with the Glue copy.
-      if (icebergTable) {
-        String metadataLocation = rawGlueTable.parameters().get(GlueConstants.METADATA_LOCATION);
-        try {
-          GlueIcebergTableHelper.loadTable(
-              icebergGlueCatalog, dbName, ident.name(), metadataLocation, table);
-        } catch (RuntimeException e) {
-          throw GlueExceptionConverter.toIcebergException(
-              e,
-              metadataLocation == null
-                  ? "Iceberg metadata of table " + ident.name()
-                  : String.format(
-                      "Iceberg metadata %s of table %s", metadataLocation, ident.name()));
-        }
+  private GlueTable loadTable(NameIdentifier ident, String dbName, Table rawGlueTable) {
+    rejectIfView(rawGlueTable, ident, dbName);
+    rejectIfFormatHidden(rawGlueTable, ident, dbName);
+    GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
+    boolean icebergTable = GlueIcebergTableHelper.isIcebergTable(rawGlueTable);
+    if (icebergTable) {
+      String metadataLocation = rawGlueTable.parameters().get(GlueConstants.METADATA_LOCATION);
+      try {
+        GlueIcebergTableHelper.loadTable(
+            icebergGlueCatalog, dbName, ident.name(), metadataLocation, table);
+      } catch (RuntimeException e) {
+        throw GlueExceptionConverter.toIcebergException(
+            e,
+            metadataLocation == null
+                ? "Iceberg metadata of table " + ident.name()
+                : String.format("Iceberg metadata %s of table %s", metadataLocation, ident.name()));
       }
-      rejectDuplicateColumns(table, dbName, icebergTable);
-
-      table.initOpsContext(glueClient, catalogId, dbName);
-      LOG.info("Loaded Glue table {}.{}", dbName, ident.name());
-      return table;
-    } catch (GlueException e) {
-      throw GlueExceptionConverter.toTableException(e, "table " + ident.name());
     }
+    rejectDuplicateColumns(table, dbName, icebergTable);
+
+    table.initOpsContext(glueClient, catalogId, dbName);
+    LOG.info("Loaded Glue table {}.{}", dbName, ident.name());
+    return table;
   }
 
   @Override
@@ -1022,102 +1017,80 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       // report as not committed. Both read-backs are reported as they come.
       return loadTable(finalIdent);
     }
-    return loadAfterAlter(ident, () -> tableAsAltered(dbName, rawGlueTable, committed.get()));
+    return loadAfterAlter(
+        ident, dbName, null, ignored -> tableAsAltered(dbName, ident.name(), committed.get()));
   }
 
   /**
-   * Reads back an Iceberg table whose change through Gravitino is committed, as a later load does.
-   * The change is committed at this point, so a failed read returns the table as it was altered,
-   * without another read, instead of reporting the alter as failed: a retried property change is
-   * accepted again as if the first alter had not been applied, and adding a column a second time
-   * fails as if the column had always been there. A refusal of the read-back, an {@code
-   * IllegalArgumentException} or {@code UnsupportedOperationException}, is not taken for a failed
-   * read and is reported as before; any other exception of the read returns the table as it was
-   * altered, also one that reports the table as absent. A table as altered whose columns Gravitino
-   * cannot represent is refused, with the failure of the read attached.
+   * Reuses the snapshot after a temporary Glue read failure. If Glue returned a registered entry
+   * and its metadata read failed, the cached metadata is usable when the file still matches.
    */
-  private GlueTable loadAfterAlter(NameIdentifier ident, Supplier<GlueTable> asAltered) {
+  private GlueTable loadAfterAlter(
+      NameIdentifier ident,
+      String dbName,
+      @Nullable String registeredMetadataLocation,
+      Function<Table, GlueTable> asAltered) {
+    Table raw = null;
     try {
-      return loadTable(ident);
-    } catch (IllegalArgumentException | UnsupportedOperationException e) {
-      throw e;
-    } catch (RuntimeException e) {
+      raw = getRawTable(dbName, ident.name());
+      return loadTable(ident, dbName, raw);
+    } catch (ServiceUnavailableException | ConnectionFailedException e) {
+      if (raw != null
+          && (registeredMetadataLocation == null
+              || !GlueIcebergTableHelper.isIcebergTable(raw)
+              || !isRegisteredIcebergTable(raw)
+              || !registeredMetadataLocation.equals(
+                  raw.parameters().get(GlueConstants.METADATA_LOCATION)))) {
+        throw new GravitinoRuntimeException(
+            e,
+            "Altered Iceberg table %s.%s, but reading its metadata failed; reload the table to get"
+                + " its current definition",
+            dbName,
+            ident.name());
+      }
       try {
-        GlueTable altered = asAltered.get();
+        GlueTable table = asAltered.apply(raw);
         LOG.warn(
-            "Altered Iceberg table {}.{}, but failed to read it back; returning it as it was"
-                + " altered",
-            schemaName(ident.namespace()),
+            "Altered Iceberg table {}.{}, but failed to read it back; returning its snapshot",
+            dbName,
             ident.name(),
             e);
-        return altered;
-      } catch (RuntimeException refused) {
-        refused.addSuppressed(e);
-        throw refused;
+        return table;
+      } catch (RuntimeException invalidSnapshot) {
+        invalidSnapshot.addSuppressed(e);
+        throw invalidSnapshot;
       }
     }
   }
 
-  /**
-   * Builds the Gravitino table of an Iceberg table that the SDK has just altered, the way a load
-   * finds the table in Glue, without reading anything. On a commit the SDK writes the table to Glue
-   * with the parameters as they were, except that the value of {@code table_type} is written in
-   * upper case, {@code metadata_location} names the new metadata file and {@code
-   * previous_metadata_location} names the one the change superseded; with the {@code comment}
-   * property of the metadata as the description, or the description Glue held when there is none;
-   * and with a storage descriptor that has the location of the table and its columns, without the
-   * Hive-style fields it had before. The table is built with those parameters, that description and
-   * that location, and with the columns, partitioning, sort order and properties of the committed
-   * table. The parameters and the table type are those of the Glue table as the alter read it at
-   * its start, and so is the description when the metadata has no {@code comment} property; the SDK
-   * copies the parameters of its own read at the commit, which are the same unless the table was
-   * changed in between. The new {@code metadata_location} is not known here, so it is left out.
-   * Compared with a load, the audit times are missing as well.
-   */
+  /** Builds the fallback from the transaction's Iceberg metadata and the known table identity. */
   private GlueTable tableAsAltered(
-      String dbName, Table rawGlueTable, org.apache.iceberg.Table committed) {
-    Map<String, String> parameters = new HashMap<>();
-    if (rawGlueTable.hasParameters()) {
-      parameters.putAll(rawGlueTable.parameters());
-    }
-    String metadataLocation = parameters.remove(GlueConstants.METADATA_LOCATION);
-    if (metadataLocation != null) {
-      parameters.put(GlueConstants.PREVIOUS_METADATA_LOCATION, metadataLocation);
-    }
-    parameters.put(GlueConstants.TABLE_TYPE_PARAM, GlueConstants.ICEBERG_TABLE_TYPE_VALUE);
-    String description = committed.properties().get("comment");
-    TableInput input =
-        TableInput.builder()
-            .name(rawGlueTable.name())
-            .description(description != null ? description : rawGlueTable.description())
-            .tableType(rawGlueTable.tableType())
-            .parameters(parameters)
-            .storageDescriptor(StorageDescriptor.builder().location(committed.location()).build())
+      String dbName, String tableName, org.apache.iceberg.Table altered) {
+    Table table =
+        Table.builder()
+            .databaseName(dbName)
+            .name(tableName)
+            .description(altered.properties().get("comment"))
+            .tableType(GlueConstants.EXTERNAL_TABLE_TYPE)
+            .parameters(
+                Map.of(GlueConstants.TABLE_TYPE_PARAM, GlueConstants.ICEBERG_TABLE_TYPE_VALUE))
             .build();
-    return tableOf(
-        dbName,
-        input,
-        committed.schema(),
-        committed.spec(),
-        committed.sortOrder(),
-        committed.properties());
+    return tableOf(dbName, table, altered);
   }
 
-  /**
-   * Builds the Gravitino table of an Iceberg table from the Glue table record it is given and from
-   * the Iceberg table's schema, partition spec, sort order and properties, and checks its columns
-   * for names that Gravitino cannot represent.
-   */
-  private GlueTable tableOf(
-      String dbName,
-      TableInput input,
-      org.apache.iceberg.Schema icebergSchema,
-      PartitionSpec spec,
-      org.apache.iceberg.SortOrder sortOrder,
-      Map<String, String> icebergProperties) {
-    GlueTable table = GlueTable.fromGlueTable(toTable(dbName, input), typeConverter);
+  private GlueTable tableOf(String dbName, Table rawTable, org.apache.iceberg.Table metadata) {
+    GlueTable table = GlueTable.fromGlueTable(rawTable, typeConverter);
     GlueIcebergTableHelper.applyIcebergTable(
-        icebergSchema, spec, sortOrder, icebergProperties, table);
+        metadata.schema(), metadata.spec(), metadata.sortOrder(), metadata.properties(), table);
+    Map<String, String> properties = new HashMap<>(table.properties());
+    if (!isRegisteredIcebergTable(rawTable)) {
+      properties.remove(GlueConstants.PREVIOUS_METADATA_LOCATION);
+    }
+    String location = metadata.location();
+    if (StringUtils.isNotBlank(location)) {
+      properties.put(GlueConstants.LOCATION, location);
+    }
+    table.setProperties(properties);
     rejectDuplicateColumns(table, dbName, true);
     table.initOpsContext(glueClient, catalogId, dbName);
     return table;
@@ -1267,18 +1240,14 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       }
     }
 
+    String metadataLocation = rawGlueTable.parameters().get(GlueConstants.METADATA_LOCATION);
+    org.apache.iceberg.Table metadataTable;
     Map<String, String> metadataProps;
-    org.apache.iceberg.Schema metadataSchema;
-    PartitionSpec metadataSpec;
-    org.apache.iceberg.SortOrder metadataSortOrder;
     try {
-      org.apache.iceberg.Table metadataTable =
-          icebergGlueCatalog.loadTable(TableIdentifier.of(dbName, ident.name()));
+      metadataTable =
+          icebergGlueCatalog.loadStaticTable(
+              TableIdentifier.of(dbName, ident.name()), metadataLocation);
       metadataProps = metadataTable.properties();
-      // Read here, while the SDK has just loaded the table, for the read-back of the alter.
-      metadataSchema = metadataTable.schema();
-      metadataSpec = metadataTable.spec();
-      metadataSortOrder = metadataTable.sortOrder();
     } catch (RuntimeException e) {
       throw GlueExceptionConverter.toIcebergException(e, "altering table " + ident.name());
     }
@@ -1301,8 +1270,9 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     LOG.info("Altered registered Iceberg table {}.{} properties", dbName, ident.name());
     return loadAfterAlter(
         ident,
-        () ->
-            tableOf(dbName, input, metadataSchema, metadataSpec, metadataSortOrder, metadataProps));
+        dbName,
+        metadataLocation,
+        raw -> tableOf(dbName, raw == null ? toTable(dbName, input) : raw, metadataTable));
   }
 
   private static void checkIcebergTableParameterKey(String property) {
