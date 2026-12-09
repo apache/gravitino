@@ -171,6 +171,54 @@ class TestManifestRewriteRecommendation {
   }
 
   @Test
+  void testCustomManifestTargetSizeBytesChangesRanking() throws Exception {
+    NameIdentifier manyLarge = NameIdentifier.of("catalog", "db", "many_large");
+    NameIdentifier fewSmall = NameIdentifier.of("catalog", "db", "few_small");
+    // Default 8 MiB target: fewSmall scores higher (more headroom under target).
+    // Larger target (64 MiB): manyLarge wins because count dominates once avg << target.
+    PolicyContent largeTarget =
+        PolicyContents.icebergRewriteManifests(null, 7, null, 64L * 1024 * 1024);
+    SupportTableStatistics statistics = Mockito.mock(SupportTableStatistics.class);
+    Mockito.when(statistics.tableStatistics(manyLarge))
+        .thenReturn(measurements(StatisticValues.longValue(500), 7L * 1024 * 1024));
+    Mockito.when(statistics.tableStatistics(fewSmall))
+        .thenReturn(measurements(StatisticValues.longValue(200), 1024 * 1024));
+    TableMetadataProvider metadata = Mockito.mock(TableMetadataProvider.class);
+    Table table = tableAtSnapshot("1");
+    Mockito.when(metadata.tableMetadata(Mockito.any())).thenReturn(table);
+    JobSubmitter submitter = Mockito.mock(JobSubmitter.class);
+    Mockito.when(submitter.submitJob(Mockito.anyString(), Mockito.any()))
+        .thenReturn("job-many", "job-few");
+    try (Recommender withDefaultTarget =
+            new Recommender(
+                manifestStrategies(manyLarge, fewSmall),
+                statistics,
+                metadata,
+                submitter,
+                new OptimizerEnv(new OptimizerConfig(Map.of())));
+        Recommender withLargeTarget =
+            new Recommender(
+                manifestStrategies(largeTarget, manyLarge, fewSmall),
+                statistics,
+                metadata,
+                submitter,
+                new OptimizerEnv(new OptimizerConfig(Map.of())))) {
+      List<Recommender.RecommendationResult> defaultOrder =
+          withDefaultTarget.submitForStrategyName(List.of(manyLarge, fewSmall), "rewrite");
+      Assertions.assertEquals(2, defaultOrder.size());
+      Assertions.assertEquals(fewSmall, defaultOrder.get(0).identifier());
+      Assertions.assertEquals(manyLarge, defaultOrder.get(1).identifier());
+
+      List<Recommender.RecommendationResult> largeTargetOrder =
+          withLargeTarget.submitForStrategyName(List.of(manyLarge, fewSmall), "rewrite");
+      Assertions.assertEquals(2, largeTargetOrder.size());
+      Assertions.assertEquals(manyLarge, largeTargetOrder.get(0).identifier());
+      Assertions.assertEquals(fewSmall, largeTargetOrder.get(1).identifier());
+      Assertions.assertTrue(largeTargetOrder.get(0).score() > largeTargetOrder.get(1).score());
+    }
+  }
+
+  @Test
   void testCustomScoreExprChangesRanking() throws Exception {
     NameIdentifier many = NameIdentifier.of("catalog", "db", "many");
     NameIdentifier few = NameIdentifier.of("catalog", "db", "few");

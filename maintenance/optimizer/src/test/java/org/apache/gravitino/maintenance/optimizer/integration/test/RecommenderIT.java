@@ -441,10 +441,13 @@ public class RecommenderIT extends AbstractGravitinoOptimizerEnvIT {
     String higher = "rewrite_manifests_higher";
     String lower = "rewrite_manifests_lower";
     String belowThreshold = "rewrite_manifests_below_threshold";
+    // Past trigger threshold but avg == default target (8 MiB) → score 0, not enqueued.
+    String scoreZero = "rewrite_manifests_score_zero";
 
     createTable(higher);
     createTable(lower);
     createTable(belowThreshold);
+    createTable(scoreZero);
 
     metalakeClient.createPolicy(
         policyName,
@@ -459,12 +462,17 @@ public class RecommenderIT extends AbstractGravitinoOptimizerEnvIT {
     seedManifestRewriteStatistics(higher, 500L, 1024 * 1024D);
     seedManifestRewriteStatistics(lower, 200L, 1024 * 1024D);
     seedManifestRewriteStatistics(belowThreshold, 10L, 1024 * 1024D);
+    seedManifestRewriteStatistics(
+        scoreZero,
+        100L,
+        (double) IcebergRewriteManifestsContent.DEFAULT_MANIFEST_TARGET_SIZE_BYTES);
 
     try (Recommender recommender = new Recommender(optimizerEnv)) {
       List<JobExecutionContext> jobs =
           recommendForOneStrategy(
               recommender,
               Arrays.asList(
+                  getTableIdentifier(scoreZero),
                   getTableIdentifier(belowThreshold),
                   getTableIdentifier(lower),
                   getTableIdentifier(higher)),
