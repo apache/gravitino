@@ -604,8 +604,7 @@ class TestGlueCatalogOperationsForIceberg {
 
   @Test
   void testAlterRegisteredIcebergTableRefusesToSetItsLocationAndStorageKeys() {
-    // For a registered table such a property would be stored in Glue and never applied: the
-    // location of the table is the one in its storage descriptor, which is what a load reports.
+    // For a registered table such a property would be stored in Glue without changing its data.
     stubGlueTable(registeredParams());
     Table table = stubIcebergTable();
     NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
@@ -704,11 +703,8 @@ class TestGlueCatalogOperationsForIceberg {
   }
 
   @Test
-  void testLoadReportsTheGlueLocationNotALocationPropertyOfTheMetadata() {
-    // Every Iceberg commit writes the location of the metadata into the Glue storage descriptor.
-    // A table property named location in the metadata is not where the table is. The other
-    // storage keys are still taken from the metadata properties.
-    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+  void testLoadReportsTheIcebergTableLocationWhenTheGlueDescriptorIsStale() {
+    String metadataLocation = "s3://metadata-bucket/ice1/00001.metadata.json";
     software.amazon.awssdk.services.glue.model.Table rawTable =
         software.amazon.awssdk.services.glue.model.Table.builder()
             .name(TABLE)
@@ -718,11 +714,12 @@ class TestGlueCatalogOperationsForIceberg {
                     ICEBERG_TABLE_TYPE_VALUE,
                     METADATA_LOCATION,
                     metadataLocation))
-            .storageDescriptor(StorageDescriptor.builder().location(LOCATION).build())
+            .storageDescriptor(StorageDescriptor.builder().location("s3://stale-glue/ice1").build())
             .build();
     when(mockClient.getTable(any(GetTableRequest.class)))
         .thenReturn(GetTableResponse.builder().table(rawTable).build());
     Table icebergTable = mockIcebergTable();
+    when(icebergTable.location()).thenReturn(LOCATION);
     when(icebergTable.properties())
         .thenReturn(
             Map.of(
@@ -752,6 +749,35 @@ class TestGlueCatalogOperationsForIceberg {
     assertEquals("org.apache.SerDe", table.properties().get(GlueConstants.SERDE_LIB));
     assertEquals("aSerDe", table.properties().get(GlueConstants.SERDE_NAME));
     assertEquals("v", table.properties().get("k"));
+  }
+
+  @Test
+  void testLoadReportsTheRegisteredIcebergLocationWithoutAGlueStorageDescriptor() {
+    String metadataLocation = "s3://metadata-bucket/ice1/00001.metadata.json";
+    var rawTable =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .parameters(
+                Map.of(
+                    TABLE_TYPE_PARAM,
+                    ICEBERG_TABLE_TYPE_VALUE,
+                    METADATA_LOCATION,
+                    metadataLocation,
+                    GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                    "true",
+                    GlueConstants.LOCATION,
+                    "s3://legacy-parameter/ice1"))
+            .build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(rawTable).build());
+    Table icebergTable = mockIcebergTable();
+    when(icebergTable.location()).thenReturn(LOCATION);
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(icebergTable);
+
+    GlueTable table = ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE));
+
+    assertEquals(LOCATION, table.properties().get(GlueConstants.LOCATION));
   }
 
   private static Map<String, String> registeredParams() {
