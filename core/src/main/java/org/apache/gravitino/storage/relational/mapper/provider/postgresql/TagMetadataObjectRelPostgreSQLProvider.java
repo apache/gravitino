@@ -45,7 +45,8 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
   public String softDeleteTagMetadataObjectRelsByTagId(Long tagId) {
     return "UPDATE "
         + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
-        + " SET deleted_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS BIGINT)"
+        + " SET deleted_at = "
+        + assignmentDeletionTimeSQL()
         + " WHERE tag_id = #{tagId} AND deleted_at = 0";
   }
 
@@ -56,7 +57,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
         + "UPDATE "
         + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL()
         + " WHERE metadata_object_id = #{metadataObjectId}"
         + " AND metadata_object_type = #{metadataObjectType} AND deleted_at = 0"
         + " AND ("
@@ -73,7 +74,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
     return "UPDATE "
         + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " te SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL("te")
         + " WHERE te.tag_id IN (SELECT tm.tag_id FROM "
         + TagMetaMapper.TAG_TABLE_NAME
         + " tm WHERE tm.metalake_id IN (SELECT mm.metalake_id FROM "
@@ -87,7 +88,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
     return "UPDATE "
         + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " te SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL("te")
         + " WHERE EXISTS (SELECT * FROM "
         + TagMetaMapper.TAG_TABLE_NAME
         + " tm WHERE tm.metalake_id = #{metalakeId} AND tm.tag_id = te.tag_id"
@@ -101,7 +102,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
     return " UPDATE "
         + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL()
         + " WHERE metadata_object_id = #{metadataObjectId} AND deleted_at = 0"
         + " AND metadata_object_type = #{metadataObjectType}";
   }
@@ -114,7 +115,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
         + "UPDATE "
         + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL()
         + " WHERE deleted_at = 0 AND metadata_object_type = #{metadataObjectType}"
         + " AND metadata_object_id IN ("
         + "<foreach collection='metadataObjectIds' item='metadataObjectId' separator=','>"
@@ -129,7 +130,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
     return " UPDATE "
         + TagMetadataObjectRelMapper.TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " tmt SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL("tmt")
         + " WHERE tmt.deleted_at = 0 AND EXISTS ("
         + " SELECT ct.catalog_id FROM "
         + CatalogMetaMapper.TABLE_NAME
@@ -205,7 +206,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
         + " UPDATE "
         + TagMetadataObjectRelMapper.TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " tmt SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL("tmt")
         + " WHERE tmt.deleted_at = 0 AND EXISTS ("
         + " SELECT st.schema_id FROM "
         + SchemaMetaMapper.TABLE_NAME
@@ -299,7 +300,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
     return " UPDATE "
         + TagMetadataObjectRelMapper.TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " tmt SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL("tmt")
         + " WHERE tmt.deleted_at = 0 AND EXISTS ("
         + " SELECT tat.table_id FROM "
         + TableMetaMapper.TABLE_NAME
@@ -320,7 +321,7 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
         + "UPDATE "
         + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " SET deleted_at = "
-        + DatabaseTimeSQL.POSTGRESQL
+        + assignmentDeletionTimeSQL()
         + " WHERE tag_id IN "
         + "<foreach item='tagId' collection='tagIds' open='(' separator=',' close=')'>"
         + "#{tagId}"
@@ -356,5 +357,32 @@ public class TagMetadataObjectRelPostgreSQLProvider extends TagMetadataObjectRel
         + " WHERE id IN (SELECT id FROM "
         + TagMetadataObjectRelMapper.TAG_METADATA_OBJECT_RELATION_TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit})";
+  }
+
+  private static String assignmentDeletionTimeSQL() {
+    return assignmentDeletionTimeSQL(TAG_METADATA_OBJECT_RELATION_TABLE_NAME);
+  }
+
+  private static String assignmentDeletionTimeSQL(String targetAlias) {
+    // CURRENT_TIMESTAMP is fixed throughout a PostgreSQL transaction. Repeated replacements of
+    // the same pair must also advance past its historical rows to keep the soft-delete key unique.
+    return "GREATEST("
+        + DatabaseTimeSQL.POSTGRESQL
+        + ", COALESCE((SELECT MAX(history.deleted_at)"
+        + " FROM "
+        + TAG_METADATA_OBJECT_RELATION_TABLE_NAME
+        + " history"
+        + " WHERE history.tag_id = "
+        + targetAlias
+        + ".tag_id"
+        + " AND history.metadata_object_id = "
+        + targetAlias
+        + ".metadata_object_id"
+        + " AND history.metadata_object_type = "
+        + targetAlias
+        + ".metadata_object_type"
+        + " AND history.tag_value = "
+        + targetAlias
+        + ".tag_value), 0) + 1)";
   }
 }

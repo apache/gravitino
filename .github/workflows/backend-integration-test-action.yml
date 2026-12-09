@@ -60,11 +60,9 @@ jobs:
           head-sha: ${{ inputs.head-sha }}
           sync: ${{ inputs.sync }}
 
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/setup-java-with-cache
         with:
           java-version: ${{ inputs.java-version }}
-          distribution: 'temurin'
-          cache: 'gradle'
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0

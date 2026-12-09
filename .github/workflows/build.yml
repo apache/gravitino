@@ -166,11 +166,9 @@ jobs:
           head-sha: ${{ inputs.head-sha }}
           sync: ${{ inputs.sync }}
 
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/setup-java-with-cache
         with:
           java-version: 17
-          distribution: 'temurin'
-          cache: 'gradle'
 
       - name: Free up disk space
         run: |

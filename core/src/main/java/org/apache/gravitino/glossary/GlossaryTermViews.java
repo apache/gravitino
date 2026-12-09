@@ -46,11 +46,11 @@ import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.LookupTooBroadException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.meta.GlossaryTermEntity;
-import org.apache.gravitino.storage.relational.mapper.GlossaryTermVersionMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper;
 import org.apache.gravitino.storage.relational.service.GlossaryTermMetaService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
-import org.apache.gravitino.storage.relational.service.GlossaryTermVersions;
+import org.apache.gravitino.storage.relational.service.GlossaryTermRevisions;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
@@ -205,9 +205,9 @@ public final class GlossaryTermViews {
   }
 
   /**
-   * Returns visible direct terms and the matching children of a table or semantic model. A semantic
-   * model has no direct terms. Target authorization, status and nested domain visibility are
-   * evaluated within the binding read snapshot.
+   * Returns visible direct terms and the matching children of a table or semantic model. Target
+   * authorization, status and nested domain visibility are evaluated within the binding read
+   * snapshot.
    *
    * @throws IllegalArgumentException when the target does not support the requested expansion
    * @throws ForbiddenException when the caller cannot read the target
@@ -250,6 +250,36 @@ public final class GlossaryTermViews {
         });
   }
 
+  /**
+   * Lists the visible business version IDs, newest first and strictly below the optional cursor.
+   */
+  public long[] listTermRevisions(
+      String metalake, String name, @Nullable Long beforeRevisionId, int limit) {
+    Preconditions.checkArgument(limit >= 1 && limit <= 100, "limit must be between 1 and 100");
+    return manager.listTermRevisions(metalake, name, beforeRevisionId, limit).stream()
+        .mapToLong(Long::longValue)
+        .toArray();
+  }
+
+  /**
+   * Projects the exact version without mixing in live owner, bindings or incoming hierarchy edges.
+   */
+  public TermDTO getTermRevision(String metalake, String name, long revisionId) {
+    return manager.readTermRevision(
+        metalake,
+        name,
+        revisionId,
+        (snapshot, term, access, publication) ->
+            projectRevision(
+                snapshot,
+                manager.revisionView(snapshot, term, access, publication, term.version()),
+                () -> access,
+                Set.of(),
+                null,
+                snapshot.replacedBy(),
+                manager.unrestrictedHistory()));
+  }
+
   /** Drops the term if it is visible and the caller may delete it. */
   public boolean dropTerm(String metalake, String name) {
     return manager.dropTerm(metalake, name);
@@ -276,10 +306,29 @@ public final class GlossaryTermViews {
         direction == GlossaryManager.Direction.BROADER
             || direction == GlossaryManager.Direction.NARROWER,
         "direction must be BROADER or NARROWER");
+    return projectRelations(metalake, name, direction, true, status);
+  }
+
+  /** Reads direct neighbors and their authorized projections in the same snapshot. */
+  public TermDTO[] listTermRelations(
+      String metalake,
+      String name,
+      GlossaryOperations.RelationDirection direction,
+      @Nullable GlossaryTerm.Status status) {
+    return projectRelations(
+        metalake, name, GlossaryManager.Direction.valueOf(direction.name()), false, status);
+  }
+
+  private TermDTO[] projectRelations(
+      String metalake,
+      String name,
+      GlossaryManager.Direction direction,
+      boolean transitive,
+      @Nullable GlossaryTerm.Status status) {
     return SqlSessions.readSnapshot(
         () -> {
           GlossaryManager.SnapshotTerms snapshot =
-              manager.listRelationsInSnapshot(metalake, name, direction, true, status);
+              manager.listRelationsInSnapshot(metalake, name, direction, transitive, status);
           return projectTermSnapshots(
               metalake, snapshot.metalakeId(), snapshot.access(), snapshot.terms(), status);
         });
@@ -322,27 +371,56 @@ public final class GlossaryTermViews {
   }
 
   private TermDTO projectWriteResult(String metalake, long lake, GlossaryTermEntity term) {
-    GlossaryTermVersions.Snapshot snapshot =
-        GlossaryTermVersions.decodeSnapshot(
+    GlossaryTermRevisions.Snapshot snapshot =
+        GlossaryTermRevisions.decodeSnapshot(
             SessionUtils.getWithoutCommit(
-                GlossaryTermVersionMapper.class,
+                GlossaryTermRevisionMapper.class,
                 mapper ->
-                    mapper.getVersionByTermIdAndVersionId(
-                        term.id(), term.publication().versionId())));
+                    mapper.getRevisionByTermIdAndRevisionId(
+                        term.id(), term.publication().revisionId())));
     // Incoming BROADER edges belong to the children and are independent of this version.
     Set<Long> children = GlossaryTermRelService.getInstance().listNarrower(lake, term.id());
+    OwnerDTO owner = owners(metalake, Map.of(term.id(), term.nameIdentifier())).get(term.name());
+    return projectRevision(
+        snapshot,
+        term,
+        () -> manager.accessForMetalake(metalake),
+        children,
+        owner,
+        snapshot.effectiveReplacement(),
+        false);
+  }
+
+  private TermDTO projectRevision(
+      GlossaryTermRevisions.Snapshot snapshot,
+      GlossaryTermEntity term,
+      Supplier<GlossaryAccess> accessSupplier,
+      Set<Long> children,
+      @Nullable OwnerDTO owner,
+      @Nullable Long replacement,
+      boolean includeRetired) {
     Set<Long> endpoints = new HashSet<>(children);
     endpoints.addAll(snapshot.broader());
     endpoints.addAll(snapshot.related());
+    endpoints.addAll(snapshot.contains());
+    if (replacement != null) endpoints.add(replacement);
     Map<Long, String> visible = new HashMap<>();
+    if (includeRetired) {
+      visible.putAll(snapshot.referenceNames());
+      endpoints.removeAll(visible.keySet());
+    }
     if (!endpoints.isEmpty()) {
       addVisibleEndpointNames(
-          term, lake, endpoints, manager.accessForMetalake(metalake), null, visible);
+          term,
+          snapshot.definition().getMetalakeId(),
+          endpoints,
+          accessSupplier.get(),
+          null,
+          visible);
     }
     String[] narrower = visibleRelationNames(children, visible);
     // Only currently visible identities may contribute their saved display name.
     snapshot.referenceNames().forEach(visible::replace);
-    OwnerDTO owner = owners(metalake, Map.of(term.id(), term.nameIdentifier())).get(term.name());
     return toDTO(
         term,
         visibleRelationNames(snapshot.broader(), visible),
@@ -350,7 +428,9 @@ public final class GlossaryTermViews {
         visibleRelationNames(snapshot.related(), visible),
         owner,
         null,
-        null);
+        null,
+        visibleRelationNames(snapshot.contains(), visible),
+        replacement == null ? null : visible.get(replacement));
   }
 
   private TermDTO[] projectTermSnapshots(
@@ -380,6 +460,8 @@ public final class GlossaryTermViews {
     GlossaryTermRelService edges = GlossaryTermRelService.getInstance();
     Map<Long, List<Long>> broader = new HashMap<>();
     Map<Long, List<Long>> narrower = new HashMap<>();
+    Map<Long, List<Long>> contains = new HashMap<>();
+    Map<Long, Long> replacements = new HashMap<>();
     Map<Long, List<Long>> related = new HashMap<>();
     Set<Long> endpoints = new HashSet<>();
     (lookup == null
@@ -403,6 +485,19 @@ public final class GlossaryTermViews {
               if (ids.contains(e.getToTermId())) {
                 recordRelationEndpoint(related, e.getToTermId(), e.getFromTermId(), endpoints);
               }
+            });
+    (lookup == null
+            ? edges.readEdges(lake, ids, RelationType.CONTAINS, false)
+            : lookup.edges(ids, RelationType.CONTAINS, false))
+        .forEach(
+            e -> recordRelationEndpoint(contains, e.getFromTermId(), e.getToTermId(), endpoints));
+    (lookup == null
+            ? edges.readEdges(lake, ids, RelationType.REPLACED_BY, false)
+            : lookup.edges(ids, RelationType.REPLACED_BY, false))
+        .forEach(
+            e -> {
+              replacements.put(e.getFromTermId(), e.getToTermId());
+              endpoints.add(e.getToTermId());
             });
     Map<Long, String> names = new HashMap<>();
     // Every result root has already passed the same read and status filters in this snapshot.
@@ -431,7 +526,11 @@ public final class GlossaryTermViews {
                     visibleRelationNames(related.getOrDefault(term.id(), List.of()), names),
                     owners.get(term.name()),
                     lookup == null ? null : lookup.matches(term),
-                    previews.get(term.id())))
+                    previews.get(term.id()),
+                    visibleRelationNames(contains.getOrDefault(term.id(), List.of()), names),
+                    term.status() == GlossaryTerm.Status.DEPRECATED
+                        ? names.get(replacements.get(term.id()))
+                        : null))
         .toArray(TermDTO[]::new);
   }
 
@@ -473,7 +572,9 @@ public final class GlossaryTermViews {
       String[] related,
       @Nullable OwnerDTO owner,
       @Nullable List<TermMatchDTO> matches,
-      @Nullable GlossaryTermQuery.Preview preview) {
+      @Nullable GlossaryTermQuery.Preview preview,
+      @Nullable String[] contains,
+      @Nullable String replacedBy) {
     return new TermDTO(
         term.name(),
         term.definition(),
@@ -495,7 +596,9 @@ public final class GlossaryTermViews {
         matches,
         preview == null ? null : preview.bindings(),
         preview == null ? null : preview.truncated(),
-        term.publication() == null ? null : TermPublicationDTO.from(term.publication()));
+        term.publication() == null ? null : TermPublicationDTO.from(term.publication()),
+        contains,
+        replacedBy);
   }
 
   private static void recordRelationEndpoint(

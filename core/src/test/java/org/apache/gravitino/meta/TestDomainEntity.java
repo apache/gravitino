@@ -86,6 +86,9 @@ public class TestDomainEntity {
     Assertions.assertEquals(TagValue.noValue("Finance"), valueless.backingTag().orElse(null));
     Assertions.assertNull(valueless.backingTagValue());
 
+    DomainEntity legacy = valueless.toBuilder().withBackingTagValue("trading ").build();
+    Assertions.assertEquals("trading ", legacy.backingTag().orElseThrow().value().orElseThrow());
+
     // A deleted tag keeps its ID on the domain but has no name, so there is no backing tag.
     DomainEntity deletedTag =
         domain.toBuilder().withBackingTagId(100L).withBackingTagValue("trading").build();
