@@ -42,7 +42,6 @@ import java.util.Set;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NotFoundException;
-import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
@@ -239,7 +238,7 @@ class TestGlueCatalogOperationsForIceberg {
   }
 
   @Test
-  void testAlterIcebergTableMapsTransientGlueFailureToServiceUnavailable() {
+  void testAlterIcebergTableDoesNotAdvertiseRetryOnGlueFailure() {
     software.amazon.awssdk.services.glue.model.Table rawTable =
         software.amazon.awssdk.services.glue.model.Table.builder()
             .name(TABLE)
@@ -249,17 +248,19 @@ class TestGlueCatalogOperationsForIceberg {
     when(mockClient.getTable(any(GetTableRequest.class)))
         .thenReturn(GetTableResponse.builder().table(rawTable).build());
     // Iceberg's Glue catalog lets a Glue failure of the table load through as it is.
-    when(mockIcebergCatalog.loadTable(any(TableIdentifier.class)))
-        .thenThrow(InternalServiceException.builder().message("Internal service error").build());
+    InternalServiceException outage =
+        InternalServiceException.builder().message("Internal service error").build();
+    when(mockIcebergCatalog.loadTable(any(TableIdentifier.class))).thenThrow(outage);
 
-    ServiceUnavailableException ex =
+    RuntimeException error =
         assertThrows(
-            ServiceUnavailableException.class,
+            RuntimeException.class,
             () ->
                 ops.alterTable(
                     NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.setProperty("k", "v")));
 
-    assertTrue(ex.getMessage().contains("can be retried"), ex.getMessage());
+    assertEquals(RuntimeException.class, error.getClass());
+    assertSame(outage, error.getCause());
   }
 
   @Test
@@ -708,6 +709,34 @@ class TestGlueCatalogOperationsForIceberg {
     return new GlueColumn[] {
       GlueColumn.builder().withName("id").withType(Types.LongType.get()).withNullable(false).build()
     };
+  }
+
+  @Test
+  void testIcebergRenameDoesNotAdvertiseRetryWhenReadBackFails() {
+    String newName = "ice1_renamed";
+    software.amazon.awssdk.services.glue.model.Table rawTable =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .parameters(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE))
+            .storageDescriptor(StorageDescriptor.builder().build())
+            .build();
+    InternalServiceException outage =
+        InternalServiceException.builder().message("Internal service error").build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(rawTable).build())
+        .thenThrow(outage);
+
+    RuntimeException error =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                ops.alterTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.rename(newName)));
+
+    assertEquals(RuntimeException.class, error.getClass());
+    assertSame(outage, error.getCause());
+    verify(mockIcebergCatalog)
+        .renameTable(TableIdentifier.of(DB, TABLE), TableIdentifier.of(DB, newName));
   }
 
   @Test

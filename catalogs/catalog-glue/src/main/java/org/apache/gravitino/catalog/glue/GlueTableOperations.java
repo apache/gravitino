@@ -110,7 +110,7 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
         nextToken = resp.nextToken();
       } while (nextToken != null);
     } catch (SdkException e) {
-      throw GlueExceptionConverter.toGenericException(
+      throw GlueExceptionConverter.toReadException(
           e, "listing partitions of table " + tableName, glueClient);
     }
     return names.toArray(new String[0]);
@@ -133,7 +133,7 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
         nextToken = resp.nextToken();
       } while (nextToken != null);
     } catch (SdkException e) {
-      throw GlueExceptionConverter.toGenericException(
+      throw GlueExceptionConverter.toReadException(
           e, "listing partitions of table " + tableName, glueClient);
     }
     return partitions.toArray(new Partition[0]);
@@ -154,7 +154,7 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
       throw new NoSuchPartitionException(
           e, "Partition %s does not exist in table %s", partitionName, tableName);
     } catch (SdkException e) {
-      throw GlueExceptionConverter.toGenericException(
+      throw GlueExceptionConverter.toReadException(
           e, "partition " + partitionName + " of table " + tableName, glueClient);
     }
   }

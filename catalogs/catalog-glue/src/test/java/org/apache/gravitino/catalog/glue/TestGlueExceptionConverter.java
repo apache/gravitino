@@ -35,6 +35,7 @@ import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.iceberg.exceptions.CommitFailedException;
+import org.apache.iceberg.exceptions.CommitStateUnknownException;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -500,7 +501,7 @@ public class TestGlueExceptionConverter {
   }
 
   private static void assertTransientFailure(GlueException failure, String awsText) {
-    RuntimeException converted = GlueExceptionConverter.toClientException(failure, "table t", null);
+    RuntimeException converted = GlueExceptionConverter.toReadException(failure, "table t", null);
 
     assertInstanceOf(ServiceUnavailableException.class, converted);
     assertSame(failure, converted.getCause());
@@ -508,28 +509,18 @@ public class TestGlueExceptionConverter {
     assertTrue(converted.getMessage().contains("could not serve"), converted.getMessage());
     assertTrue(converted.getMessage().contains("can be retried"), converted.getMessage());
     assertTrue(converted.getMessage().contains(awsText), converted.getMessage());
-    // toGenericException, toTableException and toSchemaException pick it up as well.
-    assertInstanceOf(
-        ServiceUnavailableException.class,
-        GlueExceptionConverter.toGenericException(failure, "table t", null));
-    assertInstanceOf(
-        ServiceUnavailableException.class,
-        GlueExceptionConverter.toTableException(failure, "table t"));
-    assertInstanceOf(
-        ServiceUnavailableException.class,
-        GlueExceptionConverter.toSchemaException(failure, "schema s"));
-    // So does the conversion of a failure raised by the Iceberg SDK: as it is, wrapped in
-    // another exception, and wrapped in a failed commit.
-    assertInstanceOf(
-        ServiceUnavailableException.class,
-        GlueExceptionConverter.toIcebergException(new RuntimeException(failure), "table t"));
-    assertInstanceOf(
-        ServiceUnavailableException.class,
-        GlueExceptionConverter.toIcebergException(failure, "table t"));
-    assertInstanceOf(
-        ServiceUnavailableException.class,
+    assertEquals(
+        RuntimeException.class,
+        GlueExceptionConverter.toGenericException(failure, "table t", null).getClass());
+    assertEquals(
+        RuntimeException.class,
         GlueExceptionConverter.toIcebergException(
-            new CommitFailedException(failure, "Cannot commit %s", "table t"), "table t"));
+                new CommitFailedException(failure, "Cannot commit %s", "table t"), "table t")
+            .getClass());
+    CommitStateUnknownException unknown = new CommitStateUnknownException(failure);
+    RuntimeException unknownCommit = GlueExceptionConverter.toIcebergException(unknown, "table t");
+    assertEquals(RuntimeException.class, unknownCommit.getClass());
+    assertTrue(unknownCommit.getMessage().contains("commit state is unknown"));
   }
 
   @Test
@@ -540,7 +531,7 @@ public class TestGlueExceptionConverter {
               GlueException.builder().message("Server error").statusCode(status).build();
 
       RuntimeException converted =
-          GlueExceptionConverter.toClientException(serverError, "table t", null);
+          GlueExceptionConverter.toReadException(serverError, "table t", null);
 
       assertInstanceOf(ServiceUnavailableException.class, converted, "status " + status);
       assertTrue(converted.getMessage().contains("can be retried"), converted.getMessage());
@@ -549,14 +540,15 @@ public class TestGlueExceptionConverter {
 
   @Test
   public void testOtherGlueFailuresStayUntyped() {
-    GlueException clientError =
-        (GlueException) GlueException.builder().message("Something else").statusCode(400).build();
+    for (int status : new int[] {400, 501, 505}) {
+      GlueException failure =
+          (GlueException)
+              GlueException.builder().message("Something else").statusCode(status).build();
+      RuntimeException converted = GlueExceptionConverter.toReadException(failure, "table t", null);
 
-    RuntimeException converted =
-        GlueExceptionConverter.toGenericException(clientError, "table t", null);
-
-    assertEquals(RuntimeException.class, converted.getClass());
-    assertTrue(converted.getMessage().contains("Glue error: table t"), converted.getMessage());
+      assertEquals(RuntimeException.class, converted.getClass(), "status " + status);
+      assertTrue(converted.getMessage().contains("Glue error: table t"), converted.getMessage());
+    }
   }
 
   @Test
@@ -593,30 +585,30 @@ public class TestGlueExceptionConverter {
         (GlueException) AlreadyExistsException.builder().message("there").statusCode(500).build();
 
     RuntimeException throttling =
-        GlueExceptionConverter.toClientException(throttled, "table t", null);
+        GlueExceptionConverter.toClientException(throttled, "table t", null, true);
     assertInstanceOf(ServiceUnavailableException.class, throttling);
     assertTrue(throttling.getMessage().contains("throttled"), throttling.getMessage());
     assertInstanceOf(
         IllegalArgumentException.class,
-        GlueExceptionConverter.toClientException(misscoped, "table t", null));
+        GlueExceptionConverter.toClientException(misscoped, "table t", null, true));
     assertInstanceOf(
         ForbiddenException.class,
-        GlueExceptionConverter.toClientException(rejected, "table t", null));
+        GlueExceptionConverter.toClientException(rejected, "table t", null, true));
     assertInstanceOf(
         OptimisticLockException.class,
-        GlueExceptionConverter.toClientException(concurrent, "table t", null));
+        GlueExceptionConverter.toClientException(concurrent, "table t", null, true));
     assertInstanceOf(
         IllegalArgumentException.class,
-        GlueExceptionConverter.toClientException(invalid, "table t", null));
+        GlueExceptionConverter.toClientException(invalid, "table t", null, true));
     assertInstanceOf(
         IllegalArgumentException.class,
-        GlueExceptionConverter.toClientException(validation, "table t", null));
+        GlueExceptionConverter.toClientException(validation, "table t", null, true));
     assertInstanceOf(
         ForbiddenException.class,
-        GlueExceptionConverter.toClientException(denied, "table t", null));
+        GlueExceptionConverter.toClientException(denied, "table t", null, true));
     // Left to the caller whatever the status, as before.
-    assertNull(GlueExceptionConverter.toClientException(missing, "table t", null));
-    assertNull(GlueExceptionConverter.toClientException(exists, "table t", null));
+    assertNull(GlueExceptionConverter.toClientException(missing, "table t", null, true));
+    assertNull(GlueExceptionConverter.toClientException(exists, "table t", null, true));
     assertInstanceOf(
         NoSuchTableException.class, GlueExceptionConverter.toTableException(missing, "table t"));
     assertInstanceOf(

@@ -224,7 +224,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         GetDatabasesRequest.Builder req = GetDatabasesRequest.builder();
         applyCatalogId(catalogId, req::catalogId);
         if (nextToken != null) req.nextToken(nextToken);
-        GetDatabasesResponse resp = callGlue(() -> glueClient.getDatabases(req.build()), context);
+        GetDatabasesResponse resp =
+            callGlue(() -> glueClient.getDatabases(req.build()), context, true);
         resp.databaseList().stream()
             .map(db -> NameIdentifier.of(namespace, db.name()))
             .forEach(result::add);
@@ -283,12 +284,17 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
 
   @Override
   public GlueSchema loadSchema(NameIdentifier ident) throws NoSuchSchemaException {
+    return loadSchema(ident, true);
+  }
+
+  private GlueSchema loadSchema(NameIdentifier ident, boolean readOnly) {
     GetDatabaseRequest.Builder req = GetDatabaseRequest.builder().name(ident.name());
     applyCatalogId(catalogId, req::catalogId);
     try {
       GlueSchema schema =
           GlueSchema.fromGlueDatabase(
-              callGlue(() -> glueClient.getDatabase(req.build()), "schema " + ident.name())
+              callGlue(
+                      () -> glueClient.getDatabase(req.build()), "schema " + ident.name(), readOnly)
                   .database());
       LOG.info("Loaded Glue schema (database) {}", ident.name());
       return schema;
@@ -361,7 +367,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     // The change is committed at this point, so a failed read falls back to the definition that
     // was sent rather than reporting the alter as failed.
     try {
-      return loadSchema(ident);
+      return loadSchema(ident, false);
     } catch (RuntimeException e) {
       LOG.warn(
           "Altered schema {}, but failed to read it back; returning the submitted definition",
@@ -437,7 +443,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         GetTablesRequest.Builder req = GetTablesRequest.builder().databaseName(dbName);
         applyCatalogId(catalogId, req::catalogId);
         if (nextToken != null) req.nextToken(nextToken);
-        GetTablesResponse resp = callGlue(() -> glueClient.getTables(req.build()), context);
+        GetTablesResponse resp = callGlue(() -> glueClient.getTables(req.build()), context, true);
         resp.tableList().stream()
             .filter(t -> !isView(t))
             .filter(this::matchesFormatFilter)
@@ -455,12 +461,17 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
 
   @Override
   public GlueTable loadTable(NameIdentifier ident) throws NoSuchTableException {
+    return loadTable(ident, true);
+  }
+
+  private GlueTable loadTable(NameIdentifier ident, boolean readOnly) {
     String dbName = schemaName(ident.namespace());
     GetTableRequest.Builder req = GetTableRequest.builder().databaseName(dbName).name(ident.name());
     applyCatalogId(catalogId, req::catalogId);
     try {
       software.amazon.awssdk.services.glue.model.Table rawGlueTable =
-          callGlue(() -> glueClient.getTable(req.build()), "table " + ident.name()).table();
+          callGlue(() -> glueClient.getTable(req.build()), "table " + ident.name(), readOnly)
+              .table();
       rejectIfView(rawGlueTable, ident, dbName);
       rejectIfFormatHidden(rawGlueTable, ident, dbName);
       GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
@@ -588,7 +599,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         throw GlueExceptionConverter.toIcebergException(e, "table " + ident.name());
       }
       LOG.info("Created Iceberg table {}.{} via Iceberg SDK", dbName, ident.name());
-      return loadTable(ident);
+      return loadTable(ident, false);
     }
 
     TableInput input =
@@ -618,7 +629,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
    */
   private GlueTable loadAfterWrite(NameIdentifier ident, String dbName, TableInput input) {
     try {
-      return loadTable(ident);
+      return loadTable(ident, false);
     } catch (RuntimeException e) {
       LOG.warn(
           "Wrote table {}.{}, but failed to read it back; returning the submitted definition",
@@ -763,7 +774,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     }
 
     if (!changed) {
-      return loadTable(ident);
+      return loadTable(ident, false);
     }
 
     StorageDescriptor sd = rawSd;
@@ -1010,7 +1021,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       levels[levels.length - 1] = newDbName;
       finalIdent = NameIdentifier.of(Namespace.of(levels), finalId.name());
     }
-    return loadTable(finalIdent);
+    return loadTable(finalIdent, false);
   }
 
   /**
@@ -1087,7 +1098,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       throw e;
     }
     LOG.info("Registered Iceberg table {}.{} from {}", dbName, ident.name(), metadataLocation);
-    return loadTable(ident);
+    return loadTable(ident, false);
   }
 
   /** Request columns of a registration are optional, and must match the metadata file if given. */
@@ -1181,7 +1192,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
             .tableInput(input)
             .versionId(rawGlueTable.versionId()));
     LOG.info("Altered registered Iceberg table {}.{} properties", dbName, ident.name());
-    return loadTable(ident);
+    return loadTable(ident, false);
   }
 
   private static void checkIcebergTableParameterKey(String property) {
@@ -1776,18 +1787,23 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     if (catalogId != null) setter.accept(catalogId);
   }
 
+  private <T> T callGlue(Supplier<T> call, String context) {
+    return callGlue(call, context, false);
+  }
+
   /**
    * Invokes a Glue SDK call and converts the failures that do not depend on the object (credential,
-   * region, throttling, transient failures of the Glue service, invalid input, access denied,
-   * timeout and transport failures) through {@link GlueExceptionConverter#toClientException}. Any
-   * other {@link SdkException} is rethrown unchanged so each call site's own catch block still
-   * applies its not-found/already-exists semantics.
+   * region, throttling, invalid input, access denied, timeout and transport failures) through
+   * {@link GlueExceptionConverter#toClientException}. A standalone read can also retry after
+   * transient Glue service failures. Other {@link SdkException}s are rethrown unchanged so each
+   * call site keeps its not-found and already-exists semantics.
    */
-  private <T> T callGlue(Supplier<T> call, String context) {
+  private <T> T callGlue(Supplier<T> call, String context, boolean readOnly) {
     try {
       return call.get();
     } catch (SdkException e) {
-      RuntimeException converted = GlueExceptionConverter.toClientException(e, context, glueClient);
+      RuntimeException converted =
+          GlueExceptionConverter.toClientException(e, context, glueClient, readOnly);
       throw converted != null ? converted : e;
     }
   }

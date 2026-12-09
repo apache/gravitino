@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog.glue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -80,6 +81,7 @@ import software.amazon.awssdk.services.glue.model.GetTableResponse;
 import software.amazon.awssdk.services.glue.model.GetTablesRequest;
 import software.amazon.awssdk.services.glue.model.GetTablesResponse;
 import software.amazon.awssdk.services.glue.model.InternalServiceException;
+import software.amazon.awssdk.services.glue.model.OperationTimeoutException;
 import software.amazon.awssdk.services.glue.model.Order;
 import software.amazon.awssdk.services.glue.model.SerDeInfo;
 import software.amazon.awssdk.services.glue.model.SkewedInfo;
@@ -805,6 +807,33 @@ class TestGlueCatalogTableOperations {
 
     assertEquals(2, result.columns().length);
     assertEquals("email", result.columns()[1].name());
+  }
+
+  @Test
+  void testAlterTableDoesNotAdvertiseRetryAfterGlueWriteTimesOut() {
+    NameIdentifier ident = NameIdentifier.of("metalake", "catalog", "mydb", "t");
+    Table table =
+        Table.builder()
+            .name("t")
+            .parameters(Map.of(GlueConstants.FORMAT, "parquet"))
+            .storageDescriptor(StorageDescriptor.builder().build())
+            .build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(table).build());
+    OperationTimeoutException timeout =
+        OperationTimeoutException.builder().message("The operation timed out").build();
+    when(mockClient.updateTable(any(UpdateTableRequest.class))).thenThrow(timeout);
+
+    RuntimeException error =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                ops.alterTable(
+                    ident, TableChange.addColumn(new String[] {"email"}, Types.StringType.get())));
+
+    assertEquals(RuntimeException.class, error.getClass());
+    assertSame(timeout, error.getCause());
+    verify(mockClient).updateTable(any(UpdateTableRequest.class));
   }
 
   @Test
