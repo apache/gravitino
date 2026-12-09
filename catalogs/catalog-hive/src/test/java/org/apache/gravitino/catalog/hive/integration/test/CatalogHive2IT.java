@@ -367,9 +367,8 @@ public class CatalogHive2IT extends BaseIT {
     }
 
     // Keep the containers for the next test class: ContainerSuite replaces the Hive container
-    // when a class needs other settings, and Testcontainers removes them when the JVM exits.
-    // Copy the logs now, because the containers are not closed through ContainerSuite.
-    ContainerSuite.getInstance().exportHiveLogs();
+    // when a class needs other settings. CloseContainerExtension closes the ContainerSuite at the
+    // end of the run, which copies the Hive logs of the containers still running.
 
     if (fileSystem != null) {
       fileSystem.close();

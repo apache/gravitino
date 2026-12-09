@@ -102,12 +102,11 @@ public class HiveContainer extends BaseContainer {
 
   @Override
   public void close() {
-    exportLogs();
+    copyHiveLog();
     super.close();
   }
 
-  /** Copies the Hive and HDFS logs to the directory in {@code IT_PROJECT_DIR}. */
-  public void exportLogs() {
+  private void copyHiveLog() {
     try {
       String destPath = System.getenv("IT_PROJECT_DIR");
       LOG.info("Copy Hive log file to {}", destPath);

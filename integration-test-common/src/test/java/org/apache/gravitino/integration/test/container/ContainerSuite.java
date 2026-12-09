@@ -233,21 +233,6 @@ public class ContainerSuite implements Closeable {
     }
   }
 
-  /**
-   * Copies the logs of the running Hive containers to the CI artifacts directory without stopping
-   * them. Test classes that keep the containers for the next class call this instead of {@link
-   * #close()}, so the logs of the last class are still collected.
-   */
-  public void exportHiveLogs() {
-    synchronized (ContainerSuite.class) {
-      if (hiveContainer != null) {
-        hiveContainer.exportLogs();
-      }
-      if (hiveContainerWithS3 != null) {
-        hiveContainerWithS3.exportLogs();
-      }
-    }
-  }
 
   public void startHiveContainer() {
     startHiveContainer(ImmutableMap.of());
