@@ -2406,6 +2406,15 @@ public final class GlossaryManager {
             || !edges.listRelated(lake, id).equals(snapshot.baseRelated())))
       throw staleCandidateConflict();
     TermRelations relations = new TermRelations(lake, id, before == null);
+    Long successor = snapshot.effectiveReplacement();
+    if (before != null
+        && before.status() != GlossaryTerm.Status.DEPRECATED
+        && successor != null
+        && successor.equals(relations.replacement())) {
+      // Reactivating a legacy row skips the normal edge insertion and its validation.
+      checkRetainedReference(lake, before, successor, access);
+      edges.validateProposedEdge(lake, id, successor, RelationType.REPLACED_BY, after.status());
+    }
     relations.replace(snapshot);
     Set<Long> changedEndpoints = relations.changedEndpointsToAuthorize();
     if (!visibleEndpoints(lake, after, changedEndpoints, access).equals(changedEndpoints))
