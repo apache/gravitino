@@ -22,6 +22,7 @@ import static org.apache.gravitino.catalog.glue.GlueConstants.ICEBERG_TABLE_TYPE
 import static org.apache.gravitino.catalog.glue.GlueConstants.METADATA_LOCATION;
 import static org.apache.gravitino.catalog.glue.GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM;
 import static org.apache.gravitino.catalog.glue.GlueConstants.TABLE_TYPE_PARAM;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -32,12 +33,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -59,11 +63,14 @@ import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.sorts.NullOrdering;
 import org.apache.gravitino.rel.expressions.sorts.SortDirection;
+import org.apache.gravitino.rel.expressions.sorts.SortOrders;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Types;
+import org.apache.iceberg.NullOrder;
 import org.apache.iceberg.PartitionField;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
@@ -72,6 +79,7 @@ import org.apache.iceberg.Table;
 import org.apache.iceberg.Transaction;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.AlreadyExistsException;
 import org.apache.iceberg.types.Types.NestedField;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -130,6 +138,8 @@ class TestGlueCatalogOperationsForIceberg {
   private GlueClient mockClient;
   private GlueCatalogOperations ops;
   private GravitinoGlueCatalog mockIcebergCatalog;
+  /** The Iceberg table that {@link #stubIcebergCreate()} lets the SDK's create return. */
+  private Table createdTable;
 
   @BeforeEach
   void setup() {
@@ -223,6 +233,564 @@ class TestGlueCatalogOperationsForIceberg {
 
     verify(mockIcebergCatalog).buildTable(any(TableIdentifier.class), any(Schema.class));
     verify(mockBuilder).create();
+  }
+
+  private static final NameIdentifier ICEBERG_TABLE = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+  /**
+   * Lets the Iceberg SDK create succeed. Its create returns a mock of the Iceberg table, as the
+   * real SDK returns the table it created: the production code must not read it, because the
+   * accessors that carry the data of the real one read Glue and the metadata file again.
+   */
+  private Catalog.TableBuilder stubIcebergCreate() {
+    Catalog.TableBuilder mockBuilder = mock(Catalog.TableBuilder.class, Mockito.RETURNS_SELF);
+    createdTable = mock(Table.class);
+    when(mockBuilder.create()).thenReturn(createdTable);
+    when(mockIcebergCatalog.buildTable(any(TableIdentifier.class), any(Schema.class)))
+        .thenReturn(mockBuilder);
+    return mockBuilder;
+  }
+
+  private static Column[] idAndDateColumns() {
+    return new Column[] {
+      GlueColumn.builder()
+          .withName("id")
+          .withType(Types.LongType.get())
+          .withComment("key")
+          .withNullable(false)
+          .build(),
+      GlueColumn.builder().withName("dt").withType(Types.DateType.get()).withNullable(true).build()
+    };
+  }
+
+  private static Transform[] partitionedByDate() {
+    return new Transform[] {Transforms.identity(new String[] {"dt"})};
+  }
+
+  private static org.apache.gravitino.rel.expressions.sorts.SortOrder[] sortedByIdDesc() {
+    return new org.apache.gravitino.rel.expressions.sorts.SortOrder[] {
+      SortOrders.of(NamedReference.field("id"), SortDirection.DESCENDING, NullOrdering.NULLS_LAST)
+    };
+  }
+
+  private static Map<String, String> icebergRequestProperties() {
+    return Map.of(
+        GlueConstants.TABLE_FORMAT,
+        "iceberg",
+        GlueConstants.LOCATION,
+        LOCATION,
+        "k",
+        "v",
+        GlueConstants.FORMAT,
+        "PARQUET");
+  }
+
+  /** Makes every Glue read of the table fail with throttling; the SDK create is stubbed apart. */
+  private void stubThrottledReadBack() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenThrow(ThrottlingException.builder().message("Rate exceeded").build());
+  }
+
+  @Test
+  void testCreateIcebergTableReturnsTheDefinedTableWhenTheReadBackFails() {
+    // By the time the table is read back, the Iceberg SDK has committed it. A failed read must not
+    // report the create as failed: the table exists, and a retry would end in "already exists".
+    // The table is returned as the create was told to write it, and nothing is read for that.
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    stubThrottledReadBack();
+
+    GlueTable table =
+        ops.createTable(
+            ICEBERG_TABLE,
+            idAndDateColumns(),
+            "iceberg table",
+            icebergRequestProperties(),
+            partitionedByDate(),
+            Distributions.NONE,
+            sortedByIdDesc(),
+            Indexes.EMPTY_INDEXES);
+
+    // What the create was told to write, and what Glue holds about the table.
+    assertEquals(2, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    assertEquals(Types.LongType.get(), table.columns()[0].dataType());
+    assertEquals("key", table.columns()[0].comment());
+    assertFalse(table.columns()[0].nullable());
+    assertEquals("dt", table.columns()[1].name());
+    assertEquals(Types.DateType.get(), table.columns()[1].dataType());
+    assertTrue(table.columns()[1].nullable());
+    assertEquals(1, table.partitioning().length);
+    assertEquals(Transforms.identity(new String[] {"dt"}), table.partitioning()[0]);
+    assertEquals(1, table.sortOrder().length);
+    assertEquals(SortDirection.DESCENDING, table.sortOrder()[0].direction());
+    assertEquals(NullOrdering.NULLS_LAST, table.sortOrder()[0].nullOrdering());
+    assertEquals("id", ((NamedReference) table.sortOrder()[0].expression()).fieldName()[0]);
+    assertEquals("iceberg table", table.comment());
+    assertEquals(TABLE, table.name());
+    assertEquals(
+        Map.of(
+            "k",
+            "v",
+            "comment",
+            "iceberg table",
+            "write.format.default",
+            "parquet",
+            GlueConstants.FORMAT,
+            "PARQUET",
+            TABLE_TYPE_PARAM,
+            ICEBERG_TABLE_TYPE_VALUE,
+            GlueConstants.TABLE_FORMAT,
+            "ICEBERG",
+            GlueConstants.LOCATION,
+            LOCATION),
+        table.properties());
+    assertEquals(Distributions.NONE, table.distribution());
+
+    // Only a read from Glue and the metadata gives these.
+    assertFalse(table.properties().containsKey(METADATA_LOCATION));
+    assertNull(table.auditInfo().createTime());
+    assertNull(table.auditInfo().lastModifiedTime());
+
+    // The SDK created the table, and one read was attempted and not retried. For the returned
+    // table nothing was read: neither through Glue nor through the Iceberg catalog, nor from the
+    // table that the SDK's create returned.
+    InOrder commitThenRead = inOrder(builder, mockClient);
+    commitThenRead.verify(builder).create();
+    commitThenRead.verify(mockClient).getTable(any(GetTableRequest.class));
+    verifyNoInteractions(createdTable);
+    verify(mockIcebergCatalog).buildTable(any(TableIdentifier.class), any(Schema.class));
+    verifyNoMoreInteractions(mockIcebergCatalog);
+    verify(mockClient, times(1)).getTable(any(GetTableRequest.class));
+    verifyNoMoreInteractions(mockClient);
+  }
+
+  @Test
+  void testCreateIcebergTableReportsWhatGlueHoldsAboutTheTableWhenTheReadBackFails() {
+    // The definition carries the table type the request asked for. What Glue holds about the table
+    // is not reported from the definition, as it is not from the metadata on a load: the table type
+    // is reported as Glue holds it, whatever the request said. The comment is the comment
+    // property of the request, although the request has no comment argument: that is the value
+    // the SDK stores as the description.
+    stubIcebergCreate();
+    stubThrottledReadBack();
+
+    GlueTable table =
+        ops.createTable(
+            ICEBERG_TABLE,
+            new Column[0],
+            null,
+            Map.of(
+                GlueConstants.TABLE_FORMAT,
+                "iceberg",
+                GlueConstants.LOCATION,
+                LOCATION,
+                TABLE_TYPE_PARAM,
+                "iceberg",
+                "comment",
+                "kept in Glue"),
+            new Transform[0],
+            Distributions.NONE,
+            null,
+            Indexes.EMPTY_INDEXES);
+
+    assertEquals(
+        Map.of(
+            TABLE_TYPE_PARAM,
+            ICEBERG_TABLE_TYPE_VALUE,
+            GlueConstants.TABLE_FORMAT,
+            "ICEBERG",
+            GlueConstants.LOCATION,
+            LOCATION,
+            "comment",
+            "kept in Glue"),
+        table.properties());
+    assertEquals(0, table.columns().length);
+    assertEquals("kept in Glue", table.comment());
+    assertEquals(0, table.partitioning().length);
+    assertEquals(0, table.sortOrder().length);
+    verifyNoInteractions(createdTable);
+  }
+
+  @Test
+  void testCreateIcebergTableReportsMissingGlueReadBack() {
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenThrow(EntityNotFoundException.builder().message("Table was deleted").build());
+
+    assertThrows(NoSuchTableException.class, this::createPartitionedIcebergTable);
+
+    verify(builder).create();
+    verifyNoInteractions(createdTable);
+    verify(mockIcebergCatalog, never()).loadStaticTable(any(TableIdentifier.class), any());
+  }
+
+  @Test
+  void testCreateIcebergTableReportsMissingMetadata() {
+    assertCreateMetadataReadFails(
+        NotFoundException.class,
+        S3Exception.builder()
+            .statusCode(404)
+            .awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchKey").build())
+            .message("The specified key does not exist.")
+            .build());
+  }
+
+  @Test
+  void testCreateIcebergTableReportsDeniedMetadata() {
+    assertCreateMetadataReadFails(
+        ForbiddenException.class, S3Exception.builder().statusCode(403).build());
+  }
+
+  @Test
+  void testCreateIcebergTableReportsUnavailableMetadataOfTheReadBack() {
+    assertCreateMetadataReadFails(
+        ServiceUnavailableException.class, S3Exception.builder().statusCode(503).build());
+  }
+
+  private void assertCreateMetadataReadFails(
+      Class<? extends RuntimeException> expected, RuntimeException failure) {
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    stubGlueTable(
+        Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, METADATA_LOCATION, metadataLocation));
+    Table readBack = mock(Table.class);
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(readBack);
+    when(readBack.schema()).thenThrow(failure);
+
+    assertThrows(expected, this::createPartitionedIcebergTable);
+
+    verify(builder).create();
+    verify(readBack).schema();
+    verifyNoInteractions(createdTable);
+  }
+
+  private GlueTable createPartitionedIcebergTable() {
+    return ops.createTable(
+        ICEBERG_TABLE,
+        idAndDateColumns(),
+        "iceberg table",
+        icebergRequestProperties(),
+        partitionedByDate(),
+        Distributions.NONE,
+        sortedByIdDesc(),
+        Indexes.EMPTY_INDEXES);
+  }
+
+  @Test
+  void testCreateIcebergTableReturnsTheLocationWithoutItsTrailingSlashes() {
+    // The SDK stores the location without trailing slashes, and a load reports that. The SDK is
+    // handed the location without them, and the table built from the definition reports the same.
+    // The table is sorted, but not partitioned.
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    stubThrottledReadBack();
+
+    GlueTable table =
+        ops.createTable(
+            ICEBERG_TABLE,
+            idAndDateColumns(),
+            null,
+            Map.of(GlueConstants.TABLE_FORMAT, "iceberg", GlueConstants.LOCATION, LOCATION + "//"),
+            new Transform[0],
+            Distributions.NONE,
+            sortedByIdDesc(),
+            Indexes.EMPTY_INDEXES);
+
+    assertEquals(LOCATION, table.properties().get(GlueConstants.LOCATION));
+    assertEquals(0, table.partitioning().length);
+    assertEquals(1, table.sortOrder().length);
+    assertEquals(SortDirection.DESCENDING, table.sortOrder()[0].direction());
+    verify(builder).withLocation(LOCATION);
+    // No comment argument and no comment property: no comment.
+    assertNull(table.comment());
+    verifyNoInteractions(createdTable);
+  }
+
+  @Test
+  void testCreateIcebergTableLeavesOutThePropertiesIcebergDoesNotKeep() {
+    // Iceberg keeps no table property for its reserved keys: a load does not report them. The
+    // table built from the definition does not report them either, while the SDK still got all
+    // nine.
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    stubThrottledReadBack();
+    Map<String, String> reserved = new HashMap<>();
+    reserved.put("format-version", "1");
+    reserved.put("uuid", "00000000-0000-0000-0000-000000000001");
+    reserved.put("snapshot-count", "3");
+    reserved.put("current-snapshot-id", "1");
+    reserved.put("current-snapshot-summary", "x");
+    reserved.put("current-snapshot-timestamp-ms", "1");
+    reserved.put("current-schema", "0");
+    reserved.put("default-partition-spec", "0");
+    reserved.put("default-sort-order", "0");
+    Map<String, String> props = new HashMap<>(reserved);
+    props.put(GlueConstants.TABLE_FORMAT, "iceberg");
+    props.put(GlueConstants.LOCATION, LOCATION);
+    props.put("write.format.default", "parquet");
+
+    GlueTable table =
+        ops.createTable(
+            ICEBERG_TABLE,
+            new Column[0],
+            null,
+            props,
+            new Transform[0],
+            Distributions.NONE,
+            null,
+            Indexes.EMPTY_INDEXES);
+
+    assertEquals(
+        Map.of(
+            "write.format.default",
+            "parquet",
+            TABLE_TYPE_PARAM,
+            ICEBERG_TABLE_TYPE_VALUE,
+            GlueConstants.TABLE_FORMAT,
+            "ICEBERG",
+            GlueConstants.LOCATION,
+            LOCATION),
+        table.properties());
+    ArgumentCaptor<Map<String, String>> handedToSdk = ArgumentCaptor.forClass(Map.class);
+    verify(builder).withProperties(handedToSdk.capture());
+    Map<String, String> expected = new HashMap<>(reserved);
+    expected.put("write.format.default", "parquet");
+    assertEquals(expected, handedToSdk.getValue());
+    verifyNoInteractions(createdTable);
+  }
+
+  @Test
+  void testCreateIcebergTablePreservesTheSdkExistingNameCheck() {
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    doThrow(new AlreadyExistsException("Table already exists: mydb.ice1")).when(builder).create();
+    Map<String, String> props = new HashMap<>();
+    props.put(GlueConstants.TABLE_FORMAT, "iceberg");
+    props.put(GlueConstants.LOCATION, LOCATION);
+    props.put("k", null);
+
+    assertThrows(
+        TableAlreadyExistsException.class,
+        () ->
+            ops.createTable(
+                ICEBERG_TABLE,
+                new Column[0],
+                null,
+                props,
+                new Transform[0],
+                Distributions.NONE,
+                null,
+                Indexes.EMPTY_INDEXES));
+
+    verify(builder).create();
+    verifyNoInteractions(mockClient, createdTable);
+  }
+
+  @Test
+  void testCreateIcebergTableHandsANullValuedReservedPropertyToTheSdk() {
+    // Iceberg drops its reserved keys before it looks for null values, so a null under one of
+    // them is not refused here: the SDK gets it and decides, as before. For a name that exists
+    // the SDK's answer is "already exists"; the builder's create is stubbed to give it.
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    doThrow(new AlreadyExistsException("Table already exists: db.ice1")).when(builder).create();
+    Map<String, String> props = new HashMap<>();
+    props.put(GlueConstants.TABLE_FORMAT, "iceberg");
+    props.put(GlueConstants.LOCATION, LOCATION);
+    props.put("uuid", null);
+
+    assertThrows(
+        TableAlreadyExistsException.class,
+        () ->
+            ops.createTable(
+                ICEBERG_TABLE,
+                new Column[0],
+                null,
+                props,
+                new Transform[0],
+                Distributions.NONE,
+                null,
+                Indexes.EMPTY_INDEXES));
+
+    ArgumentCaptor<Map<String, String>> handedToSdk = ArgumentCaptor.forClass(Map.class);
+    verify(builder).withProperties(handedToSdk.capture());
+    assertTrue(handedToSdk.getValue().containsKey("uuid"));
+    assertNull(handedToSdk.getValue().get("uuid"));
+  }
+
+  @Test
+  void testCreateIcebergTableDropsAKeyTheSdkDoesNotReceive() {
+    // The keys input-format, output-format and serde-lib are not passed to the SDK, whatever
+    // their value. A null under one of them never reaches the definition: it is dropped with the
+    // key, and the table is created. Another value is dropped as well. That holds before the
+    // change as well. The read-back is a stub that holds nothing of the request: the assertion on
+    // the returned properties shows that the response is the read-back's, not the definition's,
+    // which would carry k and the location.
+    Catalog.TableBuilder builder = stubIcebergCreate();
+    stubGlueTable(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE));
+    stubIcebergTable();
+    Map<String, String> props = new HashMap<>();
+    props.put(GlueConstants.TABLE_FORMAT, "iceberg");
+    props.put(GlueConstants.LOCATION, LOCATION);
+    props.put("k", "v");
+    props.put(GlueConstants.INPUT_FORMAT_CLASS, null);
+    props.put(GlueConstants.OUTPUT_FORMAT, null);
+    props.put(GlueConstants.SERDE_LIB, "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe");
+
+    GlueTable table =
+        ops.createTable(
+            ICEBERG_TABLE,
+            new Column[0],
+            null,
+            props,
+            new Transform[0],
+            Distributions.NONE,
+            null,
+            Indexes.EMPTY_INDEXES);
+
+    verify(builder).create();
+    ArgumentCaptor<Map<String, String>> handedToSdk = ArgumentCaptor.forClass(Map.class);
+    verify(builder).withProperties(handedToSdk.capture());
+    assertEquals(Map.of("k", "v"), handedToSdk.getValue());
+    assertEquals(
+        Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, GlueConstants.TABLE_FORMAT, "ICEBERG"),
+        table.properties());
+    verifyNoInteractions(createdTable);
+  }
+
+  @Test
+  void testDefinedTableAndItsReadBackDifferOnlyInWhatTheReadAdds() {
+    stubIcebergCreate();
+    stubThrottledReadBack();
+
+    GlueTable defined =
+        ops.createTable(
+            ICEBERG_TABLE,
+            idAndDateColumns(),
+            "iceberg table",
+            icebergRequestProperties(),
+            partitionedByDate(),
+            Distributions.NONE,
+            sortedByIdDesc(),
+            Indexes.EMPTY_INDEXES);
+
+    // A model of the read-back: Glue as the SDK leaves it after a create (the comment property as
+    // the description, the table type, the metadata location, the location and the audit times),
+    // and the metadata as Iceberg makes it from the definition (the same schema, partitioning and
+    // sort order, the properties of the definition and what Iceberg adds to them).
+    String metadataLocation = LOCATION + "/metadata/00000.metadata.json";
+    Instant created = Instant.parse("2026-01-01T00:00:00Z");
+    Instant updated = Instant.parse("2026-01-02T00:00:00Z");
+    doReturn(
+            GetTableResponse.builder()
+                .table(
+                    software.amazon.awssdk.services.glue.model.Table.builder()
+                        .name(TABLE)
+                        .databaseName(DB)
+                        .tableType("EXTERNAL_TABLE")
+                        .description("iceberg table")
+                        .parameters(
+                            Map.of(
+                                TABLE_TYPE_PARAM,
+                                ICEBERG_TABLE_TYPE_VALUE,
+                                METADATA_LOCATION,
+                                metadataLocation))
+                        .storageDescriptor(StorageDescriptor.builder().location(LOCATION).build())
+                        .createTime(created)
+                        .updateTime(updated)
+                        .build())
+                .build())
+        .when(mockClient)
+        .getTable(any(GetTableRequest.class));
+    Schema schema =
+        new Schema(
+            org.apache.iceberg.types.Types.NestedField.required(
+                1, "id", org.apache.iceberg.types.Types.LongType.get(), "key"),
+            org.apache.iceberg.types.Types.NestedField.optional(
+                2, "dt", org.apache.iceberg.types.Types.DateType.get()));
+    Table inTheMetadata = mock(Table.class);
+    when(inTheMetadata.schema()).thenReturn(schema);
+    when(inTheMetadata.spec()).thenReturn(PartitionSpec.builderFor(schema).identity("dt").build());
+    when(inTheMetadata.sortOrder())
+        .thenReturn(SortOrder.builderFor(schema).desc("id", NullOrder.NULLS_LAST).build());
+    when(inTheMetadata.properties())
+        .thenReturn(
+            Map.of(
+                "k",
+                "v",
+                "comment",
+                "iceberg table",
+                "write.format.default",
+                "parquet",
+                GlueConstants.FORMAT,
+                "PARQUET",
+                "write.parquet.compression-codec",
+                "zstd"));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(inTheMetadata);
+    GlueTable readBack = ops.loadTable(ICEBERG_TABLE);
+
+    // The same, because both come from the definition.
+    assertEquals(2, defined.columns().length);
+    assertEquals(1, defined.partitioning().length);
+    assertEquals(1, defined.sortOrder().length);
+    assertEquals(readBack.comment(), defined.comment());
+    assertEquals(readBack.columns().length, defined.columns().length);
+    for (int i = 0; i < readBack.columns().length; i++) {
+      assertEquals(readBack.columns()[i].name(), defined.columns()[i].name());
+      assertEquals(readBack.columns()[i].dataType(), defined.columns()[i].dataType());
+      assertEquals(readBack.columns()[i].nullable(), defined.columns()[i].nullable());
+      assertEquals(readBack.columns()[i].comment(), defined.columns()[i].comment());
+    }
+    assertArrayEquals(readBack.partitioning(), defined.partitioning());
+    assertEquals(readBack.sortOrder().length, defined.sortOrder().length);
+    assertEquals(readBack.sortOrder()[0].direction(), defined.sortOrder()[0].direction());
+    assertEquals(readBack.sortOrder()[0].nullOrdering(), defined.sortOrder()[0].nullOrdering());
+    assertEquals(
+        ((NamedReference) readBack.sortOrder()[0].expression()).fieldName()[0],
+        ((NamedReference) defined.sortOrder()[0].expression()).fieldName()[0]);
+    assertEquals(readBack.distribution(), defined.distribution());
+    Map<String, String> withoutWhatTheReadAdds = new HashMap<>(readBack.properties());
+    // What only the read gives: the metadata location from Glue, and a default that Iceberg
+    // added to the properties in the metadata.
+    assertEquals(metadataLocation, withoutWhatTheReadAdds.remove(METADATA_LOCATION));
+    assertEquals("zstd", withoutWhatTheReadAdds.remove("write.parquet.compression-codec"));
+    assertEquals(withoutWhatTheReadAdds, defined.properties());
+
+    // Only the read has these.
+    assertEquals(created, readBack.auditInfo().createTime());
+    assertEquals(updated, readBack.auditInfo().lastModifiedTime());
+    assertNull(defined.auditInfo().createTime());
+    assertNull(defined.auditInfo().lastModifiedTime());
+    verifyNoInteractions(createdTable);
+  }
+
+  @Test
+  void testCreateIcebergTableReturnsWhatTheReadBackHoldsWhenItSucceeds() {
+    // A successful read-back decides the response: what Glue and the metadata file hold, not what
+    // the request said.
+    stubIcebergCreate();
+    String metadataLocation = LOCATION + "/metadata/00000.metadata.json";
+    // Glue holds no description, so the comment of the request is not reported.
+    stubGlueTable(
+        Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, METADATA_LOCATION, metadataLocation));
+    stubIcebergTable();
+
+    GlueTable table =
+        ops.createTable(
+            ICEBERG_TABLE,
+            new Column[0],
+            "requested comment",
+            Map.of(GlueConstants.TABLE_FORMAT, "iceberg", GlueConstants.LOCATION, LOCATION),
+            new Transform[0],
+            Distributions.NONE,
+            null,
+            Indexes.EMPTY_INDEXES);
+
+    assertNull(table.comment());
+    // The request had no columns; the read-back has one.
+    assertEquals(1, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    assertEquals(metadataLocation, table.properties().get(METADATA_LOCATION));
+    verify(mockClient, times(1)).getTable(any(GetTableRequest.class));
+    verifyNoInteractions(createdTable);
   }
 
   // ---------------------------------------------------------------------------
@@ -1384,6 +1952,7 @@ class TestGlueCatalogOperationsForIceberg {
                 Distributions.NONE,
                 null,
                 Indexes.EMPTY_INDEXES));
+    verifyNoInteractions(mockClient);
   }
 
   @Test
