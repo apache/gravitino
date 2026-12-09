@@ -68,6 +68,12 @@ public class TestDomainAccess {
         allowed(
             DomainAccess.scopes(METALAKE, domain("Trading", "Finance")),
             Privilege.Name.USE_DOMAIN));
+    // A sub-domain that an earlier release put under General is not readable by everyone: only
+    // the last scope decides whether the domain is General.
+    Assertions.assertFalse(
+        allowed(
+            DomainAccess.scopes(METALAKE, domain("LegacySub", Domain.GENERAL)),
+            Privilege.Name.USE_DOMAIN));
     // A metalake-only check is not a check on General.
     Assertions.assertFalse(allowed(DomainAccess.scopes(METALAKE, null), Privilege.Name.USE_DOMAIN));
     Assertions.assertFalse(allowed(Collections.emptyList(), Privilege.Name.USE_DOMAIN));
