@@ -274,8 +274,12 @@ class TestGlueMetadataAdapter {
         adapter.getTableMetadata(new GravitinoTable("db", "tbl", mockTable)).getProperties();
 
     assertEquals(
-        List.of("point.nested.id", "day(point.event.date)", "bucket(point.nested.id, 4)",
-            "truncate(point.nested.id, 8)"), properties.get("partitioned_by"));
+        List.of(
+            "point.nested.id",
+            "day(point.event.date)",
+            "bucket(point.nested.id, 4)",
+            "truncate(point.nested.id, 8)"),
+        properties.get("partitioned_by"));
     assertEquals(List.of("\"point.nested.id\""), properties.get("sorted_by"));
   }
 
