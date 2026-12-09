@@ -38,6 +38,38 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 public interface KnowledgeBaseArticleOperations {
 
   /**
+   * Lists readable committed revisions, newest first, using the Article page limits.
+   *
+   * <p>The open-source server lists only the current revision. An offset of zero returns that
+   * revision, a positive offset returns an empty page, and {@link ArticleRevisionPage#hasMore()} is
+   * always false.
+   *
+   * @param name the Article name
+   * @param limit the maximum number of summaries
+   * @param offset the number of visible revisions to skip
+   * @return the requested page
+   */
+  default ArticleRevisionPage listArticleRevisions(String name, int limit, int offset) {
+    throw new UnsupportedOperationException("Article revisions are not supported");
+  }
+
+  /**
+   * Loads the visible snapshot for a positive committed revision number.
+   *
+   * <p>The open-source server retains only the current revision. Once the Article advances to a new
+   * revision, the previous revision can no longer be loaded.
+   *
+   * @param name the Article name
+   * @param revision the committed revision number
+   * @return the selected snapshot
+   * @throws NoSuchKnowledgeBaseArticleException if the Article or revision does not exist or is
+   *     invisible to the caller
+   */
+  default ArticleRevision getArticleRevision(String name, long revision) {
+    throw new UnsupportedOperationException("Article revisions are not supported");
+  }
+
+  /**
    * Lists visible summaries matching the filter. Set {@link ArticlePage#hasMore()} when an
    * additional readable match follows the requested page.
    *
@@ -100,8 +132,8 @@ public interface KnowledgeBaseArticleOperations {
    *     used, or every derived-name candidate conflicts during the bounded allocation retries
    * @throws org.apache.gravitino.exceptions.UnapprovedTermException if a readable Term to bind is
    *     not approved
-   * @throws org.apache.gravitino.exceptions.NoSuchTermException if a Term to bind does not exist or
-   *     is invisible to the caller
+   * @throws org.apache.gravitino.exceptions.NoSuchTermException if a Term to bind is missing or is
+   *     both unapproved and unreadable
    */
   KnowledgeBaseArticle createArticle(ArticleCreate articleCreate)
       throws KnowledgeBaseArticleAlreadyExistsException;
@@ -132,10 +164,10 @@ public interface KnowledgeBaseArticleOperations {
    * @param expectedRevision opaque token from Article metadata or content, or null for an ordinary
    *     edit
    * @return the updated article with its editing token
-   * @throws org.apache.gravitino.exceptions.NoSuchTermException if a named Term is missing or
-   *     invisible
-   * @throws org.apache.gravitino.exceptions.UnapprovedTermException if a newly bound Term is not
-   *     approved
+   * @throws org.apache.gravitino.exceptions.NoSuchTermException if a named Term is missing, or an
+   *     unreadable, unbound Term is requested for removal or for addition while unapproved
+   * @throws org.apache.gravitino.exceptions.UnapprovedTermException if a new binding would be
+   *     created for a readable Term that is not approved
    * @throws ArticleRevisionConflictException if the token refers to another identity or a stale
    *     revision
    * @throws IllegalArgumentException if the token is malformed

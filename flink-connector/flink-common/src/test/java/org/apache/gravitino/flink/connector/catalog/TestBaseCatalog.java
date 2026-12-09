@@ -52,6 +52,8 @@ import org.apache.gravitino.SchemaChange;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonConstants;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
+import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.NoSuchViewException;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 import org.apache.gravitino.flink.connector.utils.CatalogCompat;
@@ -260,6 +262,40 @@ public abstract class TestBaseCatalog {
             CatalogException.class, () -> catalog.getTable(new ObjectPath("db", "tbl")));
 
     Assertions.assertSame(forbiddenException, catalogException.getCause());
+  }
+
+  @Test
+  public void testGetTableThrowsTableNotExistWhenSchemaDoesNotExist() {
+    Catalog gravitinoCatalog = Mockito.mock(Catalog.class);
+    TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
+    ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
+    Mockito.when(gravitinoCatalog.asTableCatalog()).thenReturn(tableCatalog);
+    Mockito.when(gravitinoCatalog.asViewCatalog()).thenReturn(viewCatalog);
+    Mockito.when(tableCatalog.loadTable(Mockito.any()))
+        .thenThrow(new NoSuchSchemaException("schema does not exist"));
+    Mockito.when(viewCatalog.loadView(Mockito.any()))
+        .thenThrow(new NoSuchSchemaException("schema does not exist"));
+    BaseCatalog catalog =
+        new TestableBaseCatalog(Mockito.mock(AbstractCatalog.class), gravitinoCatalog);
+    Assertions.assertThrows(
+        TableNotExistException.class, () -> catalog.getTable(new ObjectPath("db", "tbl")));
+  }
+
+  @Test
+  public void testGetTableThrowsTableNotExistWhenViewAlsoMissing() {
+    Catalog gravitinoCatalog = Mockito.mock(Catalog.class);
+    TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
+    ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
+    Mockito.when(gravitinoCatalog.asTableCatalog()).thenReturn(tableCatalog);
+    Mockito.when(gravitinoCatalog.asViewCatalog()).thenReturn(viewCatalog);
+    Mockito.when(tableCatalog.loadTable(Mockito.any()))
+        .thenThrow(new NoSuchSchemaException("schema does not exist"));
+    Mockito.when(viewCatalog.loadView(Mockito.any()))
+        .thenThrow(new NoSuchViewException("view does not exist"));
+    BaseCatalog catalog =
+        new TestableBaseCatalog(Mockito.mock(AbstractCatalog.class), gravitinoCatalog);
+    Assertions.assertThrows(
+        TableNotExistException.class, () -> catalog.getTable(new ObjectPath("db", "tbl")));
   }
 
   @Test

@@ -202,11 +202,13 @@ components:
         enum:
           - "METALAKE"
           - "DOMAIN"
+          - "ONTOLOGY"
           - "GLOSSARY_TERM"
           - "KNOWLEDGE_BASE_ARTICLE"
           - "CATALOG"
           - "SCHEMA"
           - "TABLE"
+          - "SEMANTIC_MODEL"
           - "FILESET"
           - "TOPIC"
           - "ROLE"
