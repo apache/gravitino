@@ -23,6 +23,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.lance.LanceRESTService;
 import org.apache.gravitino.lance.common.config.LanceConfig;
 import org.apache.gravitino.server.ServerConfig;
+import org.apache.gravitino.server.ServerShutdownWaiter;
 import org.apache.gravitino.server.authentication.ServerAuthenticator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,19 +82,14 @@ public class GravitinoLanceRESTServer {
     }
     LOG.info("Done, Gravitino Lance REST server started.");
 
+    ServerShutdownWaiter shutdownWaiter = new ServerShutdownWaiter();
+    // Keep the JVM alive until the main thread has stopped the server, or the timeout passes.
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(
-                () -> {
-                  try {
-                    Thread.sleep(serverConfig.get(ServerConfig.SERVER_SHUTDOWN_TIMEOUT));
-                  } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    LOG.error("Interrupted exception:", e);
-                  } catch (Exception e) {
-                    LOG.error("Error while running clean-up tasks in shutdown hook", e);
-                  }
-                }));
+                () ->
+                    shutdownWaiter.awaitStopped(
+                        serverConfig.get(ServerConfig.SERVER_SHUTDOWN_TIMEOUT))));
     lanceRESTServer.join();
 
     LOG.info("Shutting down Gravitino Lance REST Server ... ");
@@ -102,6 +98,8 @@ public class GravitinoLanceRESTServer {
       LOG.info("Gravitino Lance REST Server has shut down.");
     } catch (Exception e) {
       LOG.error("Error while stopping Gravitino Lance REST Server", e);
+    } finally {
+      shutdownWaiter.markStopped();
     }
   }
 }

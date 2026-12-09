@@ -24,6 +24,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.iceberg.RESTService;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.server.ServerConfig;
+import org.apache.gravitino.server.ServerShutdownWaiter;
 import org.apache.gravitino.server.authentication.ServerAuthenticator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -84,20 +85,14 @@ public class GravitinoIcebergRESTServer {
     }
     LOG.info("Done, Gravitino Iceberg REST server started.");
 
+    ServerShutdownWaiter shutdownWaiter = new ServerShutdownWaiter();
+    // Keep the JVM alive until the main thread has stopped the server, or the timeout passes.
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(
-                () -> {
-                  try {
-                    // Register some clean-up tasks that need to be done before shutting down
-                    Thread.sleep(serverConfig.get(ServerConfig.SERVER_SHUTDOWN_TIMEOUT));
-                  } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    LOG.error("Interrupted exception:", e);
-                  } catch (Exception e) {
-                    LOG.error("Error while running clean-up tasks in shutdown hook", e);
-                  }
-                }));
+                () ->
+                    shutdownWaiter.awaitStopped(
+                        serverConfig.get(ServerConfig.SERVER_SHUTDOWN_TIMEOUT))));
     icebergRESTServer.join();
 
     LOG.info("Shutting down Gravitino Iceberg REST Server ... ");
@@ -106,6 +101,8 @@ public class GravitinoIcebergRESTServer {
       LOG.info("Gravitino Iceberg REST Server has shut down.");
     } catch (Exception e) {
       LOG.error("Error while stopping Gravitino Iceberg REST Server", e);
+    } finally {
+      shutdownWaiter.markStopped();
     }
   }
 }
