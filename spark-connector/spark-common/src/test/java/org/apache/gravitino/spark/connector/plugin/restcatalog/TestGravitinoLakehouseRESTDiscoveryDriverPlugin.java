@@ -132,10 +132,10 @@ public class TestGravitinoLakehouseRESTDiscoveryDriverPlugin {
     conf.set(key + ".headers.authorization", "Bearer explicit");
     conf.set(key + ".HEADERS.X-Region", "west");
     driver().initialize(conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "a:b");
-    assertEquals("Bearer explicit", conf.get(key + ".headers.Authorization"));
-    assertEquals("west", conf.get(key + ".headers.x-region"));
-    assertFalse(conf.contains(key + ".headers.authorization"));
-    assertFalse(conf.contains(key + ".HEADERS.X-Region"));
+    assertEquals("Bearer explicit", conf.get(key + ".headers.authorization"));
+    assertEquals("west", conf.get(key + ".HEADERS.X-Region"));
+    assertFalse(conf.contains(key + ".headers.Authorization"));
+    assertFalse(conf.contains(key + ".headers.x-region"));
     for (String impl : Arrays.asList("dir", "rest")) {
       SparkConf unmatched = explicitConf("lance", "impl").set(key + ".impl", impl);
       if ("rest".equals(impl)) {
@@ -185,8 +185,8 @@ public class TestGravitinoLakehouseRESTDiscoveryDriverPlugin {
                   "fake",
                   FakeProvider.class.getName());
           driver().initialize(conf, providers, user);
-          assertEquals("Bearer good", conf.get(CATALOG_PREFIX + "good.headers.Authorization"));
-          assertFalse(conf.contains(CATALOG_PREFIX + "good.headers.authorization"));
+          assertEquals("Bearer good", conf.get(CATALOG_PREFIX + "good.headers.authorization"));
+          assertFalse(conf.contains(CATALOG_PREFIX + "good.headers.Authorization"));
           assertEquals(String.class.getName(), conf.get(CATALOG_PREFIX + "catalog_a"));
         }
         assertFalse(conf.contains(bad + ".headers.Authorization"));

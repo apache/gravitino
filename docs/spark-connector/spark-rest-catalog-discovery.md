@@ -175,4 +175,6 @@ spark.sql.catalog.sales.gravitino.lance.useSparkUser=true
 Configure any required Lance session extensions separately. This option only supplies authentication;
 it does not register catalogs or extensions. With `spark.sql.gravitino.failFast=false` (the default),
 an invalid opted-in catalog is logged and skipped without changing its headers or stopping other
-catalog initialization. With `failFast=true`, invalid configuration aborts initialization.
+catalog initialization. Explicit header keys keep their original spelling, so credentials can be
+updated through `SparkSession.conf` before the catalog is first used. With `failFast=true`, invalid
+configuration aborts initialization.

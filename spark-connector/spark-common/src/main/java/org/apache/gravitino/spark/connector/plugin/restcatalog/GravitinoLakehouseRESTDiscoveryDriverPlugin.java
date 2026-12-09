@@ -187,16 +187,14 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
           }
           explicitCatalogMatched = true;
           provider.normalizeCatalogProperties(options);
+          Set<String> configuredProperties = new LinkedHashSet<>(options.keySet());
           provider.applyCatalogDefaults(options, authType, sparkUser);
-          // Validate a catalog completely before changing any of its headers.
-          for (Tuple2<String, String> option : userConf.getAllWithPrefix(catalogKey + ".")) {
-            if (isHeaderProperty(option._1())) {
-              sparkConf.remove(catalogKey + "." + option._1());
-            }
-          }
+          // Keep explicit header keys unchanged: Spark may merge the original builder options
+          // into SQLConf after plugin initialization. Renaming a key here creates duplicate options
+          // that can retain stale credentials when the original key is updated before first use.
           options.forEach(
               (name, value) -> {
-                if (isHeaderProperty(name)) {
+                if (isHeaderProperty(name) && !configuredProperties.contains(name)) {
                   sparkConf.set(catalogKey + "." + name, value);
                 }
               });

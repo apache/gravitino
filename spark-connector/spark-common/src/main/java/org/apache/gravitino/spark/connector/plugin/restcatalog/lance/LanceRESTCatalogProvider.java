@@ -110,52 +110,9 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
 
   @Override
   public List<String> listCatalogs(String uri, Map<String, String> catalogProperties) {
-    List<String> catalogs = new ArrayList<>();
-    Set<String> seenPageTokens = new HashSet<>();
-    String namespaceDelimiter =
-        catalogProperties.getOrDefault(NAMESPACE_DELIMITER_PROPERTY, NAMESPACE_DELIMITER);
-    Preconditions.checkArgument(
-        StringUtils.isNotBlank(namespaceDelimiter), "Lance namespace delimiter must not be blank");
-    String pageToken = null;
-
     Map<String, String> requestProperties = new LinkedHashMap<>(catalogProperties);
     normalizeCatalogProperties(requestProperties);
-
-    ApiClient apiClient = new ApiClient().setBasePath(normalizeUri(uri));
-    try (Closeable httpClient = getHttpClient(apiClient)) {
-      requestProperties.forEach(
-          (key, value) -> {
-            if (key.startsWith(HEADER_PREFIX)) {
-              apiClient.addDefaultHeader(key.substring(HEADER_PREFIX.length()), value);
-            }
-          });
-      NamespaceApi namespaceApi = new NamespaceApi(apiClient);
-      do {
-        ListNamespacesResponse response =
-            namespaceApi.listNamespaces(namespaceDelimiter, namespaceDelimiter, pageToken, null);
-        Preconditions.checkState(response != null, "Lance REST server returned an empty response");
-        Preconditions.checkState(
-            response.getNamespaces() != null,
-            "Lance REST server returned a response without namespaces");
-        catalogs.addAll(response.getNamespaces());
-
-        pageToken = StringUtils.trimToNull(response.getPageToken());
-        Preconditions.checkState(
-            pageToken == null || seenPageTokens.add(pageToken),
-            "Lance REST server returned repeated page token: %s",
-            pageToken);
-      } while (pageToken != null);
-    } catch (ApiException e) {
-      throw new IllegalStateException(
-          String.format(
-              "Failed to list catalogs from Lance REST server %s: HTTP %d, %s",
-              uri, e.getCode(), describeResponse(e)),
-          e);
-    } catch (IOException e) {
-      throw new IllegalStateException("Failed to list catalogs from Lance REST server " + uri, e);
-    }
-
-    return catalogs;
+    return DiscoveryClient.listCatalogs(uri, requestProperties);
   }
 
   @Override
@@ -179,41 +136,94 @@ public class LanceRESTCatalogProvider implements LakehouseRESTCatalogProvider {
     return key != null && key.regionMatches(true, 0, HEADER_PREFIX, 0, HEADER_PREFIX.length());
   }
 
-  /**
-   * The Lance client uses the raw response body as the exception message, which is empty for most
-   * error responses, so fall back to the reason phrase and finally to an explicit placeholder
-   * instead of reporting a bare {@code ApiException}.
-   */
-  private static String describeResponse(ApiException e) {
-    if (StringUtils.isNotBlank(e.getResponseBody())) {
-      return e.getResponseBody();
-    }
-    if (StringUtils.isNotBlank(e.getMessage())) {
-      return e.getMessage();
-    }
-    return "no response body";
-  }
+  // Keep Lance client types out of the provider's method signatures and exception handlers so
+  // explicit authentication works even when no Lance runtime is installed.
+  private static final class DiscoveryClient {
 
-  private static String normalizeUri(String uri) {
-    String normalized = uri;
-    while (normalized.endsWith("/") && !normalized.endsWith("://")) {
-      normalized = normalized.substring(0, normalized.length() - 1);
-    }
-    return normalized;
-  }
+    private static List<String> listCatalogs(String uri, Map<String, String> requestProperties) {
+      List<String> catalogs = new ArrayList<>();
+      Set<String> seenPageTokens = new HashSet<>();
+      String namespaceDelimiter =
+          requestProperties.getOrDefault(NAMESPACE_DELIMITER_PROPERTY, NAMESPACE_DELIMITER);
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(namespaceDelimiter),
+          "Lance namespace delimiter must not be blank");
+      String pageToken = null;
 
-  private static Closeable getHttpClient(ApiClient apiClient) {
-    try {
-      // Use reflection to keep Apache HttpClient types out of this class's bytecode. Those types
-      // are relocated in Spark runtime JARs but remain unshaded in external Lance bundles, so a
-      // direct call can encode an incompatible method descriptor and cause a NoSuchMethodError.
-      Object httpClient = ApiClient.class.getMethod("getHttpClient").invoke(apiClient);
-      Preconditions.checkState(
-          httpClient instanceof Closeable,
-          "Lance Namespace ApiClient returned an HTTP client that is not closeable");
-      return (Closeable) httpClient;
-    } catch (ReflectiveOperationException e) {
-      throw new IllegalStateException("Failed to access the Lance Namespace HTTP client", e);
+      ApiClient apiClient = new ApiClient().setBasePath(normalizeUri(uri));
+      try (Closeable httpClient = getHttpClient(apiClient)) {
+        requestProperties.forEach(
+            (key, value) -> {
+              if (key.startsWith(HEADER_PREFIX)) {
+                apiClient.addDefaultHeader(key.substring(HEADER_PREFIX.length()), value);
+              }
+            });
+        NamespaceApi namespaceApi = new NamespaceApi(apiClient);
+        do {
+          ListNamespacesResponse response =
+              namespaceApi.listNamespaces(namespaceDelimiter, namespaceDelimiter, pageToken, null);
+          Preconditions.checkState(
+              response != null, "Lance REST server returned an empty response");
+          Preconditions.checkState(
+              response.getNamespaces() != null,
+              "Lance REST server returned a response without namespaces");
+          catalogs.addAll(response.getNamespaces());
+
+          pageToken = StringUtils.trimToNull(response.getPageToken());
+          Preconditions.checkState(
+              pageToken == null || seenPageTokens.add(pageToken),
+              "Lance REST server returned repeated page token: %s",
+              pageToken);
+        } while (pageToken != null);
+      } catch (ApiException e) {
+        throw new IllegalStateException(
+            String.format(
+                "Failed to list catalogs from Lance REST server %s: HTTP %d, %s",
+                uri, e.getCode(), describeResponse(e)),
+            e);
+      } catch (IOException e) {
+        throw new IllegalStateException("Failed to list catalogs from Lance REST server " + uri, e);
+      }
+
+      return catalogs;
+    }
+
+    /**
+     * The Lance client uses the raw response body as the exception message, which is empty for most
+     * error responses, so fall back to the reason phrase and finally to an explicit placeholder
+     * instead of reporting a bare {@code ApiException}.
+     */
+    private static String describeResponse(ApiException e) {
+      if (StringUtils.isNotBlank(e.getResponseBody())) {
+        return e.getResponseBody();
+      }
+      if (StringUtils.isNotBlank(e.getMessage())) {
+        return e.getMessage();
+      }
+      return "no response body";
+    }
+
+    private static String normalizeUri(String uri) {
+      String normalized = uri;
+      while (normalized.endsWith("/") && !normalized.endsWith("://")) {
+        normalized = normalized.substring(0, normalized.length() - 1);
+      }
+      return normalized;
+    }
+
+    private static Closeable getHttpClient(ApiClient apiClient) {
+      try {
+        // Use reflection to keep Apache HttpClient types out of this class's bytecode. Those types
+        // are relocated in Spark runtime JARs but remain unshaded in external Lance bundles, so a
+        // direct call can encode an incompatible method descriptor and cause a NoSuchMethodError.
+        Object httpClient = ApiClient.class.getMethod("getHttpClient").invoke(apiClient);
+        Preconditions.checkState(
+            httpClient instanceof Closeable,
+            "Lance Namespace ApiClient returned an HTTP client that is not closeable");
+        return (Closeable) httpClient;
+      } catch (ReflectiveOperationException e) {
+        throw new IllegalStateException("Failed to access the Lance Namespace HTTP client", e);
+      }
     }
   }
 }
