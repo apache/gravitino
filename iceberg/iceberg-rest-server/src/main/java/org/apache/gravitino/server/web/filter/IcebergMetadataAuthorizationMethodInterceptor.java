@@ -30,6 +30,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
 import org.apache.gravitino.iceberg.service.IcebergCatalogWrapperManager;
@@ -209,7 +210,8 @@ public class IcebergMetadataAuthorizationMethodInterceptor
 
   @Override
   protected boolean isExceptionPropagate(Exception exception) {
-    return exception.getClass().getName().startsWith("org.apache.iceberg.exceptions");
+    return exception instanceof IllegalNameIdentifierException
+        || exception.getClass().getName().startsWith("org.apache.iceberg.exceptions");
   }
 
   /**

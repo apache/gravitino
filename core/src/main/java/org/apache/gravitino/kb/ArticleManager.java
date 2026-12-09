@@ -24,6 +24,7 @@ import com.google.common.base.Suppliers;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -34,6 +35,7 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.function.UnaryOperator;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
@@ -48,8 +50,16 @@ import org.apache.gravitino.exceptions.NoSuchKnowledgeBaseArticleException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.kb.KnowledgeBaseArticleEntity.Binding;
+import org.apache.gravitino.listener.ArticleEventDispatcher;
+import org.apache.gravitino.listener.EventBus;
+import org.apache.gravitino.listener.api.event.OperationType;
+import org.apache.gravitino.listener.api.event.article.ArticleEvent;
+import org.apache.gravitino.listener.api.event.article.ArticleListEvent;
+import org.apache.gravitino.listener.api.event.article.ArticleMutationEvent;
+import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper;
+import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.po.KnowledgeBaseArticlePO;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ExpectedRevision;
@@ -62,6 +72,7 @@ import org.apache.gravitino.storage.relational.service.OwnerMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
+import org.apache.gravitino.utils.PrincipalUtils;
 
 /** Manages current Knowledge Base Articles in a metalake. */
 public final class ArticleManager {
@@ -72,6 +83,7 @@ public final class ArticleManager {
   private final IdGenerator ids;
   private final ArticleEdits edits;
   private final TransactionHook policy;
+  private final ArticleEventDispatcher events;
   private final boolean authorizationEnabled;
   private final KnowledgeBaseArticleMetaService articles =
       KnowledgeBaseArticleMetaService.getInstance();
@@ -83,21 +95,49 @@ public final class ArticleManager {
 
   /** Creates the server manager with the configured Article authorization mode. */
   public ArticleManager(IdGenerator ids, int maxBodyBytes, boolean authorizationEnabled) {
-    this(ids, maxBodyBytes, authorizationEnabled, (before, after) -> {});
+    this(ids, maxBodyBytes, authorizationEnabled, (before, after) -> {}, null);
+  }
+
+  /**
+   * Creates the server manager with Article lifecycle notifications.
+   *
+   * @param ids the Article ID generator
+   * @param maxBodyBytes the configured body size limit
+   * @param authorizationEnabled whether to enforce Article authorization
+   * @param eventBus the configured listener bus
+   * @return the Article manager that dispatches lifecycle events
+   */
+  public static ArticleManager withEventBus(
+      IdGenerator ids,
+      int maxBodyBytes,
+      boolean authorizationEnabled,
+      @Nullable EventBus eventBus) {
+    return new ArticleManager(
+        ids, maxBodyBytes, authorizationEnabled, (before, after) -> {}, eventBus);
   }
 
   /** Creates a manager with a transactional write policy and authorization disabled. */
   public ArticleManager(IdGenerator ids, int maxBodyBytes, TransactionHook policy) {
-    this(ids, maxBodyBytes, false, policy);
+    this(ids, maxBodyBytes, false, policy, null);
   }
 
   /** Creates a manager with the configured authorization mode and transactional write policy. */
   public ArticleManager(
       IdGenerator ids, int maxBodyBytes, boolean authorizationEnabled, TransactionHook policy) {
+    this(ids, maxBodyBytes, authorizationEnabled, policy, null);
+  }
+
+  private ArticleManager(
+      IdGenerator ids,
+      int maxBodyBytes,
+      boolean authorizationEnabled,
+      TransactionHook policy,
+      @Nullable EventBus eventBus) {
     this.authorizationEnabled = authorizationEnabled;
     this.ids = Preconditions.checkNotNull(ids, "ids");
     this.edits = new ArticleEdits(maxBodyBytes);
     this.policy = Preconditions.checkNotNull(policy, "policy");
+    this.events = new ArticleEventDispatcher(eventBus);
   }
 
   /** The Article metadata and its opaque editing token from the same transaction. */
@@ -115,6 +155,13 @@ public final class ArticleManager {
    *     caller-owned transaction. The caller can then retry the transaction.
    */
   public Result createArticle(String metalake, ArticleCreate request) {
+    return write(
+        OperationType.CREATE_ARTICLE,
+        requested(metalake, request.name()),
+        hook -> createArticle(metalake, request, hook));
+  }
+
+  private Result createArticle(String metalake, ArticleCreate request, TransactionHook hook) {
     String name = request.name();
     boolean generated = name == null;
     boolean allocateInCallerTransaction = generated && SqlSessions.hasActiveSession();
@@ -165,7 +212,7 @@ public final class ArticleManager {
                     long lake = terms.lake();
                     ArticleTerms.Plan resolved = termPlan.get();
                     articles.lockTermTargets(lake, resolved.targets());
-                    checkedTerms = terms.check(lake, resolved);
+                    checkedTerms = terms.check(lake, resolved, bindings);
                   }
                   Set<Long> initial = domains.check(plan.get(), Set.of(), true);
                   return edits
@@ -184,7 +231,7 @@ public final class ArticleManager {
                             NameIdentifierUtil.ofUser(metalake, created.auditInfo().creator()),
                             EntityType.USER);
                   }
-                  policy.onChange(before, created);
+                  hook.onChange(before, created, true);
                 },
                 TargetNameConflict::new,
                 article -> visible(article, domains, terms, assets)));
@@ -224,8 +271,14 @@ public final class ArticleManager {
    * @return the Article and its editing token
    */
   public Result loadArticle(String metalake, String name, int limit, int offset) {
+    return load(
+        OperationType.LOAD_ARTICLE,
+        requested(metalake, name),
+        () -> loadArticle(metalake, ident(metalake, name), limit, offset));
+  }
+
+  private Result loadArticle(String metalake, NameIdentifier ident, int limit, int offset) {
     ArticleTerms.checkPage(limit, offset);
-    NameIdentifier ident = ident(metalake, name);
     ArticleTerms terms = new ArticleTerms(metalake, authorizationEnabled);
     ScopedArticle state =
         readArticle(
@@ -245,9 +298,87 @@ public final class ArticleManager {
     return Result.from(state);
   }
 
+  /** A revision summary read from an authorized Article snapshot. */
+  public record RevisionSummary(
+      long revision, String title, ArticleStatus status, AuditInfo auditInfo)
+      implements ArticleRevisionSummary {}
+
+  /** Metadata and body read from one committed revision. */
+  public record Revision(KnowledgeBaseArticleEntity article, ArticleBody body) {}
+
+  /**
+   * Lists visible effective revisions in descending order.
+   *
+   * @param metalake the metalake name
+   * @param name the Article name
+   * @param limit the maximum number of entries
+   * @param offset the number of visible entries to skip
+   * @return the requested page
+   */
+  public ArticleRevisionPage listArticleRevisions(
+      String metalake, String name, int limit, int offset) {
+    return list(
+        OperationType.LIST_ARTICLE_REVISIONS,
+        requested(metalake, name),
+        () -> listArticleRevisions(ident(metalake, name), limit, offset),
+        page -> page.revisions().size());
+  }
+
+  private ArticleRevisionPage listArticleRevisions(NameIdentifier id, int limit, int offset) {
+    ArticleTerms.checkPage(limit, offset);
+    return readArticle(
+        id,
+        () -> articles.getForPreview(id),
+        (access, state) -> access.requireRead(id, state.article().id(), state.article().status()),
+        state -> {
+          var row = state.article();
+          return ArticleRevisionPage.of(
+              offset == 0
+                  ? List.of(
+                      new RevisionSummary(
+                          row.revision(), row.title(), row.status(), row.auditInfo()))
+                  : List.of(),
+              false);
+        });
+  }
+
+  /**
+   * Loads metadata, visible relations and stored source in one database snapshot.
+   *
+   * @param metalake the metalake name
+   * @param name the Article name
+   * @param revision the positive revision number
+   * @return the committed snapshot
+   */
+  public Revision getArticleRevision(String metalake, String name, long revision) {
+    return load(
+        OperationType.LOAD_ARTICLE_REVISION,
+        requested(metalake, name),
+        () -> getArticleRevision(metalake, ident(metalake, name), revision));
+  }
+
+  private Revision getArticleRevision(String metalake, NameIdentifier id, long revision) {
+    Preconditions.checkArgument(revision > 0, "revision must be positive");
+    return SqlSessions.readSnapshotOrJoin(
+        () -> {
+          var row = loadArticle(metalake, id, ArticleListFilter.DEFAULT_LIMIT, 0).article();
+          if (row.revision() != revision) {
+            throw new NoSuchKnowledgeBaseArticleException(
+                "Article %s has no visible revision %s", id.name(), revision);
+          }
+          return new Revision(row, articles.getContent(id).body());
+        });
+  }
+
   /** Reads the stored body and its token from the same row. */
   public ArticleContent getArticleContent(String metalake, String name) {
-    NameIdentifier ident = ident(metalake, name);
+    return load(
+        OperationType.LOAD_ARTICLE_CONTENT,
+        requested(metalake, name),
+        () -> getArticleContent(ident(metalake, name)));
+  }
+
+  private ArticleContent getArticleContent(NameIdentifier ident) {
     Supplier<StoredContent> fetch = () -> articles.getContent(ident);
     var content =
         authorizationEnabled
@@ -270,6 +401,15 @@ public final class ArticleManager {
 
   /** Lists readable Articles in the requested Domain and its readable direct subdomains. */
   public List<KnowledgeBaseArticleEntity> listArticles(String metalake, @Nullable String domain) {
+    return list(
+        OperationType.LIST_ARTICLES,
+        NameIdentifier.of(metalake),
+        () -> listCurrentArticles(metalake, domain),
+        List::size);
+  }
+
+  private List<KnowledgeBaseArticleEntity> listCurrentArticles(
+      String metalake, @Nullable String domain) {
     Namespace namespace = Namespace.of(metalake);
     return SqlSessions.readSnapshotOrJoin(
         () -> {
@@ -302,6 +442,18 @@ public final class ArticleManager {
    * @return the matching page and whether another readable match follows it
    */
   public ArticlePage listArticleSummaries(String metalake, ArticleListFilter filter) {
+    return listArticleSummaries(metalake, () -> filter);
+  }
+
+  private ArticlePage listArticleSummaries(String metalake, Supplier<ArticleListFilter> filter) {
+    return list(
+        OperationType.LIST_ARTICLES,
+        NameIdentifier.of(metalake),
+        () -> search(metalake, filter.get()),
+        page -> page.articles().size());
+  }
+
+  private ArticlePage search(String metalake, ArticleListFilter filter) {
     Preconditions.checkNotNull(filter, "filter");
     Owner owner = filter.owner();
     if (owner != null) {
@@ -323,27 +475,70 @@ public final class ArticleManager {
    * @return the binding page
    */
   public TermBindingPage listTermBindings(String metalake, String name, int limit, int offset) {
-    return bindingPage(
-        metalake,
-        name,
-        limit,
-        offset,
-        row ->
-            new ArticleTerms(metalake, authorizationEnabled)
-                .page(row.getMetalakeId(), row.getArticleId(), limit, offset));
+    return list(
+        OperationType.LIST_ARTICLE_TERMS,
+        requested(metalake, name),
+        () ->
+            bindingPage(
+                metalake,
+                name,
+                limit,
+                offset,
+                row ->
+                    new ArticleTerms(metalake, authorizationEnabled)
+                        .page(row.getMetalakeId(), row.getArticleId(), limit, offset)),
+        page -> page.terms().size());
+  }
+
+  /** A page of live Term names for editing an Article's bindings. */
+  public record TermNamePage(List<String> names, @Nullable String nextCursor) {}
+
+  /** Lists bound Term names for a caller authorized to edit the Article. */
+  public TermNamePage listTermNamesForEdit(
+      String metalake, String name, int limit, @Nullable String cursor) {
+    return list(
+        OperationType.LIST_ARTICLE_TERMS,
+        requested(metalake, name),
+        () -> {
+          ArticleTerms.checkLimit(limit);
+          Long after = cursor == null ? null : Long.valueOf(cursor);
+          Preconditions.checkArgument(after == null || after >= 0, "cursor must not be negative");
+          NameIdentifier ident = ident(metalake, name);
+          return readArticle(
+              ident,
+              () -> articles.getIdentityAndStatus(ident),
+              (access, current) -> access.requireEdit(ident, current.articleId(), current.status()),
+              current -> {
+                var rows =
+                    SessionUtils.getWithoutCommit(
+                        KnowledgeBaseArticleMapper.class,
+                        mapper ->
+                            mapper.boundTerms(
+                                current.metalakeId(), current.articleId(), after, limit + 1));
+                return new TermNamePage(
+                    rows.stream().limit(limit).map(GlossaryTermPO::getName).toList(),
+                    rows.size() > limit ? Long.toString(rows.get(limit - 1).getTermId()) : null);
+              });
+        },
+        page -> page.names().size());
   }
 
   /** Lists the requested window of live, readable assets in stable binding order. */
   public AssetBindingPage listAssetBindings(String metalake, String name, int limit, int offset) {
-    return bindingPage(
-        metalake,
-        name,
-        limit,
-        offset,
-        row ->
-            new ArticleAssets(metalake, authorizationEnabled)
-                .window(row.getMetalakeId(), row.getArticleId(), limit, offset)
-                .page());
+    return list(
+        OperationType.LIST_ARTICLE_ASSETS,
+        requested(metalake, name),
+        () ->
+            bindingPage(
+                metalake,
+                name,
+                limit,
+                offset,
+                row ->
+                    new ArticleAssets(metalake, authorizationEnabled)
+                        .window(row.getMetalakeId(), row.getArticleId(), limit, offset)
+                        .page()),
+        page -> page.objects().size());
   }
 
   private <T> T bindingPage(
@@ -384,12 +579,13 @@ public final class ArticleManager {
       String metalake, String term, boolean includeDeprecated, int limit, int offset) {
     return listArticleSummaries(
         metalake,
-        ArticleListFilter.builder()
-            .withTerm(term)
-            .withIncludeDeprecated(includeDeprecated)
-            .withLimit(limit)
-            .withOffset(offset)
-            .build());
+        () ->
+            ArticleListFilter.builder()
+                .withTerm(term)
+                .withIncludeDeprecated(includeDeprecated)
+                .withLimit(limit)
+                .withOffset(offset)
+                .build());
   }
 
   /** Lists Article summaries directly bound to a readable asset. */
@@ -401,12 +597,13 @@ public final class ArticleManager {
       int offset) {
     return listArticleSummaries(
         metalake,
-        ArticleListFilter.builder()
-            .withObject(object)
-            .withIncludeDeprecated(includeDeprecated)
-            .withLimit(limit)
-            .withOffset(offset)
-            .build());
+        () ->
+            ArticleListFilter.builder()
+                .withObject(object)
+                .withIncludeDeprecated(includeDeprecated)
+                .withLimit(limit)
+                .withOffset(offset)
+                .build());
   }
 
   /** Applies the changes atomically, optionally checking the editing token before any change. */
@@ -415,8 +612,28 @@ public final class ArticleManager {
       String name,
       @Nullable String expectedRevision,
       KnowledgeBaseArticleChange... changes) {
-    NameIdentifier ident = ident(metalake, name);
+    boolean bindingsOnly =
+        changes != null
+            && changes.length > 0
+            && Arrays.stream(changes)
+                .allMatch(
+                    change ->
+                        change instanceof KnowledgeBaseArticleChange.AddTerms
+                            || change instanceof KnowledgeBaseArticleChange.RemoveTerms
+                            || change instanceof KnowledgeBaseArticleChange.AddObjects
+                            || change instanceof KnowledgeBaseArticleChange.RemoveObjects);
+    return write(
+        bindingsOnly ? OperationType.ALTER_ARTICLE_BINDINGS : OperationType.ALTER_ARTICLE,
+        requested(metalake, name),
+        hook -> alterArticle(metalake, ident(metalake, name), expectedRevision, changes, hook));
+  }
 
+  private Result alterArticle(
+      String metalake,
+      NameIdentifier ident,
+      @Nullable String expectedRevision,
+      KnowledgeBaseArticleChange[] changes,
+      TransactionHook hook) {
     Preconditions.checkNotNull(changes, "changes");
     ArticleDomains domains = new ArticleDomains(metalake, authorizationEnabled);
     var replacements =
@@ -468,7 +685,7 @@ public final class ArticleManager {
               var checkedTerms =
                   termPlan == null
                       ? List.<ArticleTerms.CheckedEdit>of()
-                      : terms.check(state.metalakeId(), termPlan);
+                      : terms.check(state.metalakeId(), termPlan, before.bindings());
               if (expectedRevision != null
                   && !decode(expectedRevision)
                       .equals(
@@ -482,7 +699,7 @@ public final class ArticleManager {
                   .withBindings(assetPlan == null ? bindings : assetPlan.apply(bindings))
                   .build();
             },
-            policy,
+            hook,
             article -> visible(article, domains, terms, assets),
             missing ->
                 new NoSuchKnowledgeBaseArticleException(
@@ -491,7 +708,17 @@ public final class ArticleManager {
 
   /** Moves a matching Article to General using the ordinary conditional edit path. */
   public void detachDomain(String metalake, String name, String domain) {
-    NameIdentifier article = ident(metalake, name);
+    write(
+        OperationType.DETACH_ARTICLE_DOMAIN,
+        requested(metalake, name),
+        hook -> {
+          detachDomain(metalake, ident(metalake, name), domain, hook);
+          return null;
+        });
+  }
+
+  private void detachDomain(
+      String metalake, NameIdentifier article, String domain, TransactionHook hook) {
     ScopedArticle observed = loadStored(article, () -> articles.getForPreview(article));
     requireEdit(metalake, observed.article());
     ArticleDomains domains = new ArticleDomains(metalake, authorizationEnabled);
@@ -501,20 +728,29 @@ public final class ArticleManager {
         "Select the governing domain with updateDomains to normalize a legacy Article");
     alterArticle(
         metalake,
-        name,
+        article,
         Result.from(observed).revisionToken(),
-        KnowledgeBaseArticleChange.updateDomains(new String[0]));
+        new KnowledgeBaseArticleChange[] {KnowledgeBaseArticleChange.updateDomains(new String[0])},
+        hook);
   }
 
   /** Deletes the Article and its relations, returning false when the Article is absent. */
   public boolean deleteArticle(String metalake, String name) {
+    return write(
+        OperationType.DROP_ARTICLE,
+        requested(metalake, name),
+        hook -> deleteArticle(metalake, ident(metalake, name), hook));
+  }
+
+  private boolean deleteArticle(String metalake, NameIdentifier ident, TransactionHook hook) {
     return articles
         .deleteAndGet(
-            ident(metalake, name),
+            ident,
             article ->
                 !authorizationEnabled
-                    || ArticleAccess.forRequest(metalake).authorizeMutation(article),
-            policy)
+                    || ArticleAccess.forRequest(metalake)
+                        .authorizeMutation(article.id(), article.status()),
+            hook)
         .isPresent();
   }
 
@@ -524,6 +760,81 @@ public final class ArticleManager {
     private TargetNameConflict(long metalakeId, NameConflictException cause) {
       super(cause);
       this.metalakeId = metalakeId;
+    }
+  }
+
+  private <T> T load(OperationType op, NameIdentifier ident, Supplier<T> read) {
+    return events.execute(op, ident, read, (user, ignored) -> new ArticleEvent(user, ident, op));
+  }
+
+  private <T> T list(
+      OperationType op, NameIdentifier ident, Supplier<T> read, ToIntFunction<T> count) {
+    return events.execute(
+        op,
+        ident,
+        read,
+        (user, result) -> new ArticleListEvent(user, ident, op, count.applyAsInt(result)));
+  }
+
+  private <T> T write(OperationType op, NameIdentifier ident, Function<TransactionHook, T> action) {
+    if (!events.enabled()) {
+      return action.apply(policy);
+    }
+    var hook = new MutationHook(op);
+    return events.execute(
+        op,
+        ident,
+        () -> action.apply(hook),
+        (user, ignored) -> {
+          ArticleMutationEvent event = hook.event;
+          if (event != null && SqlSessions.hasActiveSession()) {
+            // Nested writes belong to their caller's transaction, which can still roll back.
+            SqlSessions.afterCompletion(committed -> events.complete(event, committed));
+            return null;
+          }
+          return event;
+        });
+  }
+
+  /** Captures the effective, locked relation sets before the response projection filters them. */
+  private final class MutationHook implements TransactionHook {
+    private final OperationType operation;
+    @Nullable private ArticleMutationEvent event;
+
+    private MutationHook(OperationType operation) {
+      this.operation = operation;
+    }
+
+    @Override
+    public void beforeChange(
+        KnowledgeBaseArticleEntity before, @Nullable KnowledgeBaseArticleEntity after) {
+      policy.beforeChange(before, after);
+    }
+
+    @Override
+    public void onChange(
+        @Nullable KnowledgeBaseArticleEntity before, @Nullable KnowledgeBaseArticleEntity after) {
+      onChange(before, after, before == null);
+    }
+
+    @Override
+    public void onChange(
+        @Nullable KnowledgeBaseArticleEntity before,
+        @Nullable KnowledgeBaseArticleEntity after,
+        boolean bodyChanged) {
+      policy.onChange(before, after, bodyChanged);
+      var article = after == null ? before : after;
+      String initialOwner =
+          before == null && authorizationEnabled ? article.auditInfo().creator() : null;
+      event =
+          new ArticleMutationEvent(
+              PrincipalUtils.getCurrentUserName(),
+              article.nameIdentifier(),
+              operation,
+              before,
+              after,
+              bodyChanged,
+              initialOwner);
     }
   }
 
@@ -558,7 +869,8 @@ public final class ArticleManager {
 
   private void requireEdit(String metalake, KnowledgeBaseArticleEntity article) {
     if (authorizationEnabled) {
-      ArticleAccess.forRequest(metalake).requireEdit(article);
+      ArticleAccess.forRequest(metalake)
+          .requireEdit(article.nameIdentifier(), article.id(), article.status());
     }
   }
 
@@ -592,6 +904,13 @@ public final class ArticleManager {
 
   private static NameIdentifier ident(String metalake, String name) {
     return NameIdentifier.of(metalake, KnowledgeBaseArticle.normalizeName(name));
+  }
+
+  private static NameIdentifier requested(String metalake, @Nullable String name) {
+    // A listener can observe failed validation of an addressable name.
+    return StringUtils.isEmpty(name)
+        ? NameIdentifier.of(metalake)
+        : NameIdentifier.of(metalake, Normalizer.normalize(name, Normalizer.Form.NFC));
   }
 
   private String nextAvailableName(String metalake, String title, long start) {

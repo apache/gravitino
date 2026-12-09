@@ -51,13 +51,11 @@ final class ArticleTerms {
   private static final int BATCH_SIZE = 128;
   private static final String TERM = "GLOSSARY_TERM";
   private final String metalake;
-  private final boolean authorization;
-  // A list and its previews share a read snapshot. Writes create fresh access after locking.
+  // A list and its previews share a read snapshot.
   private final Supplier<GlossaryAccess> readAccess;
 
   ArticleTerms(String metalake, boolean authorization) {
     this.metalake = metalake;
-    this.authorization = authorization;
     this.readAccess = Suppliers.memoize(() -> GlossaryAccess.forRequest(metalake, authorization));
   }
 
@@ -93,7 +91,7 @@ final class ArticleTerms {
   }
 
   /** Rechecks the name, stable ID and current status while the target rows are fenced. */
-  Collection<CheckedEdit> check(long lake, Plan plan) {
+  Collection<CheckedEdit> check(long lake, Plan plan, Set<Binding> bindings) {
     Map<Long, GlossaryTermPO> live = new HashMap<>();
     for (List<Long> batch : Lists.partition(List.copyOf(plan.ids().values()), BATCH_SIZE)) {
       for (var row :
@@ -102,14 +100,27 @@ final class ArticleTerms {
         live.put(row.getTermId(), row);
       }
     }
-    GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorization);
-    access.preloadTermDomains(lake, live.keySet());
+    Set<Long> readTargets = new HashSet<>();
+    for (Edit edit : plan.edits()) {
+      for (String name : edit.names()) {
+        GlossaryTermPO row = live.get(plan.ids().get(GlossaryTermNames.key(name)));
+        if (row != null && requiresRead(edit, row, bindings)) {
+          readTargets.add(row.getTermId());
+        }
+      }
+    }
+    if (!readTargets.isEmpty()) {
+      readAccess.get().preloadTermDomains(lake, readTargets);
+    }
+
     Map<Long, CheckedEdit> checked = new LinkedHashMap<>();
     for (Edit edit : plan.edits()) {
       for (String name : edit.names()) {
         String key = GlossaryTermNames.key(name);
         GlossaryTermPO row = live.get(plan.ids().get(key));
-        if (row == null || !key.equals(row.getNameKey()) || !readable(access, row)) {
+        if (row == null
+            || !key.equals(row.getNameKey())
+            || (requiresRead(edit, row, bindings) && !readable(readAccess.get(), row))) {
           throw missing(name);
         }
         checked.put(row.getTermId(), new CheckedEdit(edit.add(), row));
@@ -156,11 +167,15 @@ final class ArticleTerms {
   }
 
   static void checkPage(int limit, int offset) {
+    checkLimit(limit);
+    Preconditions.checkArgument(offset >= 0, "offset must not be negative");
+  }
+
+  static void checkLimit(int limit) {
     Preconditions.checkArgument(
         limit > 0 && limit <= ArticleListFilter.MAX_LIMIT,
         "limit must be between 1 and %s",
         ArticleListFilter.MAX_LIMIT);
-    Preconditions.checkArgument(offset >= 0, "offset must not be negative");
   }
 
   record Term(String name, ArticleTermBinding.Status status) implements ArticleTermBinding {}
@@ -256,6 +271,12 @@ final class ArticleTerms {
       }
       after = rows.get(rows.size() - 1).getTermId();
     }
+  }
+
+  private static boolean requiresRead(Edit edit, GlossaryTermPO row, Set<Binding> bindings) {
+    // Editors may remove bound Terms and add approved Terms without reading their definitions.
+    return (!edit.add() || !GlossaryTerm.Status.APPROVED.name().equals(row.getStatus()))
+        && !bindings.contains(new Binding(TERM, row.getTermId()));
   }
 
   private static boolean readable(GlossaryAccess access, GlossaryTermPO row) {

@@ -83,7 +83,11 @@ public interface SupportsTags {
    * Associate tags with no value to the specific object. The tagsToAdd will be added to the object,
    * and the tagsToRemove will be removed from the object. Missing tags are ignored, including tags
    * dropped or renamed while the call runs. If the same tag is in both tagsToAdd and tagsToRemove,
-   * it will be ignored. Repeated existing assignments are idempotent.
+   * it will be ignored.
+   *
+   * <p>Adding a tag without a value when the object already has valued assignments for that tag is
+   * a successful no-op: existing values are preserved, including for tags that require values. This
+   * does not change conflict handling for duplicate valueless assignments in the v1 API.
    *
    * @param tagsToAdd The array of tag names to be added to the object.
    * @param tagsToRemove The array of tag names to be removed from the object.
@@ -95,6 +99,17 @@ public interface SupportsTags {
 
   /**
    * Associate tag values to the specific object.
+   *
+   * <p>Tags accept at most one value per object by default. Adding a new value replaces the old
+   * value. A batch with several distinct values fails unless all values already exist. Submit only
+   * the desired value for replacement, so retrying the same request remains a no-op. With tag
+   * property {@code multiValue=true}, additions are incremental, up to ten distinct values per
+   * object. Removals and additions are applied atomically, and the limit is checked after removals.
+   *
+   * <p>New values in {@code tagsToAdd} use {@link TagValue#validateValue(String)}. Removal values
+   * match exactly and may contain legacy values that no longer satisfy the rules for new values.
+   * Adding a tag without a value to an existing valued assignment succeeds without changing its
+   * values, including for tags that require values.
    *
    * @param tagsToAdd The tag values to be added to the object.
    * @param tagsToRemove The tag values to be removed from the object.
