@@ -1097,10 +1097,12 @@ final class GlueIcebergTableHelper {
       case Transforms.NAME_OF_BUCKET:
         Preconditions.checkArgument(
             arguments.length == 2, "bucket takes a bucket count and a column");
-        return Transforms.bucket(getIntLiteral(arguments[0]), columnReference(arguments[1]));
+        return Transforms.bucket(
+            getPartitionIntLiteral(arguments[0]), columnReference(arguments[1]));
       case Transforms.NAME_OF_TRUNCATE:
         Preconditions.checkArgument(arguments.length == 2, "truncate takes a width and a column");
-        return Transforms.truncate(getIntLiteral(arguments[0]), columnReference(arguments[1]));
+        return Transforms.truncate(
+            getPartitionIntLiteral(arguments[0]), columnReference(arguments[1]));
       default:
         return transform;
     }
@@ -1209,6 +1211,14 @@ final class GlueIcebergTableHelper {
     } catch (NumberFormatException e) {
       throw new IllegalArgumentException("expected an integer, got " + value, e);
     }
+  }
+
+  private static int getPartitionIntLiteral(Expression expr) {
+    Preconditions.checkArgument(
+        expr instanceof Literal && ((Literal<?>) expr).dataType() instanceof IntegerType,
+        "expected an integer, got %s",
+        describe(expr));
+    return getIntLiteral(expr);
   }
 
   /** Renders partition transforms the way a user writes them, such as {@code bucket(4, id)}. */

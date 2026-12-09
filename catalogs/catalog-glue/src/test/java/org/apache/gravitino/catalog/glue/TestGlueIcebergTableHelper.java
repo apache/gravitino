@@ -497,6 +497,11 @@ class TestGlueIcebergTableHelper {
         function("bucket", Literals.integerLiteral(4), id),
         Transforms.bucket(4, new String[] {"id"})
       },
+      // The REST DTO keeps an integer literal's value as text after decoding its type.
+      {
+        function("bucket", Literals.of("8", Types.IntegerType.get()), id),
+        Transforms.bucket(8, new String[] {"id"})
+      },
       {
         function("truncate", Literals.integerLiteral(5), name),
         Transforms.truncate(5, new String[] {"name"})
@@ -578,6 +583,19 @@ class TestGlueIcebergTableHelper {
         function("truncate", Literals.integerLiteral(5), NamedReference.field("name"), id));
     assertInvalidPartition(
         schema, "expected a column, got 1", function("identity", Literals.integerLiteral(1)));
+  }
+
+  @Test
+  void testPartitionFunctionRejectsStringSizeLiterals() {
+    Schema schema = partitionFunctionSchema();
+    assertInvalidPartition(
+        schema,
+        "expected an integer, got 4",
+        function("bucket", Literals.stringLiteral("4"), NamedReference.field("id")));
+    assertInvalidPartition(
+        schema,
+        "expected an integer, got 5",
+        function("truncate", Literals.stringLiteral("5"), NamedReference.field("name")));
   }
 
   @Test
