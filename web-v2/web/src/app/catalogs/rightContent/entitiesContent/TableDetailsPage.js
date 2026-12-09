@@ -184,27 +184,23 @@ export default function TableDetailsPage({ ...props }) {
   const propertyContent = <PropertiesContent properties={properties} />
 
   const partitioning = store.activatedDetails?.partitioning?.map((i, index) => {
-    let fields = i.fieldName || []
+    let fields = i.fieldName ? [i.fieldName] : []
     let sub = ''
-    let last = i.fieldName
 
     switch (i.strategy) {
       case 'bucket':
         sub = `[${i.numBuckets}]`
         fields = i.fieldNames
-        last = i.fieldNames.map(v => v[0]).join(',')
         break
       case 'truncate':
         sub = `[${i.width}]`
         break
       case 'list':
         fields = i.fieldNames
-        last = i.fieldNames.map(v => v[0]).join(',')
         break
       case 'function':
         sub = `[${i.funcName}]`
         fields = i.funcArgs.map(v => v.fieldName)
-        last = fields.join(',')
         break
       default:
         break
@@ -217,7 +213,7 @@ export default function TableDetailsPage({ ...props }) {
       width: i.width,
       funcName: i.funcName,
       fields,
-      text: `${i.strategy}${sub}(${last})`
+      text: `${i.strategy}${sub}(${fields.map(path => path?.join('.')).join(',')})`
     }
   })
 
@@ -227,10 +223,10 @@ export default function TableDetailsPage({ ...props }) {
 
     return {
       key: index,
-      fields: fields,
+      fields: fields?.length ? [fields] : [],
       dir: i.direction,
       no: i.nullOrdering,
-      text: `${fields[0]} ${i.direction} ${i.nullOrdering}`
+      text: `${fields?.join('.')} ${i.direction} ${i.nullOrdering}`
     }
   })
 
@@ -355,12 +351,11 @@ export default function TableDetailsPage({ ...props }) {
   }
 
   const renderColumnPopover = (title, icon, properties, name, isIndexes = false) => {
-    // Check if the column name matches any field in the properties
-    // fields can be: ["column"] or [["column"]] (nested array)
+    // A top-level column owns the layout paths that start at that column.
     const matchField = fields => {
       if (!Array.isArray(fields)) return false
 
-      return fields.some(v => (Array.isArray(v) ? v.includes(name) : v === name))
+      return fields.some(v => (Array.isArray(v) ? v[0] === name : v === name))
     }
 
     const isFieldColumn = properties.find(i => matchField(i.fields))
@@ -626,7 +621,7 @@ export default function TableDetailsPage({ ...props }) {
               <Popover placement='bottom' title={<span>Sort Orders</span>} content={sortOrdersContent}>
                 <a className='text-defaultPrimary' data-refer='overview-sortorders-link'>
                   <span data-refer='overview-sortOrders-items'>
-                    {sortOrders.length > 1 ? sortOrders.map(s => s.fields[0]).join(', ') : sortOrders[0].fields[0]}
+                    {sortOrders.map(s => s.fields[0]?.join('.')).join(', ')}
                   </span>
                 </a>
               </Popover>

@@ -51,6 +51,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -92,6 +93,7 @@ import org.apache.iceberg.expressions.UnboundTerm;
 import org.apache.iceberg.transforms.PartitionSpecVisitor;
 import org.apache.iceberg.transforms.SortOrderVisitor;
 import org.apache.iceberg.types.EdgeAlgorithm;
+import org.apache.iceberg.types.TypeUtil;
 import org.apache.iceberg.types.Types;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -685,41 +687,42 @@ final class GlueIcebergTableHelper {
    * schema, so a nested field keeps its levels.
    */
   static Transform[] convertPartitionSpec(PartitionSpec spec, Schema schema) {
+    Map<Integer, Integer> parents = TypeUtil.indexParents(schema.asStruct());
     PartitionSpecVisitor<Transform> visitor =
         new PartitionSpecVisitor<Transform>() {
           @Override
           public Transform identity(int fieldId, String sourceName, int sourceId) {
-            return Transforms.identity(columnPath(schema, sourceId));
+            return Transforms.identity(columnPath(schema, parents, sourceId));
           }
 
           @Override
           public Transform bucket(int fieldId, String sourceName, int sourceId, int numBuckets) {
-            return Transforms.bucket(numBuckets, columnPath(schema, sourceId));
+            return Transforms.bucket(numBuckets, columnPath(schema, parents, sourceId));
           }
 
           @Override
           public Transform truncate(int fieldId, String sourceName, int sourceId, int width) {
-            return Transforms.truncate(width, columnPath(schema, sourceId));
+            return Transforms.truncate(width, columnPath(schema, parents, sourceId));
           }
 
           @Override
           public Transform year(int fieldId, String sourceName, int sourceId) {
-            return Transforms.year(columnPath(schema, sourceId));
+            return Transforms.year(columnPath(schema, parents, sourceId));
           }
 
           @Override
           public Transform month(int fieldId, String sourceName, int sourceId) {
-            return Transforms.month(columnPath(schema, sourceId));
+            return Transforms.month(columnPath(schema, parents, sourceId));
           }
 
           @Override
           public Transform day(int fieldId, String sourceName, int sourceId) {
-            return Transforms.day(columnPath(schema, sourceId));
+            return Transforms.day(columnPath(schema, parents, sourceId));
           }
 
           @Override
           public Transform hour(int fieldId, String sourceName, int sourceId) {
-            return Transforms.hour(columnPath(schema, sourceId));
+            return Transforms.hour(columnPath(schema, parents, sourceId));
           }
 
           @Override
@@ -730,7 +733,8 @@ final class GlueIcebergTableHelper {
           @Override
           public Transform unknown(int fieldId, String sourceName, int sourceId, String transform) {
             return Transforms.apply(
-                transform, new Expression[] {NamedReference.field(columnPath(schema, sourceId))});
+                transform,
+                new Expression[] {NamedReference.field(columnPath(schema, parents, sourceId))});
           }
         };
     return spec.fields().stream()
@@ -749,6 +753,7 @@ final class GlueIcebergTableHelper {
     if (iceSortOrder == null || iceSortOrder.fields().isEmpty()) {
       return new SortOrder[0];
     }
+    Map<Integer, Integer> parents = TypeUtil.indexParents(schema.asStruct());
     SortOrderVisitor<SortOrder> visitor =
         new SortOrderVisitor<SortOrder>() {
           @Override
@@ -842,7 +847,7 @@ final class GlueIcebergTableHelper {
           }
 
           private NamedReference column(int sourceId) {
-            return NamedReference.field(columnPath(schema, sourceId));
+            return NamedReference.field(columnPath(schema, parents, sourceId));
           }
         };
     return SortOrderVisitor.visit(iceSortOrder, visitor).toArray(new SortOrder[0]);
@@ -1209,32 +1214,24 @@ final class GlueIcebergTableHelper {
    *
    * @throws IllegalStateException if the schema has no field with the ID
    */
-  private static String[] columnPath(Schema schema, int fieldId) {
-    List<String> path = new ArrayList<>();
-    if (appendPath(schema.asStruct(), fieldId, path)) {
-      return path.toArray(new String[0]);
-    }
-    String name = schema.findColumnName(fieldId);
+  private static String[] columnPath(Schema schema, Map<Integer, Integer> parents, int fieldId) {
+    Types.NestedField field = schema.findField(fieldId);
     Preconditions.checkState(
-        name != null,
+        field != null,
         "No column found for Iceberg field ID %s; schema may be out of sync",
         fieldId);
-    return new String[] {name};
-  }
-
-  /** Appends the names on the way to the field with the given ID to {@code path}, if it is here. */
-  private static boolean appendPath(Types.StructType struct, int fieldId, List<String> path) {
-    for (Types.NestedField field : struct.fields()) {
-      path.add(field.name());
-      if (field.fieldId() == fieldId) {
-        return true;
+    List<String> path = new ArrayList<>();
+    path.add(field.name());
+    for (Integer parentId = parents.get(fieldId);
+        parentId != null;
+        parentId = parents.get(parentId)) {
+      Types.NestedField parent = schema.findField(parentId);
+      if (!parent.type().isStructType()) {
+        return new String[] {schema.findColumnName(fieldId)};
       }
-      if (field.type() instanceof Types.StructType
-          && appendPath((Types.StructType) field.type(), fieldId, path)) {
-        return true;
-      }
-      path.remove(path.size() - 1);
+      path.add(parent.name());
     }
-    return false;
+    Collections.reverse(path);
+    return path.toArray(new String[0]);
   }
 }

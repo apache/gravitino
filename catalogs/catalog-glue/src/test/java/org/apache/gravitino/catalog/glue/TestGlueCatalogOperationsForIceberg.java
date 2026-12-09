@@ -36,14 +36,19 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.dto.responses.TableResponse;
+import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.FunctionExpression;
@@ -265,6 +270,20 @@ class TestGlueCatalogOperationsForIceberg {
         new String[] {"point", "x"},
         ((NamedReference) ((FunctionExpression) sortOrder[1].expression()).arguments()[1])
             .fieldName());
+
+    var mapper = JsonUtils.objectMapper();
+    JsonNode response = mapper.valueToTree(new TableResponse(DTOConverters.toDTO(table)));
+    assertEquals(
+        mapper.valueToTree(List.of("point", "x")), response.at("/table/partitioning/0/fieldName"));
+    assertEquals(
+        mapper.valueToTree(List.of("point", "d.e")),
+        response.at("/table/partitioning/1/fieldName"));
+    assertEquals(
+        mapper.valueToTree(List.of("point", "x")),
+        response.at("/table/sortOrders/0/sortTerm/fieldName"));
+    assertEquals(
+        mapper.valueToTree(List.of("point", "x")),
+        response.at("/table/sortOrders/1/sortTerm/funcArgs/1/fieldName"));
   }
 
   // ---------------------------------------------------------------------------

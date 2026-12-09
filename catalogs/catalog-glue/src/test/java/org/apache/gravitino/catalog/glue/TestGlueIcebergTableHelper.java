@@ -549,7 +549,14 @@ class TestGlueIcebergTableHelper {
     return new Schema(
         NestedField.required(1, "id", LongType.get()),
         NestedField.optional(2, "point", point),
-        NestedField.required(7, "tail", LongType.get()));
+        NestedField.required(7, "tail", LongType.get()),
+        NestedField.optional(
+            10,
+            "outer",
+            StructType.of(
+                NestedField.optional(
+                    11, "inner", StructType.of(NestedField.required(12, "x", LongType.get()))))),
+        NestedField.required(13, "top.dot", LongType.get()));
   }
 
   /** The path of the source column among the arguments of a transform or a sort order. */
@@ -582,6 +589,8 @@ class TestGlueIcebergTableHelper {
             .hour("point.ts3")
             .identity("id")
             .identity("tail")
+            .identity("outer.inner.x")
+            .identity("top.dot")
             .build();
 
     Transform[] transforms = GlueIcebergTableHelper.convertPartitionSpec(spec, schema);
@@ -595,7 +604,9 @@ class TestGlueIcebergTableHelper {
       {"point", "d.e"},
       {"point", "ts3"},
       {"id"},
-      {"tail"}
+      {"tail"},
+      {"outer", "inner", "x"},
+      {"top.dot"}
     };
     assertEquals(expectedPaths.length, transforms.length);
     for (int i = 0; i < expectedPaths.length; i++) {
@@ -696,6 +707,27 @@ class TestGlueIcebergTableHelper {
 
     assertEquals(1, sortOrders.length);
     assertArrayEquals(new String[] {"l.element.x"}, sourcePath(sortOrders[0].expression()));
+  }
+
+  @Test
+  void testConvertIcebergSortOrderReportsAFieldInsideAMapAsBefore() {
+    Schema schema =
+        new Schema(
+            NestedField.required(
+                1,
+                "m",
+                MapType.ofOptional(
+                    2,
+                    3,
+                    StringType.get(),
+                    StructType.of(NestedField.required(4, "x", LongType.get())))));
+    SortOrder sortOrder = SortOrder.builderFor(schema).asc("m.value.x").build();
+
+    org.apache.gravitino.rel.expressions.sorts.SortOrder[] sortOrders =
+        GlueIcebergTableHelper.convertIcebergSortOrder(sortOrder, schema);
+
+    assertEquals(1, sortOrders.length);
+    assertArrayEquals(new String[] {"m.value.x"}, sourcePath(sortOrders[0].expression()));
   }
 
   @Test
