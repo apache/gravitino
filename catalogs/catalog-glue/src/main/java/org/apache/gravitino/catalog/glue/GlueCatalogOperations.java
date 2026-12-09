@@ -466,12 +466,12 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       rejectIfView(rawGlueTable, ident, dbName);
       rejectIfFormatHidden(rawGlueTable, ident, dbName);
       GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
-      rejectDuplicateColumns(table, dbName);
+      boolean icebergTable = GlueIcebergTableHelper.isIcebergTable(rawGlueTable);
 
       // The Iceberg metadata is the only source of the columns, partitioning and sort order of an
       // Iceberg table; the Glue columns are a Hive-style copy. A table whose metadata cannot be
       // read is reported as an error rather than with the Glue copy.
-      if (GlueIcebergTableHelper.isIcebergTable(rawGlueTable)) {
+      if (icebergTable) {
         String metadataLocation = rawGlueTable.parameters().get(GlueConstants.METADATA_LOCATION);
         try {
           GlueIcebergTableHelper.loadTable(
@@ -485,6 +485,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
                       "Iceberg metadata %s of table %s", metadataLocation, ident.name()));
         }
       }
+      rejectDuplicateColumns(table, dbName, icebergTable);
 
       table.initOpsContext(glueClient, catalogId, dbName);
       LOG.info("Loaded Glue table {}.{}", dbName, ident.name());
@@ -1117,7 +1118,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     GlueTable table = GlueTable.fromGlueTable(toTable(dbName, input), typeConverter);
     GlueIcebergTableHelper.applyIcebergTable(
         icebergSchema, spec, sortOrder, icebergProperties, table);
-    rejectDuplicateColumns(table, dbName);
+    rejectDuplicateColumns(table, dbName, true);
     table.initOpsContext(glueClient, catalogId, dbName);
     return table;
   }
@@ -1439,18 +1440,21 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   }
 
   /**
-   * Glue accepts a table whose columns share a name (Glue folds names to lower case), but such a
-   * table cannot be represented in Gravitino.
+   * Enforces the Glue catalog's case-insensitive uniqueness check on top-level column names. For
+   * Iceberg, check the current schema because the Glue projection includes historical names.
    */
-  private static void rejectDuplicateColumns(GlueTable table, String dbName) {
+  private static void rejectDuplicateColumns(GlueTable table, String dbName, boolean icebergTable) {
+    String resolution =
+        icebergTable ? "rename a column in the Iceberg schema" : "fix the table in Glue";
     Set<String> names = new HashSet<>();
     for (Column column : table.columns()) {
       Preconditions.checkArgument(
           names.add(column.name().toLowerCase(Locale.ROOT)),
-          "Table %s.%s has more than one column named %s; fix the table in Glue",
+          "Table %s.%s has more than one column named %s; %s",
           dbName,
           table.name(),
-          column.name());
+          column.name(),
+          resolution);
     }
   }
 
