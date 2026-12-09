@@ -44,6 +44,7 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.FunctionExpression;
 import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
@@ -1091,22 +1092,6 @@ class TestGlueCatalogTableOperations {
         Transforms.EMPTY_TRANSFORM,
         Distributions.NONE,
         new SortOrder[] {SortOrders.ascending(NamedReference.field((String) null))});
-    // A distribution that is not none is written as the table's bucket columns whatever its
-    // strategy says, so one without a strategy is refused as well.
-    assertCreateRefused(
-        "Glue only supports hash distribution (bucketing), got: NONE",
-        ABC,
-        Collections.emptyMap(),
-        Transforms.EMPTY_TRANSFORM,
-        Distributions.of(Strategy.NONE, 4, NamedReference.field("a")),
-        SortOrders.NONE);
-    assertCreateRefused(
-        "Glue only supports hash distribution (bucketing), got: NONE",
-        ABC,
-        Collections.emptyMap(),
-        Transforms.EMPTY_TRANSFORM,
-        Distributions.of(Strategy.NONE, 4, FunctionExpression.of("abs", NamedReference.field("b"))),
-        SortOrders.NONE);
     // A table without columns has no column to bucket or sort by.
     assertCreateRefused(
         "Bucket column a is not a column of the table",
@@ -1191,7 +1176,7 @@ class TestGlueCatalogTableOperations {
   }
 
   @Test
-  void testCreateTakesADistributionWithoutStrategyAndWithoutColumns() {
+  void testCreateAcceptsStructuralNoneDistribution() {
     // The server hands the catalog a distribution like this for a table that is not bucketed:
     // CapabilityHelpers.applyCapabilities rebuilds every distribution with Distributions.of, so it
     // is never the NONE singleton.
@@ -1207,6 +1192,33 @@ class TestGlueCatalogTableOperations {
     StorageDescriptor sd = captor.getValue().tableInput().storageDescriptor();
     assertEquals(Integer.valueOf(0), sd.numberOfBuckets());
     assertTrue(sd.bucketColumns().isEmpty());
+  }
+
+  @Test
+  void testCreateRefusesBucketCountWhenDistributionIsNone() {
+    assertCreateRefused(
+        "Glue only supports hash distribution (bucketing), got: NONE",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.of(Strategy.NONE, 4),
+        SortOrders.NONE);
+  }
+
+  @Test
+  void testCreateRefusesExpressionsWhenDistributionIsNone() {
+    for (Expression expression :
+        new Expression[] {
+          NamedReference.field("a"), FunctionExpression.of("abs", NamedReference.field("b"))
+        }) {
+      assertCreateRefused(
+          "Glue only supports hash distribution (bucketing), got: NONE",
+          ABC,
+          Collections.emptyMap(),
+          Transforms.EMPTY_TRANSFORM,
+          Distributions.of(Strategy.NONE, 0, expression),
+          SortOrders.NONE);
+    }
   }
 
   @Test

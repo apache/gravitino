@@ -1627,7 +1627,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
 
     List<String> bucketCols = Collections.emptyList();
     int numBuckets = 0;
-    if (distribution != null && distribution != Distributions.NONE) {
+    if (!Distributions.isNone(distribution)) {
       numBuckets = distribution.number();
       bucketCols =
           Arrays.stream(distribution.expressions())

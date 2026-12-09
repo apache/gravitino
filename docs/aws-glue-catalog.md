@@ -111,13 +111,10 @@ For Hive-format tables, the partition columns must be the last columns of the ta
 
 ### Table Sort Orders and Distributions
 
-The Glue catalog supports [bucketed sorted tables](https://cwiki.apache.org/confluence/display/Hive/LanguageManual+DDL#LanguageManualDDL-BucketedSortedTables). Create bucketed sorted tables by setting the `distribution` and `sortOrders` attributes.
-Although Gravitino supports several distribution strategies, AWS Glue inherently only supports a single distribution strategy (clustered by column). Therefore, the Glue catalog only supports `Hash` distribution.
+For Hive-format tables, set `distribution` and `sortOrders` to create [bucketed sorted tables](https://cwiki.apache.org/confluence/display/Hive/LanguageManual+DDL#LanguageManualDDL-BucketedSortedTables). The Glue storage descriptor supports hash bucketing on columns.
 
 :::caution
-The `fieldName` specified in the `distribution` and `sortOrders` attribute must be the name of a data column defined in the table, that is, a column that is not a partition column; on a Hive-format table a request that names another column or a partition column is refused.
-A distribution with strategy `None` and no bucket count or columns means no bucketing and is accepted; any other distribution must be `Hash` with at least one bucket and one bucket column.
-Only plain column references are supported, and a sort order must use the default null ordering of its direction (`nulls_first` for ascending, `nulls_last` for descending), because Glue stores only the sort direction.
+For Hive-format tables, bucket and sort references must name data columns. Partition columns are stored separately in Glue. Use `None` with zero buckets and no expressions for an unbucketed table, or `Hash` with at least one bucket and one bucket column. Glue stores only the sort direction, so sort orders use the default null ordering for that direction (`nulls_first` for ascending, `nulls_last` for descending).
 :::
 
 ### Table Column Types
