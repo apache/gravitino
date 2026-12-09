@@ -110,6 +110,7 @@ class TestTermRequests {
           "{\"domains\":[false]}",
           "{\"broader\":[3]}",
           "{\"related\":[true]}",
+          "{\"contains\":[3]}",
           "{\"sourceRef\":42}",
           "{\"properties\":{\"key\":false}}",
           "{\"links\":[{\"label\":3,\"url\":\"https://example.org\"}]}",
@@ -152,6 +153,14 @@ class TestTermRequests {
             + ","
             + "{\"@type\":\"removeDomain\",\"domain\":\"a\"}"
             + ","
+            + "{\"@type\":\"addContains\",\"contained\":\"a\"}"
+            + ","
+            + "{\"@type\":\"removeContains\",\"contained\":\"a\"}"
+            + ","
+            + "{\"@type\":\"setReplacement\",\"replacement\":\"a\"}"
+            + ","
+            + "{\"@type\":\"clearReplacement\",\"replacement\":\"a\"}"
+            + ","
             + "{\"@type\":\"addBroader\",\"broader\":\"a\"}"
             + ","
             + "{\"@type\":\"removeBroader\",\"broader\":\"a\"}"
@@ -179,6 +188,10 @@ class TestTermRequests {
           TermChange.removeSynonym("a"),
           TermChange.addDomain("a"),
           TermChange.removeDomain("a"),
+          TermChange.addContains("a"),
+          TermChange.removeContains("a"),
+          TermChange.setReplacement("a"),
+          TermChange.clearReplacement("a"),
           TermChange.addBroader("a"),
           TermChange.removeBroader("a"),
           TermChange.addRelated("a"),
@@ -231,7 +244,11 @@ class TestTermRequests {
 
   @Test
   void testProgrammaticRequests() throws Exception {
-    TermSpec spec = TermSpec.builder("Example").withBroader("Parent").build();
+    assertFalse(
+        mapper
+            .valueToTree(new TermCreateRequest(TermSpec.builder("Example").build()))
+            .has("contains"));
+    TermSpec spec = TermSpec.builder("Example").withBroader("Parent").withContains("Part").build();
     assertEquals(
         spec,
         mapper

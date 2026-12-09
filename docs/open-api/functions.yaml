@@ -68,7 +68,7 @@ paths:
         "400":
           $ref: "./openapi.yaml#/components/responses/BadRequestErrorResponse"
         "409":
-          description: Conflict - The target function already exists
+          description: Conflict - The function already exists or its schema disappeared during registration
           content:
             application/vnd.gravitino.v1+json:
               schema:
@@ -146,6 +146,12 @@ paths:
               examples:
                 NoSuchFunctionException:
                   $ref: "#/components/examples/NoSuchFunctionException"
+        "409":
+          description: Conflict - A concurrent request changed or replaced the function
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 
@@ -159,6 +165,12 @@ paths:
           $ref: "./openapi.yaml#/components/responses/DropResponse"
         "400":
           $ref: "./openapi.yaml#/components/responses/BadRequestErrorResponse"
+        "409":
+          description: Conflict - A concurrent request changed or replaced the function
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 

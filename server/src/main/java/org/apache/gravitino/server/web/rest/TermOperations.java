@@ -21,6 +21,7 @@ package org.apache.gravitino.server.web.rest;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import com.google.common.base.Preconditions;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
@@ -53,13 +54,16 @@ import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.TermBindingListResponse;
 import org.apache.gravitino.dto.responses.TermListResponse;
 import org.apache.gravitino.dto.responses.TermResponse;
+import org.apache.gravitino.dto.responses.TermRevisionListResponse;
 import org.apache.gravitino.dto.responses.TermTreeResponse;
 import org.apache.gravitino.exceptions.AlreadyExistsException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.LookupTooBroadException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.GlossaryOperations.RelationDirection;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.glossary.TermBinding;
@@ -168,6 +172,53 @@ public class TermOperations {
         term,
         () ->
             Response.ok(new TermResponse(views.getTerm(metalake, term, parseStatus(status))))
+                .build());
+  }
+
+  /** Lists a page of visible business revision IDs, newest first. */
+  @GET
+  @Path("{term}/revisions")
+  @Timed(name = "list-term-revisions." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-term-revisions", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listTermRevisions(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("term") String term,
+      @QueryParam("beforeRevisionId") @Nullable String before,
+      @QueryParam("limit") @DefaultValue("100") String limit) {
+    return readHistory(
+        OperationType.LIST,
+        metalake,
+        term,
+        () -> {
+          int size = Integer.parseInt(limit);
+          Preconditions.checkArgument(size >= 1 && size <= 100, "limit must be between 1 and 100");
+          Long cursor = before == null ? null : positiveRevision(before);
+          return Response.ok(
+                  new TermRevisionListResponse(
+                      views.listTermRevisions(metalake, term, cursor, size)))
+              .build();
+        });
+  }
+
+  /** Returns the exact visible snapshot of the requested business revision. */
+  @GET
+  @Path("{term}/revisions/{revision}")
+  @Timed(name = "get-term-revision." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "get-term-revision", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response getTermRevision(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("term") String term,
+      @PathParam("revision") String revision) {
+    return readHistory(
+        OperationType.GET,
+        metalake,
+        term,
+        () ->
+            Response.ok(
+                    new TermResponse(
+                        views.getTermRevision(metalake, term, positiveRevision(revision))))
                 .build());
   }
 
@@ -285,6 +336,30 @@ public class TermOperations {
           return Response.ok(
                   new TermTreeResponse(
                       views.getTermHierarchy(metalake, term, walk, parseStatus(status))))
+              .build();
+        });
+  }
+
+  /** Lists the visible direct neighbors of the root in the requested direction. */
+  @GET
+  @Path("{term}/relations")
+  @Timed(name = "list-term-relations." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-term-relations", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listTermRelations(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("term") String term,
+      @QueryParam("direction") @Nullable String direction,
+      @QueryParam("status") @Nullable String status) {
+    return execute(
+        OperationType.LIST,
+        metalake,
+        term,
+        () -> {
+          RelationDirection relation = parseRelationDirection(direction);
+          return Response.ok(
+                  new TermListResponse(
+                      views.listTermRelations(metalake, term, relation, parseStatus(status))))
               .build();
         });
   }
@@ -489,6 +564,25 @@ public class TermOperations {
     return status == null ? null : GlossaryTerm.Status.fromString(status);
   }
 
+  private static long positiveRevision(String value) {
+    long version = Long.parseLong(value);
+    Preconditions.checkArgument(version > 0, "version must be positive");
+    return version;
+  }
+
+  private static RelationDirection parseRelationDirection(@Nullable String value) {
+    Preconditions.checkArgument(value != null, "direction is required");
+    for (RelationDirection direction : RelationDirection.values()) {
+      if (direction.name().equalsIgnoreCase(value)) {
+        return direction;
+      }
+    }
+    throw new IllegalArgumentException(
+        String.format(
+            "Invalid relation direction '%s', expected one of %s",
+            value, Arrays.toString(RelationDirection.values())));
+  }
+
   private static GlossaryManager.Direction parseDirection(@Nullable String direction) {
     if (direction == null
         || GlossaryManager.Direction.NARROWER.name().equalsIgnoreCase(direction)) {
@@ -499,6 +593,23 @@ public class TermOperations {
     }
     throw new IllegalArgumentException(
         String.format("Invalid hierarchy direction '%s', expected BROADER or NARROWER", direction));
+  }
+
+  private Response readHistory(
+      OperationType operation, String metalake, String term, Supplier<Response> action) {
+    return execute(
+        operation,
+        metalake,
+        term,
+        () -> {
+          try {
+            return action.get();
+          } catch (NoSuchTermException e) {
+            // A private term or version must look the same as a missing one on the wire.
+            return Utils.notFound(
+                NoSuchTermException.class.getSimpleName(), "Glossary history does not exist");
+          }
+        });
   }
 
   private Response execute(
