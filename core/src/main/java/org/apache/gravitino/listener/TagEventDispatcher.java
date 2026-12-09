@@ -64,7 +64,9 @@ import org.apache.gravitino.listener.api.event.RemovePolicyFromTagFailureEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagPreEvent;
 import org.apache.gravitino.listener.api.info.TagInfo;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.tag.Tag;
+import org.apache.gravitino.tag.TagAssociationResult;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagDispatcher;
 import org.apache.gravitino.tag.TagValue;
@@ -370,6 +372,16 @@ public class TagEventDispatcher implements TagDispatcher {
       MetadataObject metadataObject,
       TagValue[] tagsToAdd,
       TagValue[] tagsToRemove) {
+    return associateTagValuesWithResult(metalake, metadataObject, tagsToAdd, tagsToRemove)
+        .tagNames();
+  }
+
+  @Override
+  public TagAssociationResult associateTagValuesWithResult(
+      String metalake,
+      MetadataObject metadataObject,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove) {
     eventBus.dispatchEvent(
         new AssociateTagsForMetadataObjectPreEvent(
             PrincipalUtils.getCurrentUserName(),
@@ -379,18 +391,21 @@ public class TagEventDispatcher implements TagDispatcher {
             tagsToRemove));
 
     try {
-      String[] associatedTags =
-          dispatcher.associateTagValuesForMetadataObject(
+      TagAssociationResult result =
+          dispatcher.associateTagValuesWithResult(
               metalake, metadataObject, tagsToAdd, tagsToRemove);
-      eventBus.dispatchEvent(
+      String[] associatedTags = result.tagNames();
+      AssociateTagsForMetadataObjectEvent event =
           new AssociateTagsForMetadataObjectEvent(
               PrincipalUtils.getCurrentUserName(),
               metalake,
               metadataObject,
-              tagsToAdd,
-              tagsToRemove,
-              associatedTags));
-      return associatedTags;
+              result.added(),
+              result.removed(),
+              associatedTags,
+              result.hasActualDeltas());
+      SqlSessions.afterCommit(() -> eventBus.dispatchEvent(event));
+      return result;
     } catch (Exception e) {
       eventBus.dispatchEvent(
           new AssociateTagsForMetadataObjectFailureEvent(

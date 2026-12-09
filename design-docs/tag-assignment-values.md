@@ -150,8 +150,13 @@ Assignment values follow these rules:
 6. Duplicate pairs in one request are removed while preserving client-provided order. Defensive read
    paths also de-duplicate duplicated active rows if storage contains them.
 7. Exact value lookup is case-sensitive, matching Gravitino's existing binary string comparison.
-8. Adding a value is incremental. It does not replace the other active values for the same tag and
-   metadata object.
+8. Tags default to single-value assignment mode. Adding a new value atomically replaces prior
+   values for the same object. Replaying an existing value is a no-op, including for legacy
+   multi-valued assignments. A batch with several distinct values is rejected unless every value
+   already exists. Clients request replacement by sending the desired value alone, so an identical
+   retry cannot reverse it. Setting the permanent tag property `multiValue=true` enables
+   incremental additions, capped at 10 distinct values per object. The property accepts true/false
+   strings, defaults to false, and cannot be disabled or removed after enabling it.
 9. Removing a value removes only that specific pair. Removing the last active value removes the
    direct tag assignment unless the same request adds the valueless pair.
 10. A tag may define optional allowed values. Missing allowed values means assignment values are
@@ -178,14 +183,16 @@ A null `tag_value` is the valueless pair. Non-null values are normal indexed val
 
 The update semantics are:
 
-1. Adding a non-null pair inserts that value row if it is not already active. Existing active values
-   for the same tag remain active.
+1. Adding a non-null pair inserts that value row if it is not already active. In default single-value
+   mode, a new value replaces the old valued rows atomically. With `multiValue=true`, additions
+   preserve the other active values. A default-mode batch with several distinct values is accepted
+   only when all requested values already exist.
 2. Adding an already active pair is an idempotent no-op and does not create another physical row.
 3. Adding a non-null pair when the same tag has an active valueless row converts the assignment to
    valued form by soft-deleting the null row and inserting the requested value row.
 4. Adding a valueless pair inserts one null row only when the tag has no active values after the
-   request's removals are applied. If active non-null values remain, the request fails with
-   `409 Conflict` because the request is ambiguous.
+   request's removals are applied. If active non-null values remain, adding just the tag name succeeds
+   as a no-op and preserves those values in both v1 and v2.
 5. Removing a pair soft-deletes only the matching active row. Removing a missing pair is an
    idempotent no-op.
 6. Removing the last active non-null pair leaves no direct assignment for that tag unless the same
@@ -197,7 +204,14 @@ The update semantics are:
    Clients that need to convert valued assignments to valueless assignments should remove the
    active value pairs and add the valueless pair in the same request.
 
-Example sequence for table `t1`:
+On upgrade, existing assignment rows are preserved. Before resuming incremental writes, operators
+must enable `multiValue=true` for existing multi-valued tags. A tag with any object above 10 values
+cannot enable multi-value mode until excess pairs are explicitly removed. Requests that add or
+replay values must leave each affected tag within the limit; removal-only requests can reduce
+oversized assignments incrementally.
+The constraint is checked under the same tag lock as configuration and assignment changes.
+
+Example sequence for table `t1` with `multiValue=true` on `data_domain`:
 
 1. Add `(data_domain, finance)` and `(data_domain, risk)`.
    Active rows: `finance`, `risk`.
@@ -289,7 +303,7 @@ pairs with the same `name` and different `value` fields.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `tagsToAdd` | array of `TagValuePairRequest` | no | Add these tag-value pairs incrementally. |
+| `tagsToAdd` | array of `TagValuePairRequest` | no | Add pairs using the tag's single-value or multi-value mode. |
 | `tagsToRemove` | array of `TagValuePairRequest` | no | Remove these tag-value pairs incrementally. |
 
 `TagValuePairRequest`:
@@ -344,7 +358,9 @@ pairs with the same `name` and different `value` fields.
 **Behavior:**
 
 1. At least one of `tagsToAdd` or `tagsToRemove` must be present.
-2. `tagsToAdd` adds pairs and preserves other active values for the same tag.
+2. With `multiValue=true`, `tagsToAdd` preserves other values. Otherwise a new value replaces
+   them. Existing pairs are idempotent replays. In single-value mode, a batch with several distinct
+   values is accepted only when all already exist; mixing existing and new values is rejected.
 3. `tagsToRemove` removes only the requested pairs. It does not remove all values for the tag
    unless every active value pair is listed.
 4. Duplicate pairs inside either array are de-duplicated.
@@ -480,9 +496,9 @@ MetadataObject[] objects();
 MetadataObject[] objects(String value);
 ```
 
-`assignTags` applies incremental pair deltas. Multiple values for one tag are passed as multiple
-`TagValuePair` entries. The return value is all tag names directly associated with the metadata
-object after the operation.
+`assignTags` follows each tag's assignment mode. With `multiValue=true`, it applies incremental pair
+deltas; multiple values are passed as multiple `TagValuePair` entries. The return value is all tag
+names directly associated with the metadata object after the operation.
 
 `objects(String value)` returns metadata objects whose direct assignment for this tag contains the
 exact value. It uses the same associated-object response shape as `objects()` and does not introduce
@@ -728,10 +744,9 @@ pair-level delta instead of replacing the complete value list:
 10. Return the current direct tag assignments with grouped value arrays.
 
 Adding a non-null pair to a tag with an active null row is a changed logical assignment: the null row
-is soft-deleted and the non-null row is inserted in the same transaction. Adding a null pair to a tag
-with active non-null rows is accepted only when the request's removals remove all remaining
-non-null rows for that tag; otherwise it fails with `400 Bad Request` as an invalid assignment
-transition.
+is soft-deleted and the non-null row is inserted in the same transaction. Adding a null pair inserts
+a null row only when no active non-null rows remain after the request's removals. If active non-null
+rows remain, the addition succeeds as a no-op and preserves those rows.
 
 Name-only reads must use distinct tag names because a valued assignment can now have multiple
 physical rows. Detailed reads must group relation rows by logical assignment before building
@@ -789,17 +804,25 @@ Tag create events should include allowed values through the tag metadata payload
 replicate tag definitions. Existing tag alter events remain unchanged because allowed value mutation
 is not supported in the first implementation.
 
-The tag association events should expose the incremental pair deltas so listeners can replicate tag
-assignment state without interpreting a full replacement list. Because this design does not require
-backward compatibility, the event model can replace string-array assignment accessors with pair
-arrays.
+V2 tag association success events expose actual pair deltas when the store supplies explicit change
+attribution. Those deltas are computed from the assignments changed under the request's tag locks,
+and the success event is published only after the owning transaction commits. Rollback publishes no
+success event. The final associated-tag list may include concurrent changes by other writers, but
+those changes are not attributed to this request.
+
+Listeners must check `hasActualDeltas()`. A false result means attribution is unavailable, rather
+than a known empty delta; a v2 listener can reload the object's assignments in that case. The storage
+SPI carries final entities and optional actual changes in an explicit result. Delegating stores must
+forward that result even when copying its entity list. V1 events retain their legacy request payload
+and do not claim actual-delta semantics.
 
 For example:
 
 ```java
 Optional<String[]> allowedValues();
-TagValuePair[] tagsToAdd();
-TagValuePair[] tagsToRemove();
+boolean hasActualDeltas();
+TagValue[] tagValuesToAdd();
+TagValue[] tagValuesToRemove();
 ```
 
 ### Error Handling
@@ -812,7 +835,7 @@ TagValuePair[] tagsToRemove();
 | Assignment value is not in the tag's configured allowed values | `400 Bad Request` |
 | `tagsToAdd` and `tagsToRemove` contain the same exact pair | `400 Bad Request` |
 | `tagsToAdd` contains both a valueless pair and non-null value pairs for the same tag | `400 Bad Request` |
-| Adding a valueless pair while non-null values remain active for the same tag | `400 Bad Request` |
+| Adding a valueless pair while non-null values remain active for the same tag | `200 OK`; existing values are preserved |
 | `value` query parameter is blank or longer than 256 characters | `400 Bad Request` |
 | `tagsToAdd` or `tagsToRemove` references a tag that does not exist | `200 OK`; no relation row is inserted or deleted |
 | `tagsToAdd` targets an already active pair | `200 OK`; no relation row is inserted |
@@ -822,7 +845,7 @@ TagValuePair[] tagsToRemove();
 
 ## User Process
 
-1. User creates a tag with allowed values:
+1. User creates a tag with allowed values and enables multi-value assignments:
 
    ```http
    POST /api/metalakes/prod/tags
@@ -832,6 +855,7 @@ TagValuePair[] tagsToRemove();
    {
      "name": "data_domain",
      "comment": "Business data domain",
+     "properties": {"multiValue": "true"},
      "allowedValues": ["finance", "risk", "ml"]
    }
    ```
