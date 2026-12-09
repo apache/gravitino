@@ -33,6 +33,8 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
+import org.apache.iceberg.exceptions.CommitFailedException;
+import org.apache.iceberg.exceptions.CommitStateUnknownException;
 import org.apache.iceberg.exceptions.NoSuchIcebergTableException;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
@@ -411,18 +413,13 @@ public class TestGlueExceptionConverter {
   @Test
   public void testIcebergCreateOverANonIcebergGlueTableIsAlreadyExists() {
     String detail = "Input Glue table is not an iceberg table: db.t (type=HIVE)";
-    // The SDK's failure as it is, and wrapped in the exceptions its commit path uses.
+    // Iceberg raises the collision directly. An unclassified wrapper also preserves it.
     RuntimeException[] shapes = {
       new NoSuchIcebergTableException("%s", detail),
       new RuntimeException("wrapped", new NoSuchIcebergTableException("%s", detail)),
       new RuntimeException(
           "wrapped twice",
           new RuntimeException("wrapped", new NoSuchIcebergTableException("%s", detail))),
-      new org.apache.iceberg.exceptions.CommitFailedException(
-          new NoSuchIcebergTableException("%s", detail),
-          "Cannot commit db.t due to unexpected exception"),
-      new org.apache.iceberg.exceptions.CommitStateUnknownException(
-          new NoSuchIcebergTableException("%s", detail)),
     };
 
     for (RuntimeException failure : shapes) {
@@ -433,6 +430,36 @@ public class TestGlueExceptionConverter {
       assertSame(failure, converted.getCause());
       assertTrue(converted.getMessage().contains("table t: " + detail), converted.getMessage());
     }
+  }
+
+  @Test
+  public void testIcebergCreateKeepsUnknownCommitOutcome() {
+    RuntimeException failure =
+        new RuntimeException(
+            "wrapped",
+            new CommitStateUnknownException(
+                new NoSuchIcebergTableException("Input Glue table is not an iceberg table")));
+
+    RuntimeException converted =
+        GlueExceptionConverter.toIcebergCreateException(failure, "table t");
+
+    assertEquals(RuntimeException.class, converted.getClass());
+    assertSame(failure, converted.getCause());
+    assertTrue(converted.getMessage().contains("commit state is unknown"), converted.getMessage());
+  }
+
+  @Test
+  public void testIcebergCreateKeepsCommitFailure() {
+    RuntimeException failure =
+        new CommitFailedException(
+            new NoSuchIcebergTableException("Input Glue table is not an iceberg table"),
+            "Cannot commit db.t");
+
+    RuntimeException converted =
+        GlueExceptionConverter.toIcebergCreateException(failure, "table t");
+
+    assertInstanceOf(OptimisticLockException.class, converted);
+    assertSame(failure, converted.getCause());
   }
 
   @Test
