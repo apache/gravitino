@@ -22,8 +22,10 @@ package org.apache.gravitino.server.web.rest;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import com.google.common.base.Preconditions;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -380,6 +382,35 @@ public class ArticleOperations {
                 new ArticleTermBindingsResponse(
                     manager.listTermBindings(
                         metalake, article, Integer.parseInt(limit), Integer.parseInt(offset)))));
+  }
+
+  /** Lists the bound Term names available to an Article editor. */
+  @GET
+  @Path("{article}/terms/names")
+  @Timed(name = "list-article-term-names." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-article-term-names", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listTermNamesForEdit(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("article") String article,
+      @QueryParam("limit") @DefaultValue("20") String limit,
+      @QueryParam("cursor") @Nullable String cursor) {
+    return execute(
+        OperationType.LIST,
+        metalake,
+        article,
+        () -> {
+          var page =
+              manager.listTermNamesForEdit(metalake, article, Integer.parseInt(limit), cursor);
+          Map<String, Object> result = new HashMap<>();
+          result.put("code", 0);
+          result.put("names", page.names());
+          result.put("hasMore", page.nextCursor() != null);
+          if (page.nextCursor() != null) {
+            result.put("nextCursor", page.nextCursor());
+          }
+          return Utils.ok(result);
+        });
   }
 
   /**
