@@ -465,9 +465,6 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       rejectIfFormatHidden(rawGlueTable, ident, dbName);
       GlueTable table = GlueTable.fromGlueTable(rawGlueTable, typeConverter);
       boolean icebergTable = GlueIcebergTableHelper.isIcebergTable(rawGlueTable);
-      if (!icebergTable) {
-        rejectDuplicateColumns(table, dbName);
-      }
 
       // The Iceberg metadata is the only source of the columns, partitioning and sort order of an
       // Iceberg table; the Glue columns are a Hive-style copy. A table whose metadata cannot be
@@ -485,12 +482,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
                   : String.format(
                       "Iceberg metadata %s of table %s", metadataLocation, ident.name()));
         }
-        // The Iceberg SDK stores in Glue the top-level columns of every schema of the
-        // metadata, so a name can occur twice there, as after a rename that differs only in
-        // case. The top-level columns of the current schema are the columns of the table; they
-        // are checked here.
-        rejectDuplicateColumns(table, dbName);
       }
+      rejectDuplicateColumns(table, dbName, icebergTable);
 
       table.initOpsContext(glueClient, catalogId, dbName);
       LOG.info("Loaded Glue table {}.{}", dbName, ident.name());
@@ -1327,21 +1320,21 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   }
 
   /**
-   * Glue accepts a table whose columns share a name (Glue folds names to lower case), but such a
-   * table cannot be represented in Gravitino. A Hive-format table is checked on the columns Glue
-   * holds and an Iceberg table on the top-level columns of its current schema, which are the
-   * table's: the SDK stores in Glue the top-level columns of every schema of the metadata, among
-   * which a name can occur twice.
+   * Enforces the Glue catalog's case-insensitive uniqueness check on top-level column names. For
+   * Iceberg, check the current schema because the Glue projection includes historical names.
    */
-  private static void rejectDuplicateColumns(GlueTable table, String dbName) {
+  private static void rejectDuplicateColumns(GlueTable table, String dbName, boolean icebergTable) {
+    String resolution =
+        icebergTable ? "rename a column in the Iceberg schema" : "fix the table in Glue";
     Set<String> names = new HashSet<>();
     for (Column column : table.columns()) {
       Preconditions.checkArgument(
           names.add(column.name().toLowerCase(Locale.ROOT)),
-          "Table %s.%s has more than one column named %s; fix the table in Glue",
+          "Table %s.%s has more than one column named %s; %s",
           dbName,
           table.name(),
-          column.name());
+          column.name(),
+          resolution);
     }
   }
 

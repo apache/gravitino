@@ -350,9 +350,7 @@ class TestGlueCatalogOperationsForIceberg {
     // The error the Iceberg catalog gives for a table without metadata_location is reported, not
     // the duplicate names.
     when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), null))
-        .thenThrow(
-            new NoSuchTableException(
-                "Table %s has no metadata location", TableIdentifier.of(DB, TABLE)));
+        .thenCallRealMethod();
     when(mockClient.getTable(any(GetTableRequest.class)))
         .thenReturn(
             GetTableResponse.builder()
@@ -389,6 +387,7 @@ class TestGlueCatalogOperationsForIceberg {
             () -> ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE)));
 
     assertTrue(e.getMessage().contains("more than one column named id"), e.getMessage());
+    assertTrue(e.getMessage().contains("rename a column in the Iceberg schema"), e.getMessage());
   }
 
   @Test
