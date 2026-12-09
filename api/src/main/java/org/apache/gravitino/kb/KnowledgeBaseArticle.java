@@ -20,16 +20,11 @@
 package org.apache.gravitino.kb;
 
 import com.google.common.base.Preconditions;
-import java.util.Map;
-import javax.annotation.Nullable;
-import org.apache.gravitino.Audit;
-import org.apache.gravitino.Auditable;
 import org.apache.gravitino.annotation.Evolving;
-import org.apache.gravitino.authorization.Owner;
 
 /** A metalake-scoped article with metadata, Domain membership and visible bindings. */
 @Evolving
-public interface KnowledgeBaseArticle extends Auditable {
+public interface KnowledgeBaseArticle extends ArticleMetadata {
 
   /**
    * Validates an explicit article name and returns its NFC spelling for storage and lookup.
@@ -72,81 +67,7 @@ public interface KnowledgeBaseArticle extends Auditable {
   long MAX_BODY_BYTES_LIMIT = 16_777_215L;
 
   /**
-   * @return the immutable article name, unique within the metalake
-   */
-  String name();
-
-  /**
-   * @return the display title, which may be shared by multiple articles
-   */
-  String title();
-
-  /**
    * @return the opaque editing token for this metalake, article identity and revision
    */
   String revisionToken();
-
-  /**
-   * @return the direct owner, or null when no owner relation exists
-   */
-  @Nullable
-  Owner owner();
-
-  /**
-   * @return the article status
-   */
-  ArticleStatus status();
-
-  /**
-   * @return the visible Domain names; may be empty
-   */
-  String[] domains();
-
-  /**
-   * @return the short comment, or {@code null} if not set
-   */
-  @Nullable
-  String comment();
-
-  /**
-   * @return alternative words for the same topic; never {@code null}
-   */
-  String[] synonyms();
-
-  /**
-   * @return free text describing where the article came from, or {@code null} if not set
-   */
-  @Nullable
-  String sourceReference();
-
-  /**
-   * @return custom properties of the article
-   */
-  Map<String, String> properties();
-
-  /**
-   * @return the visible asset bindings in the requested preview window
-   */
-  ArticleObjectIdentifier[] objects();
-
-  /**
-   * @return whether more visible assets follow the preview
-   */
-  boolean objectsHasMore();
-
-  /**
-   * @return the audit information
-   */
-  @Override
-  Audit auditInfo();
-
-  /**
-   * @return the readable Terms in the requested binding window
-   */
-  ArticleTermBinding[] terms();
-
-  /**
-   * @return whether more readable Terms follow this preview
-   */
-  boolean termsHasMore();
 }

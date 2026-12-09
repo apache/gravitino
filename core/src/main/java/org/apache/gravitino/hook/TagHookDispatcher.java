@@ -30,6 +30,7 @@ import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.tag.Tag;
+import org.apache.gravitino.tag.TagAssociationResult;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagDispatcher;
 import org.apache.gravitino.tag.TagValue;
@@ -161,6 +162,16 @@ public class TagHookDispatcher implements TagDispatcher {
       TagValue[] tagsToAdd,
       TagValue[] tagsToRemove) {
     return dispatcher.associateTagValuesForMetadataObject(
+        metalake, metadataObject, tagsToAdd, tagsToRemove);
+  }
+
+  @Override
+  public TagAssociationResult associateTagValuesWithResult(
+      String metalake,
+      MetadataObject metadataObject,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove) {
+    return dispatcher.associateTagValuesWithResult(
         metalake, metadataObject, tagsToAdd, tagsToRemove);
   }
 

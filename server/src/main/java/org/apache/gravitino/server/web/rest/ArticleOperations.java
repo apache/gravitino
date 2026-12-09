@@ -22,8 +22,10 @@ package org.apache.gravitino.server.web.rest;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import com.google.common.base.Preconditions;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -46,8 +48,10 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.dto.authorization.OwnerDTO;
+import org.apache.gravitino.dto.kb.ArticleBodyDTO;
 import org.apache.gravitino.dto.kb.ArticleDTO;
 import org.apache.gravitino.dto.kb.ArticleObjectDTO;
+import org.apache.gravitino.dto.kb.ArticleRevisionSummaryDTO;
 import org.apache.gravitino.dto.kb.ArticleTermDTO;
 import org.apache.gravitino.dto.requests.ArticleCreateRequest;
 import org.apache.gravitino.dto.requests.ArticleUpdatesRequest;
@@ -55,6 +59,8 @@ import org.apache.gravitino.dto.responses.ArticleAssetBindingsResponse;
 import org.apache.gravitino.dto.responses.ArticleContentResponse;
 import org.apache.gravitino.dto.responses.ArticleListResponse;
 import org.apache.gravitino.dto.responses.ArticleResponse;
+import org.apache.gravitino.dto.responses.ArticleRevisionListResponse;
+import org.apache.gravitino.dto.responses.ArticleRevisionResponse;
 import org.apache.gravitino.dto.responses.ArticleTermBindingsResponse;
 import org.apache.gravitino.dto.responses.BaseResponse;
 import org.apache.gravitino.dto.responses.DropResponse;
@@ -67,6 +73,7 @@ import org.apache.gravitino.exceptions.UnapprovedTermException;
 import org.apache.gravitino.kb.ArticleListFilter;
 import org.apache.gravitino.kb.ArticleManager;
 import org.apache.gravitino.kb.ArticleStatus;
+import org.apache.gravitino.kb.KnowledgeBaseArticleEntity;
 import org.apache.gravitino.metalake.MetalakeManager;
 import org.apache.gravitino.metrics.MetricNames;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
@@ -254,6 +261,78 @@ public class ArticleOperations {
   }
 
   /**
+   * Lists visible committed revisions, newest first.
+   *
+   * @param metalake the metalake name
+   * @param article the Article name
+   * @param limit the maximum number of entries
+   * @param offset the number of entries to skip
+   * @return the visible revision summaries
+   */
+  @GET
+  @Path("{article}/revisions")
+  @Timed(name = "list-article-revisions." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-article-revisions", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listArticleRevisions(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("article") String article,
+      @QueryParam("limit") @DefaultValue("20") String limit,
+      @QueryParam("offset") @DefaultValue("0") String offset) {
+    return execute(
+        OperationType.LIST,
+        metalake,
+        article,
+        () -> {
+          var page =
+              manager.listArticleRevisions(
+                  metalake, article, Integer.parseInt(limit), Integer.parseInt(offset));
+          var revisions =
+              page.revisions().stream()
+                  .map(
+                      r ->
+                          new ArticleRevisionSummaryDTO(
+                              r.revision(),
+                              r.title(),
+                              r.status(),
+                              DTOConverters.toDTO(r.auditInfo())))
+                  .toList();
+          return Utils.ok(new ArticleRevisionListResponse(revisions, page.hasMore()));
+        });
+  }
+
+  /**
+   * Reads one visible committed revision.
+   *
+   * @param metalake the metalake name
+   * @param article the Article name
+   * @param revision the positive revision number
+   * @return the revision metadata and body
+   */
+  @GET
+  @Path("{article}/revisions/{revision}")
+  @Timed(name = "get-article-revision." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "get-article-revision", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response getArticleRevision(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("article") String article,
+      @PathParam("revision") String revision) {
+    return execute(
+        OperationType.GET,
+        metalake,
+        article,
+        () -> {
+          var snapshot = manager.getArticleRevision(metalake, article, Long.parseLong(revision));
+          return Utils.ok(
+              new ArticleRevisionResponse(
+                  snapshot.article().revision(),
+                  articleDTO(snapshot.article(), null),
+                  ArticleBodyDTO.from(snapshot.body())));
+        });
+  }
+
+  /**
    * Returns the stored body and its editing token from the same snapshot.
    *
    * @param metalake the metalake name
@@ -303,6 +382,35 @@ public class ArticleOperations {
                 new ArticleTermBindingsResponse(
                     manager.listTermBindings(
                         metalake, article, Integer.parseInt(limit), Integer.parseInt(offset)))));
+  }
+
+  /** Lists the bound Term names available to an Article editor. */
+  @GET
+  @Path("{article}/terms/names")
+  @Timed(name = "list-article-term-names." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-article-term-names", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listTermNamesForEdit(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("article") String article,
+      @QueryParam("limit") @DefaultValue("20") String limit,
+      @QueryParam("cursor") @Nullable String cursor) {
+    return execute(
+        OperationType.LIST,
+        metalake,
+        article,
+        () -> {
+          var page =
+              manager.listTermNamesForEdit(metalake, article, Integer.parseInt(limit), cursor);
+          Map<String, Object> result = new HashMap<>();
+          result.put("code", 0);
+          result.put("names", page.names());
+          result.put("hasMore", page.nextCursor() != null);
+          if (page.nextCursor() != null) {
+            result.put("nextCursor", page.nextCursor());
+          }
+          return Utils.ok(result);
+        });
   }
 
   /**
@@ -416,25 +524,26 @@ public class ArticleOperations {
   }
 
   private static Response metadata(ArticleManager.Result result) {
-    var article = result.article();
-    return Utils.ok(
-        new ArticleResponse(
-            new ArticleDTO(
-                article.name(),
-                article.title(),
-                article.status(),
-                article.domains(),
-                article.comment(),
-                article.synonyms(),
-                article.sourceReference(),
-                article.properties(),
-                article.terms().stream().map(ArticleTermDTO::from).toList(),
-                article.termsHasMore(),
-                article.objects().stream().map(ArticleObjectDTO::from).toList(),
-                article.objectsHasMore(),
-                article.owner() == null ? null : DTOConverters.toDTO(article.owner()),
-                result.revisionToken(),
-                DTOConverters.toDTO(article.auditInfo()))));
+    return Utils.ok(new ArticleResponse(articleDTO(result.article(), result.revisionToken())));
+  }
+
+  private static ArticleDTO articleDTO(KnowledgeBaseArticleEntity article, @Nullable String token) {
+    return new ArticleDTO(
+        article.name(),
+        article.title(),
+        article.status(),
+        article.domains(),
+        article.comment(),
+        article.synonyms(),
+        article.sourceReference(),
+        article.properties(),
+        article.terms().stream().map(ArticleTermDTO::from).toList(),
+        article.termsHasMore(),
+        article.objects().stream().map(ArticleObjectDTO::from).toList(),
+        article.objectsHasMore(),
+        article.owner() == null ? null : DTOConverters.toDTO(article.owner()),
+        token,
+        DTOConverters.toDTO(article.auditInfo()));
   }
 
   private Response execute(

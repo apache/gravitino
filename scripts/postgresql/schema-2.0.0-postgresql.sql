@@ -1604,37 +1604,37 @@ COMMENT ON COLUMN ontology_mapping_version_info.properties IS 'properties snapsh
 COMMENT ON COLUMN ontology_mapping_version_info.audit_info IS 'version audit info';
 COMMENT ON COLUMN ontology_mapping_version_info.deleted_at IS 'version deleted at';
 
-CREATE TABLE IF NOT EXISTS glossary_term_version_head (
+CREATE TABLE IF NOT EXISTS glossary_term_revision_head (
     term_id BIGINT PRIMARY KEY,
     metalake_id BIGINT NOT NULL,
-    last_version BIGINT NOT NULL,
-    published_version BIGINT,
-    candidate_version BIGINT,
+    last_revision BIGINT NOT NULL,
+    published_revision BIGINT,
+    candidate_revision BIGINT,
     reserved_name VARCHAR(384) COLLATE "C",
     CONSTRAINT uk_glossary_candidate_name UNIQUE (metalake_id, reserved_name)
 );
-COMMENT ON TABLE glossary_term_version_head IS 'Publication pointers and pending name reservation for one glossary term';
-COMMENT ON COLUMN glossary_term_version_head.term_id IS 'Stable term ID shared by all versions, including candidates created before first publication';
-COMMENT ON COLUMN glossary_term_version_head.metalake_id IS 'Metalake that owns the term and scopes its reserved name';
-COMMENT ON COLUMN glossary_term_version_head.last_version IS 'Highest business version allocated for this term, including superseded and rejected versions';
-COMMENT ON COLUMN glossary_term_version_head.published_version IS 'Version currently served to readers, NULL until the first publication';
-COMMENT ON COLUMN glossary_term_version_head.candidate_version IS 'Current draft or submitted version, NULL when the term has no pending changes';
-COMMENT ON COLUMN glossary_term_version_head.reserved_name IS 'Normalized term name held by an unpublished candidate, released on publication or rejection';
+COMMENT ON TABLE glossary_term_revision_head IS 'Business revision pointers (referencing glossary_term_revision_info.revision_id) and pending name reservation for one glossary term';
+COMMENT ON COLUMN glossary_term_revision_head.term_id IS 'Stable term ID shared by all revisions, including candidates created before first publication';
+COMMENT ON COLUMN glossary_term_revision_head.metalake_id IS 'Metalake that owns the term and scopes its reserved name';
+COMMENT ON COLUMN glossary_term_revision_head.last_revision IS 'Highest business revision_id allocated in glossary_term_revision_info for this term (independent of glossary_term_meta.current_version)';
+COMMENT ON COLUMN glossary_term_revision_head.published_revision IS 'References glossary_term_revision_info.revision_id for the live snapshot in glossary_term_meta, NULL before first publication';
+COMMENT ON COLUMN glossary_term_revision_head.candidate_revision IS 'References glossary_term_revision_info.revision_id for the active DRAFT or SUBMITTED snapshot, NULL when no pending change exists';
+COMMENT ON COLUMN glossary_term_revision_head.reserved_name IS 'Normalized term name held by an unpublished candidate, released on publication or rejection';
 
-CREATE TABLE IF NOT EXISTS glossary_term_version_info (
+CREATE TABLE IF NOT EXISTS glossary_term_revision_info (
     term_id BIGINT NOT NULL,
-    version_id BIGINT NOT NULL,
-    base_revision BIGINT NOT NULL,
+    revision_id BIGINT NOT NULL,
+    base_meta_version BIGINT NOT NULL,
     lifecycle VARCHAR(16) NOT NULL,
     snapshot TEXT NOT NULL,
-    PRIMARY KEY (term_id, version_id)
+    PRIMARY KEY (term_id, revision_id)
 );
-COMMENT ON TABLE glossary_term_version_info IS 'Historical glossary term snapshots and their publication outcomes';
-COMMENT ON COLUMN glossary_term_version_info.term_id IS 'Stable term ID to which this snapshot belongs';
-COMMENT ON COLUMN glossary_term_version_info.version_id IS 'Business version number within the term, used to address this exact snapshot';
-COMMENT ON COLUMN glossary_term_version_info.base_revision IS 'Concurrency revision of the live definition when this snapshot was taken, zero for an unpublished creation';
-COMMENT ON COLUMN glossary_term_version_info.lifecycle IS 'Publication state of this version: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED';
-COMMENT ON COLUMN glossary_term_version_info.snapshot IS 'JSON containing the definition, audit fields, synonyms, domain membership and term relationships at capture time';
+COMMENT ON TABLE glossary_term_revision_info IS 'Immutable business revision snapshots where revision_id is referenced by glossary_term_revision_head and base_meta_version tracks glossary_term_meta.current_version';
+COMMENT ON COLUMN glossary_term_revision_info.term_id IS 'Stable term ID to which this snapshot belongs';
+COMMENT ON COLUMN glossary_term_revision_info.revision_id IS 'Business revision number within this term, referenced by glossary_term_revision_head.(last_revision, published_revision, candidate_revision), independent of glossary_term_meta.current_version';
+COMMENT ON COLUMN glossary_term_revision_info.base_meta_version IS 'Snapshot of glossary_term_meta.current_version when this revision was created (0 before first publication), checked on publication to prevent overwriting concurrent live updates';
+COMMENT ON COLUMN glossary_term_revision_info.lifecycle IS 'Publication state of this revision: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED';
+COMMENT ON COLUMN glossary_term_revision_info.snapshot IS 'JSON containing the definition, audit fields, synonyms, domain membership and term relationships at capture time';
 
 CREATE TABLE IF NOT EXISTS glossary_term_meta (
     term_id BIGINT NOT NULL PRIMARY KEY,
@@ -1664,7 +1664,7 @@ CREATE TABLE IF NOT EXISTS glossary_term_synonym (
 );
 CREATE INDEX IF NOT EXISTS idx_glossary_synonym ON glossary_term_synonym (metalake_id, synonym_key, deleted_at);
 
-COMMENT ON TABLE glossary_term_meta IS 'glossary term definitions';
+COMMENT ON TABLE glossary_term_meta IS 'Live published glossary term definitions where row concurrency is tracked by current_version (independent of glossary_term_revision_info.revision_id)';
 COMMENT ON COLUMN glossary_term_meta.term_id IS 'globally unique glossary term id';
 COMMENT ON COLUMN glossary_term_meta.metalake_id IS 'owning metalake id';
 COMMENT ON COLUMN glossary_term_meta.name IS 'glossary term display name, preserving case and internal whitespace';
@@ -1675,7 +1675,7 @@ COMMENT ON COLUMN glossary_term_meta.links IS 'documentation links as a JSON arr
 COMMENT ON COLUMN glossary_term_meta.source_ref IS 'optional external source identifier, e.g. "crm:123", case and trailing spaces are significant';
 COMMENT ON COLUMN glossary_term_meta.properties IS 'glossary term properties as a JSON object';
 COMMENT ON COLUMN glossary_term_meta.audit_info IS 'glossary term audit info as a JSON object';
-COMMENT ON COLUMN glossary_term_meta.current_version IS 'glossary term revision, starting at 1 and incremented on update or overwrite';
+COMMENT ON COLUMN glossary_term_meta.current_version IS 'Live row concurrency version starting at 1 and incremented on each live update, referenced by glossary_term_revision_info.base_meta_version and independent of business revision_id';
 COMMENT ON COLUMN glossary_term_meta.deleted_at IS 'soft deletion time in epoch milliseconds, 0 means live';
 
 COMMENT ON TABLE glossary_term_synonym IS 'glossary term synonyms, different terms may share the same synonym';
@@ -1700,7 +1700,7 @@ COMMENT ON TABLE glossary_term_rel IS 'glossary directed broader and canonical r
 COMMENT ON COLUMN glossary_term_rel.metalake_id IS 'owning metalake id';
 COMMENT ON COLUMN glossary_term_rel.from_term_id IS 'child id for BROADER, smaller endpoint id for RELATED';
 COMMENT ON COLUMN glossary_term_rel.to_term_id IS 'parent id for BROADER, larger endpoint id for RELATED';
-COMMENT ON COLUMN glossary_term_rel.rel_type IS 'BROADER or RELATED, e.g. A BROADER B means A is a kind of B';
+COMMENT ON COLUMN glossary_term_rel.rel_type IS 'BROADER, RELATED, CONTAINS or REPLACED_BY (only RELATED is symmetric)';
 COMMENT ON COLUMN glossary_term_rel.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
 
 CREATE TABLE IF NOT EXISTS glossary_hierarchy_lock (
@@ -1749,7 +1749,7 @@ CREATE INDEX IF NOT EXISTS idx_glossary_binding_deleted ON glossary_term_binding
 COMMENT ON TABLE glossary_term_binding IS 'glossary term bindings to metadata objects and semantic-model metrics';
 COMMENT ON COLUMN glossary_term_binding.metalake_id IS 'owning metalake id';
 COMMENT ON COLUMN glossary_term_binding.term_id IS 'bound glossary term id';
-COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, or METRIC)';
+COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, or METRIC)';
 COMMENT ON COLUMN glossary_term_binding.target_id IS 'stable id of the bound metadata object, table column, or semantic-model metric';
 COMMENT ON COLUMN glossary_term_binding.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
 

@@ -34,6 +34,9 @@ import org.apache.gravitino.tag.TagChange;
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY)
 @JsonSubTypes({
+  @JsonSubTypes.Type(
+      value = TagUpdateRequest.AddAllowedValuesRequest.class,
+      name = "addAllowedValues"),
   @JsonSubTypes.Type(value = TagUpdateRequest.RenameTagRequest.class, name = "rename"),
   @JsonSubTypes.Type(
       value = TagUpdateRequest.UpdateTagCommentRequest.class,
@@ -44,6 +47,39 @@ import org.apache.gravitino.tag.TagChange;
       name = "removeProperty")
 })
 public interface TagUpdateRequest extends RESTRequest {
+
+  /** Request to append allowed assignment values to a tag. */
+  @EqualsAndHashCode
+  @ToString
+  class AddAllowedValuesRequest implements TagUpdateRequest {
+    @Getter
+    @JsonProperty("values")
+    private final String[] values;
+
+    /** Constructor for JSON deserialization. */
+    public AddAllowedValuesRequest() {
+      this(null);
+    }
+
+    /**
+     * Creates an append request.
+     *
+     * @param values The allowed values to append.
+     */
+    public AddAllowedValuesRequest(String[] values) {
+      this.values = values == null ? null : values.clone();
+    }
+
+    @Override
+    public TagChange tagChange() {
+      return TagChange.addAllowedValues(values);
+    }
+
+    @Override
+    public void validate() {
+      tagChange();
+    }
+  }
 
   /**
    * Returns the tag change.

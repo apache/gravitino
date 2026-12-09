@@ -40,6 +40,15 @@ public interface Tag extends Auditable {
   String PROPERTY_COLOR = "color";
 
   /**
+   * A reserved boolean property enabling up to ten assignment values per object. The default is
+   * false (one value). Once enabled, this property cannot be disabled or removed.
+   */
+  String PROPERTY_MULTI_VALUE = "multiValue";
+
+  /** The maximum number of distinct assignment values per object for a multi-value tag. */
+  int MAX_ASSIGNMENT_VALUES = 10;
+
+  /**
    * @return The name of the tag.
    */
   String name();
