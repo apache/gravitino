@@ -233,7 +233,6 @@ public class ContainerSuite implements Closeable {
     }
   }
 
-
   public void startHiveContainer() {
     startHiveContainer(ImmutableMap.of());
   }
