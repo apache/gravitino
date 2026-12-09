@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.stream.Collectors;
 import lombok.Value;
@@ -51,7 +52,8 @@ import org.slf4j.LoggerFactory;
  * Base strategy handler that provides common expression evaluation and statistics handling.
  *
  * <p>Subclasses supply strategy-specific logic while relying on the shared context, statistics
- * normalization, and expression evaluation utilities.
+ * normalization, and expression evaluation utilities. Override {@link #prepareContext} when the
+ * strategy must adapt or reject inputs before trigger/score evaluation.
  */
 public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
 
@@ -61,6 +63,7 @@ public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
       (a, b) -> Long.compare(b.score(), a.score());
 
   private final ExpressionEvaluator expressionEvaluator;
+  private boolean contextReady;
   private Strategy strategy;
   private List<StatisticEntry<?>> tableStatistics;
   private Map<PartitionPath, List<StatisticEntry<?>>> partitionStatistics;
@@ -80,17 +83,40 @@ public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
 
   @Override
   public void initialize(StrategyHandlerContext context) {
-    Preconditions.checkArgument(context.tableMetadata().isPresent(), "Table metadata is null");
-    this.tableMetadata = context.tableMetadata().get();
-    this.nameIdentifier = context.nameIdentifier();
-    this.strategy = context.strategy();
-    this.tableStatistics = context.tableStatistics();
-    this.partitionStatistics = context.partitionStatistics();
+    contextReady = false;
+    Optional<StrategyHandlerContext> prepared = prepareContext(context);
+    if (prepared.isEmpty()) {
+      return;
+    }
+    StrategyHandlerContext readyContext = prepared.get();
+    Preconditions.checkArgument(readyContext.tableMetadata().isPresent(), "Table metadata is null");
+    this.tableMetadata = readyContext.tableMetadata().get();
+    this.nameIdentifier = readyContext.nameIdentifier();
+    this.strategy = readyContext.strategy();
+    this.tableStatistics = readyContext.tableStatistics();
+    this.partitionStatistics = readyContext.partitionStatistics();
     this.metadataAndRulesContext = buildMetadataAndRulesContext();
+    contextReady = true;
+  }
+
+  /**
+   * Optionally adapts or rejects the recommender context before expression evaluation.
+   *
+   * <p>Returning empty skips this table ({@link #shouldTrigger()} is false and {@link #evaluate()}
+   * returns {@link StrategyEvaluation#NO_EXECUTION}). The default passes the context through.
+   *
+   * @param context raw handler context from the recommender
+   * @return context used for trigger/score evaluation, or empty to skip
+   */
+  protected Optional<StrategyHandlerContext> prepareContext(StrategyHandlerContext context) {
+    return Optional.of(context);
   }
 
   @Override
   public boolean shouldTrigger() {
+    if (!contextReady) {
+      return false;
+    }
     if (isPartitionTable()) {
       return shouldTriggerForPartitionTable();
     }
@@ -99,6 +125,9 @@ public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
 
   @Override
   public StrategyEvaluation evaluate() {
+    if (!contextReady) {
+      return StrategyEvaluation.NO_EXECUTION;
+    }
     if (isPartitionTable()) {
       return evaluateForPartitionTable();
     }
