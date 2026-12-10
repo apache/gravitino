@@ -41,6 +41,7 @@ import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -145,6 +146,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   private static final String CATALOG_PLACEHOLDER = "{{catalog}}";
   private static final String PROBE_UNSUPPORTED = "probe unsupported";
   private static final String PROBE_UNSUPPORTED_DETAIL_PREFIX = PROBE_UNSUPPORTED + ":";
+  private static final long LIFECYCLE_RECOVERY_DELAY_MINUTES = 5L;
 
   // location placeholder pattern format: {{placeholder}}
   private static final Pattern LOCATION_PLACEHOLDER_PATTERN = Pattern.compile("\\{\\{(.*?)\\}\\}");
@@ -350,6 +352,11 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                     catalogMetricsSource.getMetricRegistry(), FILESYSTEM_CACHE));
       }
       this.fileSystemCache = cacheBuilder.build();
+      scheduler.scheduleWithFixedDelay(
+          this::recoverStaleFilesets,
+          LIFECYCLE_RECOVERY_DELAY_MINUTES,
+          LIFECYCLE_RECOVERY_DELAY_MINUTES,
+          TimeUnit.MINUTES);
     }
 
     this.catalogStorageLocations = getAndCheckCatalogStorageLocations(config);
@@ -371,6 +378,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       List<FilesetEntity> filesets =
           store.list(namespace, FilesetEntity.class, Entity.EntityType.FILESET);
       return filesets.stream()
+          .filter(fileset -> fileset.state() == FilesetEntity.State.ACTIVE)
           .map(f -> NameIdentifier.of(namespace, f.name()))
           .toArray(NameIdentifier[]::new);
     } catch (IOException e) {
@@ -383,6 +391,9 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     try {
       FilesetEntity filesetEntity =
           store.get(ident, Entity.EntityType.FILESET, FilesetEntity.class);
+      if (filesetEntity.state() != FilesetEntity.State.ACTIVE) {
+        throw new NoSuchFilesetException(FILESET_DOES_NOT_EXIST_MSG, ident);
+      }
 
       return FilesetImpl.builder()
           .withName(ident.name())
@@ -541,6 +552,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     properties = setDefaultLocationIfAbsent(properties, filesetPaths);
 
     ImmutableMap.Builder<String, Path> filesetPathsBuilder = ImmutableMap.builder();
+    Map<String, String> formattedStorageLocations = null;
+    FilesetEntity filesetEntity = null;
     if (disableFSOps) {
       filesetPaths.forEach(
           (locationName, location) -> {
@@ -608,6 +621,20 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           }
         }
 
+        formattedStorageLocations =
+            Maps.transformValues(filesetPathsBuilder.build(), Path::toString);
+        validateLocationHierarchy(
+            Maps.transformValues(schemaPaths, Path::toString), formattedStorageLocations);
+        filesetEntity =
+            createFilesetEntity(
+                ident,
+                comment,
+                type,
+                formattedStorageLocations,
+                properties,
+                stringIdFor(properties));
+        persistCreatingFileset(filesetEntity, ident, schemaIdent);
+
         for (Map.Entry<String, Path> entry : filesetPathsBuilder.build().entrySet()) {
           Path formalizePath = entry.getValue();
           FileSystem fs =
@@ -642,45 +669,20 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       }
     }
 
-    Map<String, String> formattedStorageLocations =
-        Maps.transformValues(filesetPathsBuilder.build(), Path::toString);
-    validateLocationHierarchy(
-        Maps.transformValues(schemaPaths, Path::toString), formattedStorageLocations);
-
-    StringIdentifier stringId = StringIdentifier.fromProperties(properties);
-    Preconditions.checkArgument(stringId != null, "Property String identifier should not be null");
-
-    FilesetEntity filesetEntity =
-        FilesetEntity.builder()
-            .withName(ident.name())
-            .withId(stringId.id())
-            .withNamespace(ident.namespace())
-            .withComment(comment)
-            .withFilesetType(type)
-            // Store the storageLocation to the store. If the "storageLocation" is null for managed
-            // fileset, Gravitino will get and store the location based on the catalog/schema's
-            // location and store it to the store.
-            .withStorageLocations(formattedStorageLocations)
-            .withProperties(properties)
-            .withAuditInfo(
-                AuditInfo.builder()
-                    .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
-                    .withCreateTime(Instant.now())
-                    .build())
-            .build();
+    if (filesetEntity == null) {
+      formattedStorageLocations = Maps.transformValues(filesetPathsBuilder.build(), Path::toString);
+      validateLocationHierarchy(
+          Maps.transformValues(schemaPaths, Path::toString), formattedStorageLocations);
+      filesetEntity =
+          createFilesetEntity(
+              ident, comment, type, formattedStorageLocations, properties, stringIdFor(properties));
+      persistCreatingFileset(filesetEntity, ident, schemaIdent);
+    }
 
     try {
-      // The existence check is advisory; the strict insert decides concurrent creates.
-      store.put(filesetEntity, false /* overwrite */);
-    } catch (EntityAlreadyExistsException exception) {
-      throw new FilesetAlreadyExistsException(exception, "Fileset %s already exists", ident);
-    } catch (NoSuchEntityException exception) {
-      // The schema can disappear after the check near the start of this method. The relational
-      // store detects that race while taking the parent-schema lock; translate its storage-level
-      // exception into the catalog API's documented missing-schema exception.
-      throw new NoSuchSchemaException(exception, SCHEMA_DOES_NOT_EXIST_MSG, schemaIdent);
+      promoteFilesetToActive(ident);
     } catch (IOException ioe) {
-      throw ExceptionMessages.wrap("Failed to create fileset " + ident, ioe);
+      throw ExceptionMessages.wrap("Failed to activate fileset " + ident, ioe);
     }
 
     return FilesetImpl.builder()
@@ -691,6 +693,49 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         .withProperties(filesetEntity.properties())
         .withAuditInfo(filesetEntity.auditInfo())
         .build();
+  }
+
+  private StringIdentifier stringIdFor(Map<String, String> properties) {
+    StringIdentifier stringId = StringIdentifier.fromProperties(properties);
+    Preconditions.checkArgument(stringId != null, "Property String identifier should not be null");
+    return stringId;
+  }
+
+  private FilesetEntity createFilesetEntity(
+      NameIdentifier ident,
+      String comment,
+      Fileset.Type type,
+      Map<String, String> formattedStorageLocations,
+      Map<String, String> properties,
+      StringIdentifier stringId) {
+    return FilesetEntity.builder()
+        .withName(ident.name())
+        .withId(stringId.id())
+        .withNamespace(ident.namespace())
+        .withComment(comment)
+        .withFilesetType(type)
+        .withStorageLocations(formattedStorageLocations)
+        .withProperties(properties)
+        .withState(FilesetEntity.State.CREATING)
+        .withAuditInfo(
+            AuditInfo.builder()
+                .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
+                .withCreateTime(Instant.now())
+                .build())
+        .build();
+  }
+
+  private void persistCreatingFileset(
+      FilesetEntity filesetEntity, NameIdentifier ident, NameIdentifier schemaIdent) {
+    try {
+      store.put(filesetEntity, false /* overwrite */);
+    } catch (EntityAlreadyExistsException exception) {
+      throw new FilesetAlreadyExistsException(exception, "Fileset %s already exists", ident);
+    } catch (NoSuchEntityException exception) {
+      throw new NoSuchSchemaException(exception, SCHEMA_DOES_NOT_EXIST_MSG, schemaIdent);
+    } catch (IOException ioe) {
+      throw ExceptionMessages.wrap("Failed to create fileset " + ident, ioe);
+    }
   }
 
   private Map<String, String> setDefaultLocationIfAbsent(
@@ -1094,35 +1139,82 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
   private Optional<FilesetEntity> dropFilesetAndGet(NameIdentifier ident) {
     try {
-      // The relational store runs this cleanup after the metadata CAS wins but before committing
-      // its transaction. The callback therefore sees the exact deleted snapshot, and an I/O
-      // failure can still restore the metadata so the caller may fix permissions and retry.
-      //
-      // The price is that the recursive storage delete runs inside that transaction, holding the
-      // fileset rows and a pooled connection for as long as the filesystem takes. Dropping a
-      // fileset with a very large tree is therefore a slow write for that fileset, and enough
-      // concurrent drops can hold up the connection pool.
-      return store.deleteAndGet(
-          ident,
-          Entity.EntityType.FILESET,
-          FilesetEntity.class,
-          filesetEntity -> {
-            if (!disableFSOps && filesetEntity.filesetType() == Fileset.Type.MANAGED) {
-              try {
-                deleteManagedFilesetStorage(ident, filesetEntity);
-              } catch (IOException ioe) {
-                throw new UncheckedIOException(ioe);
-              }
-            }
-          });
+      FilesetEntity filesetEntity =
+          store.update(
+              ident,
+              FilesetEntity.class,
+              Entity.EntityType.FILESET,
+              existing -> withFilesetState(existing, FilesetEntity.State.DELETING));
+      if (!disableFSOps && filesetEntity.filesetType() == Fileset.Type.MANAGED) {
+        deleteManagedFilesetStorage(ident, filesetEntity);
+      }
+      store.delete(ident, Entity.EntityType.FILESET);
+      return Optional.of(filesetEntity);
     } catch (NoSuchEntityException ne) {
       LOG.warn("Fileset {} does not exist", ident);
       return Optional.empty();
-    } catch (UncheckedIOException uioe) {
-      throw ExceptionMessages.wrap("Failed to delete fileset " + ident, uioe.getCause());
     } catch (IOException ioe) {
       throw ExceptionMessages.wrap("Failed to delete fileset " + ident, ioe);
     }
+  }
+
+  private void recoverStaleFilesets() {
+    Instant cutoff = Instant.now().minus(Duration.ofMinutes(LIFECYCLE_RECOVERY_DELAY_MINUTES));
+    String metalakeName = catalogInfo.namespace().level(0);
+    Namespace schemaNamespace = NamespaceUtil.ofSchema(metalakeName, catalogInfo.name());
+    try {
+      for (SchemaEntity schema :
+          store.list(schemaNamespace, SchemaEntity.class, Entity.EntityType.SCHEMA)) {
+        Namespace filesetNamespace =
+            NamespaceUtil.ofFileset(metalakeName, catalogInfo.name(), schema.name());
+        for (FilesetEntity fileset :
+            store.list(filesetNamespace, FilesetEntity.class, Entity.EntityType.FILESET)) {
+          if (fileset.state() == FilesetEntity.State.ACTIVE
+              || fileset.auditInfo().createTime().isAfter(cutoff)) {
+            continue;
+          }
+          try {
+            dropFilesetAndGet(fileset.nameIdentifier())
+                .ifPresent(
+                    deleted -> secretManager.deleteSecretsFromProperties(deleted.properties()));
+          } catch (RuntimeException recoveryFailure) {
+            LOG.warn(
+                "Failed to recover fileset {} lifecycle state",
+                fileset.nameIdentifier(),
+                recoveryFailure);
+          }
+        }
+      }
+    } catch (IOException ioe) {
+      LOG.warn("Failed to scan filesets for lifecycle recovery", ioe);
+    }
+  }
+
+  private void promoteFilesetToActive(NameIdentifier ident) throws IOException {
+    store.update(
+        ident,
+        FilesetEntity.class,
+        Entity.EntityType.FILESET,
+        existing -> {
+          if (existing.state() != FilesetEntity.State.CREATING) {
+            throw new IllegalStateException("Fileset " + ident + " is not in the CREATING state");
+          }
+          return withFilesetState(existing, FilesetEntity.State.ACTIVE);
+        });
+  }
+
+  private FilesetEntity withFilesetState(FilesetEntity filesetEntity, FilesetEntity.State state) {
+    return FilesetEntity.builder()
+        .withId(filesetEntity.id())
+        .withName(filesetEntity.name())
+        .withNamespace(filesetEntity.namespace())
+        .withComment(filesetEntity.comment())
+        .withFilesetType(filesetEntity.filesetType())
+        .withStorageLocations(filesetEntity.storageLocations())
+        .withProperties(filesetEntity.properties())
+        .withAuditInfo(filesetEntity.auditInfo())
+        .withState(state)
+        .build();
   }
 
   private void validateLocationHierarchy(

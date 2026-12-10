@@ -38,6 +38,16 @@ import org.apache.gravitino.file.Fileset;
 @ToString
 public class FilesetEntity implements Entity, Auditable, HasIdentifier {
 
+  /** Lifecycle states used while synchronizing fileset metadata with storage. */
+  public enum State {
+    /** The fileset metadata and storage are ready for use. */
+    ACTIVE,
+    /** The metadata row exists while storage locations are being created. */
+    CREATING,
+    /** The metadata row is retained while storage locations are being removed. */
+    DELETING
+  }
+
   public static final Field ID =
       Field.required("id", Long.class, "The unique id of the fileset entity.");
   public static final Field NAME =
@@ -56,6 +66,8 @@ public class FilesetEntity implements Entity, Auditable, HasIdentifier {
       Field.required("audit_info", AuditInfo.class, "The audit details of the fileset entity.");
   public static final Field PROPERTIES =
       Field.optional("properties", Map.class, "The properties of the fileset entity.");
+  public static final Field STATE =
+      Field.required("state", State.class, "The lifecycle state of the fileset entity.");
 
   private Long id;
 
@@ -72,6 +84,8 @@ public class FilesetEntity implements Entity, Auditable, HasIdentifier {
   private AuditInfo auditInfo;
 
   private Map<String, String> properties;
+
+  private State state = State.ACTIVE;
 
   private FilesetEntity() {}
 
@@ -90,6 +104,7 @@ public class FilesetEntity implements Entity, Auditable, HasIdentifier {
     fields.put(STORAGE_LOCATIONS, storageLocations);
     fields.put(AUDIT_INFO, auditInfo);
     fields.put(PROPERTIES, properties);
+    fields.put(STATE, state);
 
     return Collections.unmodifiableMap(fields);
   }
@@ -185,6 +200,15 @@ public class FilesetEntity implements Entity, Auditable, HasIdentifier {
     return properties;
   }
 
+  /**
+   * Returns the lifecycle state of the fileset entity.
+   *
+   * @return The lifecycle state.
+   */
+  public State state() {
+    return state;
+  }
+
   @Override
   public void validate() throws IllegalArgumentException {
     Entity.super.validate();
@@ -215,12 +239,13 @@ public class FilesetEntity implements Entity, Auditable, HasIdentifier {
         && Objects.equals(type, that.type)
         && Objects.equals(storageLocations, that.storageLocations)
         && Objects.equals(auditInfo, that.auditInfo)
-        && Objects.equals(properties, that.properties);
+        && Objects.equals(properties, that.properties)
+        && Objects.equals(state, that.state);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(id, name, comment, type, storageLocations, auditInfo, properties);
+    return Objects.hash(id, name, comment, type, storageLocations, auditInfo, properties, state);
   }
 
   public static class Builder {
@@ -316,6 +341,17 @@ public class FilesetEntity implements Entity, Auditable, HasIdentifier {
      */
     public Builder withProperties(Map<String, String> properties) {
       fileset.properties = properties;
+      return this;
+    }
+
+    /**
+     * Sets the lifecycle state of the fileset entity.
+     *
+     * @param state The lifecycle state.
+     * @return The builder instance.
+     */
+    public Builder withState(State state) {
+      fileset.state = state;
       return this;
     }
 

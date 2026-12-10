@@ -29,6 +29,7 @@ public class FilesetPO {
   private Long catalogId;
   private Long schemaId;
   private String type;
+  private String state;
   private String auditInfo;
   private Long currentVersion;
   private Long lastVersion;
@@ -58,6 +59,15 @@ public class FilesetPO {
 
   public String getType() {
     return type;
+  }
+
+  /**
+   * Returns the lifecycle state of the fileset.
+   *
+   * @return the lifecycle state
+   */
+  public String getState() {
+    return state;
   }
 
   public String getAuditInfo() {
@@ -104,6 +114,7 @@ public class FilesetPO {
         && Objects.equal(getCatalogId(), filesetPO.getCatalogId())
         && Objects.equal(getSchemaId(), filesetPO.getSchemaId())
         && Objects.equal(getType(), filesetPO.getType())
+        && Objects.equal(getState(), filesetPO.getState())
         && Objects.equal(getAuditInfo(), filesetPO.getAuditInfo())
         && Objects.equal(getCurrentVersion(), filesetPO.getCurrentVersion())
         && Objects.equal(getLastVersion(), filesetPO.getLastVersion())
@@ -121,6 +132,7 @@ public class FilesetPO {
         getCatalogId(),
         getSchemaId(),
         getType(),
+        getState(),
         getAuditInfo(),
         getCurrentVersion(),
         getLastVersion(),
@@ -163,6 +175,17 @@ public class FilesetPO {
 
     public FilesetPO.Builder withType(String type) {
       filesetPO.type = type;
+      return this;
+    }
+
+    /**
+     * Sets the lifecycle state of the fileset.
+     *
+     * @param state the lifecycle state
+     * @return the builder instance
+     */
+    public FilesetPO.Builder withState(String state) {
+      filesetPO.state = state;
       return this;
     }
 
