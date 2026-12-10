@@ -317,7 +317,7 @@ public abstract class TestBaseCatalog {
   }
 
   @Test
-  public void testDropTableDoesNotDropViewAfterTheTableIsDropped() throws Exception {
+  void testDropTableDoesNotDropViewAfterTheTableIsDropped() throws Exception {
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
     Mockito.when(tableCatalog.dropTable(NameIdentifier.of("db", "tbl"))).thenReturn(true);
@@ -329,14 +329,14 @@ public abstract class TestBaseCatalog {
     catalog.dropTable(tablePath, false);
     catalog.dropTable(tablePath, true);
 
-    // Each drop of the table is one request; no request for a view of the same name follows.
+    // Each call drops the table and skips the view operation.
     Mockito.verify(tableCatalog, Mockito.times(2)).dropTable(NameIdentifier.of("db", "tbl"));
     Mockito.verify(viewCatalog, Mockito.never()).dropView(Mockito.any());
     Assertions.assertEquals(ImmutableList.of(tablePath, tablePath), catalog.invalidatedTables);
   }
 
   @Test
-  public void testDropTableSucceedsWhenDroppingAViewWouldFail() throws Exception {
+  void testDropTableSucceedsWhenDroppingAViewWouldFail() throws Exception {
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
     Mockito.when(tableCatalog.dropTable(Mockito.any())).thenReturn(true);
@@ -356,7 +356,7 @@ public abstract class TestBaseCatalog {
   }
 
   @Test
-  public void testDropTableDropsAViewWhenNoTableIsDropped() throws Exception {
+  void testDropTableDropsAViewWhenNoTableIsDropped() throws Exception {
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
     Mockito.when(viewCatalog.dropView(NameIdentifier.of("db", "v"))).thenReturn(true);
@@ -373,7 +373,7 @@ public abstract class TestBaseCatalog {
   }
 
   @Test
-  public void testDropTableDropsAViewWithIgnoreIfNotExists() throws Exception {
+  void testDropTableDropsAViewWithIgnoreIfNotExists() throws Exception {
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
     Mockito.when(viewCatalog.dropView(NameIdentifier.of("db", "v"))).thenReturn(true);
@@ -389,7 +389,7 @@ public abstract class TestBaseCatalog {
   }
 
   @Test
-  public void testDropTableFailsWhenDroppingAViewFails() throws Exception {
+  void testDropTableFailsWhenDroppingAViewFails() throws Exception {
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
     RuntimeException failure = new RuntimeException("the request to drop the view failed");
@@ -414,7 +414,7 @@ public abstract class TestBaseCatalog {
   }
 
   @Test
-  public void testDropTableWhenNeitherATableNorAViewExists() throws Exception {
+  void testDropTableWhenNeitherATableNorAViewExists() throws Exception {
     TestableBaseCatalog catalog =
         new TestableBaseCatalog(
             Mockito.mock(AbstractCatalog.class),
@@ -427,7 +427,7 @@ public abstract class TestBaseCatalog {
   }
 
   @Test
-  public void testDropTableWhenTheCatalogDoesNotSupportViews() throws Exception {
+  void testDropTableWhenTheCatalogDoesNotSupportViews() throws Exception {
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     Catalog gravitinoCatalog = Mockito.mock(Catalog.class);
     Mockito.when(gravitinoCatalog.asTableCatalog()).thenReturn(tableCatalog);
@@ -450,7 +450,7 @@ public abstract class TestBaseCatalog {
   }
 
   @Test
-  public void testDropTableWhenDroppingAViewIsUnsupported() throws Exception {
+  void testDropTableWhenDroppingAViewIsUnsupported() throws Exception {
     TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
     ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
     Mockito.when(viewCatalog.dropView(Mockito.any()))
