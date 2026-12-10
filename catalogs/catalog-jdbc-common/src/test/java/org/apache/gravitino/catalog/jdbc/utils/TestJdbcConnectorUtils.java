@@ -18,8 +18,11 @@
  */
 package org.apache.gravitino.catalog.jdbc.utils;
 
+import java.sql.Connection;
+import java.sql.Statement;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 public class TestJdbcConnectorUtils {
 
@@ -91,5 +94,47 @@ public class TestJdbcConnectorUtils {
 
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> JdbcConnectorUtils.unescapeSqlLiteral(value, '`'));
+  }
+
+  @Test
+  void testExecuteUpdateAppliesAPositiveStatementTimeout() throws Exception {
+    Connection connection = Mockito.mock(Connection.class);
+    Statement statement = Mockito.mock(Statement.class);
+    Mockito.when(connection.createStatement()).thenReturn(statement);
+    Mockito.when(statement.executeUpdate(Mockito.anyString())).thenReturn(0);
+
+    JdbcConnectorUtils.executeUpdate(connection, "DROP TABLE t", 7);
+
+    Mockito.verify(statement).setQueryTimeout(7);
+    Mockito.verify(statement).executeUpdate("DROP TABLE t");
+    Mockito.verify(statement).close();
+  }
+
+  @Test
+  void testExecuteUpdateSkipsTheTimeoutWhenNonPositive() throws Exception {
+    for (int timeout : new int[] {0, -1}) {
+      Connection connection = Mockito.mock(Connection.class);
+      Statement statement = Mockito.mock(Statement.class);
+      Mockito.when(connection.createStatement()).thenReturn(statement);
+      Mockito.when(statement.executeUpdate(Mockito.anyString())).thenReturn(0);
+
+      JdbcConnectorUtils.executeUpdate(connection, "DROP TABLE t", timeout);
+
+      Mockito.verify(statement, Mockito.never()).setQueryTimeout(Mockito.anyInt());
+      Mockito.verify(statement).executeUpdate("DROP TABLE t");
+    }
+  }
+
+  @Test
+  void testTwoArgExecuteUpdateAppliesNoTimeout() throws Exception {
+    Connection connection = Mockito.mock(Connection.class);
+    Statement statement = Mockito.mock(Statement.class);
+    Mockito.when(connection.createStatement()).thenReturn(statement);
+    Mockito.when(statement.executeUpdate(Mockito.anyString())).thenReturn(0);
+
+    JdbcConnectorUtils.executeUpdate(connection, "DROP TABLE t");
+
+    Mockito.verify(statement, Mockito.never()).setQueryTimeout(Mockito.anyInt());
+    Mockito.verify(statement).executeUpdate("DROP TABLE t");
   }
 }
