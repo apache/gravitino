@@ -941,7 +941,8 @@ components:
           items:
             type: string
         replacedBy:
-          description: Visible designated successor, when assigned. Historical reads use the saved identity.
+          description: Visible designated successor of a deprecated term. Leaving DEPRECATED clears the live reference.
+            Historical reads use the identity saved in that revision.
           type: string
         narrower:
           type: array
@@ -1226,6 +1227,8 @@ components:
                     enum:
                       - setReplacement
                   replacement:
+                    description: Name of a visible, approved successor in the same metalake.
+                      May accompany setStatus to DEPRECATED in the same atomic update.
                     type: string
               - type: object
                 required:

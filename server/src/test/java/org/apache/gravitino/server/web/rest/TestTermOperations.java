@@ -75,6 +75,7 @@ import org.apache.gravitino.glossary.GlossaryOperations.RelationDirection;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.glossary.TermBinding;
+import org.apache.gravitino.glossary.TermChange;
 import org.apache.gravitino.glossary.TermPublication;
 import org.apache.gravitino.glossary.TermSpec;
 import org.apache.gravitino.json.JsonUtils;
@@ -643,6 +644,54 @@ public class TestTermOperations extends BaseOperationsTest {
       assertTrue(message.contains("expected BROADER or NARROWER"), message);
     }
     verifyNoInteractions(dispatcher);
+  }
+
+  @Test
+  void testDeprecateWithReplacementOverHttp() throws Exception {
+    TermDTO term =
+        JsonUtils.objectMapper()
+            .readValue(
+                """
+        {"name":"Old","status":"DEPRECATED","replacedBy":"Next"}
+        """,
+                TermDTO.class);
+    when(dispatcher.alterTerm(
+            "test",
+            "Old",
+            "token",
+            new TermChange[] {
+              TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+              TermChange.setReplacement("Next")
+            }))
+        .thenReturn(term);
+    try (Response response =
+        target(BASE + "/Old")
+            .request()
+            .put(
+                Entity.json(
+                    """
+        {"expectedRevision":"token","updates":[{"@type":"setStatus","status":"DEPRECATED"},
+        {"@type":"setReplacement","replacement":"Next"}]}
+        """))) {
+      assertEquals(200, response.getStatus());
+      assertEquals("Next", response.readEntity(TermResponse.class).getTerm().getReplacedBy());
+    }
+
+    when(dispatcher.getTerm("test", "Old", null))
+        .thenReturn(
+            JsonUtils.objectMapper()
+                .readValue(
+                    """
+        {"name":"Old","status":"DEPRECATED"}
+        """, TermDTO.class));
+    try (Response response = target(BASE + "/Old").request().get()) {
+      assertEquals(200, response.getStatus());
+      assertFalse(
+          JsonUtils.objectMapper()
+              .readTree(response.readEntity(String.class))
+              .get("term")
+              .has("replacedBy"));
+    }
   }
 
   @Test

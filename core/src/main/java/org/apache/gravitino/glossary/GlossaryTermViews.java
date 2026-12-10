@@ -276,6 +276,7 @@ public final class GlossaryTermViews {
                 () -> access,
                 Set.of(),
                 null,
+                snapshot.replacedBy(),
                 manager.unrestrictedHistory()));
   }
 
@@ -381,7 +382,13 @@ public final class GlossaryTermViews {
     Set<Long> children = GlossaryTermRelService.getInstance().listNarrower(lake, term.id());
     OwnerDTO owner = owners(metalake, Map.of(term.id(), term.nameIdentifier())).get(term.name());
     return projectRevision(
-        snapshot, term, () -> manager.accessForMetalake(metalake), children, owner, false);
+        snapshot,
+        term,
+        () -> manager.accessForMetalake(metalake),
+        children,
+        owner,
+        snapshot.effectiveReplacement(),
+        false);
   }
 
   private TermDTO projectRevision(
@@ -390,12 +397,13 @@ public final class GlossaryTermViews {
       Supplier<GlossaryAccess> accessSupplier,
       Set<Long> children,
       @Nullable OwnerDTO owner,
+      @Nullable Long replacement,
       boolean includeRetired) {
     Set<Long> endpoints = new HashSet<>(children);
     endpoints.addAll(snapshot.broader());
     endpoints.addAll(snapshot.related());
     endpoints.addAll(snapshot.contains());
-    if (snapshot.replacedBy() != null) endpoints.add(snapshot.replacedBy());
+    if (replacement != null) endpoints.add(replacement);
     Map<Long, String> visible = new HashMap<>();
     if (includeRetired) {
       visible.putAll(snapshot.referenceNames());
@@ -422,7 +430,7 @@ public final class GlossaryTermViews {
         null,
         null,
         visibleRelationNames(snapshot.contains(), visible),
-        snapshot.replacedBy() == null ? null : visible.get(snapshot.replacedBy()));
+        replacement == null ? null : visible.get(replacement));
   }
 
   private TermDTO[] projectTermSnapshots(
@@ -520,7 +528,9 @@ public final class GlossaryTermViews {
                     lookup == null ? null : lookup.matches(term),
                     previews.get(term.id()),
                     visibleRelationNames(contains.getOrDefault(term.id(), List.of()), names),
-                    names.get(replacements.get(term.id()))))
+                    term.status() == GlossaryTerm.Status.DEPRECATED
+                        ? names.get(replacements.get(term.id()))
+                        : null))
         .toArray(TermDTO[]::new);
   }
 
