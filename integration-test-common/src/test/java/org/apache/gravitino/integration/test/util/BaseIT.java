@@ -499,8 +499,12 @@ public class BaseIT {
     if (testMode != null && testMode.equals(ITUtils.EMBEDDED_TEST_MODE) && miniGravitino != null) {
       miniGravitino.stop();
     } else {
-      GravitinoITUtils.stopGravitinoServer();
-      recoverGravitinoServerConfig();
+      try {
+        // Fails the teardown if the server is still running.
+        GravitinoITUtils.stopGravitinoServer();
+      } finally {
+        recoverGravitinoServerConfig();
+      }
     }
     if (client != null) {
       client.close();

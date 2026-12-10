@@ -59,6 +59,29 @@ public class TestServerConfig {
   }
 
   @Test
+  public void testServiceShutdownTimeoutIgnoresServerKeyWhenServiceKeyIsSet() {
+    ServerConfig config = new ServerConfig(false);
+    Properties properties = new Properties();
+    properties.setProperty(ServerConfig.SERVER_SHUTDOWN_TIMEOUT.getKey(), "0");
+    properties.setProperty(SERVICE_PREFIX + ServerConfig.SHUTDOWN_TIMEOUT_KEY, "12000");
+    config.loadFromProperties(properties);
+
+    Assertions.assertEquals(12000, ServerConfig.getServiceShutdownTimeout(config, SERVICE_PREFIX));
+  }
+
+  @Test
+  public void testServiceShutdownTimeoutRejectsInvalidServerKey() {
+    ServerConfig config = new ServerConfig(false);
+    Properties properties = new Properties();
+    properties.setProperty(ServerConfig.SERVER_SHUTDOWN_TIMEOUT.getKey(), "0");
+    config.loadFromProperties(properties);
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> ServerConfig.getServiceShutdownTimeout(config, SERVICE_PREFIX));
+  }
+
+  @Test
   public void testServiceShutdownTimeoutRejectsInvalidValue() {
     ServerConfig config = new ServerConfig(false);
     Properties properties = new Properties();

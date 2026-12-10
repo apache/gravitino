@@ -154,6 +154,16 @@ else
   export JAVA_RUNNER=java
 fi
 
+# Returns 0 if the process is still running. A zombie, a process that has exited but whose
+# parent has not reaped it yet, counts as stopped: "kill -0" still succeeds for it.
+function is_process_running() {
+  local pid=$1
+  kill -0 "${pid}" > /dev/null 2>&1 || return 1
+  local state
+  state=$(ps -o stat= -p "${pid}" 2> /dev/null)
+  [[ -n "${state}" && "${state}" != Z* ]]
+}
+
 # Stops one process by PID: sends SIGTERM, waits up to the timeout (in seconds) for it to exit,
 # then sends SIGKILL. Only this PID is signalled, so a process started meanwhile is not touched.
 # Returns 0 once the process has exited, 1 if it is still running.
@@ -163,7 +173,7 @@ function stop_process_and_wait() {
   local deadline=$(( $(date "+%s") + timeout ))
 
   kill "${pid}" > /dev/null 2>&1
-  while kill -0 "${pid}" > /dev/null 2>&1; do
+  while is_process_running "${pid}"; do
     if [[ $(date "+%s") -ge ${deadline} ]]; then
       kill -9 "${pid}" > /dev/null 2>&1
       break
@@ -174,7 +184,7 @@ function stop_process_and_wait() {
   # SIGKILL is asynchronous, so confirm that the process is gone.
   local attempt
   for attempt in $(seq 1 25); do
-    if ! kill -0 "${pid}" > /dev/null 2>&1; then
+    if ! is_process_running "${pid}"; then
       return 0
     fi
     sleep 0.2

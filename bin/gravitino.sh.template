@@ -70,10 +70,12 @@ function found_gravitino_server_pid() {
 }
 
 function wait_for_gravitino_server_to_die() {
-  # Stop the processes found now, by PID, so that a server started meanwhile is not killed.
+  # Stop only the given PIDs, found once by the caller, so that a server started meanwhile is not
+  # signalled.
+  local pids=$1
   local pid
   local result=0
-  for pid in $(found_gravitino_server_pid); do
+  for pid in ${pids}; do
     if [[ "${pid}" =~ ^[0-9]+$ ]]; then
       stop_process_and_wait "${pid}" 10 || result=1
     fi
@@ -115,14 +117,14 @@ function run() {
 }
 
 function stop() {
-  local pid
+  local pids
 
-  pid=$(found_gravitino_server_pid)
+  pids=$(found_gravitino_server_pid)
 
-  if [[ -z "${pid}" ]]; then
+  if [[ -z "${pids}" ]]; then
     echo "Gravitino Server is not running"
   else
-    if wait_for_gravitino_server_to_die; then
+    if wait_for_gravitino_server_to_die "${pids}"; then
       echo "Gravitino Server stop"
     else
       echo "Gravitino Server did not stop"
@@ -208,8 +210,7 @@ case "${1}" in
     stop
     ;;
   restart)
-    stop
-    start
+    stop && start
     ;;
   status)
     check_process_status

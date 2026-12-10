@@ -75,6 +75,9 @@ public class GravitinoIcebergRESTServer {
         !serverConfig.get(Configs.ENABLE_AUTHORIZATION),
         "Iceberg REST server standalone mode doesn't support authorization.");
     GravitinoIcebergRESTServer icebergRESTServer = new GravitinoIcebergRESTServer(serverConfig);
+    // Read the shutdown timeout now, so that an invalid value fails at startup and not on SIGTERM.
+    int shutdownTimeoutMs =
+        ServerConfig.getServiceShutdownTimeout(serverConfig, IcebergConfig.ICEBERG_CONFIG_PREFIX);
     icebergRESTServer.initialize();
 
     try {
@@ -88,12 +91,7 @@ public class GravitinoIcebergRESTServer {
     ServerShutdownWaiter shutdownWaiter = new ServerShutdownWaiter();
     // Keep the JVM alive until the main thread has stopped the server, or the timeout passes.
     Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(
-                () ->
-                    shutdownWaiter.awaitStopped(
-                        ServerConfig.getServiceShutdownTimeout(
-                            serverConfig, IcebergConfig.ICEBERG_CONFIG_PREFIX))));
+        .addShutdownHook(new Thread(() -> shutdownWaiter.awaitStopped(shutdownTimeoutMs)));
     icebergRESTServer.join();
 
     LOG.info("Shutting down Gravitino Iceberg REST Server ... ");

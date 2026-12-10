@@ -1958,12 +1958,27 @@ gradle.projectsEvaluated {
       )
     }
 
+    // A normal test run also runs the integration tests of a project unless -PskipITs is set, even
+    // with Docker tests disabled.
+    val runsIntegrationTests =
+      runsIntegrationTestsOnly ||
+        (
+          !rootProject.hasProperty("skipITs") && !fileTree("src/test") {
+            include("**/integration/test/**/*.java", "**/integration/test/**/*.kt")
+          }.isEmpty
+          )
+
     if (runsIntegrationTestsOnly || hasDockerTests) {
       tasks.withType<Test>().configureEach {
         usesService(sharedTestEnvironmentLock)
+      }
+    }
+
+    if (runsIntegrationTests || hasDockerTests) {
+      tasks.withType<Test>().configureEach {
         // These tests also depend on containers, servers and files outside the task's inputs and
         // outputs, so run them every time: never skip them as up to date or take them from the
-        // build cache.
+        // build cache. Test tasks of projects without integration tests stay cacheable.
         outputs.upToDateWhen { false }
         outputs.doNotCacheIf("Integration tests depend on state that is not a task input") { true }
       }

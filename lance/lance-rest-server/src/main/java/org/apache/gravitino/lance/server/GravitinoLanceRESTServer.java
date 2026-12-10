@@ -72,6 +72,9 @@ public class GravitinoLanceRESTServer {
     String confPath = System.getenv("GRAVITINO_TEST") == null ? "" : args[0];
     ServerConfig serverConfig = ServerConfig.loadConfig(confPath, CONF_FILE);
     GravitinoLanceRESTServer lanceRESTServer = new GravitinoLanceRESTServer(serverConfig);
+    // Read the shutdown timeout now, so that an invalid value fails at startup and not on SIGTERM.
+    int shutdownTimeoutMs =
+        ServerConfig.getServiceShutdownTimeout(serverConfig, LanceConfig.LANCE_CONFIG_PREFIX);
     lanceRESTServer.initialize();
 
     try {
@@ -85,12 +88,7 @@ public class GravitinoLanceRESTServer {
     ServerShutdownWaiter shutdownWaiter = new ServerShutdownWaiter();
     // Keep the JVM alive until the main thread has stopped the server, or the timeout passes.
     Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(
-                () ->
-                    shutdownWaiter.awaitStopped(
-                        ServerConfig.getServiceShutdownTimeout(
-                            serverConfig, LanceConfig.LANCE_CONFIG_PREFIX))));
+        .addShutdownHook(new Thread(() -> shutdownWaiter.awaitStopped(shutdownTimeoutMs)));
     lanceRESTServer.join();
 
     LOG.info("Shutting down Gravitino Lance REST Server ... ");
