@@ -148,8 +148,7 @@ by `removeObjects`. An editor can remove a bound asset after losing read access 
 Adding an asset requires read access.
 
 Both editor endpoints accept `?limit=20&offset=0`. When `hasMore` is true, advance the offset
-by the number of entries returned. Concurrent edits can shift offset-based pages. Term names
-also support continuation with `nextCursor` supplied as `cursor` in place of `offset`.
+by the number of entries returned. Concurrent edits can shift offset-based pages.
 
 If an owner leaves, ask the metalake owner to reassign the Article through the Owner API.
 Domain administrators can see the name and type of a hidden draft in the Domain's definition

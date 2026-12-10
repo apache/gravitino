@@ -28,7 +28,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
-import javax.annotation.Nullable;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
@@ -280,11 +279,12 @@ final class ArticleAssets {
   private ArticleObjectIdentifier pageIdentifier(
       Target target, Map<String, Capability> capabilities) {
     var stored = target.object();
-    if (stored.type() != MetadataObject.Type.TABLE && stored.type() != MetadataObject.Type.COLUMN) {
+    if (stored.type() == MetadataObject.Type.CATALOG) {
       return stored;
     }
-    var parents = new ArrayList<>(stored.namespace());
-    String catalog = parents.get(0);
+    var parts = new ArrayList<>(stored.namespace());
+    parts.add(stored.name());
+    String catalog = parts.get(0);
     var capability =
         capabilities.computeIfAbsent(
             catalog,
@@ -292,20 +292,19 @@ final class ArticleAssets {
                 GravitinoEnv.getInstance()
                     .catalogManager()
                     .doWithCatalog(NameIdentifier.of(metalake, key), c -> c.capability()));
-    String schemaInput = inputName(capability, Capability.Scope.SCHEMA, parents.get(1));
-    if (schemaInput != null) {
-      parents.set(1, schemaInput);
+    // Schema is the second component of every non-catalog identifier. Columns use the
+    // containing table's input name; semantic model and column leaf names retain their spelling.
+    boolean exact = encodeInputName(parts, 1, capability, Capability.Scope.SCHEMA);
+    if (parts.size() > 2 && stored.type() != MetadataObject.Type.SEMANTIC_MODEL) {
+      Capability.Scope scope =
+          stored.type() == MetadataObject.Type.COLUMN
+              ? Capability.Scope.TABLE
+              : Capability.Scope.valueOf(stored.type().name());
+      exact &= encodeInputName(parts, 2, capability, scope);
     }
-    boolean column = stored.type() == MetadataObject.Type.COLUMN;
-    String table = column ? parents.get(2) : stored.name();
-    String tableInput = inputName(capability, Capability.Scope.TABLE, table);
-    String tableName = tableInput == null ? table : tableInput;
-    if (column) {
-      parents.set(2, tableName);
-    }
-    var result =
-        ArticleObjectIdentifier.of(stored.type(), parents, column ? stored.name() : tableName);
-    if (schemaInput == null || tableInput == null) {
+    String leaf = parts.remove(parts.size() - 1);
+    var result = ArticleObjectIdentifier.of(stored.type(), parts, leaf);
+    if (!exact) {
       // Some connectors resolve a folded table name back to a unique physical name.
       var resolved = resolve(List.of(result)).get(result);
       if (!Arrays.equals(resolved.ids().fullIds(), target.ids().fullIds())) {
@@ -316,15 +315,20 @@ final class ArticleAssets {
     return result;
   }
 
-  @Nullable
-  private static String inputName(Capability capability, Capability.Scope scope, String stored) {
+  private static boolean encodeInputName(
+      List<String> parts, int index, Capability capability, Capability.Scope scope) {
+    String stored = parts.get(index);
     if (stored.equals(capability.normalizeName(scope, stored))) {
-      return stored;
+      return true;
     }
     // Quote only when the catalog recognizes SQL identifier quoting and recovers the exact
     // stored name. Other catalogs use their normal physical-name resolution.
     String quoted = "\"" + stored.replace("\"", "\"\"") + "\"";
-    return stored.equals(capability.normalizeName(scope, quoted)) ? quoted : null;
+    if (stored.equals(capability.normalizeName(scope, quoted))) {
+      parts.set(index, quoted);
+      return true;
+    }
+    return false;
   }
 
   private static Binding check(

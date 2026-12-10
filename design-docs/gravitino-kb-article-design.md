@@ -532,7 +532,7 @@ create, load, alter, delete and binding calls. Percent-encoded length is not the
 | `DELETE /kb-articles/{article}`                  | No body                                                     | `DropResponse` (`200`)                    | Soft-delete Article and related rows atomically    |
 | `DELETE /kb-articles/{article}/domains/{domain}` | No body                                                     | `code: 0` (`200`)                         | Detach the Article from this Domain                |
 | `GET /kb-articles/{article}/terms`               | `limit`, `offset`                                           | `terms`, `hasMore`                        | Page visible current Term bindings                 |
-| `GET /kb-articles/{article}/terms/names`         | `limit`, `offset` or `cursor`                               | `names`, `hasMore`, optional `nextCursor` | List live bound Term names for Article editors     |
+| `GET /kb-articles/{article}/terms/names`         | `limit`, `offset`                                           | `names`, `hasMore`                        | List live bound Term names for Article editors     |
 | `GET /kb-articles/{article}/objects`             | `limit`, `offset`                                           | `objects`, `hasMore`                      | Page visible current asset bindings                |
 | `GET /kb-articles/{article}/objects/identifiers` | `limit`, `offset`                                           | `objects`, `hasMore`                      | List live bound asset identifiers for editors      |
 | `GET /domains/{domain}/definition-members`       | `limit`, `offset`                                           | `members`, `hasMore`                      | List names and types of direct definition members  |
@@ -551,13 +551,8 @@ the same filters, adding the returned item count to offset. Concurrent edits can
 between pages.
 
 The editor-only `/terms/names` endpoint uses the same limit and orders all live bound Terms
-by stable Term ID, including Terms whose definitions the editor cannot read. Both editor endpoints
-accept offset pagination. Term names also support cursor pagination. Supplying both `offset` and
-`cursor` returns `400`. When another name is available, the response sets `hasMore` to true and returns
-`nextCursor` for the last name on the page. Pass that string as `cursor` on the next request
-for the same Article. Each page reads current bindings after the cursor, so removing a binding
-from an earlier page does not shift later names. Bindings added at or before the cursor appear
-on a fresh traversal. The final page sets `hasMore` to false and omits `nextCursor`.
+by stable Term ID, including Terms whose definitions the editor cannot read. Both editor endpoints accept
+`limit` and `offset`. While `hasMore` is true, advance the offset by the number of returned entries.
 
 Article list pages return `articles`; binding pages return `terms` or `objects`. All
 pages include `hasMore`, without a `total` or total-page count. Term entries contain

@@ -492,27 +492,15 @@ public final class ArticleManager {
   }
 
   /** A page of live Term names for editing an Article's bindings. */
-  public record TermNamePage(List<String> names, @Nullable String nextCursor) {}
+  public record TermNamePage(List<String> names, boolean hasMore) {}
 
   /** Lists bound Term names for a caller authorized to edit the Article. */
-  public TermNamePage listTermNamesForEdit(
-      String metalake, String name, int limit, @Nullable String cursor) {
-    return listTermNamesForEdit(metalake, name, limit, null, cursor);
-  }
-
-  /** Lists live bound Term names using an offset or a continuation from an earlier page. */
-  public TermNamePage listTermNamesForEdit(
-      String metalake, String name, int limit, @Nullable Integer offset, @Nullable String cursor) {
+  public TermNamePage listTermNamesForEdit(String metalake, String name, int limit, int offset) {
     return list(
         OperationType.LIST_ARTICLE_TERMS,
         requested(metalake, name),
         () -> {
-          Preconditions.checkArgument(
-              offset == null || cursor == null, "Specify either offset or cursor");
-          int skip = offset == null ? 0 : offset;
-          ArticleTerms.checkPage(limit, skip);
-          Long after = cursor == null ? null : Long.valueOf(cursor);
-          Preconditions.checkArgument(after == null || after >= 0, "cursor must not be negative");
+          ArticleTerms.checkPage(limit, offset);
           return editorBindingPage(
               metalake,
               name,
@@ -522,10 +510,14 @@ public final class ArticleManager {
                         KnowledgeBaseArticleMapper.class,
                         mapper ->
                             mapper.boundTerms(
-                                current.metalakeId(), current.articleId(), after, limit + 1, skip));
+                                current.metalakeId(),
+                                current.articleId(),
+                                null,
+                                limit + 1,
+                                offset));
                 return new TermNamePage(
                     rows.stream().limit(limit).map(GlossaryTermPO::getName).toList(),
-                    rows.size() > limit ? Long.toString(rows.get(limit - 1).getTermId()) : null);
+                    rows.size() > limit);
               });
         },
         page -> page.names().size());

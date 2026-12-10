@@ -376,17 +376,12 @@ paths:
       description: Requires Article edit permission. Returns the names of all live bound Terms
         in stable Term ID order, including Terms whose definitions the caller cannot read.
         With offset pagination, advance offset by the number of names returned while hasMore is true.
-        Alternatively, pass nextCursor as cursor on the next request. Supplying both cursor and offset returns 400.
       parameters:
         - $ref: "#/components/parameters/bindingLimit"
         - $ref: "#/components/parameters/bindingOffset"
-        - name: cursor
-          in: query
-          description: Continuation from the preceding page of bound names.
-          schema: {type: string, minLength: 1}
       responses:
         "200":
-          description: Bound names with continuation for the next page.
+          description: Bound Term names and whether another page is available.
           content:
             application/json:
               schema:
@@ -396,9 +391,6 @@ paths:
                   code: {type: integer, enum: [0]}
                   names: {$ref: "#/components/schemas/Names"}
                   hasMore: {type: boolean}
-                  nextCursor:
-                    type: string
-                    description: Cursor following the last returned Term. Present only when hasMore is true.
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":

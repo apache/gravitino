@@ -421,12 +421,10 @@ class TestArticleOperations extends BaseOperationsTest {
 
   @Test
   void listsOnlyNamesForBindingEdits() throws IOException {
-    when(manager.listTermNamesForEdit("test", "guide", 1, null, null))
-        .thenReturn(new ArticleManager.TermNamePage(List.of("Salary"), "9007199254740993"));
-    when(manager.listTermNamesForEdit("test", "guide", 1, 1, null))
-        .thenReturn(new ArticleManager.TermNamePage(List.of("Hours"), null));
-    when(manager.listTermNamesForEdit("test", "guide", 1, null, "9007199254740993"))
-        .thenReturn(new ArticleManager.TermNamePage(List.of("Hours"), null));
+    when(manager.listTermNamesForEdit("test", "guide", 1, 0))
+        .thenReturn(new ArticleManager.TermNamePage(List.of("Salary"), true));
+    when(manager.listTermNamesForEdit("test", "guide", 1, 1))
+        .thenReturn(new ArticleManager.TermNamePage(List.of("Hours"), false));
     try (Response response =
             target(BASE + "/guide/terms/names").queryParam("limit", 1).request(V1).get();
         Response offset =
@@ -434,18 +432,11 @@ class TestArticleOperations extends BaseOperationsTest {
                 .queryParam("limit", 1)
                 .queryParam("offset", 1)
                 .request(V1)
-                .get();
-        Response next =
-            target(BASE + "/guide/terms/names")
-                .queryParam("limit", 1)
-                .queryParam("cursor", "9007199254740993")
-                .request(V1)
                 .get()) {
       assertEquals(
           JsonUtils.objectMapper()
-              .readTree(
-                  """
-          {"code":0,"names":["Salary"],"hasMore":true,"nextCursor":"9007199254740993"}
+              .readTree("""
+          {"code":0,"names":["Salary"],"hasMore":true}
           """),
           success(response));
       assertEquals(
@@ -453,8 +444,7 @@ class TestArticleOperations extends BaseOperationsTest {
               .readTree("""
           {"code":0,"names":["Hours"],"hasMore":false}
           """),
-          success(next));
-      assertEquals("Hours", success(offset).at("/names/0").asText());
+          success(offset));
     }
   }
 

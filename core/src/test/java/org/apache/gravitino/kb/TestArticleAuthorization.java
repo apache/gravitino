@@ -23,7 +23,6 @@ import static org.apache.gravitino.storage.relational.service.GlossaryDomainFixt
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1257,21 +1256,18 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertEquals(1, loaded.article().bindings().size());
           assertFalse(loaded.article().termsHasMore());
           assertTrue(manager.listTermBindings(LAKE, "guide", 1, 1).terms().isEmpty());
-          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, null);
+          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, 0);
           assertEquals(List.of("First"), first.names());
+          assertTrue(first.hasMore());
           assertEquals(
-              List.of("Second"), manager.listTermNamesForEdit(LAKE, "guide", 1, 1, null).names());
-          assertTrue(manager.listTermNamesForEdit(LAKE, "guide", 1, 2, null).names().isEmpty());
+              new ArticleManager.TermNamePage(List.of("Second"), false),
+              manager.listTermNamesForEdit(LAKE, "guide", 1, 1));
+          assertEquals(
+              new ArticleManager.TermNamePage(List.of(), false),
+              manager.listTermNamesForEdit(LAKE, "guide", 1, 2));
           assertThrows(
               IllegalArgumentException.class,
-              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0, first.nextCursor()));
-          assertThrows(
-              IllegalArgumentException.class,
-              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, -1, null));
-          assertNotNull(first.nextCursor());
-          assertEquals(
-              new ArticleManager.TermNamePage(List.of("Second"), null),
-              manager.listTermNamesForEdit(LAKE, "guide", 1, first.nextCursor()));
+              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, -1));
           assertEquals(
               token,
               manager
@@ -1290,8 +1286,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
         "viewer",
         () ->
             assertThrows(
-                ForbiddenException.class,
-                () -> manager.listTermNamesForEdit(LAKE, "guide", 1, null)));
+                ForbiddenException.class, () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0)));
     as(
         "writer2",
         () -> {
@@ -1318,7 +1313,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
               () -> manager.listTermBindings(LAKE, "guide", 1, 0));
           assertThrows(
               NoSuchKnowledgeBaseArticleException.class,
-              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, null));
+              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0));
           assertThrows(
               NoSuchTermException.class,
               () -> manager.listArticlesForTerm(LAKE, "Second", false, 1, 0));
@@ -1360,27 +1355,22 @@ class TestArticleAuthorization extends TestJDBCBackend {
               List.of("Hours"),
               Arrays.stream(summary.terms()).map(ArticleTermBinding::name).toList());
           assertThrows(NoSuchTermException.class, () -> glossary.getTerm(LAKE, "Salary"));
-          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, null);
+          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, 0);
           assertEquals(List.of("Salary"), first.names());
-          assertNotNull(first.nextCursor());
+          assertTrue(first.hasMore());
           manager.alterArticle(
               LAKE, "guide", null, KnowledgeBaseArticleChange.removeTerms("Salary"));
           try (var queries = ArticleQueries.record()) {
             assertEquals(
-                new ArticleManager.TermNamePage(List.of("Hours"), null),
-                manager.listTermNamesForEdit(LAKE, "guide", 1, first.nextCursor()));
+                new ArticleManager.TermNamePage(List.of("Hours"), false),
+                manager.listTermNamesForEdit(LAKE, "guide", 1, 0));
             assertEquals(1, queries.count("ids"));
             assertEquals(0, queries.count("joined"));
-          }
-          for (String invalid : List.of("", "-1", "invalid", "9223372036854775808")) {
-            assertThrows(
-                IllegalArgumentException.class,
-                () -> manager.listTermNamesForEdit(LAKE, "guide", 1, invalid));
           }
           manager.alterArticle(LAKE, "guide", null, KnowledgeBaseArticleChange.addTerms("Salary"));
           assertEquals(
               List.of("Salary", "Hours"),
-              manager.listTermNamesForEdit(LAKE, "guide", 20, null).names());
+              manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names());
           assertThrows(NoSuchTermException.class, () -> glossary.getTerm(LAKE, "Salary"));
           return null;
         });
@@ -1485,7 +1475,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
                               KnowledgeBaseArticleChange.removeTerms("Budget")))
                   .getMessage());
           assertEquals(
-              List.of("Hours"), manager.listTermNamesForEdit(LAKE, "guide", 20, null).names());
+              List.of("Hours"), manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names());
           assertEquals(guide.revisionToken(), manager.loadArticle(LAKE, "guide").revisionToken());
           return null;
         });
@@ -1519,7 +1509,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
               assertEquals(revision, result.revisionToken());
               assertEquals(1, queries.count("listDomainNames"));
             }
-            assertTrue(manager.listTermNamesForEdit(LAKE, "guide", 20, null).names().isEmpty());
+            assertTrue(manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names().isEmpty());
           }
           return null;
         });
