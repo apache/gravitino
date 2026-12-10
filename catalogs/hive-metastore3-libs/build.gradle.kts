@@ -28,7 +28,23 @@ plugins {
 // Note: exclusion lists here are intentionally kept in sync with hive-metastore2-libs/build.gradle.kts.
 // Guava and Logback are excluded because they are provided by the Gravitino runtime classpath.
 
+// Keeps the Netty artifacts pulled in by hadoop-common and the Hive metastore client on the single
+// Netty version of the catalog. The BOM sits in a dedicated configuration so that it only applies
+// to this module and is not exported to the modules that depend on it.
+val nettyBom: Configuration by configurations.creating {
+  isCanBeConsumed = false
+  isCanBeResolved = false
+}
+listOf(
+  "compileClasspath",
+  "runtimeClasspath",
+  "testCompileClasspath",
+  "testRuntimeClasspath"
+).forEach {
+  configurations.named(it) { extendsFrom(nettyBom) }
+}
 dependencies {
+  nettyBom(platform(libs.netty.bom))
   // Only needed to compile HiveShimV3 against the shared HiveShim base class, Gravitino's own
   // Column/HiveTable types (HiveTable extends core's BaseTable) and RandomNameUtils; compileOnly
   // keeps these classes out of the shaded runtime jar produced by copyDepends.
