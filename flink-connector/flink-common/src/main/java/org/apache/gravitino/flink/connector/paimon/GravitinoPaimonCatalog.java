@@ -139,10 +139,11 @@ public abstract class GravitinoPaimonCatalog extends BaseCatalog {
     this.paimonCatalog = paimonCatalog;
   }
 
+  /** Initializes Paimon credentials and opens the native catalog. */
   @Override
-  public void open() throws CatalogException {
+  protected void openCatalog() throws CatalogException {
     if (paimonCatalog != null) {
-      super.open();
+      super.openCatalog();
       return;
     }
     Map<String, String> paimonOptions = new HashMap<>(mutableOptions);
@@ -160,7 +161,7 @@ public abstract class GravitinoPaimonCatalog extends BaseCatalog {
     movePaimonStorageOptionsToConf(paimonOptions, hadoopConf);
     copyOssOptionsBackToPaimonOptions(hadoopConf, paimonOptions);
     this.paimonCatalog = createInnerCatalog(paimonOptions, hadoopConf);
-    super.open();
+    super.openCatalog();
   }
 
   /**
@@ -245,11 +246,6 @@ public abstract class GravitinoPaimonCatalog extends BaseCatalog {
   // ---------------------------------------------------------------------------
   // Lifecycle — keep paimonCatalog in sync with the outer catalog
   // ---------------------------------------------------------------------------
-
-  @Override
-  public void close() throws CatalogException {
-    super.close(); // closes realCatalog() == paimonCatalog
-  }
 
   @Override
   protected AbstractCatalog realCatalog() {

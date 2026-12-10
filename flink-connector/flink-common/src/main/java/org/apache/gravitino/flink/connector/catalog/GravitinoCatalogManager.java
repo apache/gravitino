@@ -57,6 +57,7 @@ public class GravitinoCatalogManager {
   private final String gravitinoUri;
   private final String metalakeName;
   private final Map<String, String> gravitinoClientConfig;
+  private final ConfigurationBinding configurationBinding;
   /**
    * The number of {@link #create} calls that got this manager and whose {@link #close} has not
    * released it. Read and written with {@link #LOCK} held.
@@ -73,6 +74,8 @@ public class GravitinoCatalogManager {
     this.gravitinoUri = gravitinoUri;
     this.metalakeName = metalakeName;
     this.gravitinoClientConfig = gravitinoClientConfig;
+    this.configurationBinding =
+        new ConfigurationBinding(gravitinoUri, metalakeName, gravitinoClientConfig);
     Map<String, String> requestHeaders = extractRequestHeaders(gravitinoClientConfig);
     Map<String, String> clientConfig = withoutRequestHeaders(gravitinoClientConfig);
 
@@ -112,7 +115,12 @@ public class GravitinoCatalogManager {
       }
     }
 
-    this.metalake = gravitinoClient.loadMetalake(metalakeName);
+    try {
+      this.metalake = gravitinoClient.loadMetalake(metalakeName);
+    } catch (RuntimeException | Error failure) {
+      gravitinoClient.close();
+      throw failure;
+    }
   }
 
   /**
@@ -270,16 +278,29 @@ public class GravitinoCatalogManager {
 
   @Override
   public String toString() {
-    return "GravitinoCatalogManager{"
-        + "gravitinoUri='"
-        + gravitinoUri
-        + '\''
-        + ", metalakeName='"
-        + metalakeName
-        + '\''
-        + ", gravitinoClientConfig="
-        + gravitinoClientConfig
-        + '}';
+    return "GravitinoCatalogManager{metalakeName='" + metalakeName + "'}";
+  }
+
+  @Nullable
+  static CatalogManagerHold retainRegistered(
+      Object owner, boolean required, @Nullable ConfigurationBinding previousBinding) {
+    GravitinoCatalogManager manager;
+    synchronized (LOCK) {
+      manager = required || previousBinding != null ? get() : gravitinoCatalogManager;
+      if (manager == null || manager.isClosed) {
+        return null;
+      }
+      Preconditions.checkState(
+          previousBinding == null || previousBinding.matches(manager.configurationBinding),
+          "The catalog is bound to a different Gravitino configuration. "
+              + "Create a new catalog for the current configuration.");
+      manager.holders++;
+    }
+    return CatalogManagerHold.track(owner, manager);
+  }
+
+  ConfigurationBinding configurationBinding() {
+    return configurationBinding;
   }
 
   /**
@@ -298,11 +319,8 @@ public class GravitinoCatalogManager {
       @Nullable Map<String, String> gravitinoClientConfig) {
     Preconditions.checkState(
         checkEqual(gravitinoUri, metalakeName, gravitinoClientConfig),
-        String.format(
-            "Creating GravitinoCatalogManager with different configuration is not supported. "
-                + "Current singleton %s. "
-                + "Creating with gravitinoUri=%s, metalakeName=%s, gravitinoClientConfig=%s",
-            gravitinoCatalogManager, gravitinoUri, metalakeName, gravitinoClientConfig));
+        "Creating GravitinoCatalogManager with different configuration is not supported. "
+            + "The Gravitino URI, metalake name, and client configuration must match the current manager.");
     holders++;
     return this;
   }
@@ -444,6 +462,25 @@ public class GravitinoCatalogManager {
       return UserGroupInformation.getCurrentUser();
     } catch (Exception e) {
       throw new IllegalStateException("Unable to get current user group information", e);
+    }
+  }
+
+  /** Identifies a manager configuration without retaining its client. */
+  static final class ConfigurationBinding {
+    private final String uri;
+    private final String metalake;
+    private final Map<String, String> clientConfig;
+
+    private ConfigurationBinding(String uri, String metalake, Map<String, String> clientConfig) {
+      this.uri = uri;
+      this.metalake = metalake;
+      this.clientConfig = Maps.newHashMap(clientConfig);
+    }
+
+    private boolean matches(ConfigurationBinding other) {
+      return uri.equals(other.uri)
+          && metalake.equals(other.metalake)
+          && clientConfig.equals(other.clientConfig);
     }
   }
 }

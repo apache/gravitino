@@ -100,10 +100,11 @@ public abstract class GravitinoJdbcCatalog extends BaseCatalog {
     this.mutableOptions = mutableOptions;
   }
 
+  /** Initializes JDBC credentials and opens a native catalog when a database is configured. */
   @Override
-  public void open() throws CatalogException {
+  protected void openCatalog() throws CatalogException {
     if (jdbcCatalog != null) {
-      super.open();
+      super.openCatalog();
       return;
     }
     try {
@@ -154,14 +155,14 @@ public abstract class GravitinoJdbcCatalog extends BaseCatalog {
           }
         };
     this.jdbcCatalog = createInnerCatalog(contextWithCredentials);
-    super.open();
+    super.openCatalog();
   }
 
   /** Closes the native JDBC catalog when one was created for a configured default database. */
   @Override
-  public void close() throws CatalogException {
+  protected void closeCatalog() throws CatalogException {
     if (jdbcCatalog != null) {
-      super.close();
+      super.closeCatalog();
     }
   }
 

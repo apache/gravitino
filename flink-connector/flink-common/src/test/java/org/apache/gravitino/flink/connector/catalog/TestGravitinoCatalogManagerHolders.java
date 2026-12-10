@@ -18,13 +18,17 @@
  */
 package org.apache.gravitino.flink.connector.catalog;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockingDetails;
@@ -32,9 +36,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.common.base.FinalizableReferenceQueue;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Sets;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -45,12 +52,22 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.table.api.EnvironmentSettings;
+import org.apache.flink.table.api.TableEnvironment;
+import org.apache.flink.table.catalog.AbstractCatalog;
+import org.apache.flink.table.catalog.GenericInMemoryCatalog;
 import org.apache.flink.table.factories.TableFactoryUtil;
+import org.apache.gravitino.Catalog;
+import org.apache.gravitino.SupportsSchemas;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
+import org.apache.gravitino.exceptions.NoSuchCatalogException;
+import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactory;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
+import org.apache.gravitino.flink.connector.utils.CatalogCompat;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
@@ -107,6 +124,36 @@ public class TestGravitinoCatalogManagerHolders {
       third.close();
       verify(client).close();
       assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testFailedMetalakeLookupClosesTheClientAndAllowsRetry() {
+    String missingMetalake = "missing_metalake";
+    NoSuchMetalakeException missing = new NoSuchMetalakeException("Metalake is missing");
+    try (MockedConstruction<GravitinoAdminClient> construction =
+        mockConstruction(
+            GravitinoAdminClient.class,
+            (client, context) -> {
+              stub(client, context);
+              when(client.loadMetalake(missingMetalake)).thenThrow(missing);
+            })) {
+      assertSame(
+          missing,
+          assertThrows(
+              NoSuchMetalakeException.class,
+              () -> GravitinoCatalogManager.create(URI, missingMetalake, config("alice"))));
+      verify(construction.constructed().get(0)).close();
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+
+      GravitinoCatalogManager retry =
+          GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
+      try {
+        assertSame(retry, GravitinoCatalogManager.get());
+      } finally {
+        retry.close();
+      }
+      verify(construction.constructed().get(1)).close();
     }
   }
 
@@ -181,6 +228,7 @@ public class TestGravitinoCatalogManagerHolders {
       List<GravitinoAdminClient> clientsOfLoser = firstWon ? clientsOfSecond : clientsOfFirst;
 
       assertTrue(conflict.getMessage().contains(CONFLICT), conflict.getMessage());
+      assertFalse(conflict.getMessage().contains("a-password"));
       assertSame(manager, GravitinoCatalogManager.get());
       assertEquals(config(firstWon ? "alice" : "bob"), manager.getGravitinoClientConfig());
       assertEquals(1, clientsOfWinner.size());
@@ -216,6 +264,230 @@ public class TestGravitinoCatalogManagerHolders {
       second.close();
       verify(client).close();
       assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testAnAbandonedStoreFactoryReleasesItsManagerHold() {
+    try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
+      GravitinoCatalogStoreFactory working = openFactory("alice");
+      GravitinoAdminClient client = construction.constructed().get(0);
+      try {
+        // Simulate Flink dropping an opened factory without closing it.
+        openFactory("alice");
+        assertEquals(Sets.newHashSet("catalog"), working.createCatalogStore().listCatalogs());
+        verify(client, never()).close();
+      } finally {
+        working.close();
+      }
+
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> {
+                System.gc();
+                assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+                verify(client).close();
+              });
+    }
+  }
+
+  @Test
+  void testDetachedCatalogKeepsItsManagerAfterTableEnvironmentIsCollected() {
+    try (MockedConstruction<GravitinoAdminClient> clients =
+        mockConstruction(
+            GravitinoAdminClient.class, TestGravitinoCatalogManagerHolders::stubCatalog)) {
+      AtomicReference<WeakReference<TableEnvironment>> environment = new AtomicReference<>();
+      BaseCatalog catalog = catalogFromTableEnvironment(environment);
+      GravitinoCatalogManager original = GravitinoCatalogManager.get();
+      try {
+        await()
+            .atMost(Duration.ofSeconds(10))
+            .untilAsserted(
+                () -> {
+                  System.gc();
+                  assertNull(environment.get().get());
+                });
+        await()
+            .during(Duration.ofMillis(300))
+            .atMost(Duration.ofSeconds(5))
+            .untilAsserted(
+                () -> {
+                  assertSame(original, GravitinoCatalogManager.get());
+                  assertEquals(List.of("original_schema"), catalog.listDatabases());
+                });
+        assertThrows(
+            IllegalStateException.class,
+            () -> GravitinoCatalogManager.create(URI, "other_metalake", config("alice")));
+      } finally {
+        catalog.close();
+      }
+
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> {
+                System.gc();
+                assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+              });
+      verify(clients.constructed().get(0)).close();
+
+      GravitinoCatalogManager replacement =
+          GravitinoCatalogManager.create(URI, "other_metalake", config("alice"));
+      try {
+        assertThrows(IllegalStateException.class, catalog::listDatabases);
+        assertThrows(IllegalStateException.class, catalog::open);
+        assertThrows(IllegalStateException.class, catalog::listDatabases);
+
+        BaseCatalog replacementCatalog =
+            catalogWith(new GenericInMemoryCatalog("detached", "default"));
+        replacementCatalog.open();
+        try {
+          assertEquals(List.of("other_schema"), replacementCatalog.listDatabases());
+        } finally {
+          replacementCatalog.close();
+        }
+      } finally {
+        replacement.close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+
+      GravitinoCatalogManager sameConfiguration =
+          GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
+      try {
+        catalog.open();
+        try {
+          assertEquals(List.of("original_schema"), catalog.listDatabases());
+        } finally {
+          catalog.close();
+        }
+      } finally {
+        sameConfiguration.close();
+      }
+    }
+  }
+
+  @Test
+  void testFailedCatalogOpenDoesNotKeepManagerRegistered() {
+    try (MockedConstruction<GravitinoAdminClient> clients = clients()) {
+      GravitinoCatalogStoreFactory factory = openFactory("alice");
+      AbstractCatalog nativeCatalog = mock(AbstractCatalog.class);
+      IllegalStateException failure = new IllegalStateException("native open failed");
+      doThrow(failure).when(nativeCatalog).open();
+      BaseCatalog catalog = catalogWith(nativeCatalog);
+      try {
+        assertSame(failure, assertThrows(IllegalStateException.class, catalog::open));
+      } finally {
+        factory.close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+      verify(clients.constructed().get(0)).close();
+
+      GravitinoCatalogManager replacement =
+          GravitinoCatalogManager.create(URI, "other_metalake", config("alice"));
+      try {
+        assertThrows(IllegalStateException.class, catalog::open);
+        verify(nativeCatalog).open();
+      } finally {
+        replacement.close();
+      }
+    }
+  }
+
+  @Test
+  void testCatalogOpenedBeforeTheStoreBindsOnFirstGravitinoRequest() {
+    try (MockedConstruction<GravitinoAdminClient> clients =
+        mockConstruction(
+            GravitinoAdminClient.class, TestGravitinoCatalogManagerHolders::stubCatalog)) {
+      BaseCatalog catalog = catalogWith(new GenericInMemoryCatalog("detached", "default"));
+      catalog.open();
+      try {
+        GravitinoCatalogStoreFactory factory = openFactory("alice");
+        try {
+          assertEquals(List.of("original_schema"), catalog.listDatabases());
+        } finally {
+          factory.close();
+        }
+        assertEquals(List.of("original_schema"), catalog.listDatabases());
+        verify(clients.constructed().get(0), never()).close();
+      } finally {
+        catalog.close();
+      }
+      verify(clients.constructed().get(0)).close();
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testFailedCatalogCloseStillReleasesItsHold() {
+    try (MockedConstruction<GravitinoAdminClient> clients = clients()) {
+      GravitinoCatalogStoreFactory factory = openFactory("alice");
+      AbstractCatalog nativeCatalog = mock(AbstractCatalog.class);
+      BaseCatalog catalog = catalogWith(nativeCatalog);
+      try {
+        catalog.open();
+      } finally {
+        factory.close();
+      }
+      IllegalStateException failure = new IllegalStateException("native close failed");
+      doThrow(failure).when(nativeCatalog).close();
+      assertSame(failure, assertThrows(IllegalStateException.class, catalog::close));
+      verify(clients.constructed().get(0)).close();
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testAbandonedCatalogReleasesTheManagerAfterFactoryCloses() {
+    try (MockedConstruction<GravitinoAdminClient> clients = clients()) {
+      GravitinoCatalogStoreFactory factory = openFactory("alice");
+      AtomicReference<BaseCatalog> catalog =
+          new AtomicReference<>(catalogWith(new GenericInMemoryCatalog("detached", "default")));
+      try {
+        catalog.get().open();
+      } finally {
+        factory.close();
+      }
+      verify(clients.constructed().get(0), never()).close();
+      catalog.set(null);
+
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> {
+                System.gc();
+                assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+                verify(clients.constructed().get(0)).close();
+              });
+    }
+  }
+
+  @Test
+  void testLastFactoryClosesItsReferenceQueueAndReopenStartsANewQueue() {
+    try (MockedConstruction<GravitinoAdminClient> ignored = clients();
+        MockedConstruction<FinalizableReferenceQueue> queues =
+            mockConstruction(FinalizableReferenceQueue.class)) {
+      GravitinoCatalogStoreFactory first = openFactory("alice");
+      GravitinoCatalogStoreFactory second = openFactory("alice");
+      FinalizableReferenceQueue queue;
+      try {
+        assertEquals(1, queues.constructed().size());
+        queue = queues.constructed().get(0);
+        first.close();
+        verify(queue, never()).close();
+      } finally {
+        first.close();
+        second.close();
+      }
+      verify(queue).close();
+
+      GravitinoCatalogStoreFactory reopened = openFactory("bob");
+      try {
+        assertEquals(2, queues.constructed().size());
+      } finally {
+        reopened.close();
+      }
+      verify(queues.constructed().get(1)).close();
     }
   }
 
@@ -302,18 +574,33 @@ public class TestGravitinoCatalogManagerHolders {
   }
 
   @Test
-  void testAConflictLeavesTheRegisteredManagerOpen() {
+  void testAConflictOmitsCredentialsAndLeavesTheRegisteredManagerOpen() {
     try (MockedConstruction<GravitinoAdminClient> ignored = clients()) {
       GravitinoCatalogManager manager =
           GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
-      Map<String, String> requested = config("bob");
+      Map<String, String> requested =
+          ImmutableMap.<String, String>builder()
+              .putAll(config("bob"))
+              .put(GravitinoCatalogStoreFactoryOptions.OAUTH2_CREDENTIAL, "requested-oauth-secret")
+              .put(
+                  GravitinoCatalogStoreFactoryOptions.GRAVITINO_CLIENT_REQUEST_HEADER_PREFIX
+                      + "X-Credential",
+                  "requested-header-secret")
+              .build();
 
       IllegalStateException conflict =
           assertThrows(
               IllegalStateException.class,
-              () -> GravitinoCatalogManager.create(URI, METALAKE, requested));
+              () ->
+                  GravitinoCatalogManager.create(
+                      "http://other:requested-uri-secret@127.0.0.1:1", METALAKE, requested));
 
       assertTrue(conflict.getMessage().contains(CONFLICT));
+      assertFalse(conflict.getMessage().contains("a-password"));
+      assertFalse(conflict.getMessage().contains("requested-oauth-secret"));
+      assertFalse(conflict.getMessage().contains("requested-header-secret"));
+      assertFalse(conflict.getMessage().contains("requested-uri-secret"));
+      assertFalse(manager.toString().contains("a-password"));
       assertSame(manager, GravitinoCatalogManager.get());
       manager.close();
       assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
@@ -442,6 +729,60 @@ public class TestGravitinoCatalogManagerHolders {
     when(client.loadMetalake(anyString())).thenReturn(metalake);
   }
 
+  private static void stubCatalog(GravitinoAdminClient client, MockedConstruction.Context context) {
+    GravitinoMetalake original = metalakeWithSchema("original_schema");
+    GravitinoMetalake replacement = metalakeWithSchema("other_schema");
+    when(client.loadMetalake(anyString())).thenReturn(original);
+    when(client.loadMetalake("other_metalake")).thenReturn(replacement);
+  }
+
+  private static GravitinoMetalake metalakeWithSchema(String schemaName) {
+    GravitinoMetalake metalake = mock(GravitinoMetalake.class);
+    Catalog catalog = mock(Catalog.class);
+    SupportsSchemas schemas = mock(SupportsSchemas.class);
+    when(catalog.type()).thenReturn(Catalog.Type.RELATIONAL);
+    when(catalog.asSchemas()).thenReturn(schemas);
+    when(schemas.listSchemas()).thenReturn(new String[] {schemaName});
+    when(metalake.loadCatalog(anyString()))
+        .thenAnswer(
+            call -> {
+              if ("detached".equals(call.getArgument(0))) {
+                return catalog;
+              }
+              throw new NoSuchCatalogException("Catalog is missing");
+            });
+    return metalake;
+  }
+
+  @SuppressWarnings("deprecation")
+  private static BaseCatalog catalogFromTableEnvironment(
+      AtomicReference<WeakReference<TableEnvironment>> environment) {
+    TableEnvironment tableEnvironment =
+        TableEnvironment.create(
+            EnvironmentSettings.newInstance()
+                .inBatchMode()
+                .withConfiguration(factoryConfiguration("alice"))
+                .build());
+    environment.set(new WeakReference<>(tableEnvironment));
+    BaseCatalog catalog = catalogWith(new GenericInMemoryCatalog("detached", "default"));
+    tableEnvironment.registerCatalog("detached", catalog);
+    return (BaseCatalog) tableEnvironment.getCatalog("detached").orElseThrow();
+  }
+
+  private static BaseCatalog catalogWith(AbstractCatalog nativeCatalog) {
+    return new BaseCatalog("detached", Map.of(), "default", null, null) {
+      @Override
+      protected AbstractCatalog realCatalog() {
+        return nativeCatalog;
+      }
+
+      @Override
+      protected CatalogCompat catalogCompat() {
+        return null;
+      }
+    };
+  }
+
   /** Returns how many of the given clients have been closed. */
   private static int closedClients(List<GravitinoAdminClient> clients) {
     int closed = 0;
@@ -493,6 +834,14 @@ public class TestGravitinoCatalogManagerHolders {
 
   /** Opens a store factory with the given user name in its client configuration. */
   private GravitinoCatalogStoreFactory openFactory(String username) {
+    Configuration conf = factoryConfiguration(username);
+    GravitinoCatalogStoreFactory factory = new GravitinoCatalogStoreFactory();
+    factory.open(
+        TableFactoryUtil.buildCatalogStoreFactoryContext(conf, getClass().getClassLoader()));
+    return factory;
+  }
+
+  private static Configuration factoryConfiguration(String username) {
     Configuration conf = new Configuration();
     String prefix = "table.catalog-store.gravitino.gravitino.";
     conf.setString("table.catalog-store.kind", "gravitino");
@@ -501,9 +850,6 @@ public class TestGravitinoCatalogManagerHolders {
     conf.setString(prefix + "client.auth.type", "basic");
     conf.setString(prefix + "client.basic.username", username);
     conf.setString(prefix + "client.basic.password", "a-password");
-    GravitinoCatalogStoreFactory factory = new GravitinoCatalogStoreFactory();
-    factory.open(
-        TableFactoryUtil.buildCatalogStoreFactoryContext(conf, getClass().getClassLoader()));
-    return factory;
+    return conf;
   }
 }
