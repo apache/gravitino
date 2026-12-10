@@ -1158,6 +1158,35 @@ class TestGlueCatalogTableOperations {
   }
 
   @Test
+  void testCreateMatchesPartitionColumnsAsStored() {
+    // Lowercasing distinguishes i from dotless i, while equalsIgnoreCase treats them as equal.
+    Column[] columns = {col("i", Types.StringType.get()), col("\u0131", Types.StringType.get())};
+    Distribution distribution = Distributions.hash(4, NamedReference.field("I"));
+    SortOrder[] sortOrders = {SortOrders.ascending(NamedReference.field("I"))};
+
+    assertCreateRefused(
+        "Partition column i must be at position 2",
+        columns,
+        Collections.emptyMap(),
+        new Transform[] {Transforms.identity("i")},
+        distribution,
+        sortOrders);
+
+    createHive(
+        columns,
+        Collections.emptyMap(),
+        new Transform[] {Transforms.identity("\u0131")},
+        distribution,
+        sortOrders);
+    ArgumentCaptor<CreateTableRequest> captor = ArgumentCaptor.forClass(CreateTableRequest.class);
+    verify(mockClient).createTable(captor.capture());
+    TableInput input = captor.getValue().tableInput();
+    assertEquals("\u0131", input.partitionKeys().get(0).name());
+    assertEquals(List.of("i"), input.storageDescriptor().bucketColumns());
+    assertEquals("i", input.storageDescriptor().sortColumns().get(0).column());
+  }
+
+  @Test
   void testCreateTakesBucketAndSortColumnsByAnyCase() {
     // A bucket or sort column may be named in any case: the table's own columns are stored in
     // lower case.
@@ -1197,7 +1226,7 @@ class TestGlueCatalogTableOperations {
   @Test
   void testCreateRefusesBucketCountWhenDistributionIsNone() {
     assertCreateRefused(
-        "Glue only supports hash distribution (bucketing), got: NONE",
+        "Glue NONE distribution requires zero buckets and no expressions",
         ABC,
         Collections.emptyMap(),
         Transforms.EMPTY_TRANSFORM,
@@ -1212,7 +1241,7 @@ class TestGlueCatalogTableOperations {
           NamedReference.field("a"), FunctionExpression.of("abs", NamedReference.field("b"))
         }) {
       assertCreateRefused(
-          "Glue only supports hash distribution (bucketing), got: NONE",
+          "Glue NONE distribution requires zero buckets and no expressions",
           ABC,
           Collections.emptyMap(),
           Transforms.EMPTY_TRANSFORM,
