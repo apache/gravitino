@@ -48,6 +48,7 @@ import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.apache.gravitino.storage.relational.mapper.PolicyMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
@@ -192,8 +193,14 @@ public class PolicyTagRelService {
     Map<String, Long> policyIds = resolvePolicyIds(metalake, targetsToAdd, targetsToRemove);
     // Validate the locked row in the same transaction as the relation write. Do not carry a
     // constraint read by REST or a dispatcher across this transaction boundary.
+    String[] allowedValues =
+        targetsToAdd.length == 0 || tagPO.getAllowedValues() == null
+            ? null
+            : JsonUtils.anyFieldMapper().readValue(tagPO.getAllowedValues(), String[].class);
+    Set<String> allowedValueSet =
+        allowedValues == null ? null : new LinkedHashSet<>(Arrays.asList(allowedValues));
     for (RelationEdgeTarget target : targetsToAdd) {
-      validateSelector(tagPO, target.relationValue().orElse(null));
+      validateSelector(tagPO, allowedValueSet, target.relationValue().orElse(null));
     }
 
     for (RelationEdgeTarget target : targetsToRemove) {
@@ -227,16 +234,35 @@ public class PolicyTagRelService {
         .collect(Collectors.toList());
   }
 
-  private static void validateSelector(TagPO tagPO, @Nullable String selectorJson)
-      throws IOException {
+  private static void validateSelector(
+      TagPO tagPO, @Nullable Set<String> allowedValues, @Nullable String selectorJson) {
     if (selectorJson == null) {
       return;
     }
-    PolicyAssociationSelector selector = PolicyAssociationSelectorSerde.deserialize(selectorJson);
+    PolicyAssociationSelector selector =
+        PolicyAssociationSelectorSerde.deserializeForWrite(selectorJson);
+    String[] values;
     if (selector instanceof TagValueSelector) {
-      TagValue.validateValue(((TagValueSelector) selector).value());
-      TagMetaService.validateAllowedValue(
-          tagPO, TagValue.of(tagPO.getTagName(), ((TagValueSelector) selector).value()));
+      values = new String[] {((TagValueSelector) selector).value()};
+    } else if (selector instanceof TagValuesSelector) {
+      values = ((TagValuesSelector) selector).values();
+    } else {
+      return;
+    }
+    for (String value : values) {
+      TagValue.validateValue(value);
+      if (allowedValues != null) {
+        Preconditions.checkArgument(
+            !allowedValues.isEmpty(),
+            "Tag %s does not allow assignment values",
+            tagPO.getTagName());
+        Preconditions.checkArgument(
+            allowedValues.contains(value),
+            "Tag %s value %s is not in allowed values %s",
+            tagPO.getTagName(),
+            value,
+            allowedValues);
+      }
     }
   }
 
