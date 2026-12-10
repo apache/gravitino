@@ -253,7 +253,8 @@ published = domain.publish()
 
 ### Unpublish a Domain
 
-Unpublish children before their parent. A draft is visible only to its managers and owners.
+Unpublish children before their parent. The built-in `General` domain cannot be unpublished.
+A draft is visible only to its managers and owners.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -281,13 +282,56 @@ draft = domain.unpublish()
 </TabItem>
 </Tabs>
 
-### Delete a Domain
+### The Built-in General Domain
 
-Every metalake has a built-in `General` domain. It is created published and cannot be renamed
-or deleted. Removing a term or KB Article from its governing domain moves it to `General`.
+Every metalake has a built-in `General` domain. It is created published and cannot be renamed,
+deleted or unpublished. It stays top-level, and no subdomain can be created under it or attached
+to it. Every user of the metalake can use a published `General` without a `USE_DOMAIN` grant.
+An explicit `USE_DOMAIN` deny on `General` or the metalake hides it from callers who own neither
+`General` nor the metalake; owners bypass the deny, as for any domain. Managing `General` still
+requires `MANAGE_DOMAIN` or ownership. Its comment, properties and backing tag can be changed as
+for any domain.
+
+On a new metalake, the owner of `General` starts as the metalake owner and can be transferred
+like the owner of any domain. If that assignment fails, the metalake is still created and
+`General` has no owner until the metalake owner sets one. The two owners are independent:
+transferring the metalake does not transfer `General`.
+
+Removing a term or KB Article from its governing domain moves it to `General`.
 An immediate move requires edit access to the definition and effective `CREATE_DEFINITION`
 on `General`. For an approved term under a review policy, a source editor can propose the move
-and a steward with effective `MANAGE_DEFINITIONS` on `General` decides it.
+and a steward with effective `MANAGE_DEFINITIONS` on `General` decides it. A `USE_DOMAIN` deny on
+`General` hides the domain but does not stop definitions from defaulting to it.
+
+#### Metalakes from 2.0.0
+
+Gravitino 2.0.0 did not enforce these rules, and upgrading does not change existing data. Check
+the `General` domain of each upgraded metalake and adjust it yourself:
+
+- **Owner.** `General` usually has no owner, but the metalake owner may already have set one in
+  2.0.0. Read the current owner first:
+
+  ```shell
+  curl --fail-with-body -u anonymous:dummy \
+    http://127.0.0.1:8090/api/metalakes/test/owners/domain/General
+  ```
+
+  Only if the response has no `owner`, the metalake owner sets one. Setting an owner replaces
+  any existing one:
+
+  ```shell
+  curl --fail-with-body -u anonymous:dummy -X PUT -H 'Content-Type: application/json' \
+    -d '{"name":"alice","type":"USER"}' \
+    http://127.0.0.1:8090/api/metalakes/test/owners/domain/General
+  ```
+
+- **Status.** If `General` was unpublished, it is a draft and only its managers can see it.
+  Publish it again; it then cannot be unpublished.
+- **Subdomains.** If domains were created under or attached to `General`, they stay there.
+  Detach them or attach them to another parent. No subdomain can be added under `General`, and
+  attaching one of them to `General` again is rejected even though it is already the parent.
+
+### Delete a Domain
 
 Unpublish the domain before deleting it. Deleting a published domain returns HTTP 400, even when
 it has children or definition members. Before deleting the draft, detach or delete its subdomains
@@ -327,7 +371,8 @@ A child is addressed by its own literal name, without a parent prefix.
 
 ### Create a Subdomain
 
-Create a draft and its parent link atomically. `domain` is the top-level Finance parent.
+Create a draft and its parent link atomically. `domain` is the top-level Finance parent. The
+built-in `General` domain cannot be a parent.
 The explicit backing-tag creation and binding rules are the same as for a top-level domain.
 
 <Tabs groupId='language' queryString>
@@ -419,9 +464,10 @@ children = domain.list_subdomains_info()
 
 Attach Planning_US under Finance, replacing any current parent. The destination must be top-level
 and cannot be the domain itself. The built-in `General` domain and domains with children must
-stay top-level. A published child requires a published destination. Tags and assignments remain
-intact. Membership roll-ups and inherited permissions follow the new parent immediately. Attaching
-to the current parent is a no-op.
+stay top-level, and no domain can be attached under `General`. A published child requires a
+published destination. Tags and assignments remain intact. Membership roll-ups and inherited
+permissions follow the new parent immediately. Attaching to the current parent is a no-op, except
+that attaching to `General` is always rejected.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
