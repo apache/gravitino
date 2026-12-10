@@ -88,7 +88,8 @@ public final class DomainAuthzHelper {
 
   /**
    * Evaluates ownership and allow/deny policies over the whole scope. Management implies usage; a
-   * usage deny still overrides that implied usage. Owners bypass privilege denies.
+   * usage deny still overrides that implied usage. Owners bypass privilege denies. Everyone can use
+   * the built-in {@link Domain#GENERAL} domain unless a usage deny applies.
    *
    * @param authorizer The authorizer.
    * @param principal The caller.

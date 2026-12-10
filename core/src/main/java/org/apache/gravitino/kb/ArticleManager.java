@@ -56,8 +56,10 @@ import org.apache.gravitino.listener.api.event.OperationType;
 import org.apache.gravitino.listener.api.event.article.ArticleEvent;
 import org.apache.gravitino.listener.api.event.article.ArticleListEvent;
 import org.apache.gravitino.listener.api.event.article.ArticleMutationEvent;
+import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper;
+import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.po.KnowledgeBaseArticlePO;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ExpectedRevision;
@@ -210,7 +212,7 @@ public final class ArticleManager {
                     long lake = terms.lake();
                     ArticleTerms.Plan resolved = termPlan.get();
                     articles.lockTermTargets(lake, resolved.targets());
-                    checkedTerms = terms.check(lake, resolved);
+                    checkedTerms = terms.check(lake, resolved, bindings);
                   }
                   Set<Long> initial = domains.check(plan.get(), Set.of(), true);
                   return edits
@@ -294,6 +296,78 @@ public final class ArticleManager {
                   lake, withOwner(assets.preview(lake, withTerms, limit, offset)));
             });
     return Result.from(state);
+  }
+
+  /** A revision summary read from an authorized Article snapshot. */
+  public record RevisionSummary(
+      long revision, String title, ArticleStatus status, AuditInfo auditInfo)
+      implements ArticleRevisionSummary {}
+
+  /** Metadata and body read from one committed revision. */
+  public record Revision(KnowledgeBaseArticleEntity article, ArticleBody body) {}
+
+  /**
+   * Lists visible effective revisions in descending order.
+   *
+   * @param metalake the metalake name
+   * @param name the Article name
+   * @param limit the maximum number of entries
+   * @param offset the number of visible entries to skip
+   * @return the requested page
+   */
+  public ArticleRevisionPage listArticleRevisions(
+      String metalake, String name, int limit, int offset) {
+    return list(
+        OperationType.LIST_ARTICLE_REVISIONS,
+        requested(metalake, name),
+        () -> listArticleRevisions(ident(metalake, name), limit, offset),
+        page -> page.revisions().size());
+  }
+
+  private ArticleRevisionPage listArticleRevisions(NameIdentifier id, int limit, int offset) {
+    ArticleTerms.checkPage(limit, offset);
+    return readArticle(
+        id,
+        () -> articles.getForPreview(id),
+        (access, state) -> access.requireRead(id, state.article().id(), state.article().status()),
+        state -> {
+          var row = state.article();
+          return ArticleRevisionPage.of(
+              offset == 0
+                  ? List.of(
+                      new RevisionSummary(
+                          row.revision(), row.title(), row.status(), row.auditInfo()))
+                  : List.of(),
+              false);
+        });
+  }
+
+  /**
+   * Loads metadata, visible relations and stored source in one database snapshot.
+   *
+   * @param metalake the metalake name
+   * @param name the Article name
+   * @param revision the positive revision number
+   * @return the committed snapshot
+   */
+  public Revision getArticleRevision(String metalake, String name, long revision) {
+    return load(
+        OperationType.LOAD_ARTICLE_REVISION,
+        requested(metalake, name),
+        () -> getArticleRevision(metalake, ident(metalake, name), revision));
+  }
+
+  private Revision getArticleRevision(String metalake, NameIdentifier id, long revision) {
+    Preconditions.checkArgument(revision > 0, "revision must be positive");
+    return SqlSessions.readSnapshotOrJoin(
+        () -> {
+          var row = loadArticle(metalake, id, ArticleListFilter.DEFAULT_LIMIT, 0).article();
+          if (row.revision() != revision) {
+            throw new NoSuchKnowledgeBaseArticleException(
+                "Article %s has no visible revision %s", id.name(), revision);
+          }
+          return new Revision(row, articles.getContent(id).body());
+        });
   }
 
   /** Reads the stored body and its token from the same row. */
@@ -414,6 +488,39 @@ public final class ArticleManager {
                     new ArticleTerms(metalake, authorizationEnabled)
                         .page(row.getMetalakeId(), row.getArticleId(), limit, offset)),
         page -> page.terms().size());
+  }
+
+  /** A page of live Term names for editing an Article's bindings. */
+  public record TermNamePage(List<String> names, @Nullable String nextCursor) {}
+
+  /** Lists bound Term names for a caller authorized to edit the Article. */
+  public TermNamePage listTermNamesForEdit(
+      String metalake, String name, int limit, @Nullable String cursor) {
+    return list(
+        OperationType.LIST_ARTICLE_TERMS,
+        requested(metalake, name),
+        () -> {
+          ArticleTerms.checkLimit(limit);
+          Long after = cursor == null ? null : Long.valueOf(cursor);
+          Preconditions.checkArgument(after == null || after >= 0, "cursor must not be negative");
+          NameIdentifier ident = ident(metalake, name);
+          return readArticle(
+              ident,
+              () -> articles.getIdentityAndStatus(ident),
+              (access, current) -> access.requireEdit(ident, current.articleId(), current.status()),
+              current -> {
+                var rows =
+                    SessionUtils.getWithoutCommit(
+                        KnowledgeBaseArticleMapper.class,
+                        mapper ->
+                            mapper.boundTerms(
+                                current.metalakeId(), current.articleId(), after, limit + 1));
+                return new TermNamePage(
+                    rows.stream().limit(limit).map(GlossaryTermPO::getName).toList(),
+                    rows.size() > limit ? Long.toString(rows.get(limit - 1).getTermId()) : null);
+              });
+        },
+        page -> page.names().size());
   }
 
   /** Lists the requested window of live, readable assets in stable binding order. */
@@ -578,7 +685,7 @@ public final class ArticleManager {
               var checkedTerms =
                   termPlan == null
                       ? List.<ArticleTerms.CheckedEdit>of()
-                      : terms.check(state.metalakeId(), termPlan);
+                      : terms.check(state.metalakeId(), termPlan, before.bindings());
               if (expectedRevision != null
                   && !decode(expectedRevision)
                       .equals(
@@ -641,7 +748,8 @@ public final class ArticleManager {
             ident,
             article ->
                 !authorizationEnabled
-                    || ArticleAccess.forRequest(metalake).authorizeMutation(article),
+                    || ArticleAccess.forRequest(metalake)
+                        .authorizeMutation(article.id(), article.status()),
             hook)
         .isPresent();
   }
@@ -761,7 +869,8 @@ public final class ArticleManager {
 
   private void requireEdit(String metalake, KnowledgeBaseArticleEntity article) {
     if (authorizationEnabled) {
-      ArticleAccess.forRequest(metalake).requireEdit(article);
+      ArticleAccess.forRequest(metalake)
+          .requireEdit(article.nameIdentifier(), article.id(), article.status());
     }
   }
 

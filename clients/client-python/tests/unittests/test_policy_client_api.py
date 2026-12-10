@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from http.client import HTTPResponse
 from io import BytesIO
@@ -25,7 +26,11 @@ from urllib.error import HTTPError
 
 from gravitino import GravitinoClient
 from gravitino.api.authorization.privileges import Privilege
-from gravitino.api.policy.policy_association_selector import TagValueSelector
+from gravitino.api.policy.policy_association_selector import (
+    AllValuesSelector,
+    TagValueSelector,
+    TagValuesSelector,
+)
 from gravitino.api.policy.policy_change import PolicyChange
 from gravitino.api.policy.policy_content import AccessControlContent
 from gravitino.api.policy.policy_contents import PolicyContents
@@ -421,6 +426,117 @@ class TestPolicyClientAPI(unittest.TestCase):
             self.assertEqual(TAG_ERROR_HANDLER, kwargs["error_handler"])
             self.assertEqual("TAG_VALUE", kwargs["json"].selector_dto.type())
             self.assertEqual("gold", kwargs["json"].selector_dto.value())
+
+    def test_gravitino_add_policy_for_tag_named_values(self, *mock_method) -> None:
+        policy = mock_base.build_policy_dto()
+        tag = mock_base.build_tag_dto()
+        resp = PolicyTagAssociationResponse(
+            0,
+            "policyA",
+            "tagA",
+            PolicyAssociationSelectorDTO("TAG_VALUES", None, ["gold", "silver"]),
+        )
+        client = self._client()
+
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.post",
+            return_value=mock_base.mock_http_response(resp.to_json()),
+        ) as mock_post, patch(
+            "gravitino.utils.http_client.HTTPClient.get",
+            side_effect=[
+                mock_base.mock_http_response(PolicyResponse(0, policy).to_json()),
+                mock_base.mock_http_response(TagResponse(0, tag).to_json()),
+            ],
+        ):
+            association = client.add_policy_for_tag(
+                "tagA", "policyA", TagValuesSelector.of("gold", "silver")
+            )
+            self.assertEqual("policyA", association.policy().name())
+            self.assertEqual("tagA", association.tag().name())
+            self.assertEqual(("gold", "silver"), association.selector().values())
+            args, kwargs = mock_post.call_args
+            self.assertEqual(
+                "api/metalakes/metalake_demo/tags/tagA/policies/policyA", args[0]
+            )
+            self.assertEqual(TAG_ERROR_HANDLER, kwargs["error_handler"])
+            self.assertEqual("TAG_VALUES", kwargs["json"].selector_dto.type())
+            self.assertEqual(
+                ["gold", "silver"], kwargs["json"].selector_dto.to_dict()["values"]
+            )
+
+    def test_named_values_response_rejects_invalid_json_types(self, *mock_method):
+        client = self._client()
+        for values in ("east", ["east", None], [2025], [True], [{}]):
+            with self.subTest(values=values), patch(
+                "gravitino.utils.http_client.HTTPClient.post",
+                return_value=mock_base.mock_http_response(
+                    json.dumps(
+                        {
+                            "code": 0,
+                            "policy": "policyA",
+                            "tag": "tagA",
+                            "selector": {"type": "TAG_VALUES", "values": values},
+                        }
+                    )
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    IllegalArgumentException, "array of strings"
+                ):
+                    client.add_policy_for_tag(
+                        "tagA", "policyA", TagValuesSelector.of("east")
+                    )
+
+    def test_selector_response_accepts_null_unused_values(self, *mock_method):
+        client = self._client()
+        policy = mock_base.build_policy_dto()
+        tag = mock_base.build_tag_dto()
+        for selector in (AllValuesSelector.get(), TagValueSelector.of("east")):
+            selector_json = PolicyAssociationSelectorDTO.from_selector(
+                selector
+            ).to_dict()
+            selector_json["values"] = None
+            with self.subTest(selector=selector.type()), patch(
+                "gravitino.utils.http_client.HTTPClient.post",
+                return_value=mock_base.mock_http_response(
+                    json.dumps(
+                        {
+                            "code": 0,
+                            "policy": "policyA",
+                            "tag": "tagA",
+                            "selector": selector_json,
+                        }
+                    )
+                ),
+            ), patch(
+                "gravitino.utils.http_client.HTTPClient.get",
+                side_effect=[
+                    mock_base.mock_http_response(PolicyResponse(0, policy).to_json()),
+                    mock_base.mock_http_response(TagResponse(0, tag).to_json()),
+                ],
+            ):
+                association = client.add_policy_for_tag("tagA", "policyA", selector)
+                self.assertEqual(selector, association.selector())
+
+    def test_named_values_response_rejects_null_array(self, *mock_method):
+        client = self._client()
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.post",
+            return_value=mock_base.mock_http_response(
+                json.dumps(
+                    {
+                        "code": 0,
+                        "policy": "policyA",
+                        "tag": "tagA",
+                        "selector": {"type": "TAG_VALUES", "values": None},
+                    }
+                )
+            ),
+        ):
+            with self.assertRaises(IllegalArgumentException):
+                client.add_policy_for_tag(
+                    "tagA", "policyA", TagValuesSelector.of("east")
+                )
 
     def test_gravitino_add_policy_for_tag_default_selector(self, *mock_method) -> None:
         policy = mock_base.build_policy_dto()
