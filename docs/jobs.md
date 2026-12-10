@@ -62,11 +62,11 @@ be registered and jobs started from there.
 
 ## Permissions
 
-| Privilege               | Grantable on              | What it allows                   |
-|-------------------------|---------------------------|----------------------------------|
-| `REGISTER_JOB_TEMPLATE` | Metalake                  | Registering job templates        |
-| `USE_JOB_TEMPLATE`      | Metalake, or one template | Reading and using a job template |
-| `RUN_JOB`               | Metalake                  | Running a job                    |
+| Privilege               | Grantable on              | What it allows                                           |
+|-------------------------|---------------------------|----------------------------------------------------------|
+| `REGISTER_JOB_TEMPLATE` | Metalake                  | Registering job templates                                |
+| `USE_JOB_TEMPLATE`      | Metalake, or one template | Reading custom job templates, and using any job template |
+| `RUN_JOB`               | Metalake                  | Running a job                                            |
 
 Altering and deleting a job template are reserved for the metalake owner and the template owner.
 
