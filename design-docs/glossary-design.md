@@ -579,15 +579,18 @@ pending-content rules are specified separately below.
 - **Decisions** target the stable ID and exact submitted version. Further proposals against the
   live term supersede the previous candidate. A conditional edit with the current draft token
   continues from that draft. A submitted candidate is frozen for review. An authorized reviewer
-  can return it to draft, retaining its proposed definition and allocating a new revision ID.
+  can return a current submission to draft, retaining its proposed definition and allocating a new
+  revision ID. If a peer changed a symmetric relationship, returning the submission fails with a
+  conflict and the reviewer can still reject it. The author can propose against the current term.
   Until a proposed rename is published, edits to an already published term use its live name.
   Unpublished ownership follows the registered creator ID. Publication checks the base published
   content revision, referenced identities and reviewer read access to every added or removed
   relationship endpoint under lock. It updates the definition, relationships and published pointer
   in one transaction. Binding-only changes advance the live concurrency revision and leave the
-  candidate valid. Rejection keeps the previous published version. Existing definitions acquire a
-  baseline snapshot on first history access or mutation. Existing audit describes creation;
-  a baseline does not imply a reviewer decision. The extension supplies reviewer authorization.
+  candidate valid. Approval records the live version in the published snapshot so its revision token
+  matches the live term at publication. Rejection keeps the previous published version. Existing
+  definitions acquire a baseline snapshot on first history access or mutation. Baseline audit
+  information describes the original creation. The extension supplies reviewer authorization.
 - The server discovers a single `TermPublicationPolicy` using `ServiceLoader`. With no provider
   it publishes on save. Multiple providers fail startup. Approval actions are server extension points.
 - With approval enabled, an approved definition must go through deprecation before a manager

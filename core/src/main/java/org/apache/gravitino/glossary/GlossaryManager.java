@@ -1388,7 +1388,8 @@ public final class GlossaryManager {
    * @param termId the stable term ID
    * @param candidateRevisionId the submitted business revision
    * @return publication metadata for the new draft
-   * @throws TermVersionConflictException if the exact revision is no longer the submitted candidate
+   * @throws TermVersionConflictException if the submission is no longer current or the published
+   *     definition or its symmetric relationships changed
    * @throws ForbiddenException if the publication policy or governing domain denies the decision
    */
   public TermPublication returnCandidateToDraft(
@@ -2351,9 +2352,8 @@ public final class GlossaryManager {
                                   : new TermPublication(
                                       termId, candidateRevisionId, outcome, published, null);
                           if (hasTermVisibilityFilter()
-                              && (!isVisibleRevision(
-                                      after, GlossaryTermRevisions.toPublicationResult(locked, row))
-                                  || !isVisibleRevision(after, decision)))
+                              && !isVisibleRevision(
+                                  after, GlossaryTermRevisions.toPublicationResult(locked, row)))
                             throw new NoSuchTermException("Glossary term does not exist");
                           GlossaryAccess access =
                               GlossaryAccess.forRequest(metalake, authorizationEnabled);
@@ -2367,6 +2367,20 @@ public final class GlossaryManager {
                             if (!readable.test(before)) {
                               throw new NoSuchTermException("Glossary term does not exist");
                             }
+                          }
+                          String publishedSnapshot = null;
+                          if (outcome == State.PUBLISHED) {
+                            // Binding changes may have advanced the live row since submission.
+                            long liveVersion =
+                                before == null ? 1 : Math.incrementExact(before.version());
+                            if (liveVersion != after.version()) {
+                              snapshot.definition().setCurrentVersion(liveVersion);
+                              after = snapshot.term(ns);
+                              publishedSnapshot = snapshot.encode();
+                            }
+                          }
+                          if (hasTermVisibilityFilter() && !isVisibleRevision(after, decision)) {
+                            throw new NoSuchTermException("Glossary term does not exist");
                           }
                           String[] destination = snapshot.currentDomainNames();
                           boolean missingDestination =
@@ -2385,6 +2399,9 @@ public final class GlossaryManager {
                             throw new ForbiddenException(
                                 "Deciding a glossary candidate requires MANAGE_DEFINITIONS");
                           }
+                          if (outcome != State.REJECTED && locked.getPublishedRevision() != null) {
+                            requireFreshCandidate(lake, locked, row, snapshot);
+                          }
                           if (outcome == State.DRAFT) {
                             return GlossaryTermRevisions.recordTermRevision(
                                 lake,
@@ -2394,16 +2411,14 @@ public final class GlossaryManager {
                                 locked.getReservedName());
                           }
                           if (outcome == State.PUBLISHED) {
-                            if (before != null) requireFreshCandidate(lake, locked, row, snapshot);
                             persistCandidateAsLiveTerm(
                                 metalake, lake, before, snapshot, after, decision, access);
                           }
                           locked.setPublishedRevision(decision.publishedRevisionId());
                           locked.setCandidateRevision(null);
                           locked.setReservedName(null);
-                          row.setLifecycle(outcome.name());
                           mapper.updateRevisionLifecycle(
-                              termId, candidateRevisionId, outcome.name());
+                              termId, candidateRevisionId, outcome.name(), publishedSnapshot);
                           mapper.updateRevisionHead(locked);
                           return decision;
                         });
@@ -2472,12 +2487,7 @@ public final class GlossaryManager {
     if (before == null && authorizationEnabled) {
       lockCandidateCreator(lake, after.auditInfo().creator(), snapshot.creatorUserId());
     }
-    // A binding write can advance the live revision after the proposed snapshot was frozen.
-    long liveVersion = before == null ? 1 : Math.incrementExact(before.version());
-    GlossaryTermEntity resolvedAfter =
-        liveVersion == after.version()
-            ? TermEdits.withDomains(after, domains.names())
-            : TermEdits.toPublicationView(after, domains.names(), null, liveVersion);
+    GlossaryTermEntity resolvedAfter = TermEdits.withDomains(after, domains.names());
     if (resolvedAfter != after
         && hasTermVisibilityFilter()
         && !isVisibleRevision(resolvedAfter, decision)) {
@@ -2509,7 +2519,8 @@ public final class GlossaryManager {
     // A peer can change a symmetric RELATED edge without publishing a revision of this term.
     if (head.getPublishedRevision() >= row.getRevisionId()
         || !edges.listRelated(lake, head.getTermId()).equals(candidate.baseRelated())) {
-      throw staleCandidateConflict();
+      throw new TermVersionConflictException(
+          "The published term changed. Create a new proposal against the current term.");
     }
   }
 
