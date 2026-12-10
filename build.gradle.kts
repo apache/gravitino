@@ -1269,6 +1269,34 @@ tasks.rat {
 }
 
 tasks.check.get().dependsOn(tasks.rat)
+// Fails when a module that ships Netty jars resolves any Netty artifact to a version other than
+// the single Netty version of the build (`netty` in gradle/libs.versions.toml). It guards against
+// transitive dependencies (Hadoop, Hive, Arrow, AWS SDK, ...) silently pulling older Netty releases
+// into the distribution.
+val nettyVersion: String = libs.versions.netty.get()
+val nettyShippingModules = listOf(
+  ":server",
+  ":catalogs:catalog-glue",
+  ":catalogs:hive-metastore2-libs",
+  ":catalogs:hive-metastore3-libs"
+)
+val verifyNettyVersions by tasks.registering {
+  group = "verification"
+  description = "Fails when a module that ships Netty resolves it to a version other than $nettyVersion."
+  doLast {
+    val mismatches = nettyShippingModules.flatMap { path ->
+      project(path).configurations.getByName("runtimeClasspath").incoming.resolutionResult
+        .allComponents
+        .mapNotNull { it.moduleVersion }
+        .filter { it.group == "io.netty" && it.version != nettyVersion }
+        .map { "$path resolves ${it.group}:${it.name}:${it.version}" }
+    }.distinct()
+    check(mismatches.isEmpty()) {
+      "Expected every io.netty artifact to be $nettyVersion:\n" + mismatches.joinToString("\n")
+    }
+  }
+}
+tasks.check.get().dependsOn(verifyNettyVersions)
 
 apply(from = "dev/release/maven/test-legal-files.gradle")
 
