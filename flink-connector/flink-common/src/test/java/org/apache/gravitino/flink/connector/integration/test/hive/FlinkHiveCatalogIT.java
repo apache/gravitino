@@ -382,7 +382,8 @@ public abstract class FlinkHiveCatalogIT extends FlinkCommonIT {
   }
 
   @Test
-  public void testStreamExecutionEnvironmentLoadsGravitinoCatalogStoreConfiguration() {
+  public void testStreamExecutionEnvironmentLoadsGravitinoCatalogStoreConfiguration()
+      throws Exception {
     String catalogName = "gravitino_hive_stream_env";
     if (metalake.catalogExists(catalogName)) {
       metalake.dropCatalog(catalogName, true);
@@ -409,9 +410,13 @@ public abstract class FlinkHiveCatalogIT extends FlinkCommonIT {
           EnvironmentSettings.newInstance().withConfiguration(configuration).build();
       StreamTableEnvironment streamTableEnv = StreamTableEnvironment.create(env, settings);
 
-      Assertions.assertTrue(
-          Arrays.asList(streamTableEnv.listCatalogs()).contains(catalogName),
-          "StreamTableEnvironment should load Gravitino catalog store configs");
+      try {
+        Assertions.assertTrue(
+            Arrays.asList(streamTableEnv.listCatalogs()).contains(catalogName),
+            "StreamTableEnvironment should load Gravitino catalog store configs");
+      } finally {
+        ((TableEnvironmentImpl) streamTableEnv).getCatalogManager().close();
+      }
     } finally {
       metalake.dropCatalog(catalogName, true);
     }
