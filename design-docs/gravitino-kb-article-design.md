@@ -349,8 +349,9 @@ An article may have no bindings. Bindings point to object identity, not to one t
 Article→Term, Article→Asset and Term→Asset are independent. There is no inheritance from a table
 to columns or from a term to its assets. A binding may cross catalogs or Domains.
 
-- Article editors can add and remove Term bindings by exact name. Asset bindings also require
-  target read access. A missing target fails the complete request.
+- Article editors can add and remove Term bindings by exact name. Adding an asset requires target
+  read access. An editor can list all live bound asset identifiers and remove an existing binding
+  without target read access. Removing an unbound, hidden asset or naming a missing target fails the request.
 - A new Term binding requires the Term to be `APPROVED`. If the editor cannot read an
   unapproved Term, return the same `404` as for a missing Term. Otherwise return `409`
   for a new binding to an unapproved Term.
@@ -531,8 +532,9 @@ create, load, alter, delete and binding calls. Percent-encoded length is not the
 | `DELETE /kb-articles/{article}`                  | No body                                                     | `DropResponse` (`200`)                    | Soft-delete Article and related rows atomically    |
 | `DELETE /kb-articles/{article}/domains/{domain}` | No body                                                     | `code: 0` (`200`)                         | Detach the Article from this Domain                |
 | `GET /kb-articles/{article}/terms`               | `limit`, `offset`                                           | `terms`, `hasMore`                        | Page visible current Term bindings                 |
-| `GET /kb-articles/{article}/terms/names`         | `limit`, optional `cursor`                                  | `names`, `hasMore`, optional `nextCursor` | List live bound Term names for Article editors     |
+| `GET /kb-articles/{article}/terms/names`         | `limit`, `offset` or `cursor`                               | `names`, `hasMore`, optional `nextCursor` | List live bound Term names for Article editors     |
 | `GET /kb-articles/{article}/objects`             | `limit`, `offset`                                           | `objects`, `hasMore`                      | Page visible current asset bindings                |
+| `GET /kb-articles/{article}/objects/identifiers` | `limit`, `offset`                                           | `objects`, `hasMore`                      | List live bound asset identifiers for editors      |
 | `GET /domains/{domain}/definition-members`       | `limit`, `offset`                                           | `members`, `hasMore`                      | List names and types of direct definition members  |
 
 #### Pagination and binding previews
@@ -549,8 +551,9 @@ the same filters, adding the returned item count to offset. Concurrent edits can
 between pages.
 
 The editor-only `/terms/names` endpoint uses the same limit and orders all live bound Terms
-by stable Term ID, including Terms whose definitions the editor cannot read. Start without
-a cursor. When another name is available, the response sets `hasMore` to true and returns
+by stable Term ID, including Terms whose definitions the editor cannot read. Both editor endpoints
+accept offset pagination. Term names also support cursor pagination. Supplying both `offset` and
+`cursor` returns `400`. When another name is available, the response sets `hasMore` to true and returns
 `nextCursor` for the last name on the page. Pass that string as `cursor` on the next request
 for the same Article. Each page reads current bindings after the cursor, so removing a binding
 from an earlier page does not shift later names. Bindings added at or before the cursor appear

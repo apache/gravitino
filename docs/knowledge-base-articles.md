@@ -142,8 +142,14 @@ effective view and `MANAGE_DEFINITIONS` can also maintain other authors' Article
 Article editors can use `GET /api/metalakes/{metalake}/kb-articles/{article}/terms/names` to page through the names of
 all live Terms bound to the Article. Use `addTerms` with the exact name of an approved Term
 or `removeTerms` with a bound name. Opening a Term definition requires Glossary read access.
-Start with `?limit=20`. If the response includes `"hasMore": true`, pass its `nextCursor`
-string as the `cursor` query parameter on the next request for the same Article.
+Use `GET /api/metalakes/{metalake}/kb-articles/{article}/objects/identifiers` to list all live
+asset bindings for editing. Each entry in `objects` contains the type, namespace and name accepted
+by `removeObjects`. An editor can remove a bound asset after losing read access to it.
+Adding an asset requires read access.
+
+Both editor endpoints accept `?limit=20&offset=0`. When `hasMore` is true, advance the offset
+by the number of entries returned. Concurrent edits can shift offset-based pages. Term names
+also support continuation with `nextCursor` supplied as `cursor` in place of `offset`.
 
 If an owner leaves, ask the metalake owner to reassign the Article through the Owner API.
 Domain administrators can see the name and type of a hidden draft in the Domain's definition

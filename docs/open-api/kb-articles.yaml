@@ -188,6 +188,8 @@ paths:
         and remove existing Term bindings by exact name across Term read scopes.
         Removing an unreadable, unbound Term returns the same 404 as a missing Term.
         The same applies when adding an unreadable, unbound Term whose status is not approved.
+        Editors may remove an existing asset binding by exact identifier even if the asset is hidden.
+        Adding an asset or removing an unbound asset requires read access to that target.
         A matching no-op preserves the revision.
       requestBody:
         required: true
@@ -373,10 +375,11 @@ paths:
       summary: List bound Term names for editing an Article
       description: Requires Article edit permission. Returns the names of all live bound Terms
         in stable Term ID order, including Terms whose definitions the caller cannot read.
-        Omit cursor on the first request. When hasMore is true, pass nextCursor as cursor on
-        the next request for the same Article.
+        With offset pagination, advance offset by the number of names returned while hasMore is true.
+        Alternatively, pass nextCursor as cursor on the next request. Supplying both cursor and offset returns 400.
       parameters:
         - $ref: "#/components/parameters/bindingLimit"
+        - $ref: "#/components/parameters/bindingOffset"
         - name: cursor
           in: query
           description: Continuation from the preceding page of bound names.
@@ -428,6 +431,43 @@ paths:
       responses:
         "200":
           description: The binding page. An additional readable binding sets hasMore to true.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArticleAssetBindingsResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: ./openapi.yaml#/components/responses/ForbiddenErrorResponse
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
+        "409":
+          $ref: "#/components/responses/MetalakeNotInUse"
+        5XX:
+          $ref: "#/components/responses/ServerError"
+
+  "/metalakes/{metalake}/kb-articles/{article}/objects/identifiers":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - $ref: "#/components/parameters/article"
+    get:
+      operationId: listKnowledgeBaseArticleAssetIdentifiersForEdit
+      tags: [knowledge-base]
+      summary: List bound asset identifiers for editing an Article
+      description: |
+        Requires Article edit permission. Returns the type, namespace and name of each live bound
+        asset, including assets the editor cannot read. Limits and offsets apply to live bindings
+        in stable binding order. Concurrent binding changes can shift later pages.
+        When authorization is enabled, the authorizer must support resolved-target
+        authorization (supportsResolvedTargetAuthorization). Otherwise this endpoint returns 403.
+      parameters:
+        - $ref: "#/components/parameters/bindingLimit"
+        - $ref: "#/components/parameters/bindingOffset"
+      responses:
+        "200":
+          description: The binding page. An additional live binding sets hasMore to true.
           content:
             application/json:
               schema:

@@ -99,10 +99,15 @@ final class ArticleAssets {
   }
 
   Set<Binding> lock(long lake, Plan plan) {
+    Set<Binding> locked = lockTargets(plan);
+    checkEdits(lake, plan, Set.of());
+    return locked;
+  }
+
+  Set<Binding> lockTargets(Plan plan) {
     if (plan.targets().isEmpty()) {
       return Set.of();
     }
-    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
     try {
       LiveEndpointService.lockLiveEndpoints(plan.targets().values());
     } catch (NoSuchEntityException missing) {
@@ -110,8 +115,28 @@ final class ArticleAssets {
           missing, "Article binding target no longer exists: %s", missing.getMessage());
     }
     Set<Binding> locked = new HashSet<>();
-    plan.targets().values().forEach(endpoint -> locked.add(check(lake, endpoint, access)));
+    for (var endpoint : plan.targets().values()) {
+      locked.add(new Binding(endpoint.type().name(), endpoint.ids().entityId()));
+    }
     return locked;
+  }
+
+  void checkEdits(long lake, Plan plan, Set<Binding> before) {
+    if (plan.targets().isEmpty()) {
+      return;
+    }
+    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
+    Set<Endpoint> checked = new HashSet<>();
+    for (Edit edit : plan.edits()) {
+      for (var object : edit.objects()) {
+        var endpoint = plan.targets().get(object);
+        var binding = new Binding(endpoint.type().name(), endpoint.ids().entityId());
+        // Only a removal of the same stable ID already bound under the Article lock is exempt.
+        if ((edit.add() || !before.contains(binding)) && checked.add(endpoint)) {
+          check(lake, endpoint, access);
+        }
+      }
+    }
   }
 
   Binding readableTarget(long lake, ArticleObjectIdentifier object) {
@@ -145,12 +170,28 @@ final class ArticleAssets {
   }
 
   Window window(long lake, long article, int limit, int offset) {
+    return window(
+        lake, article, limit, offset, ArticleAssetAccess.forSnapshot(metalake, authorization));
+  }
+
+  AssetBindingPage identifiersForEdit(long lake, long article, int limit, int offset) {
+    if (authorization) {
+      ArticleAssetAccess.bindingAuthorizer();
+    }
+    return window(lake, article, limit, offset, (object, ids) -> true).page();
+  }
+
+  private Window window(
+      long lake,
+      long article,
+      int limit,
+      int offset,
+      BiPredicate<ArticleObjectIdentifier, NamespacedEntityId> access) {
     List<ArticleObjectIdentifier> objects = new ArrayList<>();
     Set<Binding> visible = new HashSet<>();
     Binding cursor = null;
     int remaining = offset;
     Map<String, Capability> capabilities = new HashMap<>();
-    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
     while (true) {
       Binding after = cursor;
       List<Binding> rows;

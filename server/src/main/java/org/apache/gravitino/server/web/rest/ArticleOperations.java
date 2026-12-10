@@ -394,6 +394,7 @@ public class ArticleOperations {
       @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
       @PathParam("article") String article,
       @QueryParam("limit") @DefaultValue("20") String limit,
+      @QueryParam("offset") @Nullable String offset,
       @QueryParam("cursor") @Nullable String cursor) {
     return execute(
         OperationType.LIST,
@@ -401,7 +402,12 @@ public class ArticleOperations {
         article,
         () -> {
           var page =
-              manager.listTermNamesForEdit(metalake, article, Integer.parseInt(limit), cursor);
+              manager.listTermNamesForEdit(
+                  metalake,
+                  article,
+                  Integer.parseInt(limit),
+                  offset == null ? null : Integer.valueOf(offset),
+                  cursor);
           Map<String, Object> result = new HashMap<>();
           result.put("code", 0);
           result.put("names", page.names());
@@ -411,6 +417,30 @@ public class ArticleOperations {
           }
           return Utils.ok(result);
         });
+  }
+
+  /** Lists all live bound asset identifiers for the Article editor. */
+  @GET
+  @Path("{article}/objects/identifiers")
+  @Timed(
+      name = "list-article-object-identifiers." + MetricNames.HTTP_PROCESS_DURATION,
+      absolute = true)
+  @ResponseMetered(name = "list-article-object-identifiers", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listAssetIdentifiersForEdit(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("article") String article,
+      @QueryParam("limit") @DefaultValue("20") String limit,
+      @QueryParam("offset") @DefaultValue("0") String offset) {
+    return execute(
+        OperationType.LIST,
+        metalake,
+        article,
+        () ->
+            Utils.ok(
+                new ArticleAssetBindingsResponse(
+                    manager.listAssetIdentifiersForEdit(
+                        metalake, article, Integer.parseInt(limit), Integer.parseInt(offset)))));
   }
 
   /**

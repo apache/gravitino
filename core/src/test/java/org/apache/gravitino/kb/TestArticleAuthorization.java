@@ -1259,6 +1259,15 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertTrue(manager.listTermBindings(LAKE, "guide", 1, 1).terms().isEmpty());
           var first = manager.listTermNamesForEdit(LAKE, "guide", 1, null);
           assertEquals(List.of("First"), first.names());
+          assertEquals(
+              List.of("Second"), manager.listTermNamesForEdit(LAKE, "guide", 1, 1, null).names());
+          assertTrue(manager.listTermNamesForEdit(LAKE, "guide", 1, 2, null).names().isEmpty());
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0, first.nextCursor()));
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, -1, null));
           assertNotNull(first.nextCursor());
           assertEquals(
               new ArticleManager.TermNamePage(List.of("Second"), null),
@@ -2146,6 +2155,9 @@ class TestArticleAuthorization extends TestJDBCBackend {
               ForbiddenException.class, () -> manager.listAssetBindings(LAKE, "guide", 1, 0));
           assertThrows(
               ForbiddenException.class,
+              () -> manager.listAssetIdentifiersForEdit(LAKE, "guide", 1, 0));
+          assertThrows(
+              ForbiddenException.class,
               () -> manager.listArticlesForObject(LAKE, table, true, 1, 0));
           assertThrows(
               ForbiddenException.class,
@@ -2227,6 +2239,31 @@ class TestArticleAuthorization extends TestJDBCBackend {
                       null,
                       KnowledgeBaseArticleChange.updateTitle("Changed"),
                       KnowledgeBaseArticleChange.addObjects(targets.get(1))));
+          assertEquals(created.revisionToken(), manager.loadArticle(LAKE, "guide").revisionToken());
+          assertThrows(
+              NoSuchMetadataObjectException.class,
+              () ->
+                  manager.alterArticle(
+                      LAKE,
+                      "guide",
+                      null,
+                      KnowledgeBaseArticleChange.removeObjects(targets.get(1)),
+                      KnowledgeBaseArticleChange.addObjects(targets.get(1))));
+          var identifiers = manager.listAssetIdentifiersForEdit(LAKE, "guide", 1, 1);
+          assertEquals(List.of(targets.get(1)), identifiers.objects());
+          assertTrue(identifiers.hasMore());
+          var lastIdentifiers = manager.listAssetIdentifiersForEdit(LAKE, "guide", 2, 2);
+          assertEquals(List.of(targets.get(2)), lastIdentifiers.objects());
+          assertFalse(lastIdentifiers.hasMore());
+          assertTrue(manager.listAssetIdentifiersForEdit(LAKE, "guide", 1, 3).objects().isEmpty());
+          manager.alterArticle(
+              LAKE,
+              "guide",
+              created.revisionToken(),
+              KnowledgeBaseArticleChange.removeObjects(targets.get(1)));
+          assertEquals(
+              List.of(targets.get(0), targets.get(2)),
+              manager.listAssetIdentifiersForEdit(LAKE, "guide", 20, 0).objects());
           assertThrows(
               NoSuchMetadataObjectException.class,
               () ->
@@ -2235,11 +2272,21 @@ class TestArticleAuthorization extends TestJDBCBackend {
                       "guide",
                       null,
                       KnowledgeBaseArticleChange.removeObjects(targets.get(1))));
-          assertEquals(created.revisionToken(), manager.loadArticle(LAKE, "guide").revisionToken());
+          assertThrows(
+              NoSuchMetadataObjectException.class,
+              () ->
+                  manager.alterArticle(
+                      LAKE, "guide", null, KnowledgeBaseArticleChange.addObjects(targets.get(1))));
           return null;
         });
     assertTrue(
         as("viewer", () -> manager.listAssetBindings(LAKE, "guide", 1, 0)).objects().isEmpty());
+    as(
+        "viewer",
+        () ->
+            assertThrows(
+                ForbiddenException.class,
+                () -> manager.listAssetIdentifiersForEdit(LAKE, "guide", 1, 0)));
   }
 
   @TestTemplate
