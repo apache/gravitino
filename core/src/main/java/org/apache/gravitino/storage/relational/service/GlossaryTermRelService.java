@@ -71,8 +71,8 @@ public final class GlossaryTermRelService {
     CONTAINS,
     /**
      * A directed replacement link. At assignment the published predecessor must be deprecated and
-     * the published successor approved. Pending status changes take effect on publication. Later
-     * status changes preserve the link.
+     * the published successor approved. Leaving DEPRECATED clears the outgoing link. Deprecating
+     * the successor preserves its incoming links.
      */
     REPLACED_BY
   }
@@ -372,8 +372,11 @@ public final class GlossaryTermRelService {
   }
 
   private void checkDirectedCycle(long lake, long from, long to, RelationType type) {
-    Preconditions.checkArgument(
-        !walk(lake, to, type, false).contains(from), "%s would create a cycle", type);
+    // A new replacement must point to an approved term. Only deprecated terms have an effective
+    // outgoing replacement, so the path ends at the successor even if it retains a legacy row.
+    boolean cycle =
+        type == RelationType.REPLACED_BY ? from == to : walk(lake, to, type, false).contains(from);
+    Preconditions.checkArgument(!cycle, "%s would create a cycle", type);
   }
 
   private Set<Long> walk(long metalakeId, long root, RelationType type, boolean reverse) {

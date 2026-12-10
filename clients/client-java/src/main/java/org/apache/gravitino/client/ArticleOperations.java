@@ -31,6 +31,8 @@ import org.apache.gravitino.dto.responses.ArticleAssetBindingsResponse;
 import org.apache.gravitino.dto.responses.ArticleContentResponse;
 import org.apache.gravitino.dto.responses.ArticleListResponse;
 import org.apache.gravitino.dto.responses.ArticleResponse;
+import org.apache.gravitino.dto.responses.ArticleRevisionListResponse;
+import org.apache.gravitino.dto.responses.ArticleRevisionResponse;
 import org.apache.gravitino.dto.responses.ArticleTermBindingsResponse;
 import org.apache.gravitino.dto.responses.BaseResponse;
 import org.apache.gravitino.dto.responses.DropResponse;
@@ -39,6 +41,8 @@ import org.apache.gravitino.kb.ArticleCreate;
 import org.apache.gravitino.kb.ArticleListFilter;
 import org.apache.gravitino.kb.ArticleObjectIdentifier;
 import org.apache.gravitino.kb.ArticlePage;
+import org.apache.gravitino.kb.ArticleRevision;
+import org.apache.gravitino.kb.ArticleRevisionPage;
 import org.apache.gravitino.kb.AssetBindingPage;
 import org.apache.gravitino.kb.KnowledgeBaseArticle;
 import org.apache.gravitino.kb.KnowledgeBaseArticleChange;
@@ -115,6 +119,32 @@ final class ArticleOperations implements KnowledgeBaseArticleOperations {
             ErrorHandlers.articleErrorHandler());
     response.validate();
     return response.getArticle();
+  }
+
+  @Override
+  public ArticleRevisionPage listArticleRevisions(String name, int limit, int offset) {
+    ArticleRevisionListResponse response =
+        client.get(
+            articlePath(name) + "/revisions",
+            pagination(limit, offset),
+            ArticleRevisionListResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.articleErrorHandler());
+    response.validate();
+    return response.toPage();
+  }
+
+  @Override
+  public ArticleRevision getArticleRevision(String name, long revision) {
+    Preconditions.checkArgument(revision > 0, "revision must be positive");
+    ArticleRevisionResponse response =
+        client.get(
+            articlePath(name) + "/revisions/" + revision,
+            ArticleRevisionResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.articleErrorHandler());
+    response.validate();
+    return response;
   }
 
   @Override
