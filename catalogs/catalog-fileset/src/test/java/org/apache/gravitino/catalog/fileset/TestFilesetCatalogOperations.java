@@ -70,6 +70,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Policy.Eviction;
+import com.github.benmanes.caffeine.cache.Policy.Expiration;
 import com.github.benmanes.caffeine.cache.Scheduler;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableMap;
@@ -3106,6 +3108,7 @@ public class TestFilesetCatalogOperations {
           e.getMessage().contains("Failed to resolve the login settings"), e.getMessage());
       Assertions.assertTrue(e.getMessage().contains("within 1 seconds"), e.getMessage());
       Assertions.assertInstanceOf(TimeoutException.class, e.getCause());
+      Assertions.assertTrue(ops.pendingHdfsLoginResolutions.isEmpty());
     }
   }
 
@@ -3241,9 +3244,17 @@ public class TestFilesetCatalogOperations {
     }
   }
 
-  @Test
+  private enum NewerLoginSettings {
+    CACHED,
+    EVICTED,
+    EXPIRED
+  }
+
+  @ParameterizedTest
+  @EnumSource(NewerLoginSettings.class)
   @Timeout(60)
-  public void testOlderLoginSettingsDoNotReplaceNewerOnes() throws Exception {
+  public void testOlderLoginSettingsDoNotReplaceNewerOnes(NewerLoginSettings newerLoginSettings)
+      throws Exception {
     File resource = new File(UNFORMALIZED_TEST_ROOT_PATH, "cache_key/racing-site.xml");
     writePrincipal(resource, "svc-v1@EXAMPLE.COM");
     Map<String, String> conf =
@@ -3276,8 +3287,30 @@ public class TestFilesetCatalogOperations {
         writePrincipal(resource, "svc-v2@EXAMPLE.COM");
         // The second lookup reads svc-v2 and caches it first.
         FileSystem second = ops.getFileSystemWithCache(path, conf);
+        if (newerLoginSettings == NewerLoginSettings.EVICTED) {
+          Eviction<Map<String, String>, FilesetCatalogOperations.HdfsLogin> eviction =
+              ops.hdfsLoginSettingsCache.policy().eviction().get();
+          long maximum = eviction.getMaximum();
+          eviction.setMaximum(0);
+          ops.hdfsLoginSettingsCache.cleanUp();
+          eviction.setMaximum(maximum);
+        } else if (newerLoginSettings == NewerLoginSettings.EXPIRED) {
+          Expiration<Map<String, String>, FilesetCatalogOperations.HdfsLogin> expiration =
+              ops.hdfsLoginSettingsCache.policy().expireAfterAccess().get();
+          Duration expiresAfter = expiration.getExpiresAfter();
+          expiration.setExpiresAfter(Duration.ZERO);
+          ops.hdfsLoginSettingsCache.cleanUp();
+          expiration.setExpiresAfter(expiresAfter);
+        }
+        if (newerLoginSettings != NewerLoginSettings.CACHED) {
+          Assertions.assertNull(ops.hdfsLoginSettingsCache.getIfPresent(conf));
+        }
         release.countDown();
         Assertions.assertNotSame(second, first.get(30, TimeUnit.SECONDS));
+        if (newerLoginSettings != NewerLoginSettings.CACHED) {
+          Assertions.assertNull(ops.hdfsLoginSettingsCache.getIfPresent(conf));
+        }
+        Assertions.assertTrue(ops.pendingHdfsLoginResolutions.isEmpty());
         // The first lookup did not put back svc-v1, so a third one gets the file system of svc-v2.
         Assertions.assertSame(second, ops.getFileSystemWithCache(path, conf));
         Assertions.assertEquals(

@@ -57,6 +57,8 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -205,6 +207,12 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   // files.
   private final AtomicLong loginSettingsReads = new AtomicLong();
 
+  // Keeps the latest publication order across eviction while lookups of the same configuration
+  // are still resolving. Entries are removed once their last lookup finishes.
+  @VisibleForTesting
+  final ConcurrentMap<Map<String, String>, PendingHdfsLoginResolutions>
+      pendingHdfsLoginResolutions = new ConcurrentHashMap<>();
+
   @VisibleForTesting
   final ThreadPoolExecutor fileSystemExecutor =
       new ThreadPoolExecutor(
@@ -325,6 +333,12 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       this.encodedSettings = HDFSFileSystemProxy.encodeLoginSettings(settings);
       this.readOrder = readOrder;
     }
+  }
+
+  private static final class PendingHdfsLoginResolutions {
+    // Both fields are accessed only inside pendingHdfsLoginResolutions computations.
+    private int lookups = 1;
+    private long latestCachedReadOrder;
   }
 
   public FilesetCatalogOperations() {
@@ -1658,11 +1672,21 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     }
     Map<String, String> keptConf = Collections.unmodifiableMap(new HashMap<>(conf));
     int timeoutSeconds = connectionTimeoutSeconds(conf);
-    HdfsLogin login;
+    pendingHdfsLoginResolutions.compute(
+        keptConf,
+        (key, pending) -> {
+          if (pending == null) {
+            return new PendingHdfsLoginResolutions();
+          }
+          pending.lookups++;
+          return pending;
+        });
+    HdfsLogin login = null;
     try {
       login =
           executeFileSystemTask(
               loginSettingsExecutor, () -> resolveHdfsLogin(keptConf), timeoutSeconds);
+      return login;
     } catch (RejectedExecutionException e) {
       throw new GravitinoRuntimeException(
           e,
@@ -1690,20 +1714,33 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     } catch (ExecutionException e) {
       throw new GravitinoRuntimeException(
           e.getCause(), "Failed to resolve the login settings for path: %s", path);
+    } finally {
+      finishHdfsLoginResolution(keptConf, login);
     }
-    // Settings that a lookup which read the files later has cached stay: these may have been read
-    // before the files changed.
-    hdfsLoginSettingsCache
-        .asMap()
-        .merge(
-            keptConf,
-            new HdfsLogin(null, login.settings, login.readOrder),
-            (current, resolved) -> current.readOrder > resolved.readOrder ? current : resolved);
-    if (loginSettingsExecutor.isShutdown()) {
-      // close() may have cleared the cache before this lookup cached its settings.
-      hdfsLoginSettingsCache.invalidate(keptConf);
-    }
-    return login;
+  }
+
+  private void finishHdfsLoginResolution(Map<String, String> conf, @Nullable HdfsLogin login) {
+    pendingHdfsLoginResolutions.computeIfPresent(
+        conf,
+        (key, pending) -> {
+          if (login != null && login.readOrder > pending.latestCachedReadOrder) {
+            HdfsLogin latest =
+                hdfsLoginSettingsCache
+                    .asMap()
+                    .merge(
+                        key,
+                        new HdfsLogin(null, login.settings, login.readOrder),
+                        (current, resolved) ->
+                            current.readOrder > resolved.readOrder ? current : resolved);
+            pending.latestCachedReadOrder = latest.readOrder;
+            if (loginSettingsExecutor.isShutdown()) {
+              // close() may have cleared the cache before this lookup cached its settings.
+              hdfsLoginSettingsCache.invalidate(key);
+            }
+          }
+          pending.lookups--;
+          return pending.lookups == 0 ? null : pending;
+        });
   }
 
   // Builds the Hadoop configuration from the config.resources files, and resolves its login
