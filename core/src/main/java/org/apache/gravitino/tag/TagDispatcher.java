@@ -243,6 +243,24 @@ public interface TagDispatcher {
   }
 
   /**
+   * Updates valued assignments and returns deltas for success listeners.
+   *
+   * @param metalake The containing metalake.
+   * @param metadataObject The object being updated.
+   * @param tagsToAdd The requested additions.
+   * @param tagsToRemove The requested removals.
+   * @return The resulting names and assignment deltas.
+   */
+  default TagAssociationResult associateTagValuesWithResult(
+      String metalake,
+      MetadataObject metadataObject,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove) {
+    return TagAssociationResult.withoutActualDeltas(
+        associateTagValuesForMetadataObject(metalake, metadataObject, tagsToAdd, tagsToRemove));
+  }
+
+  /**
    * Retrieve a specific tag associated with the specified metadata object.
    *
    * @param metalake The name of the metalake.

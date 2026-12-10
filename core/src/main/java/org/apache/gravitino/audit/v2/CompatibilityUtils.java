@@ -32,6 +32,8 @@ public class CompatibilityUtils {
           .put(OperationType.LIST_ARTICLES, Operation.LIST_ARTICLES)
           .put(OperationType.LOAD_ARTICLE, Operation.LOAD_ARTICLE)
           .put(OperationType.LOAD_ARTICLE_CONTENT, Operation.LOAD_ARTICLE_CONTENT)
+          .put(OperationType.LIST_ARTICLE_REVISIONS, Operation.LIST_ARTICLE_REVISIONS)
+          .put(OperationType.LOAD_ARTICLE_REVISION, Operation.LOAD_ARTICLE_REVISION)
           .put(OperationType.LIST_ARTICLE_TERMS, Operation.LIST_ARTICLE_TERMS)
           .put(OperationType.LIST_ARTICLE_ASSETS, Operation.LIST_ARTICLE_ASSETS)
           .put(OperationType.CREATE_ARTICLE, Operation.CREATE_ARTICLE)
