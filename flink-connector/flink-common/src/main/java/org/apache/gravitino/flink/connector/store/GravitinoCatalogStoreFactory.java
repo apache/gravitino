@@ -115,12 +115,11 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
   }
 
   @Override
-  public void close() throws CatalogException {
-    if (catalogManager != null) {
-      catalogManager.close();
-      // Forget the manager, so that a second close of this factory does not release the hold of
-      // another one.
+  public synchronized void close() throws CatalogException {
+    GravitinoCatalogManager manager = catalogManager;
+    if (manager != null) {
       catalogManager = null;
+      manager.close();
     }
     if (memoryCatalogStore != null) {
       memoryCatalogStore.close();

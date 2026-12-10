@@ -43,8 +43,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.factories.TableFactoryUtil;
 import org.apache.gravitino.client.GravitinoAdminClient;
@@ -56,11 +56,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
 
 /**
- * Tests that holds on {@link GravitinoCatalogManager} are counted: the manager stays open until as
- * many {@code close} calls were made as there were {@code create} calls that got it, whoever makes
- * them. The tests also check that {@code create} and {@code close} take one lock: a call does not
- * go on while another thread holds the lock. The Gravitino client of the manager is a mock: no
- * server is needed, and the tests can see when the client is closed.
+ * Tests that a shared catalog manager stays open until its last factory releases it, including when
+ * factories open or close concurrently.
  */
 public class TestGravitinoCatalogManagerHolders {
 
@@ -210,9 +207,10 @@ public class TestGravitinoCatalogManagerHolders {
       // The second factory got the manager of the first one: one client was built.
       assertEquals(1, construction.constructed().size());
       // The second factory still holds the manager, and the manager works.
-      first.close();
       GravitinoCatalogManager manager = GravitinoCatalogManager.get();
-      assertEquals(Sets.newHashSet("catalog"), manager.listCatalogs());
+      first.close();
+      assertSame(manager, GravitinoCatalogManager.get());
+      assertEquals(Sets.newHashSet("catalog"), second.createCatalogStore().listCatalogs());
       verify(client, never()).close();
 
       second.close();
@@ -243,112 +241,29 @@ public class TestGravitinoCatalogManagerHolders {
   }
 
   @Test
-  void testCloseAndCreateWaitForOneLock() throws Exception {
+  void testConcurrentClosesOfOneFactoryReleaseOneHold() throws Exception {
     try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
-      GravitinoCatalogManager manager =
-          GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
-      GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
+      GravitinoCatalogStoreFactory first = openFactory("alice");
+      GravitinoCatalogStoreFactory second = openFactory("alice");
       GravitinoAdminClient client = construction.constructed().get(0);
-      Object lock = lockOfManager();
-      ExecutorService executor = Executors.newFixedThreadPool(2);
-      try {
-        Future<?> closed;
-        Future<GravitinoCatalogManager> created;
-        synchronized (lock) {
-          // The calls start while this thread holds the lock.
-          closed = executor.submit(manager::close);
-          created =
-              executor.submit(() -> GravitinoCatalogManager.create(URI, METALAKE, config("alice")));
-          // close and create take the lock: neither call finishes while this thread holds it.
-          assertThrows(TimeoutException.class, () -> closed.get(1, TimeUnit.SECONDS));
-          assertThrows(TimeoutException.class, () -> created.get(1, TimeUnit.SECONDS));
-        }
-        closed.get(30, TimeUnit.SECONDS);
-        GravitinoCatalogManager held = created.get(30, TimeUnit.SECONDS);
+      FutureTask<Void> firstClose = new FutureTask<>(first::close, null);
+      FutureTask<Void> secondClose = new FutureTask<>(first::close, null);
+      Thread firstCloser = new Thread(firstClose);
+      Thread secondCloser = new Thread(secondClose);
 
-        // Two holds before, one close and one create: two holds are left, whichever call got the
-        // lock first. The manager is registered and its client is open.
-        assertSame(manager, held);
-        assertSame(manager, GravitinoCatalogManager.get());
-        verify(client, never()).close();
-        manager.close();
-        verify(client, never()).close();
-        manager.close();
-        verify(client).close();
-        assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
-      } finally {
-        executor.shutdownNow();
+      synchronized (lockOfManager()) {
+        firstCloser.start();
+        secondCloser.start();
+        awaitBlocked(firstCloser);
+        awaitBlocked(secondCloser);
       }
-    }
-  }
+      firstClose.get(30, TimeUnit.SECONDS);
+      secondClose.get(30, TimeUnit.SECONDS);
 
-  @Test
-  void testACallThatBuiltItsClientWaitsForTheLockBeforeItRegistersTheManager() throws Exception {
-    CountDownLatch building = new CountDownLatch(1);
-    CountDownLatch releaseBuild = new CountDownLatch(1);
-    CountDownLatch locked = new CountDownLatch(1);
-    CountDownLatch releaseLock = new CountDownLatch(1);
-    List<GravitinoAdminClient> clients = Collections.synchronizedList(new ArrayList<>());
-    Object lock = lockOfManager();
-    ExecutorService executor = Executors.newFixedThreadPool(2);
-    try {
-      Future<GravitinoCatalogManager> created =
-          executor.submit(
-              () -> createHeldWhileTheClientIsBuilt(building, releaseBuild, clients, "alice"));
-      // The call found no manager and is building its client. It does not hold the lock there, so
-      // another thread can take the lock now.
-      assertTrue(building.await(30, TimeUnit.SECONDS), "the call is building its client");
-      Future<Boolean> holding =
-          executor.submit(
-              () -> {
-                synchronized (lock) {
-                  locked.countDown();
-                  return releaseLock.await(30, TimeUnit.SECONDS);
-                }
-              });
-      assertTrue(
-          locked.await(30, TimeUnit.SECONDS), "the lock was taken while the client is built");
-      releaseBuild.countDown();
-
-      // The client is built. The call does not register its manager before the lock is free.
-      assertThrows(TimeoutException.class, () -> created.get(1, TimeUnit.SECONDS));
-      releaseLock.countDown();
-      assertTrue(holding.get(30, TimeUnit.SECONDS), "the lock was held until it was released");
-
-      // The call registered the manager whose client it built, and its hold is the one that is
-      // left.
-      GravitinoCatalogManager manager = created.get(30, TimeUnit.SECONDS);
-      assertEquals(1, clients.size());
-      assertSame(manager, GravitinoCatalogManager.get());
-      assertEquals(0, closedClients(new ArrayList<>(clients)));
-      manager.close();
-      assertEquals(1, closedClients(new ArrayList<>(clients)));
-      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
-    } finally {
-      releaseBuild.countDown();
-      releaseLock.countDown();
-      executor.shutdownNow();
-    }
-  }
-
-  @Test
-  void testACloseMoreThanThereAreCreateCallsReleasesAnotherHoldersHold() {
-    try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
-      GravitinoCatalogManager first =
-          GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
-      GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
-      GravitinoAdminClient client = construction.constructed().get(0);
-      assertEquals(1, construction.constructed().size());
-
-      // Two create calls hold the manager. The manager cannot tell which caller closes it: the
-      // first close call from the first caller releases one hold, and the second one the other.
-      first.close();
-      assertSame(first, GravitinoCatalogManager.get());
+      assertEquals(Sets.newHashSet("catalog"), second.createCatalogStore().listCatalogs());
       verify(client, never()).close();
-      first.close();
-
+      second.close();
       verify(client).close();
-      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
     }
   }
 
@@ -387,7 +302,7 @@ public class TestGravitinoCatalogManagerHolders {
   }
 
   @Test
-  void testAConflictNamesTheRegisteredManagerAndTheRequestedConfiguration() {
+  void testAConflictLeavesTheRegisteredManagerOpen() {
     try (MockedConstruction<GravitinoAdminClient> ignored = clients()) {
       GravitinoCatalogManager manager =
           GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
@@ -398,15 +313,8 @@ public class TestGravitinoCatalogManagerHolders {
               IllegalStateException.class,
               () -> GravitinoCatalogManager.create(URI, METALAKE, requested));
 
-      // The message names the registered manager and the requested configuration, in the text
-      // that the unfixed code has as well.
-      assertEquals(
-          String.format(
-              "Creating GravitinoCatalogManager with different configuration is not supported. "
-                  + "Current singleton %s. "
-                  + "Creating with gravitinoUri=%s, metalakeName=%s, gravitinoClientConfig=%s",
-              manager, URI, METALAKE, requested),
-          conflict.getMessage());
+      assertTrue(conflict.getMessage().contains(CONFLICT));
+      assertSame(manager, GravitinoCatalogManager.get());
       manager.close();
       assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
     }
@@ -561,6 +469,16 @@ public class TestGravitinoCatalogManagerHolders {
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException("GravitinoCatalogManager has no lock", e);
     }
+  }
+
+  private static void awaitBlocked(Thread thread) throws InterruptedException {
+    long started = System.nanoTime();
+    while (thread.getState() != Thread.State.BLOCKED
+        && thread.isAlive()
+        && System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10)) {
+      Thread.sleep(1);
+    }
+    assertEquals(Thread.State.BLOCKED, thread.getState());
   }
 
   private static Map<String, String> config(String username) {

@@ -48,7 +48,7 @@ public class GravitinoCatalogManager {
    */
   private static final Object LOCK = new Object();
 
-  private static GravitinoCatalogManager gravitinoCatalogManager;
+  private static volatile GravitinoCatalogManager gravitinoCatalogManager;
 
   private volatile boolean isClosed = false;
   private final GravitinoMetalake metalake;
@@ -141,8 +141,8 @@ public class GravitinoCatalogManager {
         new GravitinoCatalogManager(gravitinoUri, metalakeName, gravitinoClientConfig);
     synchronized (LOCK) {
       if (gravitinoCatalogManager == null) {
-        gravitinoCatalogManager = built;
         built.holders = 1;
+        gravitinoCatalogManager = built;
         return built;
       }
       try {
@@ -160,11 +160,10 @@ public class GravitinoCatalogManager {
    * @return GravitinoCatalogManager
    */
   public static GravitinoCatalogManager get() {
-    Preconditions.checkState(
-        gravitinoCatalogManager != null, "GravitinoCatalogManager has not created yet");
-    Preconditions.checkState(
-        !gravitinoCatalogManager.isClosed, "GravitinoCatalogManager is already closed");
-    return gravitinoCatalogManager;
+    GravitinoCatalogManager manager = gravitinoCatalogManager;
+    Preconditions.checkState(manager != null, "GravitinoCatalogManager has not created yet");
+    Preconditions.checkState(!manager.isClosed, "GravitinoCatalogManager is already closed");
+    return manager;
   }
 
   /**
