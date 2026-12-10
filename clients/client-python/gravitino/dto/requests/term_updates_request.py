@@ -127,6 +127,10 @@ class TermUpdatesRequest(RESTRequest):
         Precondition.check_argument(
             isinstance(self._updates, list), "updates must be an array"
         )
+        Precondition.check_argument(
+            len(self._updates) > 0,
+            "updates must contain one or more changes",
+        )
         for update in self._updates:
             Precondition.check_argument(
                 update is not None, "updates must not contain None"

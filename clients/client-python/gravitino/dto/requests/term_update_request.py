@@ -30,8 +30,8 @@ from gravitino.rest.rest_message import RESTRequest
 from gravitino.utils.precondition import Precondition
 
 
-@dataclass
 @dataclass_json
+@dataclass
 class TermUpdateRequestBase(RESTRequest, ABC):
     """Base class for one typed term edit."""
 

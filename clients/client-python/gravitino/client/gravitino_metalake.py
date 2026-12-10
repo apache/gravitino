@@ -16,6 +16,7 @@
 # under the License.
 # pylint: disable=too-many-lines
 import logging
+from collections.abc import Sequence
 from types import MappingProxyType
 from typing import Dict, List, Mapping, Optional
 
@@ -1041,7 +1042,8 @@ class GravitinoMetalake(
     ) -> list[GlossaryTerm]:
         """Look up at most 20 business words by term name or synonym."""
         Precondition.check_argument(
-            isinstance(words, (list, tuple))
+            isinstance(words, Sequence)
+            and not isinstance(words, (str, bytes))
             and 1 <= len(words) <= 20
             and all(isinstance(word, str) and bool(word.strip()) for word in words),
             "words must contain 1 to 20 non-blank words",

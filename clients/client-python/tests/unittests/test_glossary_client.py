@@ -17,6 +17,7 @@
 
 import json
 import unittest
+from collections import UserList
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
@@ -365,6 +366,19 @@ class TestGlossaryClient(unittest.TestCase):
             },
         )
 
+        # Any Sequence of words is accepted, not only list or tuple.
+        self._respond({"code": 0, "terms": []})
+        self.assertEqual([], self.metalake.match_terms(UserList(["sales"])))
+        self._request(
+            "GET",
+            self.path,
+            query={
+                "details": ["true"],
+                "match": ["sales"],
+                "bindings": ["false"],
+            },
+        )
+
     def test_relations_and_hierarchy(self):
         self._respond({"code": 0, "terms": [self._dto(name="Revenue")]})
         relations = self.metalake.list_term_relations(
@@ -476,6 +490,7 @@ class TestGlossaryClient(unittest.TestCase):
             lambda: self.metalake.get_term(self.NAME, "APPROVED"),
             lambda: self.metalake.create_term("Revenue"),
             lambda: self.metalake.create_term(TermSpec(" ")),
+            lambda: self.metalake.alter_term(self.NAME),
             lambda: self.metalake.alter_term(self.NAME, object()),
             lambda: self.metalake.alter_term(
                 self.NAME, TermChange.rename(" "), expected_revision="token"
