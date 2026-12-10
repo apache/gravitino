@@ -22,11 +22,7 @@ from gravitino.api.glossary.glossary_term import GlossaryTerm
 
 
 class SupportsTerms(ABC):
-    """Glossary term bindings of a metadata object.
-
-    This interface is declared with the term operations; the binding
-    implementations on metadata objects follow in a separate change.
-    """
+    """Glossary term bindings of a metadata object."""
 
     @abstractmethod
     def list_terms(self) -> list[str]:

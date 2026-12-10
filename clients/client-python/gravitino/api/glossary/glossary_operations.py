@@ -21,6 +21,8 @@ from enum import Enum
 from typing import Optional
 
 from gravitino.api.glossary.glossary_term import GlossaryTerm
+from gravitino.api.glossary.term_binding import TermBinding
+from gravitino.api.metadata_object import MetadataObject
 from gravitino.api.glossary.term_change import TermChangeVariant
 from gravitino.api.glossary.term_spec import TermSpec
 
@@ -133,4 +135,15 @@ class GlossaryOperations(ABC):
     @abstractmethod
     def get_term_revision(self, name: str, revision_id: int) -> GlossaryTerm:
         """Read an exact historical revision of a term."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def list_term_bindings(
+        self,
+        name: str,
+        kind: Optional[TermBinding.Kind] = None,
+        types: Optional[Sequence[MetadataObject.Type]] = None,
+        status: Optional[GlossaryTerm.Status] = None,
+    ) -> list[TermBinding]:
+        """List visible objects and metrics bound to a term."""
         raise NotImplementedError

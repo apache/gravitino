@@ -21,6 +21,7 @@ from typing import Optional
 from gravitino.api.audit import Audit
 from gravitino.api.authorization.owner import Owner
 from gravitino.api.glossary.glossary_term import GlossaryTerm
+from gravitino.api.glossary.term_binding import TermBinding
 from gravitino.api.glossary.term_link import TermLink
 from gravitino.api.glossary.term_match import TermMatch
 from gravitino.api.glossary.term_publication import TermPublication
@@ -62,6 +63,7 @@ class GenericGlossaryTerm(GlossaryTerm):
             deepcopy(self.audit_info()),
             self.publication(),
             tuple(self.matched_by()),
+            tuple(self.bindings()),
             self.bindings_included(),
             self.bindings_truncated(),
         )
@@ -130,6 +132,9 @@ class GenericGlossaryTerm(GlossaryTerm):
 
     def matched_by(self) -> list[TermMatch]:
         return self._term.matched_by()
+
+    def bindings(self) -> list[TermBinding]:
+        return self._term.bindings()
 
     def bindings_included(self) -> bool:
         return self._term.bindings_included()

@@ -20,7 +20,7 @@ from typing import Optional
 
 from dataclasses_json import config, dataclass_json
 
-from gravitino.dto.glossary_dto import TermDTO
+from gravitino.dto.glossary_dto import TermBindingDTO, TermDTO
 from gravitino.dto.responses.base_response import BaseResponse
 from gravitino.exceptions.base import IllegalArgumentException
 from gravitino.utils.precondition import Precondition
@@ -137,3 +137,77 @@ class TermRevisionListResponse(BaseResponse):
                 and revision > 0,
                 "Revision IDs must be positive integers",
             )
+
+
+@dataclass_json
+@dataclass
+class ObjectTermsChild:
+    """Terms bound to one child of a metadata object, such as a column."""
+
+    _name: str = field(metadata=config(field_name="name"))
+    _terms: Optional[list[TermDTO]] = field(
+        default=None, metadata=config(field_name="terms")
+    )
+
+    def name(self) -> str:
+        return self._name
+
+    def terms(self) -> list[TermDTO]:
+        return self._terms
+
+    def validate(self) -> None:
+        Precondition.check_argument(
+            isinstance(self._name, str) and bool(self._name.strip()),
+            "Child name must not be blank",
+        )
+        Precondition.check_argument(
+            bool(self._terms), "A child must have visible terms"
+        )
+        for term in self._terms:
+            term.validate()
+
+
+@dataclass_json
+@dataclass
+class ObjectTermsResponse(TermListResponse):
+    """Terms bound to a metadata object, with optional child terms."""
+
+    _children: Optional[list[ObjectTermsChild]] = field(
+        default=None, metadata=config(field_name="children")
+    )
+
+    def children(self) -> list[ObjectTermsChild]:
+        return self._children
+
+    def validate(self) -> None:
+        super().validate()
+        Precondition.check_argument(self._children is not None, "children are required")
+        for child in self._children:
+            Precondition.check_argument(
+                child is not None, "children must not contain null"
+            )
+            child.validate()
+
+
+@dataclass_json
+@dataclass
+class TermBindingListResponse(BaseResponse):
+    """Objects and metrics bound to a glossary term."""
+
+    _bindings: Optional[list[TermBindingDTO]] = field(
+        default=None, metadata=config(field_name="bindings")
+    )
+
+    def bindings(self) -> list[TermBindingDTO]:
+        return self._bindings
+
+    def validate(self) -> None:
+        super().validate()
+        Precondition.check_argument(
+            self._bindings is not None, "bindings must not be null"
+        )
+        for binding in self._bindings:
+            Precondition.check_argument(
+                binding is not None, "bindings must not contain null"
+            )
+            binding.validate()

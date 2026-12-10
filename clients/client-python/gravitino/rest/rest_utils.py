@@ -50,6 +50,10 @@ def encode_glossary_term_path_segment(name: str) -> str:
     return _encode_literal_path_segment(name, "glossary term")
 
 
+def encode_metric_path_segment(name: str) -> str:
+    return _encode_literal_path_segment(name, "metric")
+
+
 def glossary_term_path(metalake: str, name: str) -> str:
     return (
         f"api/metalakes/{encode_string(metalake)}/terms/"

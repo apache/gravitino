@@ -24,6 +24,7 @@ from typing import Optional
 from gravitino.api.audit import Audit
 from gravitino.api.auditable import Auditable
 from gravitino.api.authorization.owner import Owner
+from gravitino.api.glossary.term_binding import TermBinding
 from gravitino.api.glossary.term_link import TermLink
 from gravitino.api.glossary.term_match import TermMatch
 from gravitino.api.glossary.term_publication import TermPublication
@@ -136,6 +137,11 @@ class GlossaryTerm(Auditable):
     @abstractmethod
     def matched_by(self) -> list[TermMatch]:
         """Return why lookup words matched this term."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def bindings(self) -> list[TermBinding]:
+        """Return the binding preview, empty when bindings were not included."""
         raise NotImplementedError
 
     @abstractmethod

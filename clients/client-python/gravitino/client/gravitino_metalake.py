@@ -32,6 +32,7 @@ from gravitino.api.domain.domain_change import DomainChangeVariant
 from gravitino.api.domain.domain_operations import DomainOperations
 from gravitino.api.glossary.glossary_operations import GlossaryOperations
 from gravitino.api.glossary.glossary_term import GlossaryTerm
+from gravitino.api.glossary.term_binding import TermBinding
 from gravitino.api.glossary.term_change import TermChangeVariant
 from gravitino.api.glossary.term_spec import TermSpec
 from gravitino.api.kb.article_operations import KnowledgeBaseArticleOperations
@@ -51,6 +52,7 @@ from gravitino.dto.responses.domain_response import (
     DomainResponse,
 )
 from gravitino.dto.responses.term_response import (
+    TermBindingListResponse,
     TermListResponse,
     TermNamesListResponse,
     TermResponse,
@@ -1163,6 +1165,44 @@ class GravitinoMetalake(
             error_handler=GLOSSARY_ERROR_HANDLER,
         )
         return self._term_snapshot(response)
+
+    def list_term_bindings(
+        self,
+        name: str,
+        kind: Optional[TermBinding.Kind] = None,
+        types: Optional[Sequence[MetadataObject.Type]] = None,
+        status: Optional[GlossaryTerm.Status] = None,
+    ) -> list[TermBinding]:
+        """List visible objects and metrics bound to a term."""
+        Precondition.check_argument(
+            kind is None or isinstance(kind, TermBinding.Kind),
+            "kind must be a TermBinding.Kind or None",
+        )
+        Precondition.check_argument(
+            types is None
+            or (
+                isinstance(types, Sequence)
+                and not isinstance(types, (str, bytes))
+                and all(isinstance(type_, MetadataObject.Type) for type_ in types)
+            ),
+            "types must contain MetadataObject.Type values",
+        )
+        self._check_term_status(status)
+        params = {}
+        if kind is not None:
+            params["kind"] = kind.name
+        if types:
+            params["types"] = [type_.name for type_ in types]
+        if status is not None:
+            params["status"] = status.name
+        response = self.rest_client.get(
+            glossary_term_path(self.name(), name) + "/objects",
+            params=params or None,
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        result = TermBindingListResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return [binding.binding() for binding in result.bindings()]
 
     #########
     # Tag operations

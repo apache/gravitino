@@ -27,13 +27,22 @@ from gravitino.api.authorization.owner import Owner
 from gravitino.api.glossary import (
     GlossaryOperations,
     GlossaryTerm,
+    TermBinding,
     TermChange,
     TermLink,
     TermMatch,
     TermPublication,
     TermSpec,
 )
+from gravitino.api.metadata_object import MetadataObject
+from gravitino.api.metadata_objects import MetadataObjects
 from gravitino.client.generic_glossary_term import GenericGlossaryTerm
+from gravitino.client.metadata_object_metric_term_operations import (
+    MetadataObjectMetricTermOperations,
+)
+from gravitino.client.metadata_object_term_operations import (
+    MetadataObjectTermOperations,
+)
 from gravitino.client.gravitino_client import GravitinoClient
 from gravitino.client.gravitino_metalake import GravitinoMetalake
 from gravitino.constants.error import ErrorConstants
@@ -599,6 +608,132 @@ class TestGlossaryClient(unittest.TestCase):
             self.assertEqual([2], client.list_term_revisions(self.NAME))
             self._respond({"code": 0, "term": self._dto()})
             self.assertEqual(self.NAME, client.get_term_revision(self.NAME, 2).name())
+
+    def _table_terms(self):
+        table = MetadataObjects.of("cat.schema.tbl", MetadataObject.Type.TABLE)
+        return MetadataObjectTermOperations("lake", table, self.client)
+
+    def test_object_term_bindings(self):
+        operations = self._table_terms()
+        path = "/api/metalakes/lake/objects/table/cat.schema.tbl/terms"
+
+        self._respond({"code": 0, "names": ["Revenue"]})
+        self.assertEqual(["Revenue"], operations.list_terms())
+        self._request("GET", path)
+
+        self._respond({"code": 0, "terms": [self._dto()], "children": []})
+        terms = operations.list_terms_info()
+        self.assertEqual([self.NAME], [term.name() for term in terms])
+        self._request("GET", path, query={"details": ["true"]})
+
+        self._respond({"code": 0, "names": ["Revenue", "Cost"]})
+        self.assertEqual(
+            ["Revenue", "Cost"],
+            operations.associate_terms(["Cost"], ["Old"]),
+        )
+        self._request(
+            "POST",
+            path,
+            body={"termsToAdd": ["Cost"], "termsToRemove": ["Old"]},
+        )
+
+        with self.assertRaises(IllegalArgumentException):
+            operations.associate_terms([" "], [])
+        with self.assertRaises(IllegalArgumentException):
+            operations.associate_terms(None, None)
+        with self.assertRaises(IllegalArgumentException):
+            operations.associate_terms("Cost", [])
+
+    def test_list_column_terms(self):
+        operations = self._table_terms()
+        self._respond(
+            {
+                "code": 0,
+                "terms": [],
+                "children": [{"name": "amount", "terms": [self._dto()]}],
+            }
+        )
+        column_terms = operations.list_column_terms()
+        self.assertEqual(["amount"], list(column_terms))
+        self.assertEqual(self.NAME, column_terms["amount"][0].name())
+        self._request(
+            "GET",
+            "/api/metalakes/lake/objects/table/cat.schema.tbl/terms",
+            query={"details": ["true"], "children": ["true"]},
+        )
+
+    def test_metric_term_bindings(self):
+        model = MetadataObjects.of(
+            "cat.schema.model", MetadataObject.Type.SEMANTIC_MODEL
+        )
+        operations = MetadataObjectMetricTermOperations("lake", model, self.client)
+        path = (
+            "/api/metalakes/lake/objects/semantic_model/cat.schema.model"
+            "/metrics/revenue%2Fnet/terms"
+        )
+
+        self._respond({"code": 0, "names": ["Revenue"]})
+        self.assertEqual(["Revenue"], operations.list_metric_terms("revenue/net"))
+        self._request("GET", path)
+
+        self._respond({"code": 0, "terms": [self._dto()]})
+        terms = operations.list_metric_terms_info("revenue/net")
+        self.assertEqual([self.NAME], [term.name() for term in terms])
+        self._request("GET", path, query={"details": ["true"]})
+
+        self._respond({"code": 0, "names": []})
+        self.assertEqual(
+            [], operations.associate_metric_terms("revenue/net", [], ["Revenue"])
+        )
+        self._request(
+            "POST",
+            path,
+            body={"termsToAdd": [], "termsToRemove": ["Revenue"]},
+        )
+
+    def test_list_term_bindings_and_snapshot_preview(self):
+        binding = {
+            "kind": "IMPLEMENTED_BY",
+            "object": {"fullName": "cat.schema.tbl", "type": "table"},
+        }
+        used_by = {
+            "kind": "USED_BY",
+            "object": {"fullName": "cat.schema.model", "type": "semantic_model"},
+            "metric": "revenue",
+        }
+        self._respond({"code": 0, "bindings": [binding, used_by]})
+        bindings = self.metalake.list_term_bindings(
+            self.NAME,
+            kind=TermBinding.Kind.IMPLEMENTED_BY,
+            types=[MetadataObject.Type.TABLE, MetadataObject.Type.SEMANTIC_MODEL],
+            status=GlossaryTerm.Status.APPROVED,
+        )
+        self.assertEqual(2, len(bindings))
+        self.assertEqual(TermBinding.Kind.IMPLEMENTED_BY, bindings[0].kind())
+        self.assertEqual("tbl", bindings[0].metadata_object().name())
+        self.assertIsNone(bindings[0].metric())
+        self.assertEqual("revenue", bindings[1].metric())
+        self._request(
+            "GET",
+            f"{self.term_path}/objects",
+            query={
+                "kind": ["IMPLEMENTED_BY"],
+                "types": ["TABLE", "SEMANTIC_MODEL"],
+                "status": ["APPROVED"],
+            },
+        )
+
+        dto = TermDTO.from_dict(self._dto(bindings=[binding], bindingsTruncated=True))
+        term = GenericGlossaryTerm(self.METALAKE, dto, self.client)
+        self.assertTrue(term.bindings_included())
+        self.assertTrue(term.bindings_truncated())
+        self.assertEqual(bindings[:1], term.bindings())
+
+        with self.assertRaises(IllegalArgumentException):
+            TermBinding.used_by(
+                MetadataObjects.of("cat.schema.tbl", MetadataObject.Type.TABLE),
+                "revenue",
+            )
 
 
 if __name__ == "__main__":

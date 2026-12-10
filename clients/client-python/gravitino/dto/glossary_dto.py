@@ -22,10 +22,12 @@ from dataclasses_json import config, dataclass_json
 
 from gravitino.api.authorization.owner import Owner
 from gravitino.api.glossary.glossary_term import GlossaryTerm
+from gravitino.api.glossary.term_binding import TermBinding
 from gravitino.api.glossary.term_link import TermLink
 from gravitino.api.glossary.term_match import TermMatch
 from gravitino.api.glossary.term_publication import TermPublication
 from gravitino.dto.audit_dto import AuditDTO
+from gravitino.dto.metadata_object_dto import MetadataObjectDTO
 from gravitino.dto.authorization.owner_dto import OwnerDTO
 from gravitino.utils.precondition import Precondition
 
@@ -101,6 +103,32 @@ class TermPublicationDTO:
 
 @dataclass_json
 @dataclass
+class TermBindingDTO:
+    """A term binding on the wire."""
+
+    _kind: TermBinding.Kind = field(metadata=config(field_name="kind"))
+    _object: MetadataObjectDTO = field(metadata=config(field_name="object"))
+    _metric: Optional[str] = field(default=None, metadata=config(field_name="metric"))
+
+    def binding(self) -> TermBinding:
+        return TermBinding(self._kind, self._object, self._metric)
+
+    def validate(self) -> None:
+        Precondition.check_argument(
+            isinstance(self._kind, TermBinding.Kind),
+            "Binding kind is required",
+        )
+        Precondition.check_argument(
+            self._object is not None
+            and self._object.type() is not None
+            and bool((self._object.name() or "").strip()),
+            "Binding object must have a type and name",
+        )
+        self.binding()
+
+
+@dataclass_json
+@dataclass
 class TermDTO:  # pylint: disable=too-many-instance-attributes
     """Glossary term snapshot data returned by the server.
 
@@ -159,7 +187,7 @@ class TermDTO:  # pylint: disable=too-many-instance-attributes
     _matched_by: list[TermMatchDTO] = field(
         default_factory=list, metadata=config(field_name="matchedBy")
     )
-    _bindings: Optional[list[dict]] = field(
+    _bindings: Optional[list[TermBindingDTO]] = field(
         default=None, metadata=config(field_name="bindings")
     )
     _bindings_truncated: Optional[bool] = field(
@@ -223,6 +251,9 @@ class TermDTO:  # pylint: disable=too-many-instance-attributes
     def matched_by(self) -> list[TermMatch]:
         return [match.match() for match in self._matched_by or []]
 
+    def bindings(self) -> list[TermBinding]:
+        return [binding.binding() for binding in self._bindings or []]
+
     def bindings_included(self) -> bool:
         return self._bindings is not None
 
@@ -271,3 +302,5 @@ class TermDTO:  # pylint: disable=too-many-instance-attributes
             match.validate()
         if self._publication is not None:
             self._publication.validate()
+        for binding in self._bindings or []:
+            binding.validate()

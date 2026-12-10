@@ -45,6 +45,7 @@ from gravitino.api.domain.domain_change import DomainChangeVariant
 from gravitino.api.domain.domain_operations import DomainOperations
 from gravitino.api.glossary.glossary_operations import GlossaryOperations
 from gravitino.api.glossary.glossary_term import GlossaryTerm
+from gravitino.api.glossary.term_binding import TermBinding
 from gravitino.api.glossary.term_change import TermChangeVariant
 from gravitino.api.glossary.term_spec import TermSpec
 from gravitino.api.kb.article_operations import KnowledgeBaseArticleOperations
@@ -1123,3 +1124,13 @@ class GravitinoClient(
     def get_term_revision(self, name: str, revision_id: int) -> GlossaryTerm:
         """Read an exact historical revision of a glossary term."""
         return self.get_metalake().get_term_revision(name, revision_id)
+
+    def list_term_bindings(
+        self,
+        name: str,
+        kind: Optional[TermBinding.Kind] = None,
+        types: Optional[list[MetadataObject.Type]] = None,
+        status: Optional[GlossaryTerm.Status] = None,
+    ) -> list[TermBinding]:
+        """List visible objects and metrics bound to a glossary term."""
+        return self.get_metalake().list_term_bindings(name, kind, types, status)
