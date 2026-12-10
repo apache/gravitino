@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import ognl.OgnlException;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
@@ -323,6 +324,76 @@ public class TestAuthorizationExpressionEvaluator {
             principal,
             metadataNames),
         "A USE_CATALOG deny on the required parent path must reject the probe");
+  }
+
+  @Test
+  public void testLoadBuiltInJobTemplateRequiresOnlyMetalakeUser() {
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    AtomicReference<Boolean> metalakeUser = new AtomicReference<>(true);
+    when(authorizer.isMetalakeUser(any(), any())).thenAnswer(invocation -> metalakeUser.get());
+    UserPrincipal principal = new UserPrincipal("tester");
+    String expression = AuthorizationExpressionConstants.LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION;
+
+    Assertions.assertTrue(
+        evaluate(expression, authorizer, principal, jobTemplateNames("builtin-sparkpi")),
+        "A metalake user must be able to load a built-in job template");
+    Assertions.assertFalse(
+        evaluate(expression, authorizer, principal, jobTemplateNames("custom-template")),
+        "A custom job template still requires ownership or USE_JOB_TEMPLATE");
+
+    metalakeUser.set(false);
+    Assertions.assertFalse(
+        evaluate(expression, authorizer, principal, jobTemplateNames("builtin-sparkpi")),
+        "A user outside the metalake must not load a built-in job template");
+  }
+
+  @Test
+  public void testLoadBuiltInJobTemplateHonorsDeny() {
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    Set<MetadataObject.Type> deniedOn = new HashSet<>();
+    AtomicReference<Boolean> metalakeOwner = new AtomicReference<>(false);
+    when(authorizer.isMetalakeUser(any(), any())).thenReturn(true);
+    when(authorizer.deny(any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              MetadataObject object = invocation.getArgument(2);
+              return invocation.getArgument(3) == Privilege.Name.USE_JOB_TEMPLATE
+                  && deniedOn.contains(object.type());
+            });
+    when(authorizer.isOwner(any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              MetadataObject object = invocation.getArgument(2);
+              return object.type() == MetadataObject.Type.METALAKE && metalakeOwner.get();
+            });
+    UserPrincipal principal = new UserPrincipal("tester");
+    String expression = AuthorizationExpressionConstants.LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION;
+    Map<Entity.EntityType, NameIdentifier> builtIn = jobTemplateNames("builtin-sparkpi");
+
+    deniedOn.add(MetadataObject.Type.METALAKE);
+    Assertions.assertFalse(
+        evaluate(expression, authorizer, principal, builtIn),
+        "A metalake-level USE_JOB_TEMPLATE deny must hide built-in job templates");
+
+    deniedOn.clear();
+    deniedOn.add(MetadataObject.Type.JOB_TEMPLATE);
+    Assertions.assertFalse(
+        evaluate(expression, authorizer, principal, builtIn),
+        "A template-level USE_JOB_TEMPLATE deny must hide that built-in job template");
+
+    metalakeOwner.set(true);
+    Assertions.assertTrue(
+        evaluate(expression, authorizer, principal, builtIn),
+        "The metalake owner sees built-in job templates regardless of deny");
+  }
+
+  private static Map<Entity.EntityType, NameIdentifier> jobTemplateNames(String jobTemplate) {
+    Map<Entity.EntityType, NameIdentifier> metadataNames = new HashMap<>();
+    metadataNames.put(Entity.EntityType.METALAKE, NameIdentifierUtil.ofMetalake("testMetalake"));
+    metadataNames.put(
+        Entity.EntityType.JOB_TEMPLATE,
+        NameIdentifierUtil.ofJobTemplate("testMetalake", jobTemplate));
+    return metadataNames;
   }
 
   private static boolean evaluate(

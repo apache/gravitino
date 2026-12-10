@@ -70,6 +70,10 @@ be registered and jobs started from there.
 
 Altering and deleting a job template are reserved for the metalake owner and the template owner.
 
+Built-in job templates, whose names start with `builtin-`, are managed by the system and have no
+owner. Every user of the metalake can list and read them, unless `USE_JOB_TEMPLATE` is denied to
+that user. Running one still requires `RUN_JOB` and `USE_JOB_TEMPLATE`.
+
 ## Using the API
 
 Job templates and jobs can be registered, listed, run, and cancelled over REST and through the Java
