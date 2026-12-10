@@ -577,13 +577,16 @@ pending-content rules are specified separately below.
   requiring effective content should read the published term after a write or inspect the
   publication result. Ordinary reads, search and traversal only see materialized definitions.
 - **Decisions** target the stable ID and exact submitted version. Further proposals against the
-  live term supersede the previous candidate. A conditional edit with the current candidate token
-  continues from that candidate. Until a proposed rename is published, edits to an already
-  published term use its live name. Unpublished ownership follows the registered creator ID.
-  Publication checks the base revision, referenced identities and reviewer read access to every
-  added or removed relationship endpoint under lock. It updates the definition, relationships
-  and published pointer in one transaction. Rejection keeps the previous published version. Existing definitions acquire
-  a baseline snapshot on first history access or mutation. Existing audit describes creation;
+  live term supersede the previous candidate. A conditional edit with the current draft token
+  continues from that draft. A submitted candidate is frozen for review. An authorized reviewer
+  can return it to draft, retaining its proposed definition and allocating a new revision ID.
+  Until a proposed rename is published, edits to an already published term use its live name.
+  Unpublished ownership follows the registered creator ID. Publication checks the base published
+  content revision, referenced identities and reviewer read access to every added or removed
+  relationship endpoint under lock. It updates the definition, relationships and published pointer
+  in one transaction. Binding-only changes advance the live concurrency revision and leave the
+  candidate valid. Rejection keeps the previous published version. Existing definitions acquire a
+  baseline snapshot on first history access or mutation. Existing audit describes creation;
   a baseline does not imply a reviewer decision. The extension supplies reviewer authorization.
 - The server discovers a single `TermPublicationPolicy` using `ServiceLoader`. With no provider
   it publishes on save. Multiple providers fail startup. Approval actions are server extension points.

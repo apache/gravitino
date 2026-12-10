@@ -942,7 +942,7 @@ CREATE TABLE IF NOT EXISTS glossary_term_revision_head (
 CREATE TABLE IF NOT EXISTS glossary_term_revision_info (
     term_id BIGINT NOT NULL COMMENT 'Stable term ID to which this snapshot belongs',
     revision_id BIGINT NOT NULL COMMENT 'Business revision number within this term, referenced by glossary_term_revision_head.(last_revision, published_revision, candidate_revision), independent of glossary_term_meta.current_version',
-    base_meta_version BIGINT NOT NULL COMMENT 'Snapshot of glossary_term_meta.current_version when this revision was created (0 before first publication), checked on publication to prevent overwriting concurrent live updates',
+    base_meta_version BIGINT NOT NULL COMMENT 'Live row version on which this definition was based (0 before first publication), retained across candidate edits and review transitions',
     lifecycle VARCHAR(16) NOT NULL COMMENT 'Publication state of this revision: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED',
     snapshot LONGTEXT NOT NULL COMMENT 'JSON containing the definition, audit fields, synonyms, domain membership and term relationships at capture time',
     PRIMARY KEY (term_id, revision_id)
