@@ -23,9 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,8 +40,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 /**
- * Verifies {@code stop_process_and_wait} in {@code bin/common.sh.template} and the {@code stop} and
- * {@code restart} commands of the server scripts that use it.
+ * Verifies {@code stop_processes_and_wait} in {@code bin/common.sh.template} and the {@code stop}
+ * and {@code restart} commands of the server scripts that use it.
  */
 class TestStopProcess {
 
@@ -64,7 +62,7 @@ class TestStopProcess {
     Process process = startProcess("sleep 60");
 
     long start = System.nanoTime();
-    assertEquals(0, runBash("stop_process_and_wait " + process.pid() + " 10").exitCode);
+    assertEquals(0, runBash("stop_processes_and_wait 10 " + process.pid()).exitCode);
 
     assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start) < 5);
     assertTrue(process.waitFor(5, TimeUnit.SECONDS));
@@ -74,7 +72,7 @@ class TestStopProcess {
   void testKillsProcessThatIgnoresSigterm() throws Exception {
     Process process = startProcess(IGNORES_SIGTERM);
 
-    assertEquals(0, runBash("stop_process_and_wait " + process.pid() + " 1").exitCode);
+    assertEquals(0, runBash("stop_processes_and_wait 1 " + process.pid()).exitCode);
 
     assertTrue(process.waitFor(5, TimeUnit.SECONDS));
   }
@@ -88,9 +86,37 @@ class TestStopProcess {
     String pid = waitForFile(childPid);
 
     long start = System.nanoTime();
-    assertEquals(0, runBash("stop_process_and_wait " + pid + " 10").exitCode);
+    assertEquals(0, runBash("stop_processes_and_wait 10 " + pid).exitCode);
 
     assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start) < 5);
+  }
+
+  @Test
+  void testStopsAllProcessesWithinOneTimeout() throws Exception {
+    Process first = startProcess(IGNORES_SIGTERM);
+    Process second = startProcess(IGNORES_SIGTERM);
+
+    long start = System.nanoTime();
+    assertEquals(
+        0, runBash("stop_processes_and_wait 2 " + first.pid() + " " + second.pid()).exitCode);
+
+    // Each process waiting for its own timeout would take at least 4 seconds.
+    assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) < 4000);
+    assertTrue(first.waitFor(5, TimeUnit.SECONDS));
+    assertTrue(second.waitFor(5, TimeUnit.SECONDS));
+  }
+
+  @Test
+  void testKillsProcessWhenStateCannotBeRead() throws Exception {
+    Process process = startProcess(IGNORES_SIGTERM);
+
+    // A failing "ps" must not make a live process count as stopped.
+    assertEquals(
+        0,
+        runBash("function ps() { return 1; }\nstop_processes_and_wait 1 " + process.pid())
+            .exitCode);
+
+    assertTrue(process.waitFor(5, TimeUnit.SECONDS));
   }
 
   @ParameterizedTest
@@ -142,7 +168,7 @@ class TestStopProcess {
             extractFunction(script, waitFunction),
             extractFunction(script, "stop"),
             "function " + findFunction + "() { echo 12345; }",
-            "function stop_process_and_wait() { return 1; }",
+            "function stop_processes_and_wait() { return 1; }",
             "function start() { echo STARTED; }",
             "set -- restart",
             extractCommandDispatch(script));
@@ -196,7 +222,11 @@ class TestStopProcess {
   private BashResult runBash(String commands) throws Exception {
     ProcessBuilder builder =
         new ProcessBuilder("bash", "-c", ". \"${COMMON_SH}\" > /dev/null && " + commands);
+    // Write the output to a file, so that the timed wait starts at once and does not depend on the
+    // script closing its output.
+    Path output = Files.createTempFile(dir, "bash", ".out");
     builder.redirectErrorStream(true);
+    builder.redirectOutput(output.toFile());
     Map<String, String> env = builder.environment();
     env.put(
         "COMMON_SH",
@@ -207,14 +237,15 @@ class TestStopProcess {
     env.put("GRAVITINO_VERSION", "test");
 
     Process process = builder.start();
-    String output;
-    try (InputStream input = process.getInputStream()) {
-      ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-      input.transferTo(buffer);
-      output = buffer.toString(StandardCharsets.UTF_8);
+    if (!process.waitFor(60, TimeUnit.SECONDS)) {
+      process.destroyForcibly();
+      throw new AssertionError("bash timed out: " + read(output));
     }
-    assertTrue(process.waitFor(60, TimeUnit.SECONDS), "bash timed out: " + output);
-    return new BashResult(process.exitValue(), output);
+    return new BashResult(process.exitValue(), read(output));
+  }
+
+  private static String read(Path file) throws IOException {
+    return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
   }
 
   private static final class BashResult {

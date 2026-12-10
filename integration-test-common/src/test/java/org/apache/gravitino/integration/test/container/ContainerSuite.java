@@ -157,10 +157,10 @@ public class ContainerSuite implements Closeable {
   }
 
   /**
-   * Starts the shared Hive container, or reuses the running one when it runs with the same
-   * settings. Omitted settings count as their defaults, for example Hive 2 when no Hive version is
-   * given. A running container with other settings, for example another Hive version, is stopped
-   * and replaced, so test classes do not have to close the whole suite to switch versions.
+   * Starts the shared Hive container, or reuses the running one when it is still running with the
+   * same settings. Omitted settings count as their defaults, for example Hive 2 when no Hive
+   * version is given. A running container with other settings, for example another Hive version, is
+   * stopped and replaced, so test classes do not have to close the whole suite to switch versions.
    *
    * @param env the environment variables the Hive container needs
    */
@@ -172,7 +172,9 @@ public class ContainerSuite implements Closeable {
 
     ITUtils.cleanDisk();
     synchronized (ContainerSuite.class) {
-      if (hiveContainer != null && !hasSameHiveSettings(hiveContainerEnv, envVars)) {
+      if (hiveContainer != null
+          && !canReuseHiveContainer(
+              hiveContainer.getContainer().isRunning(), hiveContainerEnv, envVars)) {
         LOG.info(
             "Replacing the Hive container started with {} by one with {}",
             hiveContainerEnv,
@@ -198,9 +200,9 @@ public class ContainerSuite implements Closeable {
   }
 
   /**
-   * Starts the Hive container with S3 support, or reuses the running one if it runs with the same
-   * settings, omitted settings counting as their defaults. Otherwise the running container is
-   * replaced, so a test class never inherits another class's storage settings.
+   * Starts the Hive container with S3 support, or reuses the running one if it is still running
+   * with the same settings, omitted settings counting as their defaults. Otherwise the running
+   * container is replaced, so a test class never inherits another class's storage settings.
    *
    * @param env the environment variables the Hive container needs
    */
@@ -212,7 +214,9 @@ public class ContainerSuite implements Closeable {
 
     ITUtils.cleanDisk();
     synchronized (ContainerSuite.class) {
-      if (hiveContainerWithS3 != null && !hasSameHiveSettings(hiveContainerWithS3Env, envVars)) {
+      if (hiveContainerWithS3 != null
+          && !canReuseHiveContainer(
+              hiveContainerWithS3.getContainer().isRunning(), hiveContainerWithS3Env, envVars)) {
         LOG.info("Replacing the Hive container with S3 for a class with other settings");
         stopHiveContainerWithS3();
       }
@@ -993,6 +997,21 @@ public class ContainerSuite implements Closeable {
     }
 
     return new long[] {startIp, endIp};
+  }
+
+  /**
+   * Returns whether a Hive container can be reused: it must still be running, a container that has
+   * exited is replaced even if its settings match, and have the same settings.
+   *
+   * @param running whether the container is running
+   * @param runningEnv the environment variables the container was started with
+   * @param requestedEnv the environment variables a test class asks for
+   * @return true if the container can be reused
+   */
+  @VisibleForTesting
+  static boolean canReuseHiveContainer(
+      boolean running, Map<String, String> runningEnv, Map<String, String> requestedEnv) {
+    return running && hasSameHiveSettings(runningEnv, requestedEnv);
   }
 
   /**

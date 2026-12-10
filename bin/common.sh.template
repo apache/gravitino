@@ -155,36 +155,61 @@ else
 fi
 
 # Returns 0 if the process is still running. A zombie, a process that has exited but whose
-# parent has not reaped it yet, counts as stopped: "kill -0" still succeeds for it.
+# parent has not reaped it yet, counts as stopped: "kill -0" still succeeds for it. If the state
+# cannot be read, "kill -0" decides.
 function is_process_running() {
   local pid=$1
   kill -0 "${pid}" > /dev/null 2>&1 || return 1
   local state
   state=$(ps -o stat= -p "${pid}" 2> /dev/null)
-  [[ -n "${state}" && "${state}" != Z* ]]
+  if [[ "${state}" == Z* ]]; then
+    return 1
+  fi
+  if [[ -z "${state}" ]]; then
+    kill -0 "${pid}" > /dev/null 2>&1
+    return
+  fi
+  return 0
 }
 
-# Stops one process by PID: sends SIGTERM, waits up to the timeout (in seconds) for it to exit,
-# then sends SIGKILL. Only this PID is signalled, so a process started meanwhile is not touched.
-# Returns 0 once the process has exited, 1 if it is still running.
-function stop_process_and_wait() {
-  local pid=$1
-  local timeout=${2:-10}
-  local deadline=$(( $(date "+%s") + timeout ))
+# Returns the PIDs among the arguments that are still running.
+function running_processes() {
+  local pid
+  for pid in "$@"; do
+    if is_process_running "${pid}"; then
+      echo "${pid}"
+    fi
+  done
+}
 
-  kill "${pid}" > /dev/null 2>&1
-  while is_process_running "${pid}"; do
+# Stops processes by PID: sends SIGTERM to all of them at once, waits up to the timeout (in seconds)
+# for them to exit, then sends SIGKILL to those still running. Only these PIDs are signalled, so a
+# process started meanwhile is not touched. Returns 0 once all of them have exited, 1 otherwise.
+#
+# Usage: stop_processes_and_wait <timeout> <pid>...
+function stop_processes_and_wait() {
+  local timeout=$1
+  shift
+  local deadline=$(( $(date "+%s") + timeout ))
+  local remaining
+
+  [[ $# -eq 0 ]] && return 0
+  kill "$@" > /dev/null 2>&1
+  remaining=$(running_processes "$@")
+  while [[ -n "${remaining}" ]]; do
     if [[ $(date "+%s") -ge ${deadline} ]]; then
-      kill -9 "${pid}" > /dev/null 2>&1
+      kill -9 ${remaining} > /dev/null 2>&1
       break
     fi
     sleep 0.2
+    remaining=$(running_processes ${remaining})
   done
 
-  # SIGKILL is asynchronous, so confirm that the process is gone.
+  # SIGKILL is asynchronous, so confirm that the processes are gone.
   local attempt
   for attempt in $(seq 1 25); do
-    if ! is_process_running "${pid}"; then
+    remaining=$(running_processes ${remaining})
+    if [[ -z "${remaining}" ]]; then
       return 0
     fi
     sleep 0.2

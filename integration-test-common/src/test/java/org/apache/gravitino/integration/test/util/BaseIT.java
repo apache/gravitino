@@ -25,6 +25,7 @@ import static org.apache.gravitino.lance.common.config.LanceConfig.LANCE_CONFIG_
 import static org.apache.gravitino.lance.common.config.LanceConfig.METALAKE_NAME;
 import static org.apache.gravitino.server.GravitinoServer.WEBSERVER_CONF_PREFIX;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableMap;
 import java.io.File;
@@ -194,10 +195,9 @@ public class BaseIT {
   }
 
   private void recoverGravitinoServerConfig() throws IOException {
-    String gravitinoHome = System.getenv("GRAVITINO_HOME");
-    Path configPath = Paths.get(gravitinoHome, "conf", GravitinoServer.CONF_FILE);
-
     if (originConfig != null) {
+      String gravitinoHome = System.getenv("GRAVITINO_HOME");
+      Path configPath = Paths.get(gravitinoHome, "conf", GravitinoServer.CONF_FILE);
       Files.deleteIfExists(configPath);
       FileUtils.write(configPath.toFile(), originConfig, StandardCharsets.UTF_8);
     }
@@ -496,22 +496,59 @@ public class BaseIT {
 
   @AfterAll
   public void stopIntegrationTest() throws IOException, InterruptedException {
-    if (testMode != null && testMode.equals(ITUtils.EMBEDDED_TEST_MODE) && miniGravitino != null) {
-      miniGravitino.stop();
+    // Run every cleanup step even if an earlier one fails, then report the first failure, for
+    // example a deploy-mode server that did not stop, with later failures suppressed.
+    boolean embedded =
+        testMode != null && testMode.equals(ITUtils.EMBEDDED_TEST_MODE) && miniGravitino != null;
+    Exception failure = null;
+    if (embedded) {
+      failure = runCleanupStep(failure, () -> miniGravitino.stop());
     } else {
-      try {
-        // Fails the teardown if the server is still running.
-        GravitinoITUtils.stopGravitinoServer();
-      } finally {
-        recoverGravitinoServerConfig();
-      }
+      failure = runCleanupStep(failure, this::stopDeployedServer);
+      failure = runCleanupStep(failure, this::recoverGravitinoServerConfig);
     }
     if (client != null) {
-      client.close();
+      failure = runCleanupStep(failure, () -> client.close());
     }
-    customConfigs.clear();
+    failure = runCleanupStep(failure, () -> customConfigs.clear());
 
     LOG.info("Tearing down Gravitino Server");
+    if (failure instanceof IOException) {
+      throw (IOException) failure;
+    } else if (failure instanceof InterruptedException) {
+      throw (InterruptedException) failure;
+    } else if (failure instanceof RuntimeException) {
+      throw (RuntimeException) failure;
+    } else if (failure != null) {
+      throw new IllegalStateException("Failed to tear down the Gravitino server", failure);
+    }
+  }
+
+  /**
+   * Stops the deploy-mode Gravitino server.
+   *
+   * @throws IllegalStateException if the server did not stop
+   */
+  @VisibleForTesting
+  protected void stopDeployedServer() {
+    GravitinoITUtils.stopGravitinoServer();
+  }
+
+  private static Exception runCleanupStep(Exception failure, CleanupStep step) {
+    try {
+      step.run();
+    } catch (Exception e) {
+      if (failure == null) {
+        return e;
+      }
+      failure.addSuppressed(e);
+    }
+    return failure;
+  }
+
+  @FunctionalInterface
+  private interface CleanupStep {
+    void run() throws Exception;
   }
 
   public GravitinoAdminClient getGravitinoClient() {

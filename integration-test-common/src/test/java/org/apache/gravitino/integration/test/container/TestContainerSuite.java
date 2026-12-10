@@ -46,6 +46,15 @@ class TestContainerSuite {
   }
 
   @Test
+  void testReplacesStoppedContainer() {
+    Assertions.assertTrue(ContainerSuite.canReuseHiveContainer(true, DEFAULT_ENV, DEFAULT_ENV));
+    Assertions.assertFalse(ContainerSuite.canReuseHiveContainer(false, DEFAULT_ENV, DEFAULT_ENV));
+    Assertions.assertFalse(
+        ContainerSuite.canReuseHiveContainer(
+            false, HIVE3_WITH_SERDE_TESTS, HIVE3_WITH_SERDE_TESTS));
+  }
+
+  @Test
   void testOmittedSettingsMatchTheirDefaults() {
     Assertions.assertTrue(
         ContainerSuite.hasSameHiveSettings(

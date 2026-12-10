@@ -71,16 +71,15 @@ function found_gravitino_server_pid() {
 
 function wait_for_gravitino_server_to_die() {
   # Stop only the given PIDs, found once by the caller, so that a server started meanwhile is not
-  # signalled.
-  local pids=$1
+  # signalled. All of them get SIGTERM at once and share one timeout.
+  local pids=()
   local pid
-  local result=0
-  for pid in ${pids}; do
+  for pid in $1; do
     if [[ "${pid}" =~ ^[0-9]+$ ]]; then
-      stop_process_and_wait "${pid}" 10 || result=1
+      pids+=("${pid}")
     fi
   done
-  return ${result}
+  stop_processes_and_wait 10 "${pids[@]}"
 }
 
 function start() {
