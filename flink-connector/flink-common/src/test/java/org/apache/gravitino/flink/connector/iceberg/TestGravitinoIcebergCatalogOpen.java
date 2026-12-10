@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -35,7 +34,6 @@ import javax.annotation.Nullable;
 import org.apache.flink.table.catalog.AbstractCatalog;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
 import org.apache.gravitino.Catalog;
-import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.CredentialConstants;
 import org.apache.gravitino.credential.SupportsCredentials;
@@ -43,11 +41,9 @@ import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
-import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
 import org.apache.gravitino.flink.connector.utils.CatalogCompat;
 import org.apache.iceberg.rest.auth.AuthProperties;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedConstruction;
 
 class TestGravitinoIcebergCatalogOpen {
 
@@ -160,35 +156,31 @@ class TestGravitinoIcebergCatalogOpen {
                 "http://localhost:9001/iceberg/",
                 CatalogPropertiesConverter.FLINK_PROPERTY_PREFIX
                     + IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
-                IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS));
+                IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS,
+                CatalogPropertiesConverter.FLINK_PROPERTY_PREFIX + AuthProperties.AUTH_TYPE,
+                "none"));
     AbstractCatalog innerCatalog = mock(AbstractCatalog.class);
-    // The options of a REST backend need the manager, which passes the authentication on.
-    try (MockedConstruction<GravitinoAdminClient> ignored =
-        mockConstruction(GravitinoAdminClient.class)) {
-      GravitinoCatalogManager manager =
-          GravitinoCatalogManager.create("http://127.0.0.1:1", "metalake", ImmutableMap.of());
-      try {
-        TestableIcebergCatalog catalog =
-            new TestableIcebergCatalog(
-                FACTORY.toIcebergCatalogOptions(flinkOptions),
-                mockGravitinoCatalog(HIVE_BACKEND_WITH_AWS_IRSA),
-                innerCatalog);
+    TestableIcebergCatalog catalog =
+        new TestableIcebergCatalog(
+            FACTORY.toIcebergCatalogOptions(flinkOptions),
+            mockGravitinoCatalog(
+                ImmutableMap.of(
+                    IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+                    IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+                    CredentialConstants.CREDENTIAL_PROVIDERS,
+                    "aws-irsa")),
+            innerCatalog);
 
-        assertDoesNotThrow(catalog::open);
+    assertDoesNotThrow(catalog::open);
 
-        assertEquals(
-            IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS,
-            catalog.propertiesGivenToTheInnerCatalog.get(
-                IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION));
-        assertFalse(
-            catalog.propertiesGivenToTheInnerCatalog.containsKey(
-                IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS),
-            "the Gravitino name is not given to the inner catalog");
-        verify(innerCatalog).open();
-      } finally {
-        manager.close();
-      }
-    }
+    assertEquals(
+        IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS,
+        catalog.propertiesGivenToTheInnerCatalog.get(
+            IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION));
+    assertFalse(
+        catalog.propertiesGivenToTheInnerCatalog.containsKey(
+            IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS));
+    verify(innerCatalog).open();
   }
 
   private static Catalog mockGravitinoCatalog(Map<String, String> properties) {

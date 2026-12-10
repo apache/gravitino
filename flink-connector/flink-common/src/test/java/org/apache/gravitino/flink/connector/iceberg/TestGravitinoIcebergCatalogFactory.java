@@ -207,6 +207,27 @@ class TestGravitinoIcebergCatalogFactory {
   }
 
   @Test
+  void testCustomCatalogKeepsItsDataAccessOption() {
+    Map<String, String> options =
+        ImmutableMap.of(
+            IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+            IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+            IcebergPropertiesConstants.ICEBERG_CATALOG_IMPL,
+            "example.CustomCatalog",
+            IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
+            "custom-mode",
+            AuthProperties.AUTH_TYPE,
+            "none");
+
+    Map<String, String> result = factory.toIcebergCatalogOptions(options);
+
+    Assertions.assertEquals(
+        "custom-mode", result.get(IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS));
+    Assertions.assertFalse(
+        result.containsKey(IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION));
+  }
+
+  @Test
   void testACatalogWithoutTheDataAccessModeGetsNone() {
     Map<String, String> options =
         ImmutableMap.of(

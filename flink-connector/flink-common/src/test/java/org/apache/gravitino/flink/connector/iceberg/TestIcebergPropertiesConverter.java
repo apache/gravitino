@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.catalog.CommonCatalogOptions;
+import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.iceberg.rest.auth.AuthProperties;
 import org.apache.iceberg.rest.auth.OAuth2Properties;
@@ -270,6 +271,9 @@ public class TestIcebergPropertiesConverter {
                 IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION))) {
       Configuration options = optionsListedIn(order);
       options.setString(
+          IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+          IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST);
+      options.setString(
           IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
           IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS);
       options.setString(IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION, "remote-signing");
@@ -278,10 +282,56 @@ public class TestIcebergPropertiesConverter {
 
       Assertions.assertEquals(
           ImmutableMap.of(
-              IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS, "remote-signing"),
+              IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+              IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+              IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
+              "remote-signing"),
           stored,
           order.toString());
     }
+  }
+
+  @Test
+  void testExplicitBypassOptionIsKeptWhenStoringDataAccess() {
+    String dataAccessKey = IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS;
+    String bypassKey = CatalogPropertiesConverter.FLINK_PROPERTY_PREFIX + dataAccessKey;
+    Map<String, String> stored =
+        CONVERTER.toGravitinoCatalogProperties(
+            Configuration.fromMap(
+                ImmutableMap.of(
+                    IcebergPropertiesConstants.ICEBERG_CATALOG_TYPE,
+                    IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+                    dataAccessKey,
+                    IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS,
+                    bypassKey,
+                    "remote-signing")));
+
+    Assertions.assertEquals(
+        IcebergPropertiesConstants.ICEBERG_DATA_ACCESS_VENDED_CREDENTIALS,
+        stored.get(dataAccessKey));
+    Assertions.assertEquals("remote-signing", stored.get(bypassKey));
+  }
+
+  @Test
+  void testCustomCatalogStoresDataAccessAsABypassOption() {
+    Map<String, String> stored =
+        CONVERTER.toGravitinoCatalogProperties(
+            Configuration.fromMap(
+                ImmutableMap.of(
+                    IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+                    IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+                    IcebergPropertiesConstants.ICEBERG_CATALOG_IMPL,
+                    "example.CustomCatalog",
+                    IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS,
+                    "custom-mode")));
+
+    Assertions.assertEquals(
+        "custom-mode",
+        stored.get(
+            CatalogPropertiesConverter.FLINK_PROPERTY_PREFIX
+                + IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS));
+    Assertions.assertFalse(
+        stored.containsKey(IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS));
   }
 
   /** Returns options that list their entries in the given order; the values are set afterwards. */
@@ -291,6 +341,9 @@ public class TestIcebergPropertiesConverter {
       public Map<String, String> toMap() {
         Map<String, String> values = super.toMap();
         Map<String, String> listed = new LinkedHashMap<>();
+        listed.put(
+            IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND,
+            values.get(IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND));
         for (String key : keys) {
           listed.put(key, values.get(key));
         }

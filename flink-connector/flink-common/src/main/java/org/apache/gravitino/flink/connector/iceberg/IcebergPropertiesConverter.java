@@ -53,31 +53,34 @@ public class IcebergPropertiesConverter
           GravitinoCatalogStoreFactoryOptions.BASIC_USERNAME, AuthProperties.BASIC_USERNAME,
           GravitinoCatalogStoreFactoryOptions.BASIC_PASSWORD, AuthProperties.BASIC_PASSWORD);
 
-  // ICEBERG_CATALOG_CONFIG_TO_GRAVITINO maps the Iceberg name of the data access mode to its
-  // Gravitino name, data-access. The Gravitino name maps to itself: it is the name that the Flink
-  // documentation uses and that GravitinoIcebergCatalog names in the error of a rejected catalog.
   @Override
   public String transformPropertyToGravitinoCatalog(String configKey) {
-    String gravitinoKey = IcebergPropertiesUtils.ICEBERG_CATALOG_CONFIG_TO_GRAVITINO.get(configKey);
-    if (gravitinoKey == null
-        && IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS.equals(configKey)) {
-      gravitinoKey = configKey;
-    }
-    return gravitinoKey;
+    return IcebergPropertiesUtils.ICEBERG_CATALOG_CONFIG_TO_GRAVITINO.get(configKey);
   }
 
-  // A catalog can be created with both names. Then the value of the Iceberg name is stored, as it
-  // is the one that the inner catalog gets
-  // (GravitinoIcebergCatalogFactory.toIcebergCatalogOptions).
+  /** {@inheritDoc} */
   @Override
   public Map<String, String> toGravitinoCatalogProperties(Configuration flinkConf) {
     Map<String, String> gravitinoProperties =
         CatalogPropertiesConverter.super.toGravitinoCatalogProperties(flinkConf);
-    String icebergName =
-        flinkConf.toMap().get(IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION);
-    if (icebergName != null) {
-      gravitinoProperties.put(
-          IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS, icebergName);
+    Map<String, String> options = flinkConf.toMap();
+    String catalogType =
+        options.getOrDefault(
+            IcebergPropertiesConstants.ICEBERG_CATALOG_TYPE,
+            options.get(IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND));
+    String dataAccessKey = IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS;
+    String dataAccess = options.get(dataAccessKey);
+    if (dataAccess != null
+        && !options.containsKey(IcebergPropertiesConstants.ICEBERG_CATALOG_IMPL)
+        && IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST.equalsIgnoreCase(catalogType)) {
+      String bypassKey = FLINK_PROPERTY_PREFIX + dataAccessKey;
+      if (options.containsKey(bypassKey)) {
+        gravitinoProperties.put(bypassKey, options.get(bypassKey));
+      } else {
+        gravitinoProperties.remove(bypassKey);
+      }
+      // The standard key conversion already stored the explicit Iceberg header, when supplied.
+      gravitinoProperties.putIfAbsent(dataAccessKey, dataAccess);
     }
     return gravitinoProperties;
   }

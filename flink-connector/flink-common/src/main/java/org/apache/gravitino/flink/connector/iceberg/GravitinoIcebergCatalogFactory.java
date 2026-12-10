@@ -114,7 +114,6 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
   @VisibleForTesting
   Map<String, String> toIcebergCatalogOptions(Map<String, String> catalogOptions) {
     Map<String, String> icebergCatalogOptions = Maps.newHashMap(catalogOptions);
-    renameDataAccess(icebergCatalogOptions);
     String catalogBackend =
         catalogOptions.get(IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND);
     // catalogBackend is only present here on the CREATE CATALOG path (raw user SQL options). On
@@ -123,6 +122,10 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
     // property conversion, so catalogBackend is null even for a REST/JDBC catalog. This
     // normalizes the CREATE CATALOG case so both paths converge on the same catalog-type key.
     String catalogType = normalizeCatalogType(icebergCatalogOptions, catalogBackend);
+    if (!icebergCatalogOptions.containsKey(IcebergPropertiesConstants.ICEBERG_CATALOG_IMPL)
+        && IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST.equalsIgnoreCase(catalogType)) {
+      renameDataAccess(icebergCatalogOptions);
+    }
     // catalogType (not catalogBackend, which is unreliable as explained above) must be used for
     // every backend check from here on, or it silently no-ops on the USE CATALOG path -- this was
     // the root cause of #11601 (REST auth never propagated when loading a persisted catalog).

@@ -34,6 +34,8 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.table.factories.FactoryUtil;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
@@ -106,13 +108,9 @@ class TestGravitinoIcebergCatalogFlink119 {
             new GravitinoIcebergCatalogFactoryFlink119();
         GravitinoIcebergCatalog catalog =
             (GravitinoIcebergCatalog)
-                factory.newCatalog(
-                    "c",
-                    "default",
-                    factory.schemaAndTablePropertiesConverter(),
-                    factory.partitionConverter(),
-                    options,
-                    factory.toIcebergCatalogOptions(options));
+                factory.createCatalog(
+                    new FactoryUtil.DefaultCatalogContext(
+                        "c", options, new Configuration(), getClass().getClassLoader()));
 
         catalog.open();
         try {
