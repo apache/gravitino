@@ -2503,8 +2503,9 @@ public final class GlossaryManager {
   }
 
   private void requireFreshCandidate(long lake, Head head, Revision row, Snapshot candidate) {
-    // Business revisions increase within a term. A publication after this proposal has a higher
-    // ID and supersedes it under the same lock. Binding changes only advance the live row version.
+    // base_meta_version records the live row version the proposal started from. Binding changes
+    // advance that row version even when the published definition is unchanged.
+    // A later publication gets a higher business revision ID and supersedes the candidate.
     // A peer can change a symmetric RELATED edge without publishing a revision of this term.
     if (head.getPublishedRevision() >= row.getRevisionId()
         || !edges.listRelated(lake, head.getTermId()).equals(candidate.baseRelated())) {

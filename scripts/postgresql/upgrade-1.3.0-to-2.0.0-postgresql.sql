@@ -769,7 +769,7 @@ CREATE TABLE IF NOT EXISTS glossary_term_revision_info (
 COMMENT ON TABLE glossary_term_revision_info IS 'Immutable business revision snapshots where revision_id is referenced by glossary_term_revision_head and base_meta_version tracks glossary_term_meta.current_version';
 COMMENT ON COLUMN glossary_term_revision_info.term_id IS 'Stable term ID to which this snapshot belongs';
 COMMENT ON COLUMN glossary_term_revision_info.revision_id IS 'Business revision number within this term, referenced by glossary_term_revision_head.(last_revision, published_revision, candidate_revision), independent of glossary_term_meta.current_version';
-COMMENT ON COLUMN glossary_term_revision_info.base_meta_version IS 'Live row version on which this definition was based (0 before first publication), retained across candidate edits and review transitions';
+COMMENT ON COLUMN glossary_term_revision_info.base_meta_version IS 'Snapshot of glossary_term_meta.current_version when this revision was created (0 before first publication), checked on publication to prevent overwriting concurrent live updates';
 COMMENT ON COLUMN glossary_term_revision_info.lifecycle IS 'Publication state of this revision: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED';
 COMMENT ON COLUMN glossary_term_revision_info.snapshot IS 'JSON containing the definition, audit fields, synonyms, domain membership and term relationships at capture time';
 
