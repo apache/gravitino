@@ -224,6 +224,22 @@ class TestArticleAssetBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void ordinaryReadsReturnBoundSchemaWhenCatalogCannotLoad() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "cat");
+    createAndInsertSchema(LAKE, "cat", "sales");
+    var schema = ArticleObjectIdentifier.of(MetadataObject.Type.SCHEMA, List.of("cat"), "sales");
+    articles.createArticle(LAKE, request("guide").addObjects(schema).build());
+
+    CatalogManager catalogs = GravitinoEnv.getInstance().catalogManager();
+    Mockito.doThrow(new IllegalStateException("Catalog unavailable"))
+        .when(catalogs)
+        .doWithCatalog(Mockito.any(), Mockito.any());
+    assertEquals(List.of(schema), articles.loadArticle(LAKE, "guide").article().objects());
+    assertEquals(List.of(schema), articles.listAssetBindings(LAKE, "guide", 1, 0).objects());
+  }
+
+  @TestTemplate
   void editorCanRemoveOneOfTwoSchemasWithCaseCollidingNames() throws Exception {
     useQuotedNames(Capability.Scope.SCHEMA);
     createAndInsertMakeLake(LAKE);

@@ -26,6 +26,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity.EntityType;
@@ -170,14 +171,19 @@ final class ArticleAssets {
 
   Window window(long lake, long article, int limit, int offset) {
     return window(
-        lake, article, limit, offset, ArticleAssetAccess.forSnapshot(metalake, authorization));
+        lake,
+        article,
+        limit,
+        offset,
+        ArticleAssetAccess.forSnapshot(metalake, authorization),
+        this::readableIdentifier);
   }
 
   AssetBindingPage identifiersForEdit(long lake, long article, int limit, int offset) {
     if (authorization) {
       ArticleAssetAccess.bindingAuthorizer();
     }
-    return window(lake, article, limit, offset, (object, ids) -> true).page();
+    return window(lake, article, limit, offset, (object, ids) -> true, this::pageIdentifier).page();
   }
 
   private Window window(
@@ -185,7 +191,8 @@ final class ArticleAssets {
       long article,
       int limit,
       int offset,
-      BiPredicate<ArticleObjectIdentifier, NamespacedEntityId> access) {
+      BiPredicate<ArticleObjectIdentifier, NamespacedEntityId> access,
+      BiFunction<Target, Map<String, Capability>, ArticleObjectIdentifier> identifier) {
     List<ArticleObjectIdentifier> objects = new ArrayList<>();
     Set<Binding> visible = new HashSet<>();
     Binding cursor = null;
@@ -216,7 +223,7 @@ final class ArticleAssets {
         } else if (objects.size() == limit) {
           return new Window(new AssetBindingPage(objects, true), visible);
         } else {
-          objects.add(pageIdentifier(target, capabilities));
+          objects.add(identifier.apply(target, capabilities));
           visible.add(binding);
         }
       }
@@ -274,6 +281,14 @@ final class ArticleAssets {
         Capability.Scope.valueOf(object.type().name()),
         env.catalogManager(),
         env::entityStore);
+  }
+
+  private ArticleObjectIdentifier readableIdentifier(
+      Target target, Map<String, Capability> capabilities) {
+    return switch (target.object().type()) {
+      case TABLE, COLUMN -> pageIdentifier(target, capabilities);
+      default -> target.object();
+    };
   }
 
   private ArticleObjectIdentifier pageIdentifier(
