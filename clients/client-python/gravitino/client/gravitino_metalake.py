@@ -29,20 +29,37 @@ from gravitino.api.authorization.user import User
 from gravitino.api.domain.domain import Domain
 from gravitino.api.domain.domain_change import DomainChangeVariant
 from gravitino.api.domain.domain_operations import DomainOperations
+from gravitino.api.glossary.glossary_operations import GlossaryOperations
+from gravitino.api.glossary.glossary_term import GlossaryTerm
+from gravitino.api.glossary.term_change import TermChangeVariant
+from gravitino.api.glossary.term_spec import TermSpec
 from gravitino.api.kb.article_operations import KnowledgeBaseArticleOperations
 from gravitino.client.generic_domain import GenericDomain
+from gravitino.client.generic_glossary_term import GenericGlossaryTerm
 from gravitino.client.article_operations import ArticleOperations
 from gravitino.dto.requests.domain_create_request import (
     BackingTagCreate,
     DomainCreateRequest,
 )
 from gravitino.dto.requests.domain_updates_request import DomainUpdatesRequest
+from gravitino.dto.requests.term_create_request import TermCreateRequest
+from gravitino.dto.requests.term_updates_request import TermUpdatesRequest
 from gravitino.dto.responses.domain_response import (
     DomainListResponse,
     DomainNamesListResponse,
     DomainResponse,
 )
+from gravitino.dto.responses.term_response import (
+    TermListResponse,
+    TermNamesListResponse,
+    TermResponse,
+    TermRevisionListResponse,
+    TermTreeResponse,
+)
 from gravitino.exceptions.handlers.domain_error_handler import DOMAIN_ERROR_HANDLER
+from gravitino.exceptions.handlers.glossary_error_handler import (
+    GLOSSARY_ERROR_HANDLER,
+)
 from gravitino.api.catalog import Catalog
 from gravitino.api.catalog_change import CatalogChange
 from gravitino.api.job.job_handle import JobHandle
@@ -156,6 +173,7 @@ from gravitino.exceptions.handlers.tag_error_handler import TAG_ERROR_HANDLER
 from gravitino.exceptions.handlers.user_error_handler import USER_ERROR_HANDLER
 from gravitino.rest.rest_utils import (
     domain_path,
+    glossary_term_path,
     encode_metadata_object_name,
     encode_string,
 )
@@ -179,6 +197,7 @@ class GravitinoMetalake(
     SupportsRoles,
     TagOperations,
     DomainOperations,
+    GlossaryOperations,
     PolicyOperations,
     SupportsSecrets,
 ):  # pylint: disable=too-many-ancestors
@@ -916,6 +935,232 @@ class GravitinoMetalake(
         result = DropResponse.from_json(response.body, infer_missing=True)
         result.validate()
         return result.dropped()
+
+    #########
+    # Glossary term operations
+    #########
+    def _terms_path(self) -> str:
+        return f"api/metalakes/{encode_string(self.name())}/terms"
+
+    def _term_snapshot(self, response) -> GlossaryTerm:
+        result = TermResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return GenericGlossaryTerm(self.name(), result.term(), self.rest_client)
+
+    def _term_snapshots(self, response, response_type=TermListResponse):
+        result = response_type.from_json(response.body, infer_missing=True)
+        result.validate()
+        return [
+            GenericGlossaryTerm(self.name(), dto, self.rest_client)
+            for dto in result.terms()
+        ]
+
+    @staticmethod
+    def _check_term_status(status) -> None:
+        Precondition.check_argument(
+            status is None or isinstance(status, GlossaryTerm.Status),
+            "status must be a GlossaryTerm.Status or None",
+        )
+
+    def list_terms(self) -> list[str]:
+        """List the names of visible glossary terms."""
+        response = self.rest_client.get(
+            self._terms_path(), error_handler=GLOSSARY_ERROR_HANDLER
+        )
+        result = TermNamesListResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return result.names()
+
+    def list_terms_info(self) -> list[GlossaryTerm]:
+        """List visible glossary term snapshots."""
+        response = self.rest_client.get(
+            self._terms_path(),
+            params={"details": "true"},
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        return self._term_snapshots(response)
+
+    def get_term(
+        self, name: str, status: Optional[GlossaryTerm.Status] = None
+    ) -> GlossaryTerm:
+        """Load a term by name; absent or hidden terms raise NoSuchTermException."""
+        self._check_term_status(status)
+        params = {"status": status.name} if status is not None else None
+        response = self.rest_client.get(
+            glossary_term_path(self.name(), name),
+            params=params,
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        return self._term_snapshot(response)
+
+    def create_term(self, spec: TermSpec) -> GlossaryTerm:
+        """Create a term and its initial relationships atomically."""
+        Precondition.check_argument(
+            isinstance(spec, TermSpec), "spec must be a TermSpec"
+        )
+        request = TermCreateRequest.from_spec(spec)
+        request.validate()
+        response = self.rest_client.post(
+            self._terms_path(),
+            json=request,
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        return self._term_snapshot(response)
+
+    def alter_term(
+        self,
+        name: str,
+        *changes: TermChangeVariant,
+        expected_revision: Optional[str] = None,
+    ) -> GlossaryTerm:
+        """Apply term changes atomically and return the new snapshot."""
+        request = TermUpdatesRequest.from_changes(changes, expected_revision)
+        request.validate()
+        response = self.rest_client.put(
+            glossary_term_path(self.name(), name),
+            json=request,
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        return self._term_snapshot(response)
+
+    def drop_term(self, name: str) -> bool:
+        """Drop a term. Return False when it is missing or hidden."""
+        response = self.rest_client.delete(
+            glossary_term_path(self.name(), name),
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        result = DropResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return result.dropped()
+
+    def match_terms(
+        self,
+        words,
+        domain: Optional[str] = None,
+        include_bindings: bool = False,
+    ) -> list[GlossaryTerm]:
+        """Look up at most 20 business words by term name or synonym."""
+        Precondition.check_argument(
+            isinstance(words, (list, tuple))
+            and 1 <= len(words) <= 20
+            and all(isinstance(word, str) and bool(word.strip()) for word in words),
+            "words must contain 1 to 20 non-blank words",
+        )
+        Precondition.check_argument(
+            domain is None or (isinstance(domain, str) and bool(domain.strip())),
+            "domain must not be blank",
+        )
+        Precondition.check_argument(
+            isinstance(include_bindings, bool),
+            "include_bindings must be a boolean",
+        )
+        params = {
+            "details": "true",
+            "match": list(words),
+            "bindings": str(include_bindings).lower(),
+        }
+        if domain is not None:
+            params["domain"] = domain
+        response = self.rest_client.get(
+            self._terms_path(),
+            params=params,
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        return self._term_snapshots(response)
+
+    def list_term_relations(
+        self,
+        name: str,
+        direction: GlossaryOperations.RelationDirection,
+        status: Optional[GlossaryTerm.Status] = None,
+    ) -> list[GlossaryTerm]:
+        """List visible direct neighbours of a term in the requested direction."""
+        Precondition.check_argument(
+            isinstance(direction, GlossaryOperations.RelationDirection),
+            "direction must be a GlossaryOperations.RelationDirection",
+        )
+        self._check_term_status(status)
+        params = {"direction": direction.name}
+        if status is not None:
+            params["status"] = status.name
+        response = self.rest_client.get(
+            glossary_term_path(self.name(), name) + "/relations",
+            params=params,
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        return self._term_snapshots(response)
+
+    def get_term_hierarchy(
+        self,
+        name: str,
+        direction: GlossaryOperations.HierarchyDirection = (
+            GlossaryOperations.HierarchyDirection.NARROWER
+        ),
+        status: Optional[GlossaryTerm.Status] = None,
+    ) -> list[GlossaryTerm]:
+        """Walk the hierarchy from a term, excluding the root itself."""
+        Precondition.check_argument(
+            isinstance(direction, GlossaryOperations.HierarchyDirection),
+            "direction must be a GlossaryOperations.HierarchyDirection",
+        )
+        self._check_term_status(status)
+        params = {"direction": direction.name}
+        if status is not None:
+            params["status"] = status.name
+        response = self.rest_client.get(
+            glossary_term_path(self.name(), name) + "/hierarchy",
+            params=params,
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        return self._term_snapshots(response, TermTreeResponse)
+
+    def list_term_revisions(
+        self,
+        name: str,
+        before_revision_id: Optional[int] = None,
+        limit: int = 100,
+    ) -> list[int]:
+        """List visible revision IDs in descending order, newest first."""
+        Precondition.check_argument(
+            before_revision_id is None
+            or (
+                isinstance(before_revision_id, int)
+                and not isinstance(before_revision_id, bool)
+                and before_revision_id > 0
+            ),
+            "before_revision_id must be a positive integer",
+        )
+        Precondition.check_argument(
+            isinstance(limit, int)
+            and not isinstance(limit, bool)
+            and 1 <= limit <= 100,
+            "limit must be between 1 and 100",
+        )
+        params = {"limit": str(limit)}
+        if before_revision_id is not None:
+            params["beforeRevisionId"] = str(before_revision_id)
+        response = self.rest_client.get(
+            glossary_term_path(self.name(), name) + "/revisions",
+            params=params,
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        result = TermRevisionListResponse.from_json(response.body, infer_missing=True)
+        result.validate()
+        return result.revisions()
+
+    def get_term_revision(self, name: str, revision_id: int) -> GlossaryTerm:
+        """Read an exact historical revision of a term."""
+        Precondition.check_argument(
+            isinstance(revision_id, int)
+            and not isinstance(revision_id, bool)
+            and revision_id > 0,
+            "revision_id must be a positive integer",
+        )
+        response = self.rest_client.get(
+            glossary_term_path(self.name(), name) + f"/revisions/{revision_id}",
+            error_handler=GLOSSARY_ERROR_HANDLER,
+        )
+        return self._term_snapshot(response)
 
     #########
     # Tag operations
