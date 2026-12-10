@@ -238,7 +238,7 @@ public class TestPostgresqlPropertiesConverter extends AbstractJdbcPropertiesCon
   }
 
   @Test
-  public void testTableNameQuotesSchemaAndTable() {
+  void testTableNameQuotesSchemaAndTable() {
     // Without double quotes, PostgreSQL folds a name to lower case, takes a dot as the separator
     // between schema and table, and does not accept a reserved key word such as 'select' as the
     // name of a schema. A double quote inside a name is doubled.
@@ -269,7 +269,7 @@ public class TestPostgresqlPropertiesConverter extends AbstractJdbcPropertiesCon
   }
 
   @Test
-  public void testFlinkJdbcPutsTheTableNameIntoItsStatementsUnchanged() {
+  void testFlinkJdbcPutsTheTableNameIntoItsStatementsUnchanged() {
     // The Flink JDBC PostgreSQL dialect puts the table name into its SQL unchanged, so the SQL of
     // the select, insert, update, delete, row-exists and upsert statements keeps the double quotes
     // of the table name.
@@ -299,7 +299,7 @@ public class TestPostgresqlPropertiesConverter extends AbstractJdbcPropertiesCon
   }
 
   @Test
-  public void testTableNameKeepsEveryCharacter() {
+  void testTableNameKeepsEveryCharacter() {
     // Every character of these ranges is kept as it is, in the schema and in the table: in the
     // middle of a name, at its start, at its end, and twice in a row. The double quote is left
     // out here; testTableNameQuotesSchemaAndTable has it doubled.
