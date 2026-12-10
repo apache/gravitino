@@ -155,11 +155,12 @@ public interface GlossaryOperations {
   /**
    * Alters a term atomically. Under an approval policy, effective edits propose a candidate and
    * ordinary reads keep returning the published term. The revision increases once only when the
-   * final effective state changes; a no-op preserves both the revision and {@link
+   * final effective state changes. An accepted no-op preserves both the revision and {@link
    * GlossaryTerm#revisionToken()}. This overload is unconditional and applies changes to the
    * current term, even if its name has been reused since the caller read it. Use {@link
    * #alterTerm(String, String, TermChange...)} to guard against stale edits. Setting APPROVED
-   * explicitly is rejected when the policy requires approval.
+   * explicitly is rejected when the policy requires approval. For a term awaiting its first
+   * publication, a reviewer must return a submitted candidate to draft before it can be edited.
    *
    * <p>The caller needs effective {@code VIEW_DEFINITION}, plus effective {@code
    * MANAGE_DEFINITIONS} or current ownership with effective {@code CREATE_DEFINITION}. Read access
@@ -181,6 +182,7 @@ public interface GlossaryOperations {
    *     editor may remove a known source membership even when that domain is hidden.
    * @throws ForbiddenException If the caller can see the term but lacks the required edit or domain
    *     privilege.
+   * @throws TermVersionConflictException If the unpublished candidate is already submitted.
    * @throws IllegalArgumentException If a change is not valid, for example a synonym that is the
    *     name of another term, or a broader term that would create a cycle or a chain longer than
    *     the depth limit.
@@ -199,12 +201,13 @@ public interface GlossaryOperations {
    * TermVersionConflictException} without changing data, the revision or successful-change events.
    * A same-name replacement must conflict even if its numeric revision equals the old term's
    * revision. A hidden or missing root throws {@link NoSuchTermException} before comparing the
-   * token. A matching no-op preserves the revision and token.
+   * token. An accepted no-op preserves the revision and token.
    *
-   * <p>Under an approval policy, a current candidate token continues editing that candidate and
-   * preserves its pending content. A live token starts a proposal from the published definition.
-   * Address an already-published term by its live name until a proposed rename is published. For a
-   * term awaiting first publication use the current candidate name.
+   * <p>Under an approval policy, a current draft token continues editing the pending content. A
+   * submitted candidate is frozen, including for no-op edits. A reviewer can return it to draft and
+   * the new draft has its own token. A live token starts a separate proposal from the published
+   * definition. Address an already-published term by its live name until a proposed rename is
+   * published. For a term awaiting first publication use the current candidate name.
    *
    * <p>The authorization and change-validation rules of {@link #alterTerm(String, TermChange...)}
    * also apply. After a conflict, reload and reconcile the changes before explicitly resubmitting;
@@ -224,7 +227,8 @@ public interface GlossaryOperations {
    * @throws ForbiddenException If the caller lacks edit or required domain access.
    * @throws IllegalArgumentException If a supported implementation receives a missing/malformed
    *     token or an invalid change.
-   * @throws TermVersionConflictException If the expected identity or revision no longer matches.
+   * @throws TermVersionConflictException If the expected identity or revision is stale, the
+   *     candidate is submitted, or the published base of the draft has changed.
    * @throws UnsupportedOperationException If conditional editing is not supported.
    */
   default GlossaryTerm alterTerm(String name, String expectedRevision, TermChange... changes)

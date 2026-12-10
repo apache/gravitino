@@ -467,6 +467,7 @@ public final class GlossaryManager {
   /**
    * Applies all changes atomically to the current definition.
    *
+   * @throws TermVersionConflictException if the unpublished candidate is already submitted
    * @throws ForbiddenException if the term is visible but the caller cannot edit it
    * @throws NoSuchTermException if the metalake is missing, or the term being edited or a
    *     referenced relation target is missing or hidden, or the proposed definition is hidden
@@ -483,7 +484,8 @@ public final class GlossaryManager {
    * @throws ForbiddenException if the term is visible but the caller cannot edit it
    * @throws NoSuchTermException if the metalake is missing, or the term being edited or a
    *     referenced relation target is missing or hidden, or the proposed definition is hidden
-   * @throws TermVersionConflictException if a valid token does not match the current term
+   * @throws TermVersionConflictException if the token is stale, the candidate is submitted, or the
+   *     published base of the draft has changed
    * @throws TermAlreadyExistsException if the new name or source reference is already in use
    * @throws IllegalArgumentException if the supplied token or requested edits are invalid
    */

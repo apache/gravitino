@@ -903,7 +903,7 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
   any update or no-op detection. A mismatch returns 409 `TermVersionConflictException` with no
   changes, increment or success event; malformed tokens return 400. A hidden or missing root
   still returns 404 before any token comparison or disclosure. Clients reload, reconcile and
-  explicitly resubmit rather than blindly retrying a stale replacement list. A matching no-op
+  explicitly resubmit rather than blindly retrying a stale replacement list. An accepted no-op
   succeeds without changing either version or token. Java/Python clients expose conditional-alter
   overloads; unsupported implementations fail before writes rather than ignoring the condition.
   Tokens are concurrency guards, not credentials. Step 2 proposals likewise record their base
