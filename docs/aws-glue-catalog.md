@@ -114,7 +114,9 @@ For Hive-format tables, the partition columns must be the last columns of the ta
 For Hive-format tables, set `distribution` and `sortOrders` to create [bucketed sorted tables](https://cwiki.apache.org/confluence/display/Hive/LanguageManual+DDL#LanguageManualDDL-BucketedSortedTables). The Glue storage descriptor supports hash bucketing on columns.
 
 :::caution
-For Hive-format tables, bucket and sort references must name data columns. Partition columns are stored separately in Glue. Use `None` with zero buckets and no expressions for an unbucketed table, or `Hash` with at least one bucket and one bucket column. Glue stores only the sort direction, so sort orders use the default null ordering for that direction (`nulls_first` for ascending, `nulls_last` for descending).
+For Hive-format tables, bucket and sort expressions must be plain references to top-level data columns. Glue stores partition columns separately.
+To create an unbucketed table, omit `distribution` in a REST request or use `Distributions.NONE` in the Java API. A `hash` distribution requires at least one bucket and one bucket column.
+Glue stores only the sort direction, so sort orders use the default null ordering for that direction (`nulls_first` for ascending, `nulls_last` for descending).
 :::
 
 ### Table Column Types
