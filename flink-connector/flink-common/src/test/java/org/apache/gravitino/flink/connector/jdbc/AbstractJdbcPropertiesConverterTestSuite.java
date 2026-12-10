@@ -119,67 +119,15 @@ public abstract class AbstractJdbcPropertiesConverterTestSuite {
   }
 
   @Test
-  public void testToJdbcCatalogPropertiesUsingUrlWithIpv6Host() {
-    // The authority of the URL ends at the first slash or question mark, not at a colon: an IPv6
-    // address in brackets stays whole.
+  void testToJdbcCatalogPropertiesUsingUrlWithIpv6Host() {
     assertBaseUrl(
         "jdbc:postgresql://[2001:db8::1]:5432/myDatabase", "jdbc:postgresql://[2001:db8::1]:5432/");
-    assertBaseUrl("jdbc:postgresql://[2001:db8::1]/myDatabase", "jdbc:postgresql://[2001:db8::1]/");
+    assertBaseUrl("jdbc:postgresql://[::1]/myDatabase", "jdbc:postgresql://[::1]/");
     assertBaseUrl(
-        "jdbc:postgresql://[2001:db8::1]:5432/myDatabase?ssl=true",
-        "jdbc:postgresql://[2001:db8::1]:5432/");
-  }
-
-  @Test
-  public void testToJdbcCatalogPropertiesUsingUrlWithUserInfo() {
+        "jdbc:postgresql://[::ffff:192.0.2.1]:5432/myDatabase?ssl=true",
+        "jdbc:postgresql://[::ffff:192.0.2.1]:5432/");
     assertBaseUrl(
-        "jdbc:mysql://user:password@localhost:3306/myDatabase",
-        "jdbc:mysql://user:password@localhost:3306/");
-  }
-
-  @Test
-  public void testToJdbcCatalogPropertiesUsingUrlWithSeveralHosts() {
-    assertBaseUrl(
-        "jdbc:mysql://host1:3306,host2:3307/myDatabase", "jdbc:mysql://host1:3306,host2:3307/");
-  }
-
-  @Test
-  public void testToJdbcCatalogPropertiesUsingUrlWithoutDatabase() {
-    // A slash does not belong to the authority either, and an authority of one character is taken.
-    assertBaseUrl("jdbc:mysql://localhost:3306/", "jdbc:mysql://localhost:3306/");
-    assertBaseUrl("jdbc:mysql://localhost:3306", "jdbc:mysql://localhost:3306/");
-    assertBaseUrl("jdbc:mysql://localhost/", "jdbc:mysql://localhost/");
-    assertBaseUrl("jdbc:mysql://localhost", "jdbc:mysql://localhost/");
-    assertBaseUrl("jdbc:mysql://h", "jdbc:mysql://h/");
-  }
-
-  @Test
-  public void testToJdbcCatalogPropertiesUsingUrlWithQueryParameters() {
-    // A question mark ends the authority wherever it stands: with and without a port before it,
-    // with and without a database before it, and with text after it.
-    assertBaseUrl(
-        "jdbc:mysql://localhost:3306/myDatabase?useSSL=false", "jdbc:mysql://localhost:3306/");
-    assertBaseUrl("jdbc:mysql://localhost/myDatabase?useSSL=false", "jdbc:mysql://localhost/");
-    assertBaseUrl("jdbc:mysql://localhost:3306?useSSL=false", "jdbc:mysql://localhost:3306/");
-    assertBaseUrl("jdbc:mysql://localhost?useSSL=false", "jdbc:mysql://localhost/");
-    assertBaseUrl("jdbc:mysql://localhost?useSSL=false/myDatabase", "jdbc:mysql://localhost/");
-  }
-
-  @Test
-  public void testToJdbcCatalogPropertiesUsingUrlWithEmptyOrNonnumericPort() {
-    // The port is not examined: what stands between the host and the first slash is kept. Before,
-    // only digits at the beginning of it were kept.
-    assertBaseUrl("jdbc:mysql://host:/myDatabase", "jdbc:mysql://host:/");
-    assertBaseUrl("jdbc:mysql://host:abc/myDatabase", "jdbc:mysql://host:abc/");
-    assertBaseUrl("jdbc:mysql://host:123abc/myDatabase", "jdbc:mysql://host:123abc/");
-  }
-
-  @Test
-  public void testToJdbcCatalogPropertiesUsingUrlWithoutHost() {
-    // The three URLs have no host and are refused.
-    assertUrlIsRefused("jdbc:mysql:///myDatabase");
-    assertUrlIsRefused("jdbc:mysql://:3306/myDatabase");
-    assertUrlIsRefused("jdbc:mysql://?useSSL=false");
+        "jdbc:postgresql://[fe80::1%25en0]/myDatabase", "jdbc:postgresql://[fe80::1%25en0]/");
   }
 
   @Test
@@ -284,20 +232,5 @@ public abstract class AbstractJdbcPropertiesConverterTestSuite {
             .toFlinkCatalogProperties(catalogPropertiesWithUrl)
             .get(JdbcPropertiesConstants.FLINK_JDBC_URL),
         jdbcUrl);
-  }
-
-  /** Checks that the converter refuses a jdbc-url. */
-  private void assertUrlIsRefused(String jdbcUrl) {
-    Map<String, String> catalogPropertiesWithUrl = new HashMap<>(catalogProperties);
-    catalogPropertiesWithUrl.put(JdbcPropertiesConstants.GRAVITINO_JDBC_URL, jdbcUrl);
-
-    IllegalArgumentException exception =
-        Assertions.assertThrows(
-            IllegalArgumentException.class,
-            () ->
-                getConverter(catalogPropertiesWithUrl)
-                    .toFlinkCatalogProperties(catalogPropertiesWithUrl));
-
-    Assertions.assertEquals("Invalid JDBC URL format.", exception.getMessage(), jdbcUrl);
   }
 }

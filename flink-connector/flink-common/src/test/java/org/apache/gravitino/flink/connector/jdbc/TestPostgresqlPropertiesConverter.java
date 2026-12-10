@@ -121,7 +121,7 @@ public class TestPostgresqlPropertiesConverter extends AbstractJdbcPropertiesCon
   }
 
   @Test
-  public void testToFlinkTablePropertiesWithDatabaseFromIpv6Url() {
+  void testToFlinkTablePropertiesWithDatabaseFromIpv6Url() {
     // The database comes from jdbc-url, and the IPv6 address is the host of the scan URL.
     String ipv6Url = "jdbc:postgresql://[2001:db8::1]:5432/myDatabase";
     Map<String, String> catalogPropertiesWithUrlDatabase = new HashMap<>(catalogProperties);

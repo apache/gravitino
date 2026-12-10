@@ -54,7 +54,7 @@ public class TestMysqlPropertiesConverter extends AbstractJdbcPropertiesConverte
   }
 
   @Test
-  public void testToFlinkTablePropertiesUsingUrlWithIpv6Host() {
+  void testToFlinkTablePropertiesUsingUrlWithIpv6Host() {
     // For MySQL the schema is the database of the scan URL, so the scan URL of a table of this
     // schema is the jdbc-url itself.
     String schema = "myDatabase";
