@@ -234,7 +234,8 @@ public class AuthorizationExpressionConverter {
             AuthorizationExpressionConstants.BUILT_IN_JOB_TEMPLATE,
             Matcher.quoteReplacement(
                 String.format(
-                    "JOB_TEMPLATE_NAME_IDENT.name().startsWith(\"%s\")",
+                    "(JOB_TEMPLATE_NAME_IDENT != null"
+                        + " && JOB_TEMPLATE_NAME_IDENT.name().startsWith(\"%s\"))",
                     JobTemplateProvider.BUILTIN_NAME_PREFIX)));
 
     // A single privilege (e.g., SELECT_TABLE) can be granted or denied at multiple namespace

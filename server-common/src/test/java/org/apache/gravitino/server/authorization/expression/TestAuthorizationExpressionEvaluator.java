@@ -387,6 +387,22 @@ public class TestAuthorizationExpressionEvaluator {
         "The metalake owner sees built-in job templates regardless of deny");
   }
 
+  @Test
+  public void testBuiltInJobTemplateTokenWithoutJobTemplateIsFalse() {
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    when(authorizer.isMetalakeUser(any(), any())).thenReturn(true);
+    Map<Entity.EntityType, NameIdentifier> metadataNames = new HashMap<>();
+    metadataNames.put(Entity.EntityType.METALAKE, NameIdentifierUtil.ofMetalake("testMetalake"));
+
+    Assertions.assertFalse(
+        evaluate(
+            AuthorizationExpressionConstants.BUILT_IN_JOB_TEMPLATE + " && METALAKE_USER",
+            authorizer,
+            new UserPrincipal("tester"),
+            metadataNames),
+        "The built-in token must be false, not fail, when no job template is in the context");
+  }
+
   private static Map<Entity.EntityType, NameIdentifier> jobTemplateNames(String jobTemplate) {
     Map<Entity.EntityType, NameIdentifier> metadataNames = new HashMap<>();
     metadataNames.put(Entity.EntityType.METALAKE, NameIdentifierUtil.ofMetalake("testMetalake"));

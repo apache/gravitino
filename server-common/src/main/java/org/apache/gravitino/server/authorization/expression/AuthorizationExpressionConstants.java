@@ -452,6 +452,11 @@ public class AuthorizationExpressionConstants {
    * template, i.e. its name starts with {@link
    * org.apache.gravitino.job.JobTemplateProvider#BUILTIN_NAME_PREFIX}. Built-in job templates are
    * managed by the system and have no owner, so this token lets metalake users see them.
+   *
+   * <p>The token checks only the name prefix, not where the template came from. It is safe only
+   * because {@link org.apache.gravitino.job.JobTemplateValidationDispatcher} stops users from
+   * registering a job template with that prefix or renaming one to it. If that rule is ever
+   * relaxed, this token must check the template's provenance instead.
    */
   public static final String BUILT_IN_JOB_TEMPLATE = "BUILT_IN_JOB_TEMPLATE";
 
