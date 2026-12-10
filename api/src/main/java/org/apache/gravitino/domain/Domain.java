@@ -59,7 +59,33 @@ import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 @Evolving
 public interface Domain extends Auditable {
 
-  /** Name of the built-in governing domain for definitions created without a domain choice. */
+  /**
+   * Name of the built-in governing domain for definitions created without a domain choice. Every
+   * metalake has one General domain, created with the metalake. It follows these rules:
+   *
+   * <ul>
+   *   <li>It is created {@link Status#PUBLISHED} and cannot be unpublished.
+   *   <li>Everyone in the metalake can use it while it is published. A {@code USE_DOMAIN} deny on
+   *       it or on the metalake hides it from a caller who owns neither it nor the metalake; owners
+   *       bypass the deny, as for any domain. Managing it needs a grant or ownership.
+   *   <li>It cannot be renamed or deleted.
+   *   <li>It is always top-level: it cannot be attached to another domain, and no domain can be
+   *       created under it or attached to it.
+   *   <li>On a new metalake, its owner starts as the owner of the metalake; if that assignment
+   *       fails, the metalake is still created and General has no owner until the metalake owner
+   *       sets one. The owner can be transferred like the owner of any domain, and does not follow
+   *       a transfer of the metalake.
+   *   <li>It has no backing tag by default; one can be set as for any domain.
+   * </ul>
+   *
+   * <p>Otherwise it is governed like any domain: privileges on it apply to its contents, and its
+   * comment and properties can be changed.
+   *
+   * <p>Gravitino 2.0.0 did not enforce these rules, and upgrading does not change existing data. A
+   * General domain from 2.0.0 may have no owner, unless the metalake owner already set one, and may
+   * be a draft or have sub-domains, until an administrator sets a missing owner, publishes it or
+   * detaches its sub-domains.
+   */
   String GENERAL = "General";
 
   /** The status of a domain. */
@@ -147,18 +173,21 @@ public interface Domain extends Auditable {
   /**
    * Unpublishes the domain, making it visible only to the users who can manage it. A domain can be
    * unpublished only when it has no published sub-domains. Unpublishing a draft domain has no
-   * effect.
+   * effect, except that unpublishing the built-in {@link #GENERAL} domain is always rejected, even
+   * when it is a draft from an earlier release.
    *
    * @return The unpublished domain.
    * @throws NoSuchDomainException If the domain does not exist or is not visible to the caller.
-   * @throws IllegalArgumentException If the domain has published sub-domains.
+   * @throws IllegalArgumentException If the domain has published sub-domains or is the built-in
+   *     General domain.
    */
   Domain unpublish() throws NoSuchDomainException, IllegalArgumentException;
 
   /**
    * Attaches this domain as a sub-domain of the given parent. If this domain is a sub-domain of
    * another domain, it is moved under the given parent. Attaching to the current parent has no
-   * effect. The backing tag is not renamed.
+   * effect, except that attaching to the built-in {@link #GENERAL} domain is always rejected, even
+   * for a sub-domain that an earlier release put under it. The backing tag is not renamed.
    *
    * <p>Since privileges on a parent, and its ownership, apply to its sub-domains, attaching or
    * moving changes who can see and manage this domain without any grant changing: those of the old
@@ -170,8 +199,8 @@ public interface Domain extends Auditable {
    * @throws NoSuchDomainException If this domain or the parent does not exist or is not visible to
    *     the caller.
    * @throws IllegalArgumentException If this domain cannot be attached to the parent, for example
-   *     because this is the built-in General domain, the parent is this domain or a sub-domain,
-   *     this domain has sub-domains, or this domain is published and the parent is not.
+   *     because this or the parent is the built-in General domain, the parent is this domain or a
+   *     sub-domain, this domain has sub-domains, or this domain is published and the parent is not.
    */
   Domain attachToParent(String parent) throws NoSuchDomainException, IllegalArgumentException;
 
@@ -211,6 +240,7 @@ public interface Domain extends Auditable {
 
   /**
    * Creates a sub-domain under this domain. The new sub-domain is in {@link Status#DRAFT} status.
+   * The built-in {@link #GENERAL} domain has no sub-domains.
    *
    * <p>The backing tag is always given explicitly. With {@code createBackingTag} set, a new tag
    * without values is created with the given name and owned by the caller; otherwise the given
@@ -235,8 +265,8 @@ public interface Domain extends Auditable {
    * @throws ForbiddenException If the caller does not own the existing backing tag or the metalake,
    *     or may not create tags.
    * @throws IllegalArgumentException If the backing tag is null or blank, the existing backing tag
-   *     has an allowed-values list, this domain is itself a sub-domain, or the sub-domain cannot be
-   *     created under this domain.
+   *     has an allowed-values list, this domain is itself a sub-domain or the built-in General
+   *     domain, or the sub-domain cannot be created under this domain.
    */
   Domain createSubdomain(
       String name,

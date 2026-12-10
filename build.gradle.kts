@@ -1943,9 +1943,44 @@ gradle.projectsEvaluated {
     // containers, and configuration files. Running them together lets one test stop or reset
     // resources while another test is still using them. Normal builds keep independent unit tests
     // parallel and serialize only projects that contain Docker-tagged tests.
+    // The settings that setTestEnvironment applies in doFirst change which tests run and against
+    // what, so declare them as inputs: a result from another backend, mode or test selection must
+    // not count as up to date or be taken from the build cache.
+    tasks.withType<Test>().configureEach {
+      inputs.property("gravitino.test.jdbcBackend", project.findProperty("jdbcBackend") ?: "h2")
+      inputs.property("gravitino.test.testMode", project.findProperty("testMode") ?: "embedded")
+      inputs.property("gravitino.test.skipTests", project.hasProperty("skipTests"))
+      inputs.property("gravitino.test.skipITs", project.hasProperty("skipITs"))
+      inputs.property("gravitino.test.dockerTest", rootProject.extra["dockerTest"] == true)
+      inputs.property(
+        "gravitino.test.dorisMultiVersionTest",
+        project.hasProperty("dorisMultiVersionTest")
+      )
+    }
+
+    // A normal test run also runs the integration tests of a project unless -PskipITs is set, even
+    // with Docker tests disabled.
+    val runsIntegrationTests =
+      runsIntegrationTestsOnly ||
+        (
+          !rootProject.hasProperty("skipITs") && !fileTree("src/test") {
+            include("**/integration/test/**/*.java", "**/integration/test/**/*.kt")
+          }.isEmpty
+          )
+
     if (runsIntegrationTestsOnly || hasDockerTests) {
       tasks.withType<Test>().configureEach {
         usesService(sharedTestEnvironmentLock)
+      }
+    }
+
+    if (runsIntegrationTests || hasDockerTests) {
+      tasks.withType<Test>().configureEach {
+        // These tests also depend on containers, servers and files outside the task's inputs and
+        // outputs, so run them every time: never skip them as up to date or take them from the
+        // build cache. Test tasks of projects without integration tests stay cacheable.
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("Integration tests depend on state that is not a task input") { true }
       }
     }
 

@@ -32,6 +32,7 @@ import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.domain.Domain;
+import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.TermPublication;
 import org.apache.gravitino.glossary.TermPublication.State;
 import org.apache.gravitino.json.JsonUtils;
@@ -69,6 +70,13 @@ public final class GlossaryTermRevisions {
     public Snapshot {
       contains = contains == null ? Set.of() : Set.copyOf(contains);
       referenceNames = referenceNames == null ? Map.of() : Map.copyOf(referenceNames);
+    }
+
+    /** Returns the outgoing replacement applicable to this definition's lifecycle. */
+    public @Nullable Long effectiveReplacement() {
+      return GlossaryTerm.Status.DEPRECATED.name().equals(definition.getStatus())
+          ? replacedBy
+          : null;
     }
 
     /** Captures current endpoint names and retains previously saved names for retired endpoints. */
@@ -194,7 +202,7 @@ public final class GlossaryTermRevisions {
         broader,
         related,
         contains,
-        replacedBy,
+        GlossaryTerm.Status.DEPRECATED.name().equals(definition.getStatus()) ? replacedBy : null,
         Set.of(),
         Map.of(),
         null);

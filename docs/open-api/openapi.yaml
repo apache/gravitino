@@ -113,6 +113,9 @@ paths:
   /metalakes/{metalake}/kb-articles/{article}/terms:
     $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1terms"
 
+  /metalakes/{metalake}/kb-articles/{article}/terms/names:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1terms~1names"
+
   /metalakes/{metalake}/kb-articles/{article}/objects:
     $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1objects"
 
