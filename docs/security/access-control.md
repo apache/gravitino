@@ -974,6 +974,15 @@ scope suffices only when no scope denies that privilege. An explicit `USE_DOMAIN
 use even with an allowed `MANAGE_DOMAIN`. Owners of the domain, current parent or metalake bypass
 these privilege denies. Service administrators retain administrative access.
 
+Every user of the metalake can use the built-in, published `General` domain without a
+`USE_DOMAIN` grant. An explicit `USE_DOMAIN` deny on `General` or the metalake still hides it from
+callers who own neither `General` nor the metalake, but does not stop definitions from defaulting
+to `General`. Managing `General` requires `MANAGE_DOMAIN` or ownership, as for any domain. On a
+new metalake its owner starts as the metalake owner and does not follow later transfers of the
+metalake. See
+[the built-in General domain](../manage-domains-in-gravitino.md#the-built-in-general-domain) for
+metalakes upgraded from 2.0.0.
+
 A draft is omitted from lists for callers who cannot manage it; direct access returns
 `NoSuchDomainException` (404). A published domain without use permission is omitted from lists,
 but direct access returns `ForbiddenException` (403). A child snapshot can still name a hidden

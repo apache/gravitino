@@ -27,7 +27,7 @@ paths:
       summary: List domains
       operationId: listDomains
       description: >-
-        List all visible top-level domains and subdomains in this metalake. Names are unique across both levels and are literal strings, not hierarchy paths. Published domains require USE_DOMAIN; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
+        List all visible top-level domains and subdomains in this metalake. Names are unique across both levels and are literal strings, not hierarchy paths. Published domains require USE_DOMAIN, except a published built-in General domain, which every metalake user can read unless USE_DOMAIN is denied; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
       parameters:
         - name: details
           in: query
@@ -69,7 +69,7 @@ paths:
       summary: Create a domain
       operationId: createDomain
       description: >-
-        Creates a DRAFT domain, its optional parent edge and an optional new backing tag atomically. A failure leaves no new domain or tag behind. Requires MANAGE_DOMAIN on the metalake and, when specified, the parent. The backing tag must be explicit: create=true creates a new valueless tag and never adopts an existing tag; create=false binds an existing tag that accepts an assignment without a value; a tag with an allowed-values list returns 400. Bindings use tag identity, so tag rename preserves a binding while delete/recreate does not. A tag backs at most one domain. An object is a member only through an assignment of the tag without a value; an assignment with a value does not count. A new tag additionally requires CREATE_TAG on the metalake; an existing tag requires ownership of that tag or the metalake. Hidden drafts return 404; other permission failures return 403.
+        Creates a DRAFT domain, its optional parent edge and an optional new backing tag atomically. A failure leaves no new domain or tag behind. Requires MANAGE_DOMAIN on the metalake and, when specified, the parent. The built-in General domain cannot be a parent. The backing tag must be explicit: create=true creates a new valueless tag and never adopts an existing tag; create=false binds an existing tag that accepts an assignment without a value; a tag with an allowed-values list returns 400. Bindings use tag identity, so tag rename preserves a binding while delete/recreate does not. A tag backs at most one domain. An object is a member only through an assignment of the tag without a value; an assignment with a value does not count. A new tag additionally requires CREATE_TAG on the metalake; an existing tag requires ownership of that tag or the metalake. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:
@@ -117,7 +117,7 @@ paths:
       summary: Get a domain
       operationId: getDomain
       description: >-
-        Get a domain. MANAGE_DOMAIN includes USE_DOMAIN. Owners of the domain, its current parent or the metalake bypass privilege denies. Published domains require USE_DOMAIN; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
+        Get a domain. MANAGE_DOMAIN includes USE_DOMAIN. Owners of the domain, its current parent or the metalake bypass privilege denies. Published domains require USE_DOMAIN, except a published built-in General domain, which every metalake user can read unless USE_DOMAIN is denied; drafts require MANAGE_DOMAIN or inherited ownership. Hidden drafts return 404 and are omitted from lists.
       responses:
         "200":
           description: Successful domain operation.
@@ -195,7 +195,7 @@ paths:
       summary: Publish or unpublish a domain
       operationId: setDomainStatus
       description: >-
-        Sets the domain status and returns its snapshot. Publishing requires a published parent; unpublishing requires no published subdomains. Setting the current status is a no-op. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Hidden drafts return 404; other permission failures return 403.
+        Sets the domain status and returns its snapshot. Publishing requires a published parent; unpublishing requires no published subdomains. Setting the current status is a no-op, except that unpublishing the built-in General domain is always rejected, even when it is a draft from an earlier release. Requires MANAGE_DOMAIN on the domain, inherited from its current parent or the metalake. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:
@@ -290,7 +290,7 @@ paths:
       summary: Attach or move a domain
       operationId: setDomainParent
       description: >-
-        Attaches the child addressed by this path under a top-level parent, replacing its current parent. The backing tag and member assignments are unchanged; inherited permissions and membership roll-ups follow the new parent. The destination must be top-level, not this domain, and published if the child is published. The built-in General domain and domains with children must stay top-level. Requires MANAGE_DOMAIN on both the domain and the new parent, inherited from their current scopes. Hidden drafts return 404; other permission failures return 403.
+        Attaches the child addressed by this path under a top-level parent, replacing its current parent. The backing tag and member assignments are unchanged; inherited permissions and membership roll-ups follow the new parent. The destination must be top-level, not this domain, and published if the child is published. The built-in General domain and domains with children must stay top-level, and General cannot be the new parent. Requires MANAGE_DOMAIN on both the domain and the new parent, inherited from their current scopes. Hidden drafts return 404; other permission failures return 403.
       requestBody:
         required: true
         content:
