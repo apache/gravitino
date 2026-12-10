@@ -318,10 +318,12 @@ class TestIcebergRewriteManifestsContent(unittest.TestCase):
     def test_defaults_and_rules(self) -> None:
         content = PolicyContents.iceberg_rewrite_manifests()
         self.assertEqual(100, content.manifest_count_threshold())
+        self.assertEqual(8 * 1024 * 1024, content.manifest_target_size_bytes())
         self.assertIsNone(content.spec_id())
         self.assertIsNone(content.use_caching())
         rules = content.rules()
         self.assertEqual(100, rules["manifest_count_threshold"])
+        self.assertEqual(8 * 1024 * 1024, rules["manifest_target_size_bytes"])
         self.assertIn("trigger-expr", rules)
         self.assertNotIn("spec_id", rules)
         self.assertNotIn("use_caching", rules)
@@ -336,6 +338,10 @@ class TestIcebergRewriteManifestsContent(unittest.TestCase):
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_rewrite_manifests(
                 manifest_count_threshold=0
+            ).validate()
+        with self.assertRaises(IllegalArgumentException):
+            PolicyContents.iceberg_rewrite_manifests(
+                manifest_target_size_bytes=0
             ).validate()
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_rewrite_manifests(spec_id=-1).validate()

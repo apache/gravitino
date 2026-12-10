@@ -176,10 +176,11 @@ class PolicyContents:
         )
 
     @staticmethod
-    def iceberg_rewrite_manifests(
+    def iceberg_rewrite_manifests(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         manifest_count_threshold: int | None = None,
         spec_id: int | None = None,
         use_caching: bool | None = None,
+        manifest_target_size_bytes: int | None = None,
         time_trigger: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
@@ -192,6 +193,7 @@ class PolicyContents:
             manifest_count_threshold,
             spec_id,
             use_caching,
+            manifest_target_size_bytes,
             PolicyExecutionSpec.of(
                 time_trigger,
                 commit_trigger,
