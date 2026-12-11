@@ -63,25 +63,27 @@ jobs:
           dev/ci/check_commands.sh
 
       - name: Build Gravitino
+        # Only build what the Trino tests use. `build -x test` also ran the other `check` tasks (javadoc,
+        # rat, and test tasks not named `test` such as the server H2 and shaded-jar tests), which the
+        # build workflow already covers.
         run: |
-          ./gradlew build -PskipWeb=true -x test \
-            -x :web:web:build -x :web:integration-test:build \
-            -x :web-v2:web:build -x :web-v2:integration-test:build \
-            -x :clients:client-python:build \
-            -x :flink-connector:flink-common:build \
-            -x :flink-connector:flink-1.19:build \
-            -x :flink-connector:flink-runtime-1.19:build \
-            -x :flink-connector:flink-1.20:build \
-            -x :flink-connector:flink-runtime-1.20:build \
-            -x :flink-connector:flink-2.1:build \
-            -x :flink-connector:flink-runtime-2.1:build \
-            -x :flink-connector:flink-2.2:build \
-            -x :flink-connector:flink-runtime-2.2:build \
-            -x :spark-connector:spark-3.5:build -x :spark-connector:spark-4.0:build -x :spark-connector:spark-4.1:build \
-            -x :spark-connector:spark-runtime-3.5:build -x :spark-connector:spark-runtime-4.0:build -x :spark-connector:spark-runtime-4.1:build \
-            -x :mcp-server:build -x :lineage:build \
-            -x :maintenance:optimizer:build -x :maintenance:jobs:build \
-            -x :lance:lance-common:build -x :lance:lance-rest-server:build
+          ./gradlew assemble :trino-connector:integration-test:setupDependencies -PskipWeb=true -x test \
+            -x :web:web:assemble -x :web:integration-test:assemble \
+            -x :web-v2:web:assemble -x :web-v2:integration-test:assemble \
+            -x :flink-connector:flink-common:assemble \
+            -x :flink-connector:flink-1.19:assemble \
+            -x :flink-connector:flink-runtime-1.19:assemble \
+            -x :flink-connector:flink-1.20:assemble \
+            -x :flink-connector:flink-runtime-1.20:assemble \
+            -x :flink-connector:flink-2.1:assemble \
+            -x :flink-connector:flink-runtime-2.1:assemble \
+            -x :flink-connector:flink-2.2:assemble \
+            -x :flink-connector:flink-runtime-2.2:assemble \
+            -x :spark-connector:spark-3.5:assemble -x :spark-connector:spark-4.0:assemble -x :spark-connector:spark-4.1:assemble \
+            -x :spark-connector:spark-runtime-3.5:assemble -x :spark-connector:spark-runtime-4.0:assemble -x :spark-connector:spark-runtime-4.1:assemble \
+            -x :mcp-server:assemble -x :lineage:assemble \
+            -x :maintenance:optimizer:assemble -x :maintenance:jobs:assemble \
+            -x :lance:lance-common:assemble -x :lance:lance-rest-server:assemble
 
       - name: Free up disk space
         run: |
