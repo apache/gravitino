@@ -20,6 +20,7 @@ package org.apache.gravitino.storage.relational.mapper;
 
 import java.util.List;
 import org.apache.gravitino.storage.relational.po.ColumnPO;
+import org.apache.gravitino.storage.relational.po.ColumnRetentionCandidatePO;
 import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.Param;
@@ -66,6 +67,27 @@ public interface TableColumnMapper {
       method = "deleteColumnPOsByLegacyTimeline")
   Integer deleteColumnPOsByLegacyTimeline(
       @Param("legacyTimeline") Long legacyTimeline, @Param("limit") int limit);
+
+  @SelectProvider(
+      type = TableColumnSQLProviderFactory.class,
+      method = "selectColumnsByRetentionCount")
+  List<ColumnRetentionCandidatePO> selectColumnsByRetentionCount(
+      @Param("versionRetentionCount") Long versionRetentionCount);
+
+  @SelectProvider(type = TableColumnSQLProviderFactory.class, method = "selectColumnRetentionLine")
+  Long selectColumnRetentionLine(
+      @Param("tableId") Long tableId,
+      @Param("columnId") Long columnId,
+      @Param("versionRetentionCount") Long versionRetentionCount);
+
+  @UpdateProvider(
+      type = TableColumnSQLProviderFactory.class,
+      method = "softDeleteColumnsByRetentionLine")
+  Integer softDeleteColumnsByRetentionLine(
+      @Param("tableId") Long tableId,
+      @Param("columnId") Long columnId,
+      @Param("versionRetentionLine") long versionRetentionLine,
+      @Param("limit") int limit);
 
   @SelectProvider(
       type = TableColumnSQLProviderFactory.class,
