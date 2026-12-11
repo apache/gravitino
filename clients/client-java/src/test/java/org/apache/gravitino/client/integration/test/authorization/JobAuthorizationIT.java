@@ -16,6 +16,7 @@
  */
 package org.apache.gravitino.client.integration.test.authorization;
 
+import static java.util.stream.Collectors.toSet;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.common.collect.ImmutableList;
@@ -24,10 +25,13 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.io.FileUtils;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -37,7 +41,9 @@ import org.apache.gravitino.dto.MetalakeDTO;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
+import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.ShellJobTemplate;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -54,6 +60,8 @@ public class JobAuthorizationIT extends BaseRestApiAuthorizationIT {
 
   @BeforeAll
   public void startIntegrationTest() throws Exception {
+    // Give the embedded server a built-in job template for the metalake created below.
+    System.setProperty(BuiltInJobTemplateProviderForTest.ENABLED_PROPERTY, "true");
     testStagingDir = Files.createTempDirectory("test_staging_dir").toFile();
     String testEntryScriptPath = generateTestEntryScript();
     String testLibScriptPath = generateTestLibScript();
@@ -80,6 +88,43 @@ public class JobAuthorizationIT extends BaseRestApiAuthorizationIT {
     GravitinoMetalake metalake = client.loadMetalake(METALAKE);
     metalake.createRole(ROLE, new HashMap<>(), Collections.emptyList());
     metalake.grantRolesToUser(ImmutableList.of(ROLE), NORMAL_USER);
+  }
+
+  @Test
+  @Order(0)
+  public void testBuiltInJobTemplatesVisibleToMetalakeUsers() {
+    // Built-in job templates are registered one by one, asynchronously after the metalake is
+    // created, so both lists are fetched again on every poll until they match.
+    GravitinoMetalake adminMetalake = client.loadMetalake(METALAKE);
+    GravitinoMetalake userMetalake = normalUserClient.loadMetalake(METALAKE);
+    AtomicReference<Set<String>> builtInTemplatesRef = new AtomicReference<>();
+    Awaitility.await()
+        .atMost(Duration.ofSeconds(30))
+        .pollInterval(Duration.ofMillis(500))
+        .untilAsserted(
+            () -> {
+              Set<String> adminBuiltIns = builtInTemplateNames(adminMetalake.listJobTemplates());
+              Assertions.assertFalse(adminBuiltIns.isEmpty());
+              // The normal user has no job privilege yet, but still sees every built-in template.
+              Set<String> userTemplates =
+                  userMetalake.listJobTemplates().stream().map(JobTemplate::name).collect(toSet());
+              Assertions.assertEquals(adminBuiltIns, userTemplates);
+              Assertions.assertEquals(
+                  adminBuiltIns, builtInTemplateNames(adminMetalake.listJobTemplates()));
+              builtInTemplatesRef.set(adminBuiltIns);
+            });
+
+    Set<String> builtInTemplates = builtInTemplatesRef.get();
+    for (String name : builtInTemplates) {
+      Assertions.assertEquals(name, userMetalake.getJobTemplate(name).name());
+    }
+
+    // Seeing a built-in job template does not allow running or deleting it.
+    String builtInTemplate = builtInTemplates.iterator().next();
+    assertThrows(
+        ForbiddenException.class,
+        () -> userMetalake.runJob(builtInTemplate, Collections.emptyMap()));
+    assertThrows(ForbiddenException.class, () -> userMetalake.deleteJobTemplate(builtInTemplate));
   }
 
   @Test
@@ -373,8 +418,16 @@ public class JobAuthorizationIT extends BaseRestApiAuthorizationIT {
     assertThrows(ForbiddenException.class, () -> nonExistentMetalakeObj.cancelJob("testJobId"));
   }
 
+  private static Set<String> builtInTemplateNames(List<JobTemplate> templates) {
+    return templates.stream()
+        .map(JobTemplate::name)
+        .filter(name -> name.startsWith(JobTemplateProvider.BUILTIN_NAME_PREFIX))
+        .collect(toSet());
+  }
+
   @AfterAll
   public static void tearDown() throws Exception {
+    System.clearProperty(BuiltInJobTemplateProviderForTest.ENABLED_PROPERTY);
     if (testStagingDir != null && testStagingDir.exists()) {
       FileUtils.deleteDirectory(testStagingDir);
     }

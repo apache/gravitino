@@ -40,6 +40,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.policy.AccessControlContent;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 
@@ -228,6 +229,14 @@ public class AuthorizationExpressionConverter {
     expression =
         expression.replaceAll(
             "METALAKE_USER", "authorizer.isMetalakeUser(METALAKE_NAME,authorizationContext)");
+    expression =
+        expression.replaceAll(
+            AuthorizationExpressionConstants.BUILT_IN_JOB_TEMPLATE,
+            Matcher.quoteReplacement(
+                String.format(
+                    "(JOB_TEMPLATE_NAME_IDENT != null"
+                        + " && JOB_TEMPLATE_NAME_IDENT.name().startsWith(\"%s\"))",
+                    JobTemplateProvider.BUILTIN_NAME_PREFIX)));
 
     // A single privilege (e.g., SELECT_TABLE) can be granted or denied at multiple namespace
     // levels: metalake, catalog, schema, and table.
