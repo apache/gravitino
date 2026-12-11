@@ -27,10 +27,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -41,6 +43,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Sets;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
+import java.security.PrivilegedAction;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -56,21 +59,29 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.api.EnvironmentSettings;
 import org.apache.flink.table.api.TableEnvironment;
+import org.apache.flink.table.api.ValidationException;
+import org.apache.flink.table.api.config.TableConfigOptions;
 import org.apache.flink.table.catalog.AbstractCatalog;
 import org.apache.flink.table.catalog.GenericInMemoryCatalog;
+import org.apache.flink.table.catalog.listener.CatalogModificationListenerFactory;
+import org.apache.flink.table.factories.CatalogStoreFactory;
 import org.apache.flink.table.factories.TableFactoryUtil;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.SupportsSchemas;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
+import org.apache.gravitino.client.KerberosTokenProvider;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactory;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.gravitino.flink.connector.utils.CatalogCompat;
+import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.security.UserGroupInformation.AuthenticationMethod;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 
 /**
  * Tests that a shared catalog manager stays open until its last factory releases it, including when
@@ -268,6 +279,31 @@ public class TestGravitinoCatalogManagerHolders {
   }
 
   @Test
+  void testMissingListenerFactoryDoesNotAcquireManager() {
+    Configuration configuration = factoryConfiguration("alice");
+    configuration.set(
+        TableConfigOptions.TABLE_CATALOG_MODIFICATION_LISTENERS,
+        List.of("missing-gravitino-test-listener"));
+    CatalogStoreFactory.Context context =
+        TableFactoryUtil.buildCatalogStoreFactoryContext(
+            configuration, getClass().getClassLoader());
+    try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
+      GravitinoCatalogStoreFactory factory = new GravitinoCatalogStoreFactory();
+      try {
+        ValidationException failure =
+            assertThrows(ValidationException.class, () -> factory.open(context));
+        assertTrue(
+            failure.getMessage().contains(CatalogModificationListenerFactory.class.getName()),
+            failure::getMessage);
+        assertTrue(construction.constructed().isEmpty());
+        assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+      } finally {
+        factory.close();
+      }
+    }
+  }
+
+  @Test
   void testAnAbandonedStoreFactoryReleasesItsManagerHold() {
     try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
       GravitinoCatalogStoreFactory working = openFactory("alice");
@@ -363,6 +399,136 @@ public class TestGravitinoCatalogManagerHolders {
         }
       } finally {
         sameConfiguration.close();
+      }
+    }
+  }
+
+  @Test
+  void testRetainedCatalogManagerCannotBeSharedByAnotherHadoopUser() {
+    try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
+      GravitinoCatalogManager original = createAsHadoopUser("catalog_user");
+      BaseCatalog catalog = catalogWith(new GenericInMemoryCatalog("detached", "default"));
+      try {
+        catalog.open();
+      } finally {
+        original.close();
+      }
+
+      try {
+        GravitinoCatalogManager sameUser = createAsHadoopUser("catalog_user");
+        try {
+          assertSame(original, sameUser);
+        } finally {
+          sameUser.close();
+        }
+        IllegalStateException conflict =
+            assertThrows(
+                IllegalStateException.class, () -> createAsHadoopUser("different_user").close());
+        assertTrue(conflict.getMessage().contains(CONFLICT));
+        assertFalse(conflict.getMessage().contains("catalog_user"));
+        assertFalse(conflict.getMessage().contains("different_user"));
+        assertEquals(1, construction.constructed().size());
+      } finally {
+        catalog.close();
+      }
+
+      GravitinoCatalogManager replacement = createAsHadoopUser("different_user");
+      try {
+        assertSame(replacement, GravitinoCatalogManager.get());
+        assertEquals(2, construction.constructed().size());
+      } finally {
+        replacement.close();
+      }
+    }
+  }
+
+  @Test
+  void testKerberosManagerRequiresSameLoginButCatalogCanReopenAfterNewLogin() {
+    String principal = "catalog_user";
+    UserGroupInformation firstLogin = UserGroupInformation.createRemoteUser(principal);
+    UserGroupInformation secondLogin = UserGroupInformation.createRemoteUser(principal);
+    firstLogin.setAuthenticationMethod(AuthenticationMethod.KERBEROS);
+    secondLogin.setAuthenticationMethod(AuthenticationMethod.KERBEROS);
+    try (MockedStatic<UserGroupInformation> hadoop =
+            mockStatic(UserGroupInformation.class, CALLS_REAL_METHODS);
+        MockedStatic<KerberosTokenProvider> kerberos = mockStatic(KerberosTokenProvider.class);
+        MockedConstruction<GravitinoAdminClient> construction = clients()) {
+      hadoop.when(UserGroupInformation::isSecurityEnabled).thenReturn(true);
+      KerberosTokenProvider.Builder builder = mock(KerberosTokenProvider.Builder.class);
+      kerberos.when(KerberosTokenProvider::builder).thenReturn(builder);
+      when(builder.build()).thenReturn(mock(KerberosTokenProvider.class));
+
+      GravitinoCatalogManager original = createAsHadoopUser(firstLogin, Collections.emptyMap());
+      BaseCatalog catalog = catalogWith(new GenericInMemoryCatalog("detached", "default"));
+      try {
+        catalog.open();
+      } finally {
+        original.close();
+      }
+
+      try {
+        GravitinoCatalogManager sameLogin = createAsHadoopUser(firstLogin, Collections.emptyMap());
+        try {
+          assertSame(original, sameLogin);
+        } finally {
+          sameLogin.close();
+        }
+        assertThrows(
+            IllegalStateException.class,
+            () -> createAsHadoopUser(secondLogin, Collections.emptyMap()).close());
+        assertEquals(1, construction.constructed().size());
+      } finally {
+        catalog.close();
+      }
+
+      GravitinoCatalogManager replacement = createAsHadoopUser(secondLogin, Collections.emptyMap());
+      try {
+        catalog.open();
+        assertEquals(2, construction.constructed().size());
+      } finally {
+        catalog.close();
+        replacement.close();
+      }
+    }
+  }
+
+  @Test
+  void testExplicitAuthenticationCanShareManagerAcrossHadoopUsers() {
+    try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
+      Map<String, String> explicitConfig = config("explicit_user");
+      GravitinoCatalogManager first = createAsHadoopUser("catalog_user", explicitConfig);
+      try {
+        GravitinoCatalogManager second = createAsHadoopUser("different_user", explicitConfig);
+        try {
+          assertSame(first, second);
+          assertEquals(1, construction.constructed().size());
+        } finally {
+          second.close();
+        }
+      } finally {
+        first.close();
+      }
+    }
+  }
+
+  @Test
+  void testCatalogCannotReopenAgainstAnotherHadoopUsersManager() {
+    try (MockedConstruction<GravitinoAdminClient> ignored = clients()) {
+      BaseCatalog catalog = catalogWith(new GenericInMemoryCatalog("detached", "default"));
+      GravitinoCatalogManager original = createAsHadoopUser("catalog_user");
+      try {
+        catalog.open();
+        catalog.close();
+      } finally {
+        original.close();
+      }
+
+      GravitinoCatalogManager replacement = createAsHadoopUser("different_user");
+      try {
+        assertThrows(IllegalStateException.class, catalog::open);
+      } finally {
+        catalog.close();
+        replacement.close();
       }
     }
   }
@@ -830,6 +996,22 @@ public class TestGravitinoCatalogManagerHolders {
         username,
         GravitinoCatalogStoreFactoryOptions.BASIC_PASSWORD,
         "a-password");
+  }
+
+  private static GravitinoCatalogManager createAsHadoopUser(String username) {
+    return createAsHadoopUser(username, Collections.emptyMap());
+  }
+
+  private static GravitinoCatalogManager createAsHadoopUser(
+      String username, Map<String, String> clientConfig) {
+    return createAsHadoopUser(UserGroupInformation.createRemoteUser(username), clientConfig);
+  }
+
+  private static GravitinoCatalogManager createAsHadoopUser(
+      UserGroupInformation user, Map<String, String> clientConfig) {
+    return user.doAs(
+        (PrivilegedAction<GravitinoCatalogManager>)
+            () -> GravitinoCatalogManager.create(URI, METALAKE, clientConfig));
   }
 
   /** Opens a store factory with the given user name in its client configuration. */

@@ -19,13 +19,11 @@
 
 package org.apache.gravitino.flink.connector.integration.test.catalog;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.time.Duration;
 import java.util.Map;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.api.config.TableConfigOptions;
@@ -38,12 +36,13 @@ import org.junit.jupiter.api.Test;
 public class GravitinoCatalogManagerIT22 extends GravitinoCatalogManagerIT {
 
   @Test
-  void testFailedGatewaySessionReleasesCatalogManager() throws Exception {
+  void testRetryAfterListenerDiscoveryFails() throws Exception {
     String missingListener = "missing-gravitino-test-listener";
+    String newMetalake = "flink_new_session";
+    client.createMetalake(newMetalake, "", Map.of());
     SessionHandle working = openSession();
     GravitinoCatalogManager original = GravitinoCatalogManager.get();
     try {
-      // Flink discovers the listener after opening the catalog store factory.
       ValidationException failure =
           assertThrows(
               ValidationException.class,
@@ -59,16 +58,6 @@ public class GravitinoCatalogManagerIT22 extends GravitinoCatalogManagerIT {
     } finally {
       closeSession(working);
     }
-
-    String newMetalake = "flink_new_session";
-    client.createMetalake(newMetalake, "", Map.of());
-    await()
-        .atMost(Duration.ofSeconds(10))
-        .untilAsserted(
-            () -> {
-              System.gc();
-              assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
-            });
 
     SessionHandle reconfigured =
         openSession(Map.of("table.catalog-store.gravitino.gravitino.metalake", newMetalake));

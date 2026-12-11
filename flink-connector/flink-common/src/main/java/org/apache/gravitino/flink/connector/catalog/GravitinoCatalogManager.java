@@ -20,11 +20,13 @@ package org.apache.gravitino.flink.connector.catalog;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.security.PrivilegedAction;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -36,6 +38,7 @@ import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.client.KerberosTokenProvider;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.security.UserGroupInformation.AuthenticationMethod;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,10 +57,8 @@ public class GravitinoCatalogManager {
   private final GravitinoMetalake metalake;
   private final GravitinoAdminClient gravitinoClient;
 
-  private final String gravitinoUri;
-  private final String metalakeName;
-  private final Map<String, String> gravitinoClientConfig;
   private final ConfigurationBinding configurationBinding;
+  @Nullable private final UserGroupInformation kerberosUser;
   /**
    * The number of {@link #create} calls that got this manager and whose {@link #close} has not
    * released it. Read and written with {@link #LOCK} held.
@@ -65,17 +66,11 @@ public class GravitinoCatalogManager {
   private int holders;
 
   private GravitinoCatalogManager(
-      String gravitinoUri, String metalakeName, Map<String, String> gravitinoClientConfig) {
-    Preconditions.checkArgument(
-        !Strings.isNullOrEmpty(gravitinoUri), "Gravitino uri cannot be null or empty");
-    Preconditions.checkArgument(
-        !Strings.isNullOrEmpty(metalakeName), "MetalakeName cannot be null or empty");
-    Preconditions.checkNotNull(gravitinoClientConfig, "GravitinoClientConfig cannot be null");
-    this.gravitinoUri = gravitinoUri;
-    this.metalakeName = metalakeName;
-    this.gravitinoClientConfig = gravitinoClientConfig;
-    this.configurationBinding =
-        new ConfigurationBinding(gravitinoUri, metalakeName, gravitinoClientConfig);
+      ConfigurationBinding configurationBinding, @Nullable UserGroupInformation kerberosUser) {
+    this.configurationBinding = configurationBinding;
+    this.kerberosUser = kerberosUser;
+    String gravitinoUri = configurationBinding.uri;
+    Map<String, String> gravitinoClientConfig = configurationBinding.clientConfig;
     Map<String, String> requestHeaders = extractRequestHeaders(gravitinoClientConfig);
     Map<String, String> clientConfig = withoutRequestHeaders(gravitinoClientConfig);
 
@@ -98,25 +93,25 @@ public class GravitinoCatalogManager {
 
       LOG.info(
           "Flink security enabled: {}, Current user: {}",
-          UserGroupInformation.isSecurityEnabled(),
-          getUgi().getUserName());
+          configurationBinding.kerberos,
+          configurationBinding.hadoopUserName);
 
-      if (UserGroupInformation.isSecurityEnabled()) {
-        if (getUgi().getAuthenticationMethod()
-            != UserGroupInformation.AuthenticationMethod.KERBEROS) {
-          throw new IllegalStateException(
-              String.format(
-                  "Flink security is enabled, but current user authentication method is %s rather than KERBEROS",
-                  getUgi().getAuthenticationMethod()));
-        }
-        this.gravitinoClient = buildKerberosClient(gravitinoUri, clientConfig, requestHeaders);
+      if (configurationBinding.kerberos) {
+        this.gravitinoClient =
+            buildKerberosClient(
+                gravitinoUri,
+                clientConfig,
+                requestHeaders,
+                Preconditions.checkNotNull(kerberosUser));
       } else {
-        this.gravitinoClient = buildSimpleClient(gravitinoUri, clientConfig, requestHeaders);
+        this.gravitinoClient =
+            buildSimpleClient(
+                gravitinoUri, clientConfig, requestHeaders, configurationBinding.hadoopUserName);
       }
     }
 
     try {
-      this.metalake = gravitinoClient.loadMetalake(metalakeName);
+      this.metalake = gravitinoClient.loadMetalake(configurationBinding.metalake);
     } catch (RuntimeException | Error failure) {
       gravitinoClient.close();
       throw failure;
@@ -128,7 +123,9 @@ public class GravitinoCatalogManager {
    * map.
    *
    * <p>One manager is registered in a JVM for one configuration, and every call of this method with
-   * that configuration takes one hold on it; see {@link #close()}.
+   * that configuration takes one hold on it. Simple and Kerberos authentication also require the
+   * same Hadoop identity. Kerberos clients also require the same login context. See {@link
+   * #close()}.
    *
    * @param gravitinoUri Gravitino server uri
    * @param metalakeName Metalake name
@@ -137,16 +134,39 @@ public class GravitinoCatalogManager {
    */
   public static GravitinoCatalogManager create(
       String gravitinoUri, String metalakeName, Map<String, String> gravitinoClientConfig) {
+    Preconditions.checkArgument(
+        !Strings.isNullOrEmpty(gravitinoUri), "Gravitino uri cannot be null or empty");
+    Preconditions.checkArgument(
+        !Strings.isNullOrEmpty(metalakeName), "MetalakeName cannot be null or empty");
+    Preconditions.checkNotNull(gravitinoClientConfig, "GravitinoClientConfig cannot be null");
+    Map<String, String> clientConfig = ImmutableMap.copyOf(gravitinoClientConfig);
+    UserGroupInformation hadoopUser =
+        clientConfig.get(GravitinoCatalogStoreFactoryOptions.AUTH_TYPE) == null ? getUgi() : null;
+    UserGroupInformation kerberosUser =
+        hadoopUser != null && UserGroupInformation.isSecurityEnabled() ? hadoopUser : null;
+    if (kerberosUser != null
+        && kerberosUser.getAuthenticationMethod() != AuthenticationMethod.KERBEROS) {
+      throw new IllegalStateException(
+          String.format(
+              "Flink security is enabled, but current user authentication method is %s rather than KERBEROS",
+              kerberosUser.getAuthenticationMethod()));
+    }
+    ConfigurationBinding requested =
+        new ConfigurationBinding(
+            gravitinoUri,
+            metalakeName,
+            clientConfig,
+            hadoopUser == null ? null : hadoopUser.getUserName(),
+            kerberosUser != null);
     synchronized (LOCK) {
       if (gravitinoCatalogManager != null) {
-        return gravitinoCatalogManager.hold(gravitinoUri, metalakeName, gravitinoClientConfig);
+        return gravitinoCatalogManager.hold(requested, kerberosUser);
       }
     }
     // No manager is registered. This one is built without the lock, so that the requests of the
     // constructor do not hold up create() and close() of other threads. Another thread may
     // register a manager meanwhile.
-    GravitinoCatalogManager built =
-        new GravitinoCatalogManager(gravitinoUri, metalakeName, gravitinoClientConfig);
+    GravitinoCatalogManager built = new GravitinoCatalogManager(requested, kerberosUser);
     synchronized (LOCK) {
       if (gravitinoCatalogManager == null) {
         built.holders = 1;
@@ -154,7 +174,7 @@ public class GravitinoCatalogManager {
         return built;
       }
       try {
-        return gravitinoCatalogManager.hold(gravitinoUri, metalakeName, gravitinoClientConfig);
+        return gravitinoCatalogManager.hold(requested, kerberosUser);
       } finally {
         // Nobody uses the client of the manager that was built here.
         built.gravitinoClient.close();
@@ -203,10 +223,10 @@ public class GravitinoCatalogManager {
    * propagate authentication to the Iceberg REST catalog backend, which connects directly to the
    * Iceberg REST service and therefore needs its own credentials.
    *
-   * @return The Gravitino client config
+   * @return A copy of the Gravitino client config
    */
   public Map<String, String> getGravitinoClientConfig() {
-    return gravitinoClientConfig;
+    return Maps.newHashMap(configurationBinding.clientConfig);
   }
 
   /**
@@ -278,7 +298,7 @@ public class GravitinoCatalogManager {
 
   @Override
   public String toString() {
-    return "GravitinoCatalogManager{metalakeName='" + metalakeName + "'}";
+    return "GravitinoCatalogManager{metalakeName='" + configurationBinding.metalake + "'}";
   }
 
   @Nullable
@@ -307,37 +327,22 @@ public class GravitinoCatalogManager {
    * Takes one hold on this manager for a {@link #create} call with the given configuration. Must be
    * called with {@link #LOCK} held and this manager registered.
    *
-   * @param gravitinoUri Gravitino server uri of the call
-   * @param metalakeName Metalake name of the call
-   * @param gravitinoClientConfig Gravitino client properties map of the call
+   * @param requested the configuration and identity used by the caller
+   * @param requestedKerberosUser the caller's Kerberos login, when applicable
    * @return this manager
    * @throws IllegalStateException if the configuration is not the one of this manager
    */
   private GravitinoCatalogManager hold(
-      @Nullable String gravitinoUri,
-      @Nullable String metalakeName,
-      @Nullable Map<String, String> gravitinoClientConfig) {
+      ConfigurationBinding requested, @Nullable UserGroupInformation requestedKerberosUser) {
+    // UGI equality compares the JAAS subjects. A live client uses the subject it was built with.
     Preconditions.checkState(
-        checkEqual(gravitinoUri, metalakeName, gravitinoClientConfig),
+        configurationBinding.matches(requested)
+            && Objects.equals(kerberosUser, requestedKerberosUser),
         "Creating GravitinoCatalogManager with different configuration is not supported. "
-            + "The Gravitino URI, metalake name, and client configuration must match the current manager.");
+            + "The Gravitino URI, metalake name, client configuration, and Hadoop authentication "
+            + "must match the current manager.");
     holders++;
     return this;
-  }
-
-  /**
-   * Check whether the parameters are the same as the configuration of the GravitinoCatalogManager
-   * static variable.
-   *
-   * @param gravitinoUri Gravitino server uri
-   * @param metalakeName Metalake name
-   * @param gravitinoClientConfig Gravitino client properties map
-   */
-  private static boolean checkEqual(
-      String gravitinoUri, String metalakeName, Map<String, String> gravitinoClientConfig) {
-    return gravitinoCatalogManager.gravitinoUri.equals(gravitinoUri)
-        && gravitinoCatalogManager.metalakeName.equals(metalakeName)
-        && gravitinoCatalogManager.gravitinoClientConfig.equals(gravitinoClientConfig);
   }
 
   private static GravitinoAdminClient buildBasicClient(
@@ -411,22 +416,25 @@ public class GravitinoCatalogManager {
   }
 
   private static GravitinoAdminClient buildKerberosClient(
-      String gravitinoUri, Map<String, String> config, Map<String, String> requestHeaders) {
-
-    return getUgi()
-        .doAs(
-            (PrivilegedAction<GravitinoAdminClient>)
-                () ->
-                    GravitinoAdminClient.builder(gravitinoUri)
-                        .withKerberosAuth(KerberosTokenProvider.builder().build())
-                        .withHeaders(requestHeaders)
-                        .withClientConfig(config)
-                        .build());
+      String gravitinoUri,
+      Map<String, String> config,
+      Map<String, String> requestHeaders,
+      UserGroupInformation hadoopUser) {
+    return hadoopUser.doAs(
+        (PrivilegedAction<GravitinoAdminClient>)
+            () ->
+                GravitinoAdminClient.builder(gravitinoUri)
+                    .withKerberosAuth(KerberosTokenProvider.builder().build())
+                    .withHeaders(requestHeaders)
+                    .withClientConfig(config)
+                    .build());
   }
 
   private static GravitinoAdminClient buildSimpleClient(
-      String gravitinoUri, Map<String, String> config, Map<String, String> requestHeaders) {
-    String userName = getUgi().getUserName();
+      String gravitinoUri,
+      Map<String, String> config,
+      Map<String, String> requestHeaders,
+      String userName) {
     return GravitinoAdminClient.builder(gravitinoUri)
         .withSimpleAuth(userName)
         .withHeaders(requestHeaders)
@@ -470,17 +478,28 @@ public class GravitinoCatalogManager {
     private final String uri;
     private final String metalake;
     private final Map<String, String> clientConfig;
+    @Nullable private final String hadoopUserName;
+    private final boolean kerberos;
 
-    private ConfigurationBinding(String uri, String metalake, Map<String, String> clientConfig) {
+    private ConfigurationBinding(
+        String uri,
+        String metalake,
+        Map<String, String> clientConfig,
+        @Nullable String hadoopUserName,
+        boolean kerberos) {
       this.uri = uri;
       this.metalake = metalake;
-      this.clientConfig = Maps.newHashMap(clientConfig);
+      this.clientConfig = clientConfig;
+      this.hadoopUserName = hadoopUserName;
+      this.kerberos = kerberos;
     }
 
     private boolean matches(ConfigurationBinding other) {
       return uri.equals(other.uri)
           && metalake.equals(other.metalake)
-          && clientConfig.equals(other.clientConfig);
+          && clientConfig.equals(other.clientConfig)
+          && Objects.equals(hadoopUserName, other.hadoopUserName)
+          && kerberos == other.kerberos;
     }
   }
 }
