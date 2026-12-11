@@ -46,6 +46,7 @@ import org.apache.gravitino.trino.connector.GravitinoConfig;
 import org.apache.gravitino.trino.connector.GravitinoErrorCode;
 import org.apache.gravitino.trino.connector.catalog.iceberg.IcebergConnectorAdapter;
 import org.apache.gravitino.trino.connector.metadata.GravitinoCatalog;
+import org.apache.gravitino.trino.connector.security.GravitinoAuthProvider;
 
 /**
  * This class dynamically register the Catalog managed by Apache Gravitino into Trino using Trino
@@ -236,6 +237,11 @@ public class CatalogRegister {
                           + "dedicated configuration and is applied without validation",
                       key));
       properties.putAll(extraProperties);
+    }
+
+    String jdbcPrincipal = properties.getProperty("KerberosPrincipal");
+    if (StringUtils.isNotBlank(jdbcPrincipal)) {
+      properties.put("KerberosPrincipal", GravitinoAuthProvider.resolveHostPlaceholder(jdbcPrincipal));
     }
     return properties;
   }

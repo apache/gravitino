@@ -23,6 +23,8 @@ import io.airlift.log.Logger;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ConnectorSession;
 import java.io.File;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.Locale;
 import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
@@ -108,6 +110,10 @@ public class GravitinoAuthProvider {
   public static final String SESSION_CACHE_EXPIRE_AFTER_ACCESS_SECONDS_KEY =
       GravitinoClientConfiguration.GRAVITINO_CLIENT_CONFIG_PREFIX
           + "session.cache.expireAfterAccessSeconds";
+
+  /** Placeholder in a Kerberos principal that is replaced with the local host name. */
+  private static final String HOST_PLACEHOLDER = "_HOST";
+
 
   /** Authentication types supported by the Trino connector. */
   public enum AuthType {
@@ -337,6 +343,39 @@ public class GravitinoAuthProvider {
         .build();
   }
 
+  /**
+   * Replaces the {@code _HOST} placeholder in a Kerberos principal with the current host name.
+   *
+   * <p>This allows one connector configuration to be distributed to the Trino primary and worker
+   * nodes: each node resolves {@code _HOST} to its own host name and therefore authenticates with
+   * the principal defined in its own keytab. A principal without the placeholder is returned
+   * unchanged.
+   *
+   * @param principal the configured principal, for example {@code trino/_HOST@CESTC.COM}
+   * @return the principal with {@code _HOST} replaced by the local host name
+   */
+  public static String resolveHostPlaceholder(String principal) {
+    if (StringUtils.isBlank(principal) || !principal.contains(HOST_PLACEHOLDER)) {
+      return principal;
+    }
+
+    String hostName;
+    try {
+      hostName = InetAddress.getLocalHost().getHostName();
+    } catch (UnknownHostException e) {
+      throw new IllegalArgumentException(
+              String.format(
+                      "Failed to resolve the local host name to replace %s in Kerberos principal %s",
+                      HOST_PLACEHOLDER, principal),
+              e);
+    }
+
+    String resolvedPrincipal = principal.replace(HOST_PLACEHOLDER, hostName);
+    LOG.info("Resolved Kerberos principal {} to {}", principal, resolvedPrincipal);
+    return resolvedPrincipal;
+  }
+
+
   private static KerberosTokenProvider buildKerberosProvider(Map<String, String> config) {
     String principal = config.get(KERBEROS_PRINCIPAL_KEY);
     String keytabFilePath = config.get(KERBEROS_KEYTAB_FILE_PATH_KEY);
@@ -345,6 +384,8 @@ public class GravitinoAuthProvider {
       throw new IllegalArgumentException(
           String.format("Kerberos principal is required. Please set %s", KERBEROS_PRINCIPAL_KEY));
     }
+
+    principal = resolveHostPlaceholder(principal);
 
     KerberosTokenProvider.Builder kerberosBuilder =
         KerberosTokenProvider.builder().withClientPrincipal(principal);
