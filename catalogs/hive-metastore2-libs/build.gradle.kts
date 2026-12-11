@@ -164,5 +164,13 @@ tasks {
   }
 }
 
+// build/libs only stages the runtime jars (see copyDepends). The source and Javadoc archives are
+// never loaded or shipped, so keep them out of it: copyDepends would otherwise delete them, and
+// HiveClientClassLoader and copyLibs would treat them as runtime jars.
+tasks.withType<Jar>().configureEach {
+  if (name == "sourcesJar" || name == "javadocJar") {
+    destinationDirectory.set(layout.buildDirectory.dir("auxiliary-libs"))
+  }
+}
 tasks.withType<PublishToMavenLocal>().configureEach { enabled = false }
 tasks.withType<PublishToMavenRepository>().configureEach { enabled = false }
