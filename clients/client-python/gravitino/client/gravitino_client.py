@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import MappingProxyType
 from typing import Dict, List, Mapping, Optional
 
@@ -1084,7 +1085,7 @@ class GravitinoClient(
 
     def match_terms(
         self,
-        words,
+        words: Sequence[str],
         domain: Optional[str] = None,
         include_bindings: bool = False,
     ) -> list[GlossaryTerm]:

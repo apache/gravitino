@@ -1036,7 +1036,7 @@ class GravitinoMetalake(
 
     def match_terms(
         self,
-        words,
+        words: Sequence[str],
         domain: Optional[str] = None,
         include_bindings: bool = False,
     ) -> list[GlossaryTerm]:
