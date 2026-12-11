@@ -135,9 +135,16 @@ tasks.withType<Test>().configureEach {
 }
 
 tasks {
-  val copyDepends by registering(Copy::class) {
+  // HiveClientClassLoader loads every jar under build/libs in tests, so this directory must hold
+  // exactly the current runtime dependencies. Sync removes jars left by earlier builds (for example
+  // an older Netty after a version upgrade), and the module's own jar written by the jar task
+  // (the Hive shim) is preserved.
+  val copyDepends by registering(Sync::class) {
     from(configurations.runtimeClasspath)
     into("build/libs")
+    preserve {
+      include(named<Jar>("jar").get().archiveFileName.get())
+    }
   }
   jar {
     finalizedBy(copyDepends)

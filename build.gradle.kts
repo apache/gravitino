@@ -1280,9 +1280,13 @@ val nettyShippingModules = listOf(
   ":catalogs:hive-metastore2-libs",
   ":catalogs:hive-metastore3-libs"
 )
+// HiveClientClassLoader loads every jar staged under these modules' build/libs in tests, so a jar
+// left over from an earlier build would be loaded next to the current ones.
+val nettyStagedModules = listOf(":catalogs:hive-metastore2-libs", ":catalogs:hive-metastore3-libs")
 val verifyNettyVersions by tasks.registering {
   group = "verification"
   description = "Fails when a module that ships Netty resolves it to a version other than $nettyVersion."
+  nettyStagedModules.forEach { dependsOn("$it:copyDepends") }
   doLast {
     val mismatches = nettyShippingModules.flatMap { path ->
       project(path).configurations.getByName("runtimeClasspath").incoming.resolutionResult
@@ -1291,8 +1295,16 @@ val verifyNettyVersions by tasks.registering {
         .filter { it.group == "io.netty" && it.version != nettyVersion }
         .map { "$path resolves ${it.group}:${it.name}:${it.version}" }
     }.distinct()
-    check(mismatches.isEmpty()) {
-      "Expected every io.netty artifact to be $nettyVersion:\n" + mismatches.joinToString("\n")
+    val staged = nettyStagedModules.flatMap { path ->
+      project(path).layout.buildDirectory.dir("libs").get().asFile
+        .listFiles { f -> f.name.startsWith("netty-") && f.name.endsWith(".jar") }
+        .orEmpty()
+        .filter { !it.name.endsWith("-$nettyVersion.jar") }
+        .map { "$path stages ${it.name}" }
+    }
+    check(mismatches.isEmpty() && staged.isEmpty()) {
+      "Expected every io.netty artifact to be $nettyVersion:\n" +
+        (mismatches + staged).joinToString("\n")
     }
   }
 }
