@@ -49,6 +49,11 @@ import org.apache.gravitino.meta.JobTemplateEntity;
  *   <li>Users cannot delete built-in job templates
  *   <li>Users cannot rename job templates to names starting with "builtin-"
  * </ul>
+ *
+ * <p>Authorization also relies on these rules: every metalake user can read a job template whose
+ * name starts with the built-in prefix (see {@code BUILT_IN_JOB_TEMPLATE} in {@code
+ * AuthorizationExpressionConstants}). Relaxing them would make user-created job templates readable
+ * by every metalake user.
  */
 public class JobTemplateValidationDispatcher implements JobOperationDispatcher {
 
