@@ -153,7 +153,7 @@ requires removing unrelated design boundaries. No additional restrictions may be
 | Dataset | name, source, primary_key, unique_keys, description, ai_context, fields, metrics, nonportable_extensions | Add metrics; retain existing relation-source binding and key rules |
 | Field | name, expression, dimension, label, description, datatype, ai_context, nonportable_extensions | Full existing mapping plus sql; dimension.is_time omitted/true/false and empty dimension fixtures |
 | Metric in either scope | name, expression, description, datatype, ai_context, nonportable_extensions | Same Metric value; preserve placement, no flattening |
-| Relationship | name, from, to, from_columns, to_columns, ai_context, nonportable_extensions | Retain compound-key order and existing reference checks |
+| Relationship | name, from, to, from_columns, to_columns, ai_context, nonportable_extensions | Retain compound-key order and existing reference checks; reconcile cardinality in the post-release review below |
 | Expression | sql only, dialect variants only, both; dialect/expression per entry | Native dialects remains compatible; portable nonportable_dialects mapping is release-dependent; preserve both as-is, with no precedence |
 | AIContext | String or object with instructions, synonyms, examples, arbitrary additional properties | Preserve deep JSON values and exact numbers on all supported objects |
 | Extensions | vendor_name plus object data | Adapt to existing CustomExtension JSON-text payload, section 6 |
@@ -185,6 +185,27 @@ Maintain a fixture manifest enumerating root/$defs members and variants. Each en
 DTO, storage, and consumer tests, or the documented restriction test. Schema updates fail coverage
 checks until the manifest is reviewed. Do not claim support for future snapshots or optional external
 vendor specifications based on this core-schema profile.
+
+### Relationship cardinality: post-release review item
+
+The reported relationship `cardinality` use case requires explicit review against the released
+Ossie 0.3 schema. The intended coverage is JSON/YAML import, native representation, persistence,
+and export that preserve the declared value. Confirm the released values, omission/default semantics,
+and validation rules before agreeing on the mapping; do not infer them from a development snapshot.
+Gravitino provides this metadata to consumers; query planning and detection of join fanout remain
+consumer responsibilities.
+
+Review compatibility for existing models and revisions without `cardinality`, including their
+read/export behavior, and define any default only from the released specification. Include the field
+in the old-client read projection and replacement-protection review so a client that cannot represent
+it cannot silently erase it during a whole-model update. Reconcile storage readers, SDKs, UI/MCP,
+and the P1/P2/P3 scope with the final mapping. This item does not relax the formal-release and
+whole-design re-review gates or start implementation.
+
+Required implementation fixtures cover each released cardinality value, omitted values and invalid
+values with path-specific errors, JSON/YAML import-storage-export round trips, historical revision
+reads, and old-client read/replacement behavior. Include an order-to-order-lines relationship to
+verify metadata preservation without claiming query-time duplicate-count prevention.
 
 ## 3. Native values and validation
 
@@ -791,3 +812,4 @@ repository tags and flags. Avoid dependency changes that force unrelated connect
 
 - [Release timing and version compatibility review](https://github.com/apache/gravitino/pull/15482#pullrequestreview-6133582442).
 - [Implementation hold and follow-up design review](https://github.com/apache/gravitino/pull/15482#issuecomment-7397681944).
+- [Relationship cardinality use case for post-release review](https://github.com/apache/gravitino/pull/15482#issuecomment-7581563524).
