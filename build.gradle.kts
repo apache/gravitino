@@ -1273,6 +1273,8 @@ tasks.check.get().dependsOn(tasks.rat)
 // the single Netty version of the build (`netty` in gradle/libs.versions.toml). It guards against
 // transitive dependencies (Hadoop, Hive, Arrow, AWS SDK, ...) silently pulling older Netty releases
 // into the distribution.
+// Each module verifies its own runtimeClasspath, because Gradle only supports resolving a
+// configuration from the project that owns it. The root task aggregates the module tasks.
 val nettyVersion: String = libs.versions.netty.get()
 val nettyShippingModules = listOf(
   ":server",
@@ -1283,30 +1285,43 @@ val nettyShippingModules = listOf(
 // HiveClientClassLoader loads every jar staged under these modules' build/libs in tests, so a jar
 // left over from an earlier build would be loaded next to the current ones.
 val nettyStagedModules = listOf(":catalogs:hive-metastore2-libs", ":catalogs:hive-metastore3-libs")
+subprojects {
+  if (project.path in nettyShippingModules) {
+    val checkStagedLibs = project.path in nettyStagedModules
+    tasks.register("verifyNettyVersions") {
+      group = "verification"
+      description = "Fails when ${project.path} resolves Netty to a version other than $nettyVersion."
+      if (checkStagedLibs) {
+        dependsOn("copyDepends")
+      }
+      doLast {
+        val resolved = configurations.getByName("runtimeClasspath").incoming.resolutionResult
+          .allComponents
+          .mapNotNull { it.moduleVersion }
+          .filter { it.group == "io.netty" && it.version != nettyVersion }
+          .map { "${project.path} resolves ${it.group}:${it.name}:${it.version}" }
+          .distinct()
+        val staged = if (checkStagedLibs) {
+          layout.buildDirectory.dir("libs").get().asFile
+            .listFiles { f -> f.name.startsWith("netty-") && f.name.endsWith(".jar") }
+            .orEmpty()
+            .filter { !it.name.endsWith("-$nettyVersion.jar") }
+            .map { "${project.path} stages ${it.name}" }
+        } else {
+          emptyList()
+        }
+        check(resolved.isEmpty() && staged.isEmpty()) {
+          "Expected every io.netty artifact to be $nettyVersion:\n" +
+            (resolved + staged).joinToString("\n")
+        }
+      }
+    }
+  }
+}
 val verifyNettyVersions by tasks.registering {
   group = "verification"
   description = "Fails when a module that ships Netty resolves it to a version other than $nettyVersion."
-  nettyStagedModules.forEach { dependsOn("$it:copyDepends") }
-  doLast {
-    val mismatches = nettyShippingModules.flatMap { path ->
-      project(path).configurations.getByName("runtimeClasspath").incoming.resolutionResult
-        .allComponents
-        .mapNotNull { it.moduleVersion }
-        .filter { it.group == "io.netty" && it.version != nettyVersion }
-        .map { "$path resolves ${it.group}:${it.name}:${it.version}" }
-    }.distinct()
-    val staged = nettyStagedModules.flatMap { path ->
-      project(path).layout.buildDirectory.dir("libs").get().asFile
-        .listFiles { f -> f.name.startsWith("netty-") && f.name.endsWith(".jar") }
-        .orEmpty()
-        .filter { !it.name.endsWith("-$nettyVersion.jar") }
-        .map { "$path stages ${it.name}" }
-    }
-    check(mismatches.isEmpty() && staged.isEmpty()) {
-      "Expected every io.netty artifact to be $nettyVersion:\n" +
-        (mismatches + staged).joinToString("\n")
-    }
-  }
+  nettyShippingModules.forEach { dependsOn("$it:verifyNettyVersions") }
 }
 tasks.check.get().dependsOn(verifyNettyVersions)
 
