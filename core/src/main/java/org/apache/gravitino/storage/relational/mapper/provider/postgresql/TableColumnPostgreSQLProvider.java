@@ -77,4 +77,21 @@ public class TableColumnPostgreSQLProvider extends TableColumnBaseSQLProvider {
         + TableColumnMapper.COLUMN_TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit})";
   }
+
+  @Override
+  public String softDeleteColumnsByRetentionLine(
+      @Param("tableId") Long tableId,
+      @Param("columnId") Long columnId,
+      @Param("versionRetentionLine") long versionRetentionLine,
+      @Param("limit") int limit) {
+    return "UPDATE "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " SET deleted_at = "
+        + DatabaseTimeSQL.POSTGRESQL
+        + " WHERE id IN (SELECT id FROM "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " WHERE table_id = #{tableId} AND column_id = #{columnId}"
+        + " AND table_version < #{versionRetentionLine} AND deleted_at = 0 LIMIT #{limit})"
+        + " AND deleted_at = 0";
+  }
 }

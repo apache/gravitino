@@ -75,6 +75,27 @@ public class TableColumnSQLProviderFactory {
     return getProvider().deleteColumnPOsByLegacyTimeline(legacyTimeline, limit);
   }
 
+  public static String selectColumnsByRetentionCount(
+      @Param("versionRetentionCount") Long versionRetentionCount) {
+    return getProvider().selectColumnsByRetentionCount(versionRetentionCount);
+  }
+
+  public static String selectColumnRetentionLine(
+      @Param("tableId") Long tableId,
+      @Param("columnId") Long columnId,
+      @Param("versionRetentionCount") Long versionRetentionCount) {
+    return getProvider().selectColumnRetentionLine(tableId, columnId, versionRetentionCount);
+  }
+
+  public static String softDeleteColumnsByRetentionLine(
+      @Param("tableId") Long tableId,
+      @Param("columnId") Long columnId,
+      @Param("versionRetentionLine") long versionRetentionLine,
+      @Param("limit") int limit) {
+    return getProvider()
+        .softDeleteColumnsByRetentionLine(tableId, columnId, versionRetentionLine, limit);
+  }
+
   public static String softDeleteColumnsByMetalakeId(@Param("metalakeId") Long metalakeId) {
     return getProvider().softDeleteColumnsByMetalakeId(metalakeId);
   }

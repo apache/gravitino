@@ -120,6 +120,38 @@ public class TableColumnBaseSQLProvider {
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit}";
   }
 
+  public String selectColumnsByRetentionCount(
+      @Param("versionRetentionCount") Long versionRetentionCount) {
+    return "SELECT table_id AS tableId, column_id AS columnId FROM "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " WHERE deleted_at = 0 GROUP BY table_id, column_id"
+        + " HAVING COUNT(*) > #{versionRetentionCount}";
+  }
+
+  public String selectColumnRetentionLine(
+      @Param("tableId") Long tableId,
+      @Param("columnId") Long columnId,
+      @Param("versionRetentionCount") Long versionRetentionCount) {
+    return "SELECT MIN(table_version) FROM ("
+        + " SELECT table_version FROM "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " WHERE table_id = #{tableId} AND column_id = #{columnId} AND deleted_at = 0"
+        + " ORDER BY table_version DESC LIMIT #{versionRetentionCount}) retained";
+  }
+
+  public String softDeleteColumnsByRetentionLine(
+      @Param("tableId") Long tableId,
+      @Param("columnId") Long columnId,
+      @Param("versionRetentionLine") long versionRetentionLine,
+      @Param("limit") int limit) {
+    return "UPDATE "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " SET deleted_at = "
+        + DatabaseTimeSQL.MYSQL
+        + " WHERE table_id = #{tableId} AND column_id = #{columnId}"
+        + " AND table_version < #{versionRetentionLine} AND deleted_at = 0 LIMIT #{limit}";
+  }
+
   public String selectColumnIdByTableIdAndName(
       @Param("tableId") Long tableId, @Param("columnName") String name) {
     // Match the name against each column's latest row only. A column keeps its id when it is
