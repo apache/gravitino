@@ -113,6 +113,12 @@ class Setting:  # pylint: disable=too-many-instance-attributes
         if self.kerberos_spn.strip():
             return self.kerberos_spn.strip()
         host = urlparse(self.gravitino_uri).hostname or ""
+        if not host:
+            raise ValueError(
+                f"Cannot derive Kerberos SPN from gravitino_uri "
+                f"'{self.gravitino_uri}' (no hostname); set --kerberos-spn "
+                "explicitly or provide a valid --gravitino-uri."
+            )
         principal = self.kerberos_principal.strip()
         realm = principal.split("@", 1)[1] if "@" in principal else ""
         return f"HTTP/{host}@{realm}" if realm else f"HTTP/{host}"
@@ -171,10 +177,11 @@ class Setting:  # pylint: disable=too-many-instance-attributes
                 )
             return
         principal = self.kerberos_principal.strip()
-        if "@" not in principal:
+        primary, sep, realm = principal.partition("@")
+        if not (primary and sep and realm):
             raise ValueError(
-                "Kerberos principal must include the realm, for example "
-                "hadoop/host@EXAMPLE.COM."
+                "Kerberos principal must include both principal name and realm, "
+                "for example hadoop/host@EXAMPLE.COM."
             )
         if principal.upper().startswith("HTTP/"):
             raise ValueError(
@@ -182,10 +189,14 @@ class Setting:  # pylint: disable=too-many-instance-attributes
                 "be the client identity used to obtain a TGT."
             )
         keytab = self.kerberos_keytab.strip()
-        if keytab and not os.access(keytab, os.R_OK):
+        if keytab and not (
+            os.path.isfile(keytab) and os.access(keytab, os.R_OK)
+        ):
             raise ValueError(
-                f"Kerberos keytab '{keytab}' does not exist or is not readable."
+                f"Kerberos keytab '{keytab}' does not exist, is not a file, "
+                "or is not readable."
             )
+        self.resolved_spn()
 
     def __str__(self) -> str:
         # Mirror startup_authorization: a whitespace-only token is anonymous on

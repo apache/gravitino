@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from mcp_server.client.factory import RESTClientFactory
-from mcp_server.core.kerberos import KerberosAuth
+from mcp_server.core.kerberos import KerberosAuth, KerberosUnavailable
 from mcp_server.core.oauth import RefreshableBearerAuth
 from mcp_server.core.setting import Setting
 
@@ -286,10 +286,12 @@ class GravitinoContext:
         if validate is not None:
             try:
                 validate()
+            except KerberosUnavailable:
+                raise
             except Exception as exc:  # pylint: disable=broad-except
-                # Keep serving: an unreachable KDC or a missing gssapi package
-                # should surface on the tool call instead of crash-looping the
-                # server at startup.
+                # Keep serving when the KDC is transiently unreachable: runtime
+                # GSS failures will surface on tool calls instead of
+                # crash-looping the server at startup.
                 _LOG.error("Kerberos service identity unavailable: %s", exc)
         # Eagerly built only when a startup default is configured, so the
         # common single-metalake deployment pays no extra cost. Left unset

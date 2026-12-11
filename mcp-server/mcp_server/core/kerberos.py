@@ -55,7 +55,7 @@ class KerberosUnavailable(RuntimeError):
 class KerberosAuth(httpx.Auth):
     """Acquire a Kerberos ticket per request and attach it as Negotiate."""
 
-    requires_request_body = False
+    requires_request_body = True
     requires_response_body = False
 
     def __init__(
@@ -125,13 +125,13 @@ class KerberosAuth(httpx.Auth):
             )
         return f"{NEGOTIATE_SCHEME} {base64.b64encode(token).decode('ascii')}"
 
-    def _authorization(self) -> str:
-        """Return a fresh Authorization header, re-acquiring if needed."""
+    def _authorization(self) -> tuple[str, object]:
+        """Return ``(Authorization header, creds used)``, re-acquiring if needed."""
         with self._lock:
             if self._creds is None:
                 self._creds = self._acquire()
             try:
-                return self._token()
+                return self._token(), self._creds
             except gssapi.exceptions.GSSError as exc:
                 # An expired TGT is the common case; rebuild from the keytab
                 # once before surfacing the failure.
@@ -139,36 +139,42 @@ class KerberosAuth(httpx.Auth):
                     "Kerberos init failed (%s); re-acquiring credentials", exc
                 )
                 self._creds = self._acquire()
-                return self._token()
+                return self._token(), self._creds
 
-    def _reset(self) -> None:
+    def _reset(self, failed_creds: object) -> None:
+        """Clear the cached credential only when it is still the rejected one."""
         with self._lock:
-            self._creds = None
+            if self._creds is failed_creds:
+                self._creds = None
 
     def auth_flow(
         self, request: httpx.Request
     ) -> Generator[httpx.Request, httpx.Response, None]:
         """Attach a fresh ticket; retry once after a rejected one."""
-        request.headers["Authorization"] = self._authorization()
+        if self.requires_request_body:
+            request.read()
+        header, creds = self._authorization()
+        request.headers["Authorization"] = header
         response = yield request
         if response.status_code != 401:
             return
-        self._reset()
-        request.headers["Authorization"] = self._authorization()
+        self._reset(creds)
+        header, _ = self._authorization()
+        request.headers["Authorization"] = header
         yield request
 
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         """Same as ``auth_flow`` without blocking the event loop."""
-        request.headers["Authorization"] = await asyncio.to_thread(
-            self._authorization
-        )
+        if self.requires_request_body:
+            await request.aread()
+        header, creds = await asyncio.to_thread(self._authorization)
+        request.headers["Authorization"] = header
         response = yield request
         if response.status_code != 401:
             return
-        await asyncio.to_thread(self._reset)
-        request.headers["Authorization"] = await asyncio.to_thread(
-            self._authorization
-        )
+        await asyncio.to_thread(self._reset, creds)
+        header, _ = await asyncio.to_thread(self._authorization)
+        request.headers["Authorization"] = header
         yield request

@@ -273,6 +273,111 @@ class TestKerberosAuth(_KerberosTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(self.fake.credentials), 2)
 
+    def test_sync_flow_retries_streaming_body_after_401(self):
+        auth = self._auth()
+        self.assertTrue(auth.requires_request_body)
+        bodies = []
+        statuses = [401, 200]
+
+        def body_stream():
+            yield b"hello "
+            yield b"world"
+
+        def handler(request):
+            bodies.append(request.read())
+            return httpx.Response(statuses.pop(0))
+
+        client = httpx.Client(transport=httpx.MockTransport(handler), auth=auth)
+        self.addCleanup(client.close)
+        response = client.post(
+            "http://gravitino.example/api", content=body_stream()
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(bodies, [b"hello world", b"hello world"])
+
+    def test_async_flow_retries_streaming_body_after_401(self):
+        auth = self._auth()
+        bodies = []
+        statuses = [401, 200]
+
+        async def body_stream():
+            yield b"hello "
+            yield b"world"
+
+        async def handler(request):
+            bodies.append(await request.aread())
+            return httpx.Response(statuses.pop(0))
+
+        async def run():
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler), auth=auth
+            ) as client:
+                return await client.post(
+                    "http://gravitino.example/api", content=body_stream()
+                )
+
+        response = asyncio.run(run())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(bodies, [b"hello world", b"hello world"])
+
+    def test_reset_ignores_stale_credentials(self):
+        auth = self._auth()
+        _, creds_1 = auth._authorization()
+        auth._reset(creds_1)
+        _, creds_2 = auth._authorization()
+
+        self.assertIsNot(creds_1, creds_2)
+        auth._reset(creds_1)
+        self.assertIs(auth._creds, creds_2)
+        auth._reset(creds_2)
+        self.assertIsNone(auth._creds)
+
+    def test_concurrent_401_does_not_wipe_fresh_credentials(self):
+        auth = self._auth()
+
+        async def run():
+            both_initial_sent = asyncio.Event()
+            first_retry_done = asyncio.Event()
+            initial_count = 0
+
+            async def handler(request):
+                nonlocal initial_count
+                if request.url.path == "/a":
+                    if initial_count < 2:
+                        initial_count += 1
+                        if initial_count == 2:
+                            both_initial_sent.set()
+                        await both_initial_sent.wait()
+                        return httpx.Response(401)
+                    first_retry_done.set()
+                    return httpx.Response(200)
+
+                if initial_count < 2:
+                    initial_count += 1
+                    if initial_count == 2:
+                        both_initial_sent.set()
+                    await both_initial_sent.wait()
+                    await first_retry_done.wait()
+                    return httpx.Response(401)
+                return httpx.Response(200)
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler), auth=auth
+            ) as client:
+                resp_a, resp_b = await asyncio.gather(
+                    client.get("http://gravitino.example/a"),
+                    client.get("http://gravitino.example/b"),
+                )
+                return resp_a.status_code, resp_b.status_code
+
+        statuses = asyncio.run(run())
+
+        self.assertEqual(statuses, (200, 200))
+        # Only one re-acquisition should happen across both concurrent 401s.
+        self.assertEqual(len(self.fake.credentials), 2)
+
 
 class TestSettingKerberos(unittest.TestCase):
     def test_has_kerberos_requires_a_principal(self):
@@ -300,10 +405,13 @@ class TestSettingKerberos(unittest.TestCase):
         self.assertEqual(setting.resolved_spn(), SPN)
 
     def test_validate_rejects_principal_without_realm(self):
-        with self.assertRaises(ValueError) as ctx:
-            Setting(kerberos_principal="hadoop/host").validate_kerberos()
-
-        self.assertIn("realm", str(ctx.exception))
+        for bad_principal in ("hadoop/host", "user@", "@EXAMPLE.COM", "@"):
+            with self.subTest(principal=bad_principal):
+                with self.assertRaises(ValueError) as ctx:
+                    Setting(
+                        kerberos_principal=bad_principal
+                    ).validate_kerberos()
+                self.assertIn("realm", str(ctx.exception))
 
     def test_validate_rejects_service_principal(self):
         with self.assertRaises(ValueError) as ctx:
@@ -321,6 +429,37 @@ class TestSettingKerberos(unittest.TestCase):
             ).validate_kerberos()
 
         self.assertIn("does not exist", str(ctx.exception))
+
+    def test_validate_rejects_directory_as_keytab(self):
+        with tempfile.TemporaryDirectory() as keytab_dir:
+            with self.assertRaises(ValueError) as ctx:
+                Setting(
+                    kerberos_principal=PRINCIPAL,
+                    kerberos_keytab=keytab_dir,
+                ).validate_kerberos()
+
+        self.assertIn("not a file", str(ctx.exception))
+
+    def test_resolved_spn_rejects_uri_without_hostname(self):
+        for bad_uri in ("", "http:///api", "gravitino:8090"):
+            with self.subTest(uri=bad_uri):
+                setting = Setting(
+                    gravitino_uri=bad_uri,
+                    kerberos_principal=PRINCIPAL,
+                )
+                with self.assertRaises(ValueError):
+                    setting.resolved_spn()
+                with self.assertRaises(ValueError):
+                    setting.validate_kerberos()
+
+        # An explicit --kerberos-spn does not depend on gravitino_uri hostname.
+        setting = Setting(
+            gravitino_uri="http:///api",
+            kerberos_principal=PRINCIPAL,
+            kerberos_spn=SPN,
+        )
+        self.assertEqual(setting.resolved_spn(), SPN)
+        setting.validate_kerberos()
 
     def test_validate_rejects_accessories_without_principal(self):
         for field in ("kerberos_keytab", "kerberos_spn", "kerberos_ccache"):
@@ -506,10 +645,23 @@ class TestContextKerberos(unittest.TestCase):
         auth = create.call_args.kwargs["auth"]
         self.assertIsInstance(auth, KerberosAuth)
 
-    def test_unusable_kerberos_stack_does_not_fail_startup(self):
+    def test_missing_gssapi_fails_startup(self):
         with mock.patch.object(kerberos_module, "gssapi", None), mock.patch(
             "mcp_server.core.context.RESTClientFactory.create_rest_client"
-        ), self.assertLogs("mcp_server.core.context", level="ERROR") as logs:
+        ):
+            with self.assertRaises(KerberosUnavailable):
+                GravitinoContext(Setting(kerberos_principal=PRINCIPAL))
+
+    def test_transient_kdc_error_does_not_fail_startup(self):
+        with mock.patch.object(
+            self.fake,
+            "Credentials",
+            side_effect=_FakeGSSAPI.exceptions.GSSError("KDC unreachable"),
+        ), mock.patch(
+            "mcp_server.core.context.RESTClientFactory.create_rest_client"
+        ), self.assertLogs(
+            "mcp_server.core.context", level="ERROR"
+        ) as logs:
             GravitinoContext(Setting(kerberos_principal=PRINCIPAL))
 
         self.assertIn(
