@@ -61,6 +61,7 @@ import org.apache.flink.table.api.EnvironmentSettings;
 import org.apache.flink.table.api.TableEnvironment;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.api.config.TableConfigOptions;
+import org.apache.flink.table.api.internal.TableEnvironmentImpl;
 import org.apache.flink.table.catalog.AbstractCatalog;
 import org.apache.flink.table.catalog.GenericInMemoryCatalog;
 import org.apache.flink.table.catalog.listener.CatalogModificationListenerFactory;
@@ -275,6 +276,29 @@ public class TestGravitinoCatalogManagerHolders {
       second.close();
       verify(client).close();
       assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  @SuppressWarnings("deprecation")
+  void testDirectlyRegisteredCatalogUsesItsStoreManagerWithAListener() {
+    try (MockedConstruction<GravitinoAdminClient> ignored =
+        mockConstruction(
+            GravitinoAdminClient.class, TestGravitinoCatalogManagerHolders::stubCatalog)) {
+      TableEnvironmentImpl environment = environmentWithListener("alice");
+      try {
+        BaseCatalog catalog = catalogWith(new GenericInMemoryCatalog("detached", "default"));
+        environment.registerCatalog("detached", catalog);
+
+        assertEquals(List.of("original_schema"), catalog.listDatabases());
+        IllegalStateException error =
+            assertThrows(
+                IllegalStateException.class,
+                () -> environmentWithListener("bob").getCatalogManager().close());
+        assertTrue(error.getMessage().contains(CONFLICT), error::getMessage);
+      } finally {
+        environment.getCatalogManager().close();
+      }
     }
   }
 
@@ -918,6 +942,19 @@ public class TestGravitinoCatalogManagerHolders {
               throw new NoSuchCatalogException("Catalog is missing");
             });
     return metalake;
+  }
+
+  private static TableEnvironmentImpl environmentWithListener(String username) {
+    Configuration configuration = factoryConfiguration(username);
+    configuration.set(
+        TableConfigOptions.TABLE_CATALOG_MODIFICATION_LISTENERS,
+        List.of(NoOpCatalogModificationListenerFactory.IDENTIFIER));
+    return (TableEnvironmentImpl)
+        TableEnvironment.create(
+            EnvironmentSettings.newInstance()
+                .inBatchMode()
+                .withConfiguration(configuration)
+                .build());
   }
 
   @SuppressWarnings("deprecation")
