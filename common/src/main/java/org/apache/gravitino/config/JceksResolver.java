@@ -38,10 +38,13 @@ public final class JceksResolver {
   // Gravitino's Config.loadFromProperties only keeps keys starting with "gravitino.", so the
   // standard Hadoop key is not loaded into configMap. Use a gravitino-prefixed mirror key and fall
   // back to the standard key (for callers that pass a Hadoop-style map directly).
+  /** Gravitino-prefixed key for the Hadoop credential provider path. */
   public static final String CREDENTIAL_PROVIDER_PATH_KEY =
       "gravitino.security.credential.provider.path";
+  /** Standard Hadoop key for the credential provider path. */
   public static final String HADOOP_CREDENTIAL_PROVIDER_PATH_KEY =
       "hadoop.security.credential.provider.path";
+  /** Default JCEKS credential store path used when no provider path is configured. */
   public static final String DEFAULT_CREDENTIAL_PROVIDER_PATH =
       "jceks://file/etc/gravitino/conf/gravitino.jceks";
 
@@ -49,11 +52,23 @@ public final class JceksResolver {
 
   /** Hook for tests: override the credential lookup without a Hadoop dependency. */
   public interface CredentialReader {
+    /**
+     * Reads a credential from the given provider.
+     *
+     * @param alias the credential alias
+     * @param providerPath the credential provider path
+     * @return the credential value, or null when absent
+     */
     String read(String alias, String providerPath);
   }
 
   private static volatile CredentialReader credentialReader = null;
 
+  /**
+   * Overrides the credential reader for tests.
+   *
+   * @param reader the test credential reader
+   */
   public static void setCredentialReaderForTest(CredentialReader reader) {
     credentialReader = reader;
   }
@@ -61,6 +76,10 @@ public final class JceksResolver {
   /**
    * Read a credential alias from the Hadoop credential store. Returns null when the alias is not in
    * the store (so callers can fall back to their normal default/validation logic).
+   *
+   * @param alias the credential alias
+   * @param config the Gravitino configuration map
+   * @return the credential value, or null when the alias is absent
    */
   public static String readCredential(String alias, Map<String, String> config) {
     String providerPath = config == null ? null : config.get(CREDENTIAL_PROVIDER_PATH_KEY);
@@ -78,6 +97,10 @@ public final class JceksResolver {
 
   /**
    * when a config key is absent, use the key name itself as the credential alias.
+   *
+   * @param key the missing configuration key, used as the credential alias
+   * @param config the Gravitino configuration map
+   * @return the credential value, or null when not available
    */
   public static String resolveMissingKey(String key, Map<String, String> config) {
     if (key == null || key.isEmpty()) {
