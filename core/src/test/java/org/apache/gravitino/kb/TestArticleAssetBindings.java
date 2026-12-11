@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Entity.EntityType;
@@ -221,6 +222,48 @@ class TestArticleAssetBindings extends TestJDBCBackend {
     articles.alterArticle(
         LAKE, "columns", null, KnowledgeBaseArticleChange.removeObjects(listed.get(0)));
     assertEquals(List.of(upperColumn), articles.listAssetBindings(LAKE, "columns", 2, 0).objects());
+  }
+
+  @TestTemplate
+  void editorNormalizesBoundSchemaInsideCatalogCallback() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "cat");
+    createAndInsertSchema(LAKE, "cat", "Sales");
+    var stored = ArticleObjectIdentifier.of(MetadataObject.Type.SCHEMA, List.of("cat"), "Sales");
+    articles.createArticle(LAKE, request("guide").addObjects(stored).build());
+
+    var insideCatalog = new AtomicBoolean();
+    var catalogs = GravitinoEnv.getInstance().catalogManager();
+    Mockito.doAnswer(
+            call -> {
+              insideCatalog.set(true);
+              try {
+                ThrowableFunction<BaseCatalog<?>, Object> operation = call.getArgument(1);
+                return operation.apply(catalog);
+              } finally {
+                insideCatalog.set(false);
+              }
+            })
+        .when(catalogs)
+        .doWithCatalog(Mockito.eq(NameIdentifier.of(LAKE, "cat")), Mockito.any());
+    Mockito.when(catalog.capability())
+        .thenReturn(
+            new Capability() {
+              @Override
+              public String normalizeName(Scope scope, String name) {
+                assertTrue(
+                    insideCatalog.get(),
+                    "Schema normalization must run inside the catalog callback");
+                return name.startsWith("\"")
+                    ? name.substring(1, name.length() - 1)
+                    : name.toUpperCase(Locale.ROOT);
+              }
+            });
+
+    var quoted =
+        ArticleObjectIdentifier.of(MetadataObject.Type.SCHEMA, List.of("cat"), "\"Sales\"");
+    assertEquals(
+        List.of(quoted), articles.listAssetIdentifiersForEdit(LAKE, "guide", 1, 0).objects());
   }
 
   @TestTemplate

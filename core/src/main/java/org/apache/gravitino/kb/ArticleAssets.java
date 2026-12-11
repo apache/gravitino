@@ -26,8 +26,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.GravitinoEnv;
@@ -192,12 +192,11 @@ final class ArticleAssets {
       int limit,
       int offset,
       BiPredicate<ArticleObjectIdentifier, NamespacedEntityId> access,
-      BiFunction<Target, Map<String, Capability>, ArticleObjectIdentifier> identifier) {
+      Function<Target, ArticleObjectIdentifier> identifier) {
     List<ArticleObjectIdentifier> objects = new ArrayList<>();
     Set<Binding> visible = new HashSet<>();
     Binding cursor = null;
     int remaining = offset;
-    Map<String, Capability> capabilities = new HashMap<>();
     while (true) {
       Binding after = cursor;
       List<Binding> rows;
@@ -223,7 +222,7 @@ final class ArticleAssets {
         } else if (objects.size() == limit) {
           return new Window(new AssetBindingPage(objects, true), visible);
         } else {
-          objects.add(identifier.apply(target, capabilities));
+          objects.add(identifier.apply(target));
           visible.add(binding);
         }
       }
@@ -283,40 +282,25 @@ final class ArticleAssets {
         env::entityStore);
   }
 
-  private ArticleObjectIdentifier readableIdentifier(
-      Target target, Map<String, Capability> capabilities) {
+  private ArticleObjectIdentifier readableIdentifier(Target target) {
     return switch (target.object().type()) {
-      case TABLE, COLUMN -> pageIdentifier(target, capabilities);
+      case TABLE, COLUMN -> pageIdentifier(target);
       default -> target.object();
     };
   }
 
-  private ArticleObjectIdentifier pageIdentifier(
-      Target target, Map<String, Capability> capabilities) {
+  private ArticleObjectIdentifier pageIdentifier(Target target) {
     var stored = target.object();
     if (stored.type() == MetadataObject.Type.CATALOG) {
       return stored;
     }
     var parts = new ArrayList<>(stored.namespace());
     parts.add(stored.name());
-    String catalog = parts.get(0);
-    var capability =
-        capabilities.computeIfAbsent(
-            catalog,
-            key ->
-                GravitinoEnv.getInstance()
-                    .catalogManager()
-                    .doWithCatalog(NameIdentifier.of(metalake, key), c -> c.capability()));
-    // Schema is the second component of every non-catalog identifier. Columns use the
-    // containing table's input name; semantic model and column leaf names retain their spelling.
-    boolean exact = encodeInputName(parts, 1, capability, Capability.Scope.SCHEMA);
-    if (parts.size() > 2 && stored.type() != MetadataObject.Type.SEMANTIC_MODEL) {
-      Capability.Scope scope =
-          stored.type() == MetadataObject.Type.COLUMN
-              ? Capability.Scope.TABLE
-              : Capability.Scope.valueOf(stored.type().name());
-      exact &= encodeInputName(parts, 2, capability, scope);
-    }
+    boolean exact =
+        CapabilityHelpers.withCapability(
+            NameIdentifier.of(metalake, parts.get(0)),
+            GravitinoEnv.getInstance().catalogManager(),
+            capability -> encodeIdentifierParts(parts, stored.type(), capability));
     String leaf = parts.remove(parts.size() - 1);
     var result = ArticleObjectIdentifier.of(stored.type(), parts, leaf);
     if (!exact) {
@@ -328,6 +312,21 @@ final class ArticleAssets {
       }
     }
     return result;
+  }
+
+  private static boolean encodeIdentifierParts(
+      List<String> parts, MetadataObject.Type type, Capability capability) {
+    // Columns use their containing table's input name. Column and semantic model leaf names
+    // retain their stored spelling.
+    boolean exact = encodeInputName(parts, 1, capability, Capability.Scope.SCHEMA);
+    if (parts.size() > 2 && type != MetadataObject.Type.SEMANTIC_MODEL) {
+      Capability.Scope scope =
+          type == MetadataObject.Type.COLUMN
+              ? Capability.Scope.TABLE
+              : Capability.Scope.valueOf(type.name());
+      exact &= encodeInputName(parts, 2, capability, scope);
+    }
+    return exact;
   }
 
   private static boolean encodeInputName(
