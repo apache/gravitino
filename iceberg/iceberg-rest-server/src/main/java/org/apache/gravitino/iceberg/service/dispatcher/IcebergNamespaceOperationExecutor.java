@@ -61,9 +61,20 @@ public class IcebergNamespaceOperationExecutor implements IcebergNamespaceOperat
   private final IcebergCatalogWrapperManager icebergCatalogWrapperManager;
   private final Optional<IcebergCleanupManager> cleanupManager;
 
+  private final Optional<IcebergNamespaceFence> namespaceFence;
+
   public IcebergNamespaceOperationExecutor(
       IcebergCatalogWrapperManager icebergCatalogWrapperManager,
       Optional<IcebergCleanupManager> cleanupManager) {
+    this(icebergCatalogWrapperManager, cleanupManager, Optional.empty());
+  }
+
+  /** Creates an executor with a namespace fence when a shared Gravitino store is available. */
+  public IcebergNamespaceOperationExecutor(
+      IcebergCatalogWrapperManager icebergCatalogWrapperManager,
+      Optional<IcebergCleanupManager> cleanupManager,
+      Optional<IcebergNamespaceFence> namespaceFence) {
+    this.namespaceFence = namespaceFence;
     this.icebergCatalogWrapperManager = icebergCatalogWrapperManager;
     this.cleanupManager = cleanupManager;
   }
@@ -115,7 +126,13 @@ public class IcebergNamespaceOperationExecutor implements IcebergNamespaceOperat
 
   @Override
   public void dropNamespace(IcebergRequestContext context, Namespace namespace) {
-    icebergCatalogWrapperManager.getCatalogWrapper(context.catalogName()).dropNamespace(namespace);
+    CatalogWrapperForREST wrapper =
+        icebergCatalogWrapperManager.getCatalogWrapper(context.catalogName());
+    if (namespaceFence.isPresent() && !wrapper.isRESTCatalog()) {
+      namespaceFence.get().drop(() -> wrapper.dropNamespace(namespace));
+    } else {
+      wrapper.dropNamespace(namespace);
+    }
   }
 
   @Override

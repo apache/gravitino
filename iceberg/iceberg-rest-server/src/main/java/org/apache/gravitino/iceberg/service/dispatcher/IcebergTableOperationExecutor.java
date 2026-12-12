@@ -22,6 +22,7 @@ package org.apache.gravitino.iceberg.service.dispatcher;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.auth.AuthConstants;
@@ -41,7 +42,9 @@ import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.UpdateRequirement;
 import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.catalog.SupportsNamespaces;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.NoSuchNamespaceException;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
 import org.apache.iceberg.rest.requests.FetchScanTasksRequest;
 import org.apache.iceberg.rest.requests.PlanTableScanRequest;
@@ -62,9 +65,20 @@ public class IcebergTableOperationExecutor implements IcebergTableOperationDispa
   private final IcebergCatalogWrapperManager icebergCatalogWrapperManager;
   private final Optional<IcebergCleanupManager> cleanupManager;
 
+  private final Optional<IcebergNamespaceFence> namespaceFence;
+
   public IcebergTableOperationExecutor(
       IcebergCatalogWrapperManager icebergCatalogWrapperManager,
       Optional<IcebergCleanupManager> cleanupManager) {
+    this(icebergCatalogWrapperManager, cleanupManager, Optional.empty());
+  }
+
+  /** Creates an executor with a namespace fence when a shared Gravitino store is available. */
+  public IcebergTableOperationExecutor(
+      IcebergCatalogWrapperManager icebergCatalogWrapperManager,
+      Optional<IcebergCleanupManager> cleanupManager,
+      Optional<IcebergNamespaceFence> namespaceFence) {
+    this.namespaceFence = namespaceFence;
     this.icebergCatalogWrapperManager = icebergCatalogWrapperManager;
     this.cleanupManager = cleanupManager;
   }
@@ -109,9 +123,12 @@ public class IcebergTableOperationExecutor implements IcebergTableOperationDispa
       }
     }
 
-    return icebergCatalogWrapperManager
-        .getCatalogWrapper(context.catalogName())
-        .createTable(namespace, createTableRequest, context.requestCredentialVending());
+    CatalogWrapperForREST wrapper =
+        icebergCatalogWrapperManager.getCatalogWrapper(context.catalogName());
+    CreateTableRequest request = createTableRequest;
+    Supplier<LoadTableResponse> create =
+        () -> wrapper.createTable(namespace, request, context.requestCredentialVending());
+    return request.stageCreate() ? create.get() : publishTable(wrapper, namespace, create);
   }
 
   @Override
@@ -119,16 +136,21 @@ public class IcebergTableOperationExecutor implements IcebergTableOperationDispa
       IcebergRequestContext context,
       TableIdentifier tableIdentifier,
       UpdateTableRequest updateTableRequest) {
-    if (updateTableRequest.requirements().stream()
-        .anyMatch(UpdateRequirement.AssertTableDoesNotExist.class::isInstance)) {
+    boolean stagedCommit =
+        updateTableRequest.requirements().stream()
+            .anyMatch(UpdateRequirement.AssertTableDoesNotExist.class::isInstance);
+    if (stagedCommit) {
       TableEntity.NAME.validate(tableIdentifier.name(), Entity.EntityType.TABLE);
     }
     IcebergColumnFieldValidator.validateUpdate(updateTableRequest);
-    return icebergCatalogWrapperManager
-        .getCatalogWrapper(context.catalogName())
-        .updateTable(
-            tableIdentifier,
-            IcebergOwnerPropertyGuard.protect(updateTableRequest, context.userName()));
+    CatalogWrapperForREST wrapper =
+        icebergCatalogWrapperManager.getCatalogWrapper(context.catalogName());
+    Supplier<LoadTableResponse> update =
+        () ->
+            wrapper.updateTable(
+                tableIdentifier,
+                IcebergOwnerPropertyGuard.protect(updateTableRequest, context.userName()));
+    return stagedCommit ? publishTable(wrapper, tableIdentifier.namespace(), update) : update.get();
   }
 
   @Override
@@ -261,5 +283,23 @@ public class IcebergTableOperationExecutor implements IcebergTableOperationDispa
     return icebergCatalogWrapperManager
         .getCatalogWrapper(context.catalogName())
         .getTableMetadataLocation(tableIdentifier);
+  }
+
+  private LoadTableResponse publishTable(
+      CatalogWrapperForREST wrapper, Namespace namespace, Supplier<LoadTableResponse> publish) {
+    if (namespaceFence.isEmpty()
+        || wrapper.isRESTCatalog()
+        || !(wrapper.getCatalog() instanceof SupportsNamespaces)) {
+      return publish.get();
+    }
+    return namespaceFence
+        .get()
+        .publish(
+            () -> {
+              if (!wrapper.namespaceExists(namespace)) {
+                throw new NoSuchNamespaceException("Namespace does not exist: %s", namespace);
+              }
+              return publish.get();
+            });
   }
 }

@@ -48,6 +48,8 @@ final class DatabaseResetter {
       statement.setQueryTimeout(RESET_TIMEOUT_SECONDS);
       try {
         List<String> allTables = tables(backendType, statement);
+        // Schema initialization seeds permanent lock slots used by Iceberg REST replicas.
+        allTables.removeIf("iceberg_namespace_lock"::equalsIgnoreCase);
         switch (resetStrategy) {
           case DELETE_ROWS:
             deleteRows(sqlSession.getConnection(), statement, nonEmptyTables(statement, allTables));
