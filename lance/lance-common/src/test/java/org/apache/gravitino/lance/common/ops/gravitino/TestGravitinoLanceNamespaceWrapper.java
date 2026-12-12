@@ -504,7 +504,9 @@ public class TestGravitinoLanceNamespaceWrapper {
   @Test
   public void testAsTableCatalogUsesTableDispatcherInAuxMode() throws Exception {
     Table expectedTable = createTableProxy();
+    Table expectedStoredTable = createTableProxy();
     AtomicReference<NameIdentifier> loadedTableIdent = new AtomicReference<>();
+    AtomicReference<NameIdentifier> loadedStoredTableIdent = new AtomicReference<>();
     AtomicReference<Namespace> listedNamespace = new AtomicReference<>();
     TableDispatcher tableDispatcher =
         (TableDispatcher)
@@ -515,6 +517,10 @@ public class TestGravitinoLanceNamespaceWrapper {
                   if ("loadTable".equals(method.getName())) {
                     loadedTableIdent.set((NameIdentifier) args[0]);
                     return expectedTable;
+                  }
+                  if ("loadStoredTable".equals(method.getName())) {
+                    loadedStoredTableIdent.set((NameIdentifier) args[0]);
+                    return expectedStoredTable;
                   }
                   if ("listTables".equals(method.getName())) {
                     listedNamespace.set((Namespace) args[0]);
@@ -550,12 +556,18 @@ public class TestGravitinoLanceNamespaceWrapper {
 
     Assertions.assertSame(
         expectedTable, tableCatalog.loadTable(NameIdentifier.of("test_schema", "test_table")));
+    Assertions.assertSame(
+        expectedStoredTable,
+        tableCatalog.loadStoredTable(NameIdentifier.of("test_schema", "test_table")));
     Assertions.assertArrayEquals(
         new NameIdentifier[] {NameIdentifier.of("test_schema", "test_table")},
         tableCatalog.listTables(Namespace.of("test_schema")));
     Assertions.assertEquals(
         NameIdentifierUtil.ofTable("test_metalake", "test_catalog", "test_schema", "test_table"),
         loadedTableIdent.get());
+    Assertions.assertEquals(
+        NameIdentifierUtil.ofTable("test_metalake", "test_catalog", "test_schema", "test_table"),
+        loadedStoredTableIdent.get());
     Assertions.assertEquals(
         Namespace.of("test_metalake", "test_catalog", "test_schema"), listedNamespace.get());
   }

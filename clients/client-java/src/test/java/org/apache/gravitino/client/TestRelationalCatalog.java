@@ -868,6 +868,52 @@ public class TestRelationalCatalog extends TestBase {
   }
 
   @Test
+  public void testTableExistsUsesMetadataOnly() throws JsonProcessingException {
+    NameIdentifier tableId = NameIdentifier.of("schema1", "declared_hdfs");
+    Namespace fullNamespace = Namespace.of(metalakeName, catalogName, tableId.namespace().level(0));
+    String tablePath =
+        withSlash(RelationalCatalog.formatTableRequestPath(fullNamespace) + "/" + tableId.name());
+    Map<String, String> metadataOnlyParams =
+        Collections.singletonMap(RelationalCatalog.METADATA_ONLY, "true");
+    TableDTO declaredTable =
+        createMockTable(
+            "declared_hdfs",
+            new ColumnDTO[0],
+            "declared",
+            ImmutableMap.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                "hdfs://namenode:8020/lake/declared_hdfs",
+                "lance.declared",
+                "true"),
+            new Partitioning[0],
+            DistributionDTO.NONE,
+            SortOrderDTO.EMPTY_SORT);
+
+    TableCatalog tableCatalog = catalog.asTableCatalog();
+    buildMockResource(
+        Method.GET, tablePath, metadataOnlyParams, null, new TableResponse(declaredTable), SC_OK);
+    Assertions.assertTrue(tableCatalog.tableExists(tableId));
+
+    ErrorResponse missingTable =
+        ErrorResponse.notFound(NoSuchTableException.class.getSimpleName(), "table not found");
+    buildMockResource(Method.GET, tablePath, metadataOnlyParams, null, missingTable, SC_NOT_FOUND);
+    Assertions.assertFalse(tableCatalog.tableExists(tableId));
+
+    ErrorResponse missingSchema =
+        ErrorResponse.notFound(NoSuchSchemaException.class.getSimpleName(), "schema not found");
+    buildMockResource(Method.GET, tablePath, metadataOnlyParams, null, missingSchema, SC_NOT_FOUND);
+    Assertions.assertFalse(tableCatalog.tableExists(tableId));
+
+    ErrorResponse serverFailure =
+        ErrorResponse.internalError("backend unavailable", new RuntimeException("boom"));
+    buildMockResource(
+        Method.GET, tablePath, metadataOnlyParams, null, serverFailure, SC_INTERNAL_SERVER_ERROR);
+    Assertions.assertThrows(RuntimeException.class, () -> tableCatalog.tableExists(tableId));
+  }
+
+  @Test
   public void testLoadTableWithSpaceInName() throws JsonProcessingException {
     NameIdentifier tableId = NameIdentifier.of("schema1", "table 1");
     Namespace fullNamespace = Namespace.of(metalakeName, catalogName, tableId.namespace().level(0));

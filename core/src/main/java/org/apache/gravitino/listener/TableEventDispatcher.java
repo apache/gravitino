@@ -20,6 +20,7 @@
 package org.apache.gravitino.listener;
 
 import java.util.Map;
+import java.util.function.Supplier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.catalog.TableDispatcher;
@@ -110,24 +111,13 @@ public class TableEventDispatcher implements TableDispatcher {
 
   @Override
   public Table loadTable(NameIdentifier ident) throws NoSuchTableException {
-    eventBus.dispatchEvent(new LoadTablePreEvent(PrincipalUtils.getCurrentUserName(), ident));
-    try {
-      Table table = dispatcher.loadTable(ident);
-      Map<String, String> extras = RequestContext.takeAuditExtras();
-      eventBus.dispatchEvent(
-          extras.isEmpty()
-              ? new LoadTableEvent(PrincipalUtils.getCurrentUserName(), ident, new TableInfo(table))
-              : new LoadTableEvent(
-                  PrincipalUtils.getCurrentUserName(), ident, new TableInfo(table), extras));
-      return table;
-    } catch (Exception e) {
-      Map<String, String> extras = RequestContext.takeAuditExtras();
-      eventBus.dispatchEvent(
-          extras.isEmpty()
-              ? new LoadTableFailureEvent(PrincipalUtils.getCurrentUserName(), ident, e)
-              : new LoadTableFailureEvent(PrincipalUtils.getCurrentUserName(), ident, e, extras));
-      throw e;
-    }
+    return loadTableWithEvents(ident, () -> dispatcher.loadTable(ident));
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+    return loadTableWithEvents(ident, () -> dispatcher.loadStoredTable(ident));
   }
 
   @Override
@@ -241,5 +231,26 @@ public class TableEventDispatcher implements TableDispatcher {
   @Override
   public boolean tableExists(NameIdentifier ident) {
     return dispatcher.tableExists(ident);
+  }
+
+  private Table loadTableWithEvents(NameIdentifier ident, Supplier<Table> load) {
+    eventBus.dispatchEvent(new LoadTablePreEvent(PrincipalUtils.getCurrentUserName(), ident));
+    try {
+      Table table = load.get();
+      Map<String, String> extras = RequestContext.takeAuditExtras();
+      eventBus.dispatchEvent(
+          extras.isEmpty()
+              ? new LoadTableEvent(PrincipalUtils.getCurrentUserName(), ident, new TableInfo(table))
+              : new LoadTableEvent(
+                  PrincipalUtils.getCurrentUserName(), ident, new TableInfo(table), extras));
+      return table;
+    } catch (Exception e) {
+      Map<String, String> extras = RequestContext.takeAuditExtras();
+      eventBus.dispatchEvent(
+          extras.isEmpty()
+              ? new LoadTableFailureEvent(PrincipalUtils.getCurrentUserName(), ident, e)
+              : new LoadTableFailureEvent(PrincipalUtils.getCurrentUserName(), ident, e, extras));
+      throw e;
+    }
   }
 }
