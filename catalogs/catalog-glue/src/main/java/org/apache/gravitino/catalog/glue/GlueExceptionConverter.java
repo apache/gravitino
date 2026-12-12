@@ -34,6 +34,7 @@ import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.utils.ExceptionMessages;
 import org.apache.iceberg.exceptions.CommitFailedException;
 import org.apache.iceberg.exceptions.CommitStateUnknownException;
+import org.apache.iceberg.exceptions.NoSuchIcebergTableException;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -354,6 +355,24 @@ final class GlueExceptionConverter {
    * @return a Gravitino or standard Java runtime exception
    */
   static RuntimeException toIcebergException(RuntimeException e, String context) {
+    return toIcebergException(e, context, false);
+  }
+
+  /**
+   * Converts an Iceberg create or register failure. A Glue table of another format still holds its
+   * name, so a {@link NoSuchIcebergTableException} is reported as a name conflict when it is the
+   * first recognized failure in the cause chain.
+   *
+   * @param e the failure raised by an Iceberg catalog call that creates or registers a table
+   * @param context description of the operation context for error messages
+   * @return a Gravitino or standard Java runtime exception
+   */
+  static RuntimeException toIcebergCreateException(RuntimeException e, String context) {
+    return toIcebergException(e, context, true);
+  }
+
+  private static RuntimeException toIcebergException(
+      RuntimeException e, String context, boolean createOrRegister) {
     if (e instanceof GravitinoRuntimeException
         || e instanceof IllegalArgumentException
         || e instanceof UnsupportedOperationException) {
@@ -391,6 +410,9 @@ final class GlueExceptionConverter {
       }
       if (t instanceof NoSuchNamespaceException) {
         return new NoSuchSchemaException(e, "%s: %s", context, describe(t));
+      }
+      if (createOrRegister && t instanceof NoSuchIcebergTableException) {
+        return new TableAlreadyExistsException(e, "%s: %s", context, describe(t));
       }
       if (t instanceof org.apache.iceberg.exceptions.NoSuchTableException) {
         return new NoSuchTableException(e, "%s: %s", context, describe(t));
