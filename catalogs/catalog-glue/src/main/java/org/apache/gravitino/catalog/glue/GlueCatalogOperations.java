@@ -986,7 +986,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       NameIdentifier ident, String dbName, Table rawGlueTable, TableChange... changes) {
     for (TableChange change : changes) {
       if (change instanceof TableChange.SetProperty) {
-        checkIcebergTableParameterKey(((TableChange.SetProperty) change).getProperty());
+        checkIcebergTablePropertyToSet(((TableChange.SetProperty) change).getProperty());
       } else if (change instanceof TableChange.RemoveProperty) {
         checkIcebergTableParameterKey(((TableChange.RemoveProperty) change).getProperty());
       }
@@ -1140,7 +1140,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     for (TableChange change : changes) {
       if (change instanceof TableChange.SetProperty) {
         TableChange.SetProperty sp = (TableChange.SetProperty) change;
-        checkIcebergTableParameterKey(sp.getProperty());
+        checkIcebergTablePropertyToSet(sp.getProperty());
         newParams.put(sp.getProperty(), sp.getValue());
         changedProperties.add(sp.getProperty());
       } else if (change instanceof TableChange.RemoveProperty) {
@@ -1188,6 +1188,22 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     Preconditions.checkArgument(
         !ICEBERG_RESERVED_KEYS.contains(property),
         "Property %s of an Iceberg table cannot be changed",
+        property);
+  }
+
+  /**
+   * Refuses to set a property that names a storage-descriptor field. An Iceberg table takes its
+   * location and its file format from its metadata file: set through the SDK, such a key becomes a
+   * table property of the metadata that says something else than where the table is or how its
+   * files are written; set on a registered table, it is stored in Glue and changes nothing. The
+   * catalog still removes the key, to clear a value that an earlier version stored.
+   */
+  private static void checkIcebergTablePropertyToSet(String property) {
+    checkIcebergTableParameterKey(property);
+    Preconditions.checkArgument(
+        !SD_TABLE_PROPERTY_KEYS.contains(property),
+        "Property %s of an Iceberg table cannot be set: the table takes its location and file"
+            + " format from its metadata file",
         property);
   }
 
