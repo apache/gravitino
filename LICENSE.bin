@@ -423,6 +423,9 @@
    ANTLR 3 Runtime
    Janino and Commons Compiler (shaded in Apache Paimon)
    JDOM
+   Kryo
+   ReflectASM (shaded in Kryo)
+   MinLog (shaded in Kryo)
 
    This product bundles various third-party components also under the
    MIT license
@@ -441,6 +444,8 @@
      and licenses/modernizr.txt
    Bitshuffle (bundled in Snappy Java, see licenses/bitshuffle.txt)
    Reactive Streams (MIT No Attribution)
+   Jedis
+   Redis authx core
 
    This product bundles various third-party components also under the
    Boost Software License 1.0 (see licenses/FastDoubleParser-thirdparty.txt)
@@ -526,6 +531,7 @@
    This product bundles various third-party components also placed in
    the public domain.
 
+   JSON-java (org.json)
    AOP Alliance
    HdrHistogram
    LatencyUtils
