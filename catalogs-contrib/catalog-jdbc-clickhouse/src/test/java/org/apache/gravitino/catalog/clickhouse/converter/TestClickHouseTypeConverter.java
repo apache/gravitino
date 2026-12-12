@@ -92,6 +92,21 @@ public class TestClickHouseTypeConverter {
     Assertions.assertEquals(
         Types.ExternalType.of("DateTime64"), CLICKHOUSE_TYPE_CONVERTER.toGravitino(dateTime64));
 
+    // DateTime64 with a timezone argument is not matched by extractDateTimePrecision, so it
+    // becomes an ExternalType. The ExternalType must hold the stripped type, without the Nullable
+    // wrapper, so a later MODIFY COLUMN does not re-wrap it as Nullable(Nullable(...)). See #15707.
+    JdbcTypeConverter.JdbcTypeBean dateTime64Tz =
+        createTypeBean("DateTime64(6, 'UTC')", null, null);
+    Assertions.assertEquals(
+        Types.ExternalType.of("DateTime64(6, 'UTC')"),
+        CLICKHOUSE_TYPE_CONVERTER.toGravitino(dateTime64Tz));
+
+    JdbcTypeConverter.JdbcTypeBean nullableDateTime64Tz =
+        createTypeBean("Nullable(DateTime64(6, 'UTC'))", null, null);
+    Assertions.assertEquals(
+        Types.ExternalType.of("DateTime64(6, 'UTC')"),
+        CLICKHOUSE_TYPE_CONVERTER.toGravitino(nullableDateTime64Tz));
+
     JdbcTypeConverter.JdbcTypeBean nullableDecimal =
         createTypeBean("Nullable(" + DECIMAL + ")", 12, 2);
     nullableDecimal.setColumnSize(12);
