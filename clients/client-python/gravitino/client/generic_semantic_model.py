@@ -32,6 +32,8 @@ from gravitino.api.domain.supports_domains import SupportsDomains
 from gravitino.client.metadata_object_domain_operations import (
     MetadataObjectDomainOperations,
 )
+from gravitino.api.glossary.supports_metric_terms import SupportsMetricTerms
+from gravitino.api.glossary.supports_terms import SupportsTerms
 from gravitino.api.tag.supports_tags import SupportsTags
 from gravitino.api.tag.tag import Tag
 from gravitino.api.tag.tag_list import TagList
@@ -39,6 +41,12 @@ from gravitino.client.metadata_object_policy_operations import (
     MetadataObjectPolicyOperations,
 )
 from gravitino.client.metadata_object_tag_operations import MetadataObjectTagOperations
+from gravitino.client.metadata_object_metric_term_operations import (
+    MetadataObjectMetricTermOperations,
+)
+from gravitino.client.metadata_object_term_operations import (
+    MetadataObjectTermOperations,
+)
 from gravitino.client.ontology_operations import SupportsOntologyMappings
 from gravitino.dto.semantic.semantic_model_dto import SemanticModelDTO
 from gravitino.namespace import Namespace
@@ -46,7 +54,12 @@ from gravitino.utils import HTTPClient
 
 
 class GenericSemanticModel(
-    SemanticModel, SupportsTags, SupportsDomains, SupportsPolicies
+    SemanticModel,
+    SupportsTags,
+    SupportsTerms,
+    SupportsMetricTerms,
+    SupportsDomains,
+    SupportsPolicies,
 ):  # pylint: disable=too-many-instance-attributes
     """An immutable client-side Semantic Model returned by the Gravitino REST API."""
 
@@ -83,6 +96,12 @@ class GenericSemanticModel(
             semantic_model_ns.level(0), model_object, rest_client
         )
         self._model_tag_operations = MetadataObjectTagOperations(
+            semantic_model_ns.level(0), model_object, rest_client
+        )
+        self._model_term_operations = MetadataObjectTermOperations(
+            semantic_model_ns.level(0), model_object, rest_client
+        )
+        self._model_metric_term_operations = MetadataObjectMetricTermOperations(
             semantic_model_ns.level(0), model_object, rest_client
         )
         self._model_policy_operations = MetadataObjectPolicyOperations(
@@ -149,6 +168,38 @@ class GenericSemanticModel(
 
     def supports_tags(self) -> SupportsTags:
         return self
+
+    def supports_terms(self) -> SupportsTerms:
+        return self
+
+    def list_terms(self) -> list[str]:
+        return self._model_term_operations.list_terms()
+
+    def list_terms_info(self) -> list:
+        return self._model_term_operations.list_terms_info()
+
+    def associate_terms(
+        self, terms_to_add: list[str], terms_to_remove: list[str]
+    ) -> list[str]:
+        return self._model_term_operations.associate_terms(
+            terms_to_add, terms_to_remove
+        )
+
+    def supports_metric_terms(self) -> SupportsMetricTerms:
+        return self
+
+    def list_metric_terms(self, metric: str) -> list[str]:
+        return self._model_metric_term_operations.list_metric_terms(metric)
+
+    def list_metric_terms_info(self, metric: str) -> list:
+        return self._model_metric_term_operations.list_metric_terms_info(metric)
+
+    def associate_metric_terms(
+        self, metric: str, terms_to_add: list[str], terms_to_remove: list[str]
+    ) -> list[str]:
+        return self._model_metric_term_operations.associate_metric_terms(
+            metric, terms_to_add, terms_to_remove
+        )
 
     def list_policies(self) -> list[str]:
         return self._model_policy_operations.list_policies()

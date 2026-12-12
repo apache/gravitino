@@ -28,6 +28,7 @@ from gravitino.api.policy.policy_list import PolicyList
 from gravitino.api.policy.supports_policies import SupportsPolicies
 from gravitino.api.schema import Schema
 from gravitino.api.secret.supports_secrets import SupportsSecrets
+from gravitino.api.glossary.supports_terms import SupportsTerms
 from gravitino.api.tag.supports_tags import SupportsTags
 from gravitino.api.tag.tag import Tag
 from gravitino.api.tag.tag_list import TagList
@@ -41,6 +42,9 @@ from gravitino.client.metadata_object_secret_operations import (
     MetadataObjectSecretOperations,
 )
 from gravitino.client.metadata_object_tag_operations import MetadataObjectTagOperations
+from gravitino.client.metadata_object_term_operations import (
+    MetadataObjectTermOperations,
+)
 from gravitino.dto.schema_dto import SchemaDTO
 from gravitino.utils.http_client import HTTPClient
 
@@ -49,6 +53,7 @@ class GenericSchema(
     Schema,
     SupportsRoles,
     SupportsTags,
+    SupportsTerms,
     SupportsPolicies,
     SupportsSecrets,
 ):
@@ -68,6 +73,11 @@ class GenericSchema(
             MetadataObject.Type.SCHEMA,
         )
         self._metadata_object_tag_operations = MetadataObjectTagOperations(
+            metalake,
+            metadata_object,
+            rest_client,
+        )
+        self._metadata_object_term_operations = MetadataObjectTermOperations(
             metalake,
             metadata_object,
             rest_client,
@@ -142,6 +152,22 @@ class GenericSchema(
 
     def supports_tags(self) -> SupportsTags:
         return self
+
+    def supports_terms(self) -> SupportsTerms:
+        return self
+
+    def list_terms(self) -> list[str]:
+        return self._metadata_object_term_operations.list_terms()
+
+    def list_terms_info(self) -> list:
+        return self._metadata_object_term_operations.list_terms_info()
+
+    def associate_terms(
+        self, terms_to_add: list[str], terms_to_remove: list[str]
+    ) -> list[str]:
+        return self._metadata_object_term_operations.associate_terms(
+            terms_to_add, terms_to_remove
+        )
 
     def list_policies(self) -> list[str]:
         return self._metadata_object_policy_operations.list_policies()

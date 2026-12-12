@@ -46,6 +46,21 @@ def domain_path(metalake: str, name: str) -> str:
     return f"api/metalakes/{encode_string(metalake)}/domains/{encode_domain_path_segment(name)}"
 
 
+def encode_glossary_term_path_segment(name: str) -> str:
+    return _encode_literal_path_segment(name, "glossary term")
+
+
+def encode_metric_path_segment(name: str) -> str:
+    return _encode_literal_path_segment(name, "metric")
+
+
+def glossary_term_path(metalake: str, name: str) -> str:
+    return (
+        f"api/metalakes/{encode_string(metalake)}/terms/"
+        f"{encode_glossary_term_path_segment(name)}"
+    )
+
+
 def encode_string(to_encode: str):
     if to_encode is None:
         raise IllegalArgumentException("Invalid string to encode: None")

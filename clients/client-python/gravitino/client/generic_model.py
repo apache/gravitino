@@ -33,6 +33,7 @@ from gravitino.api.domain.supports_domains import SupportsDomains
 from gravitino.client.metadata_object_domain_operations import (
     MetadataObjectDomainOperations,
 )
+from gravitino.api.glossary.supports_terms import SupportsTerms
 from gravitino.api.tag.supports_tags import SupportsTags
 from gravitino.client.metadata_object_policy_operations import (
     MetadataObjectPolicyOperations,
@@ -41,6 +42,9 @@ from gravitino.client.metadata_object_secret_operations import (
     MetadataObjectSecretOperations,
 )
 from gravitino.client.metadata_object_tag_operations import MetadataObjectTagOperations
+from gravitino.client.metadata_object_term_operations import (
+    MetadataObjectTermOperations,
+)
 from gravitino.dto.audit_dto import AuditDTO
 from gravitino.dto.model_dto import ModelDTO
 from gravitino.exceptions.base import UnsupportedOperationException
@@ -49,7 +53,12 @@ from gravitino.utils import HTTPClient
 
 
 class GenericModel(
-    Model, SupportsTags, SupportsDomains, SupportsPolicies, SupportsSecrets
+    Model,
+    SupportsTags,
+    SupportsTerms,
+    SupportsDomains,
+    SupportsPolicies,
+    SupportsSecrets,
 ):
     _model_dto: ModelDTO
     """The model DTO object."""
@@ -66,6 +75,9 @@ class GenericModel(
             model_ns.level(0), model_object, rest_client
         )
         self._model_tag_operations = MetadataObjectTagOperations(
+            model_ns.level(0), model_object, rest_client
+        )
+        self._model_term_operations = MetadataObjectTermOperations(
             model_ns.level(0), model_object, rest_client
         )
         self._model_policy_operations = MetadataObjectPolicyOperations(
@@ -128,6 +140,22 @@ class GenericModel(
 
     def supports_tags(self) -> SupportsTags:
         return self
+
+    def supports_terms(self) -> SupportsTerms:
+        return self
+
+    def list_terms(self) -> list[str]:
+        return self._model_term_operations.list_terms()
+
+    def list_terms_info(self) -> list:
+        return self._model_term_operations.list_terms_info()
+
+    def associate_terms(
+        self, terms_to_add: list[str], terms_to_remove: list[str]
+    ) -> list[str]:
+        return self._model_term_operations.associate_terms(
+            terms_to_add, terms_to_remove
+        )
 
     def list_policies(self) -> list[str]:
         return self._model_policy_operations.list_policies()
