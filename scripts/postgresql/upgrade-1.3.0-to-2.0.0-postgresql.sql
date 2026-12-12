@@ -383,6 +383,9 @@ UPDATE owner_meta
 ALTER TABLE fileset_meta ADD COLUMN IF NOT EXISTS occ_version INT NOT NULL DEFAULT 1;
 COMMENT ON COLUMN fileset_meta.occ_version IS 'fileset optimistic concurrency version';
 
+ALTER TABLE fileset_meta ADD COLUMN IF NOT EXISTS state VARCHAR(32) NOT NULL DEFAULT 'ACTIVE';
+COMMENT ON COLUMN fileset_meta.state IS 'fileset lifecycle state';
+
 ALTER TABLE policy_meta ADD COLUMN IF NOT EXISTS occ_version INT NOT NULL DEFAULT 1;
 COMMENT ON COLUMN policy_meta.occ_version IS 'policy optimistic concurrency version';
 

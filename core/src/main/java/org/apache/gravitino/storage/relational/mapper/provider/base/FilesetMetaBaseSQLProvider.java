@@ -35,7 +35,7 @@ public class FilesetMetaBaseSQLProvider {
 
   public String listFilesetPOsBySchemaId(@Param("schemaId") Long schemaId) {
     return "SELECT fm.fileset_id, fm.fileset_name, fm.metalake_id, fm.catalog_id, fm.schema_id,"
-        + " fm.type, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
+        + " fm.type, fm.state, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
         + " fm.deleted_at,"
         + " vi.id, vi.metalake_id as version_metalake_id, vi.catalog_id as version_catalog_id,"
         + " vi.schema_id as version_schema_id, vi.fileset_id as version_fileset_id,"
@@ -61,6 +61,7 @@ public class FilesetMetaBaseSQLProvider {
             vi.fileset_id,
             fm.fileset_name,
             fm.type,
+            fm.state,
             fm.audit_info,
             fm.current_version,
             fm.last_version,
@@ -117,7 +118,7 @@ public class FilesetMetaBaseSQLProvider {
   public String listFilesetPOsByFilesetIds(@Param("filesetIds") List<Long> filesetIds) {
     return "<script>"
         + "SELECT fm.fileset_id, fm.fileset_name, fm.metalake_id, fm.catalog_id, fm.schema_id,"
-        + " fm.type, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
+        + " fm.type, fm.state, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
         + " fm.deleted_at,"
         + " vi.id, vi.metalake_id as version_metalake_id, vi.catalog_id as version_catalog_id,"
         + " vi.schema_id as version_schema_id, vi.fileset_id as version_fileset_id,"
@@ -140,7 +141,7 @@ public class FilesetMetaBaseSQLProvider {
   public String selectFilesetMetaBySchemaIdAndName(
       @Param("schemaId") Long schemaId, @Param("filesetName") String name) {
     return "SELECT fm.fileset_id, fm.fileset_name, fm.metalake_id, fm.catalog_id, fm.schema_id,"
-        + " fm.type, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
+        + " fm.type, fm.state, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
         + " fm.deleted_at,"
         + " vi.id, vi.metalake_id as version_metalake_id, vi.catalog_id as version_catalog_id,"
         + " vi.schema_id as version_schema_id, vi.fileset_id as version_fileset_id,"
@@ -168,6 +169,7 @@ public class FilesetMetaBaseSQLProvider {
             vi.fileset_id,
             fm.fileset_name,
             fm.type,
+            fm.state,
             fm.audit_info,
             fm.current_version,
             fm.last_version,
@@ -216,7 +218,7 @@ public class FilesetMetaBaseSQLProvider {
 
   public String selectFilesetMetaById(@Param("filesetId") Long filesetId) {
     return "SELECT fm.fileset_id, fm.fileset_name, fm.metalake_id, fm.catalog_id, fm.schema_id,"
-        + " fm.type, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
+        + " fm.type, fm.state, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
         + " fm.deleted_at,"
         + " vi.id, vi.metalake_id as version_metalake_id, vi.catalog_id as version_catalog_id,"
         + " vi.schema_id as version_schema_id, vi.fileset_id as version_fileset_id,"
@@ -245,7 +247,7 @@ public class FilesetMetaBaseSQLProvider {
       @Param("schemaId") Long schemaId, @Param("filesetName") String filesetName) {
     return "SELECT fileset_id as filesetId, fileset_name as filesetName,"
         + " metalake_id as metalakeId, catalog_id as catalogId, schema_id as schemaId,"
-        + " type as type, audit_info as auditInfo,"
+        + " type as type, state as state, audit_info as auditInfo,"
         + " current_version as currentVersion, last_version as lastVersion,"
         + " occ_version as occVersion, deleted_at as deletedAt"
         + " FROM "
@@ -258,7 +260,7 @@ public class FilesetMetaBaseSQLProvider {
     return "INSERT INTO "
         + META_TABLE_NAME
         + " (fileset_id, fileset_name, metalake_id,"
-        + " catalog_id, schema_id, type, audit_info,"
+        + " catalog_id, schema_id, type, state, audit_info,"
         + " current_version, last_version, occ_version, deleted_at)"
         + " VALUES ("
         + " #{filesetMeta.filesetId},"
@@ -267,6 +269,7 @@ public class FilesetMetaBaseSQLProvider {
         + " #{filesetMeta.catalogId},"
         + " #{filesetMeta.schemaId},"
         + " #{filesetMeta.type},"
+        + " #{filesetMeta.state},"
         + " #{filesetMeta.auditInfo},"
         + " #{filesetMeta.currentVersion},"
         + " #{filesetMeta.lastVersion},"
@@ -304,6 +307,7 @@ public class FilesetMetaBaseSQLProvider {
             + " catalog_id = #{newFilesetMeta.catalogId},"
             + " schema_id = #{newFilesetMeta.schemaId},"
             + " type = #{newFilesetMeta.type},"
+            + " state = #{newFilesetMeta.state},"
             + " audit_info = #{newFilesetMeta.auditInfo},"
             + " current_version = #{newFilesetMeta.currentVersion},"
             + " last_version = #{newFilesetMeta.lastVersion},"
@@ -385,7 +389,7 @@ public class FilesetMetaBaseSQLProvider {
       @Param("filesetNames") List<String> filesetNames) {
     return "<script>"
         + "SELECT fm.fileset_id, fm.fileset_name, fm.metalake_id, fm.catalog_id, fm.schema_id,"
-        + " fm.type, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
+        + " fm.type, fm.state, fm.audit_info, fm.current_version, fm.last_version, fm.occ_version,"
         + " fm.deleted_at,"
         + " vi.id, vi.metalake_id as version_metalake_id, vi.catalog_id as version_catalog_id,"
         + " vi.schema_id as version_schema_id, vi.fileset_id as version_fileset_id,"

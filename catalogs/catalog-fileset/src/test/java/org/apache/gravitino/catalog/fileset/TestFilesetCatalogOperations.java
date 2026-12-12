@@ -5126,10 +5126,10 @@ public class TestFilesetCatalogOperations {
     EntityStore rejectingStore = Mockito.spy(store);
     Mockito.doThrow(new OptimisticLockException("fileset was modified concurrently"))
         .when(rejectingStore)
-        .deleteAndGet(
+        .update(
             Mockito.eq(filesetIdent),
-            Mockito.eq(Entity.EntityType.FILESET),
             Mockito.eq(FilesetEntity.class),
+            Mockito.eq(Entity.EntityType.FILESET),
             Mockito.any());
 
     try (FilesetCatalogOperations ops =
@@ -5179,11 +5179,12 @@ public class TestFilesetCatalogOperations {
       Assertions.assertTrue(failure.getMessage().contains("Failed to delete fileset"));
     }
 
-    // The failed physical cleanup aborts the outer transaction, so the fileset remains visible and
-    // a caller can repair its filesystem permissions and retry the drop.
+    // The failed physical cleanup leaves the fileset in DELETING so a caller can repair its
+    // filesystem permissions and retry the drop.
     FilesetEntity survivingFileset =
         store.get(filesetIdent, Entity.EntityType.FILESET, FilesetEntity.class);
     Assertions.assertEquals(fileset.storageLocation(), survivingFileset.storageLocation());
+    Assertions.assertEquals(FilesetEntity.State.DELETING, survivingFileset.state());
 
     store.delete(filesetIdent, Entity.EntityType.FILESET);
     new Path(fileset.storageLocation())
