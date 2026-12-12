@@ -48,6 +48,7 @@ import org.apache.gravitino.exceptions.NoSuchPartitionException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.PartitionAlreadyExistsException;
 import org.apache.gravitino.exceptions.UnmodifiableStatisticException;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyList;
 import org.apache.gravitino.policy.SupportsPolicies;
@@ -96,6 +97,7 @@ class RelationalTable
   private final MetadataObjectDomainOperations objectDomainOperations;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
   private final MetadataObjectSemanticModelOperations objectSemanticModelOperations;
   private final MetadataObjectRoleOperations objectRoleOperations;
   private final MetadataObjectPolicyOperations objectPolicyOperations;
@@ -134,6 +136,8 @@ class RelationalTable
         new MetadataObjectSemanticModelOperations(namespace.level(0), tableObject, restClient);
     this.objectTagOperations =
         new MetadataObjectTagOperations(namespace.level(0), tableObject, restClient);
+    this.objectTermOperations =
+        new MetadataObjectTermOperations(namespace.level(0), tableObject, restClient);
     this.objectDomainOperations =
         new MetadataObjectDomainOperations(namespace.level(0), tableObject, restClient);
     this.objectRoleOperations =
@@ -390,6 +394,12 @@ class RelationalTable
   @Override
   public SupportsTags supportsTags() {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() {
+    return objectTermOperations;
   }
 
   @Override
