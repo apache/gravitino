@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.catalog.fileset;
 
+import static org.apache.gravitino.catalog.hadoop.fs.Constants.CONFIG_RESOURCES;
 import static org.apache.gravitino.catalog.hadoop.fs.HDFSFileSystemProvider.SCHEME_HDFS;
 import static org.apache.gravitino.file.Fileset.LOCATION_NAME_UNKNOWN;
 import static org.apache.gravitino.file.Fileset.PROPERTY_ALLOW_EXISTING_LOCATION_AS_MANAGED;
@@ -55,12 +56,17 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -86,6 +92,7 @@ import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.hadoop.fs.FileSystemProvider;
 import org.apache.gravitino.catalog.hadoop.fs.FileSystemUtils;
 import org.apache.gravitino.catalog.hadoop.fs.GravitinoFileSystemCredentialsProvider;
+import org.apache.gravitino.catalog.hadoop.fs.HDFSFileSystemProxy;
 import org.apache.gravitino.catalog.hadoop.fs.InMemoryFileSystemCredentialsProvider;
 import org.apache.gravitino.catalog.hadoop.fs.SupportsCredentialVending;
 import org.apache.gravitino.connector.CatalogInfo;
@@ -180,6 +187,32 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   // BaseGVFSOperations
   @VisibleForTesting Cache<FileSystemCacheKey, FileSystem> fileSystemCache;
 
+  // Resolving the HDFS login settings parses XML, so the settings are cached by the whole
+  // configuration. Like the file systems, they expire an hour after their last use, so a lookup
+  // whose file system is cached does not read the config.resources files again, up to 1000
+  // configurations. A file system created under cached settings reads them to check those settings
+  // before it logs in. The keys may hold resolved secrets, so expired ones are removed on a
+  // schedule rather than at the next lookup.
+  // TODO: Share the settings across filesets that resolve to the same login, instead of caching one
+  // entry per fileset configuration, see #15669.
+  @VisibleForTesting
+  final Cache<Map<String, String>, HdfsLogin> hdfsLoginSettingsCache =
+      Caffeine.newBuilder()
+          .maximumSize(1000)
+          .expireAfterAccess(1, TimeUnit.HOURS)
+          .scheduler(Scheduler.systemScheduler())
+          .build();
+
+  // Orders the resolutions of login settings by when they finished reading the config.resources
+  // files.
+  private final AtomicLong loginSettingsReads = new AtomicLong();
+
+  // Keeps the latest publication order across eviction while lookups of the same configuration
+  // are still resolving. Entries are removed once their last lookup finishes.
+  @VisibleForTesting
+  final ConcurrentMap<Map<String, String>, PendingHdfsLoginResolutions>
+      pendingHdfsLoginResolutions = new ConcurrentHashMap<>();
+
   @VisibleForTesting
   final ThreadPoolExecutor fileSystemExecutor =
       new ThreadPoolExecutor(
@@ -191,6 +224,26 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           new ThreadFactoryBuilder()
               .setDaemon(true)
               .setNameFormat("fileset-filesystem-getter-pool-%d")
+              .build(),
+          new ThreadPoolExecutor.AbortPolicy()) {
+        {
+          allowCoreThreadTimeOut(true);
+        }
+      };
+
+  // A pool of its own, so that resolving login settings, which only reads files, does not wait
+  // behind file system creations and logins that may hang.
+  @VisibleForTesting
+  final ThreadPoolExecutor loginSettingsExecutor =
+      new ThreadPoolExecutor(
+          Math.max(2, Math.min(Runtime.getRuntime().availableProcessors(), 4)),
+          Math.max(2, Math.min(Runtime.getRuntime().availableProcessors(), 4)),
+          5L,
+          TimeUnit.SECONDS,
+          new ArrayBlockingQueue<>(1000),
+          new ThreadFactoryBuilder()
+              .setDaemon(true)
+              .setNameFormat("fileset-login-settings-pool-%d")
               .build(),
           new ThreadPoolExecutor.AbortPolicy()) {
         {
@@ -223,8 +276,10 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
      * When the path is a path without scheme such as 'file','hdfs', etc., then the scheme and
      * authority are both null
      *
-     * <p>NOTE: The filesystem cache key includes the schema, authority, and current user. Changes
-     * to the configuration of the fileset will not affect the cached filesystem.
+     * <p>NOTE: The filesystem cache key includes the scheme, authority and current user. For HDFS,
+     * the authority also carries the encoded login settings and {@code config.resources} paths of
+     * the configuration, see {@link HDFSFileSystemProxy#loginSettingsToAuthority}. Changes to other
+     * configuration of the fileset will not affect the cached filesystem.
      */
     @Nullable private final String scheme;
 
@@ -258,6 +313,32 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       result = 31 * result + currentUser.hashCode();
       return result;
     }
+  }
+
+  /**
+   * The login settings of a configuration, the Hadoop configuration they were resolved from, which
+   * a file system logs in with, null for settings found in the cache, and the order in which their
+   * resolution finished reading the config.resources files.
+   */
+  static class HdfsLogin {
+    @Nullable final Configuration configuration;
+    final Map<String, String> settings;
+    // The settings serialized once, to build the authority of a cache key on every lookup.
+    final String encodedSettings;
+    final long readOrder;
+
+    HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings, long readOrder) {
+      this.configuration = configuration;
+      this.settings = settings;
+      this.encodedSettings = HDFSFileSystemProxy.encodeLoginSettings(settings);
+      this.readOrder = readOrder;
+    }
+  }
+
+  private static final class PendingHdfsLoginResolutions {
+    // Both fields are accessed only inside pendingHdfsLoginResolutions computations.
+    private int lookups = 1;
+    private long latestCachedReadOrder;
   }
 
   public FilesetCatalogOperations() {
@@ -328,10 +409,13 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               .removalListener(
                   (key, value, cause) -> {
                     FileSystemCacheKey cacheKey = (FileSystemCacheKey) key;
+                    // The encoded login settings after the last separator may hold a keytab URI,
+                    // so only what comes before them is logged.
                     LOG.debug(
-                        "Removing FileSystem from cache: scheme={}, authority={}, user={}, cause={}",
+                        "Removing FileSystem from cache: scheme={}, authority={}, user={}, "
+                            + "cause={}",
                         cacheKey == null ? null : cacheKey.scheme,
-                        cacheKey == null ? null : cacheKey.authority,
+                        cacheKey == null ? null : withoutLoginSettings(cacheKey.authority),
                         cacheKey == null ? null : cacheKey.currentUser,
                         cause);
                     try {
@@ -1043,8 +1127,14 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     }
 
     if (!fileSystemExecutor.isShutdown()) {
-      fileSystemExecutor.shutdownNow();
+      cancel(fileSystemExecutor.shutdownNow());
     }
+    if (!loginSettingsExecutor.isShutdown()) {
+      cancel(loginSettingsExecutor.shutdownNow());
+    }
+    // The keys hold merged configurations, which may carry resolved secrets. Cleared after the pool
+    // is shut down: hdfsLoginSettings removes what it puts once it sees the pool shut down.
+    hdfsLoginSettingsCache.invalidateAll();
 
     if (fileSystemCache != null) {
       fileSystemCache
@@ -1478,20 +1568,195 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   @VisibleForTesting
   FileSystem getFileSystemWithCache(Path path, Map<String, String> conf) {
     String scheme = path.toUri().getScheme();
-    FileSystemProvider provider = fileSystemProvidersMap.get(scheme);
+    // A path without a scheme uses the default provider, so that the authority is built by the
+    // provider of the file system that is used, whatever it is.
+    FileSystemProvider provider =
+        scheme != null ? fileSystemProvidersMap.get(scheme) : defaultFileSystemProvider;
+    // Only an HDFS file system logs in with the settings of the configuration, see
+    // createFileSystem.
+    // TODO: Let a FileSystemProvider tell whether it logs in with settings of the configuration,
+    // instead of checking for HDFS here.
+    String fsScheme = scheme != null ? scheme : defaultFileSystemProvider.scheme();
+    if (!SCHEME_HDFS.equals(fsScheme)) {
+      // Without login settings, so that every authority ends with a separator, see
+      // HDFSFileSystemProxy#loginSettingsToAuthority.
+      String authority =
+          HDFSFileSystemProxy.loginSettingsToAuthority(fullAuthority(provider, path, conf), "");
+      return cachedFileSystem(path, conf, new FileSystemCacheKey(scheme, authority), null);
+    }
+
+    // A file system is cached only under the settings of the configuration it is created with.
+    HdfsLogin login = hdfsLoginSettings(path, conf);
+    FileSystem fs =
+        cachedFileSystem(path, conf, hdfsCacheKey(scheme, provider, path, login), login);
+    if (fs == null) {
+      // The config.resources files no longer resolve to these settings. Newer settings that
+      // another lookup cached meanwhile are kept.
+      Map<String, String> stale = login.settings;
+      hdfsLoginSettingsCache
+          .asMap()
+          .computeIfPresent(conf, (k, cached) -> cached.settings.equals(stale) ? null : cached);
+      login = hdfsLoginSettings(path, conf);
+      fs = cachedFileSystem(path, conf, hdfsCacheKey(scheme, provider, path, login), login);
+    }
+    if (fs == null) {
+      throw new GravitinoRuntimeException(
+          "The login settings in config.resources changed while getting FileSystem for fileset:"
+              + " path: %s",
+          path);
+    }
+    return fs;
+  }
+
+  private static String fullAuthority(
+      @Nullable FileSystemProvider provider, Path path, Map<String, String> conf) {
+    return provider != null ? provider.getFullAuthority(path, conf) : path.toUri().getAuthority();
+  }
+
+  // The authority is built from the resolved settings, not from the properties alone, and ends
+  // with the encoded settings, so the key is (scheme, authority, user) whatever the login is.
+  private static FileSystemCacheKey hdfsCacheKey(
+      @Nullable String scheme, @Nullable FileSystemProvider provider, Path path, HdfsLogin login) {
     String authority =
-        provider != null ? provider.getFullAuthority(path, conf) : path.toUri().getAuthority();
+        HDFSFileSystemProxy.loginSettingsToAuthority(
+            fullAuthority(provider, path, login.settings), login.encodedSettings);
+    return new FileSystemCacheKey(scheme, authority);
+  }
+
+  // Drops the encoded login settings that every authority of a key ends with.
+  private static String withoutLoginSettings(@Nullable String authority) {
+    if (authority == null) {
+      return null;
+    }
+    int separator = authority.lastIndexOf(HDFSFileSystemProxy.LOGIN_SETTINGS_SEPARATOR);
+    return separator < 0 ? authority : authority.substring(0, separator);
+  }
+
+  // Returns null if the configuration no longer resolves to the cached login settings of the
+  // login. A null result caches nothing; the cache statistics count it as a failed load.
+  @Nullable
+  private FileSystem cachedFileSystem(
+      Path path, Map<String, String> conf, FileSystemCacheKey key, @Nullable HdfsLogin login) {
     return fileSystemCache.get(
-        new FileSystemCacheKey(scheme, authority),
+        key,
         cacheKey -> {
+          fileSystemProvider(path);
           try {
-            // Create the file system for the user it is cached under.
-            return getFileSystem(path, conf, cacheKey.currentUser);
-          } catch (IOException e) {
+            // Create the file system for the user it is cached under, within the connection
+            // timeout as before.
+            return executeFileSystemTask(
+                fileSystemExecutor,
+                () -> createFileSystemIfLoginMatches(path, conf, cacheKey.currentUser, login),
+                connectionTimeoutSeconds(conf));
+          } catch (TimeoutException
+              | InterruptedException
+              | RejectedExecutionException
+              | ExecutionException e) {
             throw new GravitinoRuntimeException(
-                e, "Failed to get FileSystem for fileset: path: %s", path);
+                fileSystemFailure(path, conf, e),
+                "Failed to get FileSystem for fileset: path: %s",
+                path);
           }
         });
+  }
+
+  // Reading the config.resources files may hang, so on a miss the settings are resolved on a pool
+  // within the connection timeout, outside the cache, whose loads hold a lock that lookups of other
+  // configurations may wait on.
+  private HdfsLogin hdfsLoginSettings(Path path, Map<String, String> conf) {
+    // A hit uses the caller's map as it is. A miss resolves a copy, which it keeps as the cache
+    // key.
+    HdfsLogin cached = hdfsLoginSettingsCache.getIfPresent(conf);
+    if (cached != null) {
+      return cached;
+    }
+    Map<String, String> keptConf = Collections.unmodifiableMap(new HashMap<>(conf));
+    int timeoutSeconds = connectionTimeoutSeconds(conf);
+    pendingHdfsLoginResolutions.compute(
+        keptConf,
+        (key, pending) -> {
+          if (pending == null) {
+            return new PendingHdfsLoginResolutions();
+          }
+          pending.lookups++;
+          return pending;
+        });
+    HdfsLogin login = null;
+    try {
+      login =
+          executeFileSystemTask(
+              loginSettingsExecutor, () -> resolveHdfsLogin(keptConf), timeoutSeconds);
+      return login;
+    } catch (RejectedExecutionException e) {
+      throw new GravitinoRuntimeException(
+          e,
+          loginSettingsExecutor.isShutdown()
+              ? "Failed to resolve the login settings for path: %s, the fileset catalog is closed"
+              : "Failed to start resolving the login settings for path: %s, the queue is full",
+          path);
+    } catch (TimeoutException e) {
+      LOG.warn(
+          "Timeout when resolving the login settings for path: {} within {} seconds",
+          path,
+          timeoutSeconds,
+          e);
+      throw new GravitinoRuntimeException(
+          e,
+          "Failed to resolve the login settings for path: %s within %s seconds, please check the "
+              + "config.resources files or increase the file system connection timeout time by "
+              + "setting catalog property: %s",
+          path,
+          timeoutSeconds,
+          FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
+    } catch (InterruptedException e) {
+      throw ExceptionMessages.wrap(
+          "Interrupted when resolving the login settings for path: " + path, e);
+    } catch (ExecutionException e) {
+      throw new GravitinoRuntimeException(
+          e.getCause(), "Failed to resolve the login settings for path: %s", path);
+    } finally {
+      finishHdfsLoginResolution(keptConf, login);
+    }
+  }
+
+  private void finishHdfsLoginResolution(Map<String, String> conf, @Nullable HdfsLogin login) {
+    pendingHdfsLoginResolutions.computeIfPresent(
+        conf,
+        (key, pending) -> {
+          if (login != null && login.readOrder > pending.latestCachedReadOrder) {
+            HdfsLogin latest =
+                hdfsLoginSettingsCache
+                    .asMap()
+                    .merge(
+                        key,
+                        new HdfsLogin(null, login.settings, login.readOrder),
+                        (current, resolved) ->
+                            current.readOrder > resolved.readOrder ? current : resolved);
+            pending.latestCachedReadOrder = latest.readOrder;
+            if (loginSettingsExecutor.isShutdown()) {
+              // close() may have cleared the cache before this lookup cached its settings.
+              hdfsLoginSettingsCache.invalidate(key);
+            }
+          }
+          pending.lookups--;
+          return pending.lookups == 0 ? null : pending;
+        });
+  }
+
+  // Builds the Hadoop configuration from the config.resources files, and resolves its login
+  // settings. Reading the files and expanding Hadoop variables can fail; the callers report the
+  // path.
+  @VisibleForTesting
+  HdfsLogin resolveHdfsLogin(Map<String, String> conf) {
+    Configuration hadoopConf = HDFSFileSystemProxy.hadoopConfiguration(conf);
+    // Taken once the files are read: building the configuration reads them.
+    long readOrder = loginSettingsReads.incrementAndGet();
+    Map<String, String> settings =
+        new HashMap<>(HDFSFileSystemProxy.loginSettings(conf, hadoopConf));
+    // Other settings in these files, such as HA name services, may decide which cluster is reached.
+    // The same settings given as properties are not in the key, as before.
+    settings.put(CONFIG_RESOURCES, conf.getOrDefault(CONFIG_RESOURCES, ""));
+    return new HdfsLogin(hadoopConf, Collections.unmodifiableMap(settings), readOrder);
   }
 
   private String buildGVFSFilePath(
@@ -1504,10 +1769,48 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
   FileSystem getFileSystem(Path path, Map<String, String> config) throws IOException {
     // Read the user here: a pool thread keeps the Subject of the request that started it.
-    return getFileSystem(path, config, PrincipalUtils.getCurrentUserName());
+    String user = PrincipalUtils.getCurrentUserName();
+    fileSystemProvider(path);
+    try {
+      return executeFileSystemTask(
+          fileSystemExecutor,
+          () -> createFileSystemIfLoginMatches(path, config, user, null),
+          connectionTimeoutSeconds(config));
+    } catch (TimeoutException
+        | InterruptedException
+        | RejectedExecutionException
+        | ExecutionException e) {
+      throw fileSystemFailure(path, config, e);
+    }
   }
 
-  FileSystem getFileSystem(Path path, Map<String, String> config, String user) throws IOException {
+  // Creates the file system on this thread. With no login, it always creates one. An HDFS one logs
+  // in with the configuration of the login; for settings found in the cache, the configuration is
+  // resolved again, and null is returned if it no longer has those settings.
+  @VisibleForTesting
+  @Nullable
+  FileSystem createFileSystemIfLoginMatches(
+      Path path, Map<String, String> config, String user, @Nullable HdfsLogin login)
+      throws IOException {
+    FileSystemProvider provider = fileSystemProvider(path);
+    String scheme =
+        path.toUri().getScheme() != null
+            ? path.toUri().getScheme()
+            : defaultFileSystemProvider.scheme();
+    Configuration loginConf = login != null ? login.configuration : null;
+    if (login != null && loginConf == null) {
+      // Resolved here, so that reading the config.resources files is under the timeout too. The
+      // file system logs in with the configuration that was checked.
+      HdfsLogin current = resolveHdfsLogin(config);
+      if (!current.settings.equals(login.settings)) {
+        return null;
+      }
+      loginConf = current.configuration;
+    }
+    return createFileSystem(path, config, scheme, provider, user, loginConf);
+  }
+
+  private FileSystemProvider fileSystemProvider(Path path) {
     if (path == null) {
       throw new IllegalArgumentException("Path should not be null");
     }
@@ -1524,18 +1827,18 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               "Unsupported scheme: %s, path: %s, all supported schemes: %s and providers: %s",
               scheme, path, fileSystemProvidersMap.keySet(), fileSystemProvidersMap.values()));
     }
+    return provider;
+  }
 
-    int timeoutSeconds =
-        (int)
-            propertiesMetadata
-                .catalogPropertiesMetadata()
-                .getOrDefault(
-                    config, FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
-
-    try {
-      return executeFileSystemTask(
-          () -> createFileSystem(path, config, scheme, provider, user), timeoutSeconds);
-    } catch (TimeoutException e) {
+  // Returns the failure to report for a file system that was not created, or throws it.
+  private IOException fileSystemFailure(Path path, Map<String, String> config, Exception e) {
+    String scheme =
+        path.toUri().getScheme() != null
+            ? path.toUri().getScheme()
+            : defaultFileSystemProvider.scheme();
+    FileSystemProvider provider = fileSystemProvidersMap.get(scheme);
+    int timeoutSeconds = connectionTimeoutSeconds(config);
+    if (e instanceof TimeoutException) {
       LOG.warn(
           "Timeout when getting FileSystem for path: {}, scheme: {}, provider: {} within {} seconds",
           path,
@@ -1544,7 +1847,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           timeoutSeconds,
           e);
 
-      throw new IOException(
+      return new IOException(
           String.format(
               "Failed to get FileSystem for path: %s, scheme: %s, provider: %s within %s "
                   + "seconds, please check the configuration or increase the "
@@ -1555,29 +1858,64 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               timeoutSeconds,
               FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS),
           e);
-    } catch (InterruptedException e) {
+    }
+    if (e instanceof InterruptedException) {
       LOG.warn(
           "Interrupted when getting FileSystem for path: {}, possibly the server is"
               + " shutting down or catalog is been dropped",
           path);
       throw ExceptionMessages.wrap("Interrupted when getting FileSystem for path: " + path, e);
-    } catch (ExecutionException e) {
-      Throwable cause = e.getCause();
-      if (cause instanceof IOException) {
-        throw (IOException) cause;
+    }
+    if (e instanceof RejectedExecutionException) {
+      return new IOException(
+          fileSystemExecutor.isShutdown()
+              ? "Failed to get FileSystem for path: " + path + ", the fileset catalog is closed"
+              : "Failed to start creating FileSystem for path: " + path + ", the queue is full",
+          e);
+    }
+    Throwable cause = e.getCause();
+    if (cause instanceof IOException) {
+      return (IOException) cause;
+    }
+    return new IOException("Failed to create FileSystem", cause);
+  }
+
+  private int connectionTimeoutSeconds(Map<String, String> conf) {
+    return (int)
+        propertiesMetadata
+            .catalogPropertiesMetadata()
+            .getOrDefault(
+                conf, FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
+  }
+
+  // The lookups waiting for queued tasks fail now, rather than when they time out.
+  private static void cancel(List<Runnable> queued) {
+    for (Runnable task : queued) {
+      if (task instanceof Future) {
+        ((Future<?>) task).cancel(false);
       }
-      throw new IOException("Failed to create FileSystem", cause);
     }
   }
 
-  private <T> T executeFileSystemTask(Callable<T> task, int timeoutSeconds)
+  @Nullable
+  private <T> T executeFileSystemTask(
+      ThreadPoolExecutor executor, Callable<T> task, int timeoutSeconds)
       throws InterruptedException, ExecutionException, TimeoutException {
-    Future<T> future = fileSystemExecutor.submit(task);
+    if (timeoutSeconds <= 0) {
+      // Waiting would time out at once, and the task could start with nobody to take its result.
+      throw new TimeoutException();
+    }
+    Future<T> future = executor.submit(task);
     try {
       return future.get(timeoutSeconds, TimeUnit.SECONDS);
     } catch (TimeoutException e) {
       future.cancel(true);
+      // A task that has not started leaves the queue, so that it takes no place of another one.
+      executor.remove((Runnable) future);
       throw e;
+    } catch (CancellationException e) {
+      // close() dropped the task before it started.
+      throw new RejectedExecutionException("The fileset catalog is closed", e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw e;
@@ -1643,14 +1981,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     String credentialHandle = null;
     try {
       credentialHandle = addVendedCredential(path, scheme, fileSystemProvider, probeConf);
-      int timeoutSeconds =
-          (int)
-              propertiesMetadata
-                  .catalogPropertiesMetadata()
-                  .getOrDefault(
-                      probeConf,
-                      FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
       executeFileSystemTask(
+          fileSystemExecutor,
           () -> {
             try (FileSystem fileSystem =
                 createProbeFileSystem(path, probeConf, scheme, fileSystemProvider, user)) {
@@ -1671,7 +2003,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               return null;
             }
           },
-          timeoutSeconds);
+          connectionTimeoutSeconds(probeConf));
     } catch (TimeoutException e) {
       throw new IOException("Filesystem connection probe timed out", e);
     } catch (InterruptedException e) {
@@ -1762,10 +2094,11 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       Map<String, String> config,
       String scheme,
       FileSystemProvider provider,
-      String user)
+      String user,
+      @Nullable Configuration hadoopConf)
       throws IOException {
     if (scheme.equals(SCHEME_HDFS)) {
-      return new ImpersonationHDFSFileSystemProxy(path, config, () -> user).getProxy();
+      return new ImpersonationHDFSFileSystemProxy(path, config, hadoopConf, () -> user).getProxy();
     }
     return provider.getFileSystem(path, config);
   }
@@ -1778,7 +2111,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       String user)
       throws IOException {
     try {
-      return createFileSystem(path, config, scheme, provider, user);
+      return createFileSystem(path, config, scheme, provider, user, null);
     } catch (Exception e) {
       throw new ProbeInitializationException(e);
     }
@@ -1814,6 +2147,10 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       }
       if (current instanceof TimeoutException || message.contains("timed out")) {
         return "timeout";
+      }
+      // A queued probe that close() cancelled.
+      if (message.contains("the fileset catalog is closed")) {
+        return "catalog closed";
       }
       if (simpleName.contains("accessdenied")
           || simpleName.contains("forbidden")
