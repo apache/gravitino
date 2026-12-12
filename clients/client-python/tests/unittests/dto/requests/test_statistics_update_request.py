@@ -96,3 +96,19 @@ class TestStatisticsUpdateRequest(unittest.TestCase):
                 IllegalArgumentException, '"updates" must not be null or empty'
             ):
                 request.validate()
+
+    def test_integral_double_remains_a_double_on_the_wire(self):
+        value = StatisticValues.double_value(1)
+        request = StatisticsUpdateRequest({"scalar": value})
+        wire = request.to_json()
+        self.assertIsInstance(json.loads(wire)["updates"]["scalar"], float)
+        self.assertIsInstance(
+            StatisticsUpdateRequest.from_json(wire).updates["scalar"],
+            StatisticValues.DoubleValue,
+        )
+
+    def test_double_list_round_trip_with_integer_input(self):
+        values = [StatisticValues.double_value(1), StatisticValues.double_value(2.5)]
+        request = StatisticsUpdateRequest({"values": StatisticValues.list_value(values)})
+        decoded = StatisticsUpdateRequest.from_json(request.to_json())
+        self.assertEqual(decoded.updates["values"].value(), values)
