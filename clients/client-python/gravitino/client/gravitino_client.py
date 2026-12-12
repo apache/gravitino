@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import MappingProxyType
 from typing import Dict, List, Mapping, Optional
 
@@ -43,6 +44,10 @@ from gravitino.api.secret import SecretBinding, SecretReference
 from gravitino.api.domain.domain import Domain
 from gravitino.api.domain.domain_change import DomainChangeVariant
 from gravitino.api.domain.domain_operations import DomainOperations
+from gravitino.api.glossary.glossary_operations import GlossaryOperations
+from gravitino.api.glossary.glossary_term import GlossaryTerm
+from gravitino.api.glossary.term_change import TermChangeVariant
+from gravitino.api.glossary.term_spec import TermSpec
 from gravitino.api.kb.article_operations import KnowledgeBaseArticleOperations
 from gravitino.api.tag.tag_operations import TagOperations
 from gravitino.auth.auth_data_provider import AuthDataProvider
@@ -57,7 +62,12 @@ _EMPTY_SECRET_REFERENCES: Mapping[str, SecretReference] = MappingProxyType({})
 
 
 class GravitinoClient(
-    GravitinoClientBase, SupportsJobs, TagOperations, DomainOperations, PolicyOperations
+    GravitinoClientBase,
+    SupportsJobs,
+    TagOperations,
+    DomainOperations,
+    GlossaryOperations,
+    PolicyOperations,
 ):
     """Gravitino Client for a user to interact with the Gravitino API, allowing the client to list,
     load, create, and alter Catalog.
@@ -1039,3 +1049,78 @@ class GravitinoClient(
         NonEmptyDomainException.
         """
         return self.get_metalake().delete_domain(name)
+
+    def list_terms(self) -> list[str]:
+        """List visible glossary term names in the current metalake."""
+        return self.get_metalake().list_terms()
+
+    def list_terms_info(self) -> list[GlossaryTerm]:
+        """List visible glossary term snapshots in the current metalake."""
+        return self.get_metalake().list_terms_info()
+
+    def get_term(
+        self, name: str, status: Optional[GlossaryTerm.Status] = None
+    ) -> GlossaryTerm:
+        """Load a glossary term; absent or hidden terms raise NoSuchTermException."""
+        return self.get_metalake().get_term(name, status)
+
+    def create_term(self, spec: TermSpec) -> GlossaryTerm:
+        """Create a glossary term in the current metalake."""
+        return self.get_metalake().create_term(spec)
+
+    def alter_term(
+        self,
+        name: str,
+        *changes: TermChangeVariant,
+        expected_revision: Optional[str] = None,
+    ) -> GlossaryTerm:
+        """Alter a glossary term and return the new snapshot."""
+        return self.get_metalake().alter_term(
+            name, *changes, expected_revision=expected_revision
+        )
+
+    def drop_term(self, name: str) -> bool:
+        """Drop a glossary term. Return False when it is missing or hidden."""
+        return self.get_metalake().drop_term(name)
+
+    def match_terms(
+        self,
+        words: Sequence[str],
+        domain: Optional[str] = None,
+        include_bindings: bool = False,
+    ) -> list[GlossaryTerm]:
+        """Look up business words by glossary term name or synonym."""
+        return self.get_metalake().match_terms(words, domain, include_bindings)
+
+    def list_term_relations(
+        self,
+        name: str,
+        direction: GlossaryOperations.RelationDirection,
+        status: Optional[GlossaryTerm.Status] = None,
+    ) -> list[GlossaryTerm]:
+        """List visible direct neighbours of a glossary term."""
+        return self.get_metalake().list_term_relations(name, direction, status)
+
+    def get_term_hierarchy(
+        self,
+        name: str,
+        direction: GlossaryOperations.HierarchyDirection = (
+            GlossaryOperations.HierarchyDirection.NARROWER
+        ),
+        status: Optional[GlossaryTerm.Status] = None,
+    ) -> list[GlossaryTerm]:
+        """Walk a glossary term hierarchy, excluding the root itself."""
+        return self.get_metalake().get_term_hierarchy(name, direction, status)
+
+    def list_term_revisions(
+        self,
+        name: str,
+        before_revision_id: Optional[int] = None,
+        limit: int = 100,
+    ) -> list[int]:
+        """List visible glossary term revision IDs, newest first."""
+        return self.get_metalake().list_term_revisions(name, before_revision_id, limit)
+
+    def get_term_revision(self, name: str, revision_id: int) -> GlossaryTerm:
+        """Read an exact historical revision of a glossary term."""
+        return self.get_metalake().get_term_revision(name, revision_id)
