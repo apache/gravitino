@@ -22,6 +22,7 @@ import static org.apache.gravitino.catalog.glue.GlueIcebergTableHelper.fromIcebe
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -554,6 +555,86 @@ class TestGlueIcebergTableHelper {
   }
 
   @Test
+  void testAlterTableUpdatesTheComment() throws IOException {
+    try (InMemoryCatalog catalog = newCatalog()) {
+      catalog
+          .createTable(TableIdentifier.of("db", "t"), partitionTestSchema())
+          .updateProperties()
+          .set("comment", "old")
+          .commit();
+
+      GlueIcebergTableHelper.alterTable(catalog, "db", "t", TableChange.updateComment("new"));
+      assertEquals("new", commentOf(catalog));
+
+      // A comment change is applied together with the other changes of the same request.
+      GlueIcebergTableHelper.alterTable(
+          catalog,
+          "db",
+          "t",
+          TableChange.updateComment("second"),
+          TableChange.setProperty("k", "v"),
+          TableChange.addColumn(new String[] {"added"}, Types.IntegerType.get()));
+      Table table = catalog.loadTable(TableIdentifier.of("db", "t"));
+      assertEquals("second", table.properties().get("comment"));
+      assertEquals("v", table.properties().get("k"));
+      assertEquals(3, table.schema().columns().size());
+
+      // Without a comment the property is removed, as removing the property would do.
+      GlueIcebergTableHelper.alterTable(catalog, "db", "t", TableChange.updateComment(null));
+      assertNull(commentOf(catalog));
+    }
+  }
+
+  @Test
+  void testAlterTableWritesNothingWhenThereIsNoCommentToRemove() throws IOException {
+    try (InMemoryCatalog catalog = newCatalog()) {
+      Table table = catalog.createTable(TableIdentifier.of("db", "t"), partitionTestSchema());
+      String before = ((HasTableOperations) table).operations().current().metadataFileLocation();
+
+      GlueIcebergTableHelper.alterTable(catalog, "db", "t", TableChange.updateComment(null));
+
+      Table reloaded = catalog.loadTable(TableIdentifier.of("db", "t"));
+      assertNull(commentOf(catalog));
+      assertEquals(
+          before, ((HasTableOperations) reloaded).operations().current().metadataFileLocation());
+    }
+  }
+
+  @Test
+  void testAlterTableRefusesRemovingAndSettingTheCommentInOneRequest() throws IOException {
+    // Iceberg refuses a transaction that removes and updates one property, in either order and
+    // whether or not the table has it; two new comments are applied in order.
+    for (boolean withComment : new boolean[] {false, true}) {
+      try (InMemoryCatalog catalog = newCatalog()) {
+        Table table = catalog.createTable(TableIdentifier.of("db", "t"), partitionTestSchema());
+        if (withComment) {
+          table.updateProperties().set("comment", "old").commit();
+        }
+        String commentBefore = commentOf(catalog);
+        for (TableChange[] changes :
+            new TableChange[][] {
+              {TableChange.updateComment(null), TableChange.setProperty("comment", "x")},
+              {TableChange.removeProperty("comment"), TableChange.setProperty("comment", "x")},
+              {TableChange.setProperty("comment", "x"), TableChange.updateComment(null)},
+              {TableChange.updateComment("x"), TableChange.updateComment(null)}
+            }) {
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> GlueIcebergTableHelper.alterTable(catalog, "db", "t", changes));
+          assertEquals(commentBefore, commentOf(catalog));
+        }
+      }
+    }
+
+    try (InMemoryCatalog catalog = newCatalog()) {
+      catalog.createTable(TableIdentifier.of("db", "t"), partitionTestSchema());
+      GlueIcebergTableHelper.alterTable(
+          catalog, "db", "t", TableChange.updateComment("x"), TableChange.updateComment("y"));
+      assertEquals("y", commentOf(catalog));
+    }
+  }
+
+  @Test
   void testDefaultPositionLeavesAddedColumnLast() throws IOException {
     assertColumnsAfterAlter(
         List.of("name", "id", "added"),
@@ -664,6 +745,10 @@ class TestGlueIcebergTableHelper {
               .collect(Collectors.toList());
       assertEquals(expected, names);
     }
+  }
+
+  private static String commentOf(InMemoryCatalog catalog) {
+    return catalog.loadTable(TableIdentifier.of("db", "t")).properties().get("comment");
   }
 
   private static InMemoryCatalog newCatalog() {

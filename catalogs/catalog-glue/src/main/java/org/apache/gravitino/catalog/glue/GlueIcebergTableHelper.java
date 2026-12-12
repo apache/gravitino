@@ -109,6 +109,9 @@ final class GlueIcebergTableHelper {
   /** Name of the internal Iceberg catalog; it never reaches users. */
   static final String ICEBERG_CATALOG_NAME = "gravitino-glue-iceberg";
 
+  /** The Iceberg table property that holds the comment of a table. */
+  static final String COMMENT_PROPERTY = "comment";
+
   private static final Logger LOG = LoggerFactory.getLogger(GlueIcebergTableHelper.class);
 
   private static final String DOT = ".";
@@ -448,7 +451,7 @@ final class GlueIcebergTableHelper {
           }
         });
     if (comment != null) {
-      tableProps.put("comment", comment);
+      tableProps.put(COMMENT_PROPERTY, comment);
     }
 
     String location = properties.get(GlueConstants.LOCATION);
@@ -492,8 +495,9 @@ final class GlueIcebergTableHelper {
    * Alters an Iceberg table via the Iceberg SDK.
    *
    * <p>Supports {@link TableChange.RenameTable}, {@link TableChange.ColumnChange}, {@link
-   * TableChange.SetProperty}, and {@link TableChange.RemoveProperty}. A rename is an exclusive
-   * operation and cannot be combined with other changes.
+   * TableChange.SetProperty}, {@link TableChange.RemoveProperty} and {@link
+   * TableChange.UpdateComment}. A rename is an exclusive operation and cannot be combined with
+   * other changes.
    *
    * <p>Schema and property changes are committed in one Iceberg transaction. Column changes that
    * Iceberg cannot apply, such as auto-increment or default values, are refused before anything is
@@ -529,7 +533,8 @@ final class GlueIcebergTableHelper {
         checkColumnChange((TableChange.ColumnChange) change);
         hasSchemaChange = true;
       } else if (change instanceof TableChange.SetProperty
-          || change instanceof TableChange.RemoveProperty) {
+          || change instanceof TableChange.RemoveProperty
+          || change instanceof TableChange.UpdateComment) {
         hasPropChange = true;
       } else {
         throw new IllegalArgumentException(
@@ -613,6 +618,16 @@ final class GlueIcebergTableHelper {
         } else if (change instanceof TableChange.RemoveProperty) {
           TableChange.RemoveProperty rp = (TableChange.RemoveProperty) change;
           update.remove(rp.getProperty());
+        } else if (change instanceof TableChange.UpdateComment) {
+          // The comment is the table's comment property: set to the new comment, or removed
+          // when the request carries none. Removing a property the table does not have writes
+          // nothing.
+          String comment = ((TableChange.UpdateComment) change).getNewComment();
+          if (comment != null) {
+            update.set(COMMENT_PROPERTY, comment);
+          } else {
+            update.remove(COMMENT_PROPERTY);
+          }
         }
       }
       update.commit();
