@@ -23,7 +23,6 @@ import static org.apache.gravitino.storage.relational.service.GlossaryDomainFixt
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1257,12 +1256,18 @@ class TestArticleAuthorization extends TestJDBCBackend {
           assertEquals(1, loaded.article().bindings().size());
           assertFalse(loaded.article().termsHasMore());
           assertTrue(manager.listTermBindings(LAKE, "guide", 1, 1).terms().isEmpty());
-          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, null);
+          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, 0);
           assertEquals(List.of("First"), first.names());
-          assertNotNull(first.nextCursor());
+          assertTrue(first.hasMore());
           assertEquals(
-              new ArticleManager.TermNamePage(List.of("Second"), null),
-              manager.listTermNamesForEdit(LAKE, "guide", 1, first.nextCursor()));
+              new ArticleManager.TermNamePage(List.of("Second"), false),
+              manager.listTermNamesForEdit(LAKE, "guide", 1, 1));
+          assertEquals(
+              new ArticleManager.TermNamePage(List.of(), false),
+              manager.listTermNamesForEdit(LAKE, "guide", 1, 2));
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, -1));
           assertEquals(
               token,
               manager
@@ -1281,8 +1286,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
         "viewer",
         () ->
             assertThrows(
-                ForbiddenException.class,
-                () -> manager.listTermNamesForEdit(LAKE, "guide", 1, null)));
+                ForbiddenException.class, () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0)));
     as(
         "writer2",
         () -> {
@@ -1309,7 +1313,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
               () -> manager.listTermBindings(LAKE, "guide", 1, 0));
           assertThrows(
               NoSuchKnowledgeBaseArticleException.class,
-              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, null));
+              () -> manager.listTermNamesForEdit(LAKE, "guide", 1, 0));
           assertThrows(
               NoSuchTermException.class,
               () -> manager.listArticlesForTerm(LAKE, "Second", false, 1, 0));
@@ -1351,27 +1355,22 @@ class TestArticleAuthorization extends TestJDBCBackend {
               List.of("Hours"),
               Arrays.stream(summary.terms()).map(ArticleTermBinding::name).toList());
           assertThrows(NoSuchTermException.class, () -> glossary.getTerm(LAKE, "Salary"));
-          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, null);
+          var first = manager.listTermNamesForEdit(LAKE, "guide", 1, 0);
           assertEquals(List.of("Salary"), first.names());
-          assertNotNull(first.nextCursor());
+          assertTrue(first.hasMore());
           manager.alterArticle(
               LAKE, "guide", null, KnowledgeBaseArticleChange.removeTerms("Salary"));
           try (var queries = ArticleQueries.record()) {
             assertEquals(
-                new ArticleManager.TermNamePage(List.of("Hours"), null),
-                manager.listTermNamesForEdit(LAKE, "guide", 1, first.nextCursor()));
+                new ArticleManager.TermNamePage(List.of("Hours"), false),
+                manager.listTermNamesForEdit(LAKE, "guide", 1, 0));
             assertEquals(1, queries.count("ids"));
             assertEquals(0, queries.count("joined"));
-          }
-          for (String invalid : List.of("", "-1", "invalid", "9223372036854775808")) {
-            assertThrows(
-                IllegalArgumentException.class,
-                () -> manager.listTermNamesForEdit(LAKE, "guide", 1, invalid));
           }
           manager.alterArticle(LAKE, "guide", null, KnowledgeBaseArticleChange.addTerms("Salary"));
           assertEquals(
               List.of("Salary", "Hours"),
-              manager.listTermNamesForEdit(LAKE, "guide", 20, null).names());
+              manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names());
           assertThrows(NoSuchTermException.class, () -> glossary.getTerm(LAKE, "Salary"));
           return null;
         });
@@ -1476,7 +1475,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
                               KnowledgeBaseArticleChange.removeTerms("Budget")))
                   .getMessage());
           assertEquals(
-              List.of("Hours"), manager.listTermNamesForEdit(LAKE, "guide", 20, null).names());
+              List.of("Hours"), manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names());
           assertEquals(guide.revisionToken(), manager.loadArticle(LAKE, "guide").revisionToken());
           return null;
         });
@@ -1510,7 +1509,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
               assertEquals(revision, result.revisionToken());
               assertEquals(1, queries.count("listDomainNames"));
             }
-            assertTrue(manager.listTermNamesForEdit(LAKE, "guide", 20, null).names().isEmpty());
+            assertTrue(manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names().isEmpty());
           }
           return null;
         });
@@ -2146,6 +2145,9 @@ class TestArticleAuthorization extends TestJDBCBackend {
               ForbiddenException.class, () -> manager.listAssetBindings(LAKE, "guide", 1, 0));
           assertThrows(
               ForbiddenException.class,
+              () -> manager.listAssetIdentifiersForEdit(LAKE, "guide", 1, 0));
+          assertThrows(
+              ForbiddenException.class,
               () -> manager.listArticlesForObject(LAKE, table, true, 1, 0));
           assertThrows(
               ForbiddenException.class,
@@ -2227,6 +2229,31 @@ class TestArticleAuthorization extends TestJDBCBackend {
                       null,
                       KnowledgeBaseArticleChange.updateTitle("Changed"),
                       KnowledgeBaseArticleChange.addObjects(targets.get(1))));
+          assertEquals(created.revisionToken(), manager.loadArticle(LAKE, "guide").revisionToken());
+          assertThrows(
+              NoSuchMetadataObjectException.class,
+              () ->
+                  manager.alterArticle(
+                      LAKE,
+                      "guide",
+                      null,
+                      KnowledgeBaseArticleChange.removeObjects(targets.get(1)),
+                      KnowledgeBaseArticleChange.addObjects(targets.get(1))));
+          var identifiers = manager.listAssetIdentifiersForEdit(LAKE, "guide", 1, 1);
+          assertEquals(List.of(targets.get(1)), identifiers.objects());
+          assertTrue(identifiers.hasMore());
+          var lastIdentifiers = manager.listAssetIdentifiersForEdit(LAKE, "guide", 2, 2);
+          assertEquals(List.of(targets.get(2)), lastIdentifiers.objects());
+          assertFalse(lastIdentifiers.hasMore());
+          assertTrue(manager.listAssetIdentifiersForEdit(LAKE, "guide", 1, 3).objects().isEmpty());
+          manager.alterArticle(
+              LAKE,
+              "guide",
+              created.revisionToken(),
+              KnowledgeBaseArticleChange.removeObjects(targets.get(1)));
+          assertEquals(
+              List.of(targets.get(0), targets.get(2)),
+              manager.listAssetIdentifiersForEdit(LAKE, "guide", 20, 0).objects());
           assertThrows(
               NoSuchMetadataObjectException.class,
               () ->
@@ -2235,11 +2262,21 @@ class TestArticleAuthorization extends TestJDBCBackend {
                       "guide",
                       null,
                       KnowledgeBaseArticleChange.removeObjects(targets.get(1))));
-          assertEquals(created.revisionToken(), manager.loadArticle(LAKE, "guide").revisionToken());
+          assertThrows(
+              NoSuchMetadataObjectException.class,
+              () ->
+                  manager.alterArticle(
+                      LAKE, "guide", null, KnowledgeBaseArticleChange.addObjects(targets.get(1))));
           return null;
         });
     assertTrue(
         as("viewer", () -> manager.listAssetBindings(LAKE, "guide", 1, 0)).objects().isEmpty());
+    as(
+        "viewer",
+        () ->
+            assertThrows(
+                ForbiddenException.class,
+                () -> manager.listAssetIdentifiersForEdit(LAKE, "guide", 1, 0)));
   }
 
   @TestTemplate

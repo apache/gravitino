@@ -248,7 +248,7 @@ final class ArticleTerms {
       List<GlossaryTermPO> rows =
           SessionUtils.getWithoutCommit(
               KnowledgeBaseArticleMapper.class,
-              mapper -> mapper.boundTerms(lake, article, cursor, BATCH_SIZE));
+              mapper -> mapper.boundTerms(lake, article, cursor, BATCH_SIZE, 0));
       if (!rows.isEmpty()) {
         readAccess
             .get()
