@@ -99,6 +99,7 @@ import org.apache.gravitino.semantic.Expression;
 import org.apache.gravitino.semantic.Metric;
 import org.apache.gravitino.semantic.SemanticModel;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
@@ -172,6 +173,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
   private CatalogManager previousCatalogs;
   private TableDispatcher previousTableDispatcher;
   private IdGenerator previousIdGenerator;
+  private GlossaryManager previousGlossary;
   private JcasbinAuthorizer authorizer;
   private Namespace schNs;
 
@@ -183,6 +185,8 @@ class TestGlossaryBindings extends TestJDBCBackend {
     previousStore = (EntityStore) FieldUtils.readField(env, "entityStore", true);
     previousCatalogs = (CatalogManager) FieldUtils.readField(env, "catalogManager", true);
     previousIdGenerator = env.idGenerator();
+    previousGlossary = env.glossaryManager();
+    FieldUtils.writeField(env, "glossaryManager", manager, true);
     previousTableDispatcher =
         (TableDispatcher) FieldUtils.readField(env, "internalTableDispatcher", true);
     FieldUtils.writeField(
@@ -302,6 +306,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
         authorizer.close();
       }
       env.setGravitinoAuthorizer(previousAuthorizer);
+      FieldUtils.writeField(env, "glossaryManager", previousGlossary, true);
       FieldUtils.writeField(env, "internalTableDispatcher", previousTableDispatcher, true);
       FieldUtils.writeField(env, "entityStore", previousStore, true);
       FieldUtils.writeField(env, "catalogManager", previousCatalogs, true);
@@ -3254,6 +3259,166 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testMetricTermRevisionPublication() throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var ident = NameIdentifier.of(schNs, SMODEL);
+    MetadataObject model =
+        MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL);
+    as(
+        "lakeOwner",
+        () -> {
+          manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+          manager.createTerm(LAKE, TermSpec.builder("Revenue").build());
+          var first = saveMetricTerms(SemanticModel.Status.PUBLISHED, new String[] {"Sales"});
+          long version = manager.getTerm(LAKE, "Sales").version();
+          var draft = saveMetricTerms(SemanticModel.Status.DRAFT, new String[] {"Revenue"});
+          assertEquals(
+              "Revenue",
+              models
+                  .getSemanticModelByIdentifier(ident, SemanticModelRevisionSelector.LATEST)
+                  .definition()
+                  .metrics()[0]
+                  .glossaryTerms()[0]);
+          assertEquals(
+              "Sales",
+              models
+                  .getSemanticModelByIdentifier(ident)
+                  .definition()
+                  .metrics()[0]
+                  .glossaryTerms()[0]);
+          assertEquals(
+              "Sales", manager.listMetricTerms(LAKE, model, "net_revenue", null).get(0).name());
+          assertEquals(version, manager.getTerm(LAKE, "Sales").version());
+          assertTrue(manager.listTermBindings(LAKE, "Revenue", null, null, null).isEmpty());
+          models.publishRevision(ident, draft.revision(), "lakeOwner");
+          assertEquals(
+              List.of(TermBinding.usedBy(model, "net_revenue")),
+              manager.listTermBindings(LAKE, "Revenue", null, null, null));
+          assertTrue(manager.listTermBindings(LAKE, "Sales", null, null, null).isEmpty());
+          assertEquals(version + 1, manager.getTerm(LAKE, "Sales").version());
+          assertEquals(
+              "Sales",
+              models
+                  .getSemanticModelByIdentifier(
+                      ident, SemanticModelRevisionSelector.numbered(first.revision()))
+                  .definition()
+                  .metrics()[0]
+                  .glossaryTerms()[0]);
+          manager.associateMetricTerms(LAKE, model, "net_revenue", new String[] {"Sales"}, null);
+          assertArrayEquals(
+              new String[] {"Revenue"},
+              models.getSemanticModelByIdentifier(ident).definition().metrics()[0].glossaryTerms());
+          saveMetricTerms(SemanticModel.Status.PUBLISHED, null);
+          assertEquals(2, manager.listMetricTerms(LAKE, model, "net_revenue", null).size());
+          saveMetricTerms(SemanticModel.Status.PUBLISHED, new String[0]);
+          assertTrue(manager.listMetricTerms(LAKE, model, "net_revenue", null).isEmpty());
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testMetricTermRevisionReplacesMetricsTogether() throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var model = MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL);
+    as(
+        "lakeOwner",
+        () -> {
+          manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+          manager.associateMetricTerms(LAKE, model, "active_users", new String[] {"Sales"}, null);
+          long initial = manager.getTerm(LAKE, "Sales").version();
+          SemanticModelEntity replacement =
+              semanticModel(ids.incrementAndGet(), SMODEL, List.of("net_revenue", "new_metric"));
+          Metric[] metrics = replacement.definition().metrics();
+          for (int i = 0; i < metrics.length; i++) {
+            metrics[i] =
+                Metric.builder()
+                    .withName(metrics[i].name())
+                    .withExpression(metrics[i].expression())
+                    .withGlossaryTerms(new String[] {"Sales"})
+                    .build();
+          }
+          var entity =
+              SemanticModelEntity.builder()
+                  .withId(replacement.id())
+                  .withName(SMODEL)
+                  .withNamespace(schNs)
+                  .withDefinition(
+                      SemanticModelDefinition.builder()
+                          .withDatasets(replacement.definition().datasets())
+                          .withMetrics(metrics)
+                          .build())
+                  .withAuditInfo(AUDIT_INFO)
+                  .build();
+          models.insertSemanticModel(entity, true);
+          assertEquals(initial + 1, manager.getTerm(LAKE, "Sales").version());
+          assertEquals(
+              Set.of(
+                  TermBinding.usedBy(model, "net_revenue"),
+                  TermBinding.usedBy(model, "new_metric")),
+              Set.copyOf(manager.listTermBindings(LAKE, "Sales", null, null, null)));
+          models.insertSemanticModel(entity, true);
+          assertEquals(initial + 1, manager.getTerm(LAKE, "Sales").version());
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testMetricTermRevisionRollback() throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var ident = NameIdentifier.of(schNs, SMODEL);
+    as(
+        "lakeOwner",
+        () -> {
+          manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+          manager.createTerm(LAKE, TermSpec.builder("Revenue").build());
+          manager.associateMetricTerms(
+              LAKE,
+              MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL),
+              "net_revenue",
+              new String[] {"Sales"},
+              null);
+          assertThrows(
+              NoSuchTermException.class,
+              () -> saveMetricTerms(SemanticModel.Status.PUBLISHED, new String[] {"Missing"}));
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> saveMetricTerms(SemanticModel.Status.DRAFT, new String[] {"Sales", " sales "}));
+          return null;
+        });
+    var draft =
+        as(
+            "lakeOwner",
+            () -> saveMetricTerms(SemanticModel.Status.DRAFT, new String[] {"Revenue"}));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "viewerWithTableRead",
+                () -> models.publishRevision(ident, draft.revision(), "viewerWithTableRead")));
+    assertEquals(
+        SemanticModel.Status.DRAFT,
+        models.getSemanticModelByIdentifier(ident, SemanticModelRevisionSelector.LATEST).status());
+    as(
+        "lakeOwner",
+        () -> {
+          assertTrue(manager.dropTerm(LAKE, "Revenue"));
+          assertThrows(
+              NoSuchTermException.class,
+              () -> models.publishRevision(ident, draft.revision(), "lakeOwner"));
+          return null;
+        });
+    assertEquals(1, models.getSemanticModelByIdentifier(ident).revision());
+    assertEquals(1, openManager.listTermBindings(LAKE, "Sales", null, null, null).size());
+    assertArrayEquals(
+        new String[] {"Revenue"},
+        models
+            .getSemanticModelByIdentifier(ident, SemanticModelRevisionSelector.LATEST)
+            .definition()
+            .metrics()[0]
+            .glossaryTerms());
+  }
+
+  @TestTemplate
   void testPublishingDraftRetiresRemovedMetricBinding() throws Exception {
     var models = SemanticModelMetaService.getInstance();
     var ident = NameIdentifier.of(schNs, SMODEL);
@@ -3296,6 +3461,34 @@ class TestGlossaryBindings extends TestJDBCBackend {
             .isEmpty());
     assertEquals(
         termVersion + 1, as("lakeOwner", () -> manager.getTerm(LAKE, "Revenue")).version());
+  }
+
+  private SemanticModelEntity saveMetricTerms(SemanticModel.Status status, String[] names)
+      throws Exception {
+    return SemanticModelMetaService.getInstance()
+        .updateSemanticModel(
+            NameIdentifier.of(schNs, SMODEL),
+            (SemanticModelEntity old) -> {
+              Metric[] metrics = old.definition().metrics();
+              metrics[0] =
+                  Metric.builder()
+                      .withName(metrics[0].name())
+                      .withExpression(metrics[0].expression())
+                      .withGlossaryTerms(names)
+                      .build();
+              return SemanticModelEntity.builder()
+                  .withId(old.id())
+                  .withName(old.name())
+                  .withNamespace(schNs)
+                  .withDefinition(
+                      SemanticModelDefinition.builder()
+                          .withDatasets(old.definition().datasets())
+                          .withMetrics(metrics)
+                          .build())
+                  .withAuditInfo(AUDIT_INFO)
+                  .withRevision(old.revision() + 1, status, null, null)
+                  .build();
+            });
   }
 
   private SemanticModelEntity semanticModel(long id, String name, List<String> metricNames) {

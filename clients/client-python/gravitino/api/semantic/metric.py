@@ -41,6 +41,7 @@ class Metric:
         datatype: Optional[DataType] = None,
         ai_context: Optional[AIContext] = None,
         custom_extensions: Optional[list[CustomExtension]] = None,
+        glossary_terms: Optional[list[str]] = None,
     ):
         Precondition.check_argument(
             name is not None and name != "", "name must not be null or empty"
@@ -50,6 +51,15 @@ class Metric:
         )
         check_no_none_elements("customExtensions", custom_extensions)
 
+        if glossary_terms is not None:
+            Precondition.check_argument(
+                isinstance(glossary_terms, list)
+                and all(
+                    isinstance(term, str) and term.strip() for term in glossary_terms
+                ),
+                "Glossary term names must not be blank",
+            )
+        self._glossary_terms = None if glossary_terms is None else list(glossary_terms)
         self._name = name
         self._expression = expression
         self._description = description
@@ -79,6 +89,10 @@ class Metric:
         """Returns the AI context, or `None` if it is not set."""
         return self._ai_context
 
+    def glossary_terms(self) -> Optional[list[str]]:
+        """Return saved term names, or None to preserve live bindings on publication."""
+        return None if self._glossary_terms is None else list(self._glossary_terms)
+
     def custom_extensions(self) -> Optional[list[CustomExtension]]:
         """Returns the custom extensions, or `None` if they are not set."""
         return (
@@ -94,6 +108,7 @@ class Metric:
             and self._description == other.description()
             and self._datatype == other.datatype()
             and self._ai_context == other.ai_context()
+            and self._glossary_terms == other.glossary_terms()
             and self._custom_extensions == other.custom_extensions()
         )
 
@@ -105,6 +120,7 @@ class Metric:
                 self._description,
                 self._datatype,
                 self._ai_context,
+                None if self._glossary_terms is None else tuple(self._glossary_terms),
                 (
                     None
                     if self._custom_extensions is None
@@ -117,6 +133,6 @@ class Metric:
         return (
             f"Metric(name={self._name!r}, expression={self._expression!r}, "
             f"description={self._description!r}, datatype={self._datatype!r}, "
-            f"aiContext={self._ai_context!r}, "
+            f"aiContext={self._ai_context!r}, glossaryTerms={self._glossary_terms!r}, "
             f"customExtensions={self._custom_extensions!r})"
         )

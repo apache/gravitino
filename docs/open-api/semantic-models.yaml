@@ -818,6 +818,16 @@ components:
           $ref: "#/components/schemas/SemanticModelDataType"
         aiContext:
           $ref: "#/components/schemas/AIContext"
+        glossaryTerms:
+          type: array
+          description: >-
+            Glossary term names saved in this revision. On activation, an explicit list
+            replaces live metric bindings. An empty list clears them. Omission preserves them.
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
         customExtensions:
           type: array
           description: >-
@@ -993,6 +1003,16 @@ components:
           $ref: "#/components/schemas/SemanticModelDataType"
         ai_context:
           $ref: "#/components/schemas/AIContext"
+        glossary_terms:
+          type: array
+          description: >-
+            Glossary term names saved in this revision. On activation, an explicit list
+            replaces live metric bindings. An empty list clears them. Omission preserves them.
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
         custom_extensions:
           type: array
           description: >-

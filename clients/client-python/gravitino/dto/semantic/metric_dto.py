@@ -69,6 +69,14 @@ class MetricDTO(SemanticJsonMixin):
         metadata=config(field_name="customExtensions", exclude=is_none),
     )
 
+    _glossary_terms: Optional[list[str]] = field(
+        default=None, metadata=config(field_name="glossaryTerms", exclude=is_none)
+    )
+
+    def glossary_terms(self) -> Optional[list[str]]:
+        """Return a copy of the metric term names saved with this revision."""
+        return None if self._glossary_terms is None else list(self._glossary_terms)
+
     def name(self) -> Optional[str]:
         """Returns the metric name."""
         return self._name
@@ -99,6 +107,7 @@ class MetricDTO(SemanticJsonMixin):
         ai_context = metric.ai_context()
         return MetricDTO(
             _name=metric.name(),
+            _glossary_terms=metric.glossary_terms(),
             _expression=ExpressionDTO.from_expression(metric.expression()),
             _description=metric.description(),
             _datatype=metric.datatype(),
@@ -117,6 +126,7 @@ class MetricDTO(SemanticJsonMixin):
         )
         return Metric(
             name=self._name,
+            glossary_terms=self.glossary_terms(),
             expression=self._expression.to_expression(),
             description=self._description,
             datatype=self._datatype,

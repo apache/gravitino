@@ -637,6 +637,10 @@ paths:
       operationId: associateMetricTerms
       tags: [glossary]
       summary: Update the glossary terms of a semantic-model metric
+      description: >-
+        Changes live bindings immediately without editing saved model revisions. Publishing
+        a revision with an explicit glossaryTerms array replaces these bindings. Omitting
+        the array preserves bindings on a retained metric.
       requestBody:
         required: true
         content:

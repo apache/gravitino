@@ -528,6 +528,32 @@ public class TestOssieDocumentConverter {
     assertTrue(exception.getMessage().contains("reserved for Gravitino properties"));
   }
 
+  @ParameterizedTest
+  @EnumSource(OssieFormat.class)
+  void testMetricGlossaryTermsRoundTrip(OssieFormat format) throws Exception {
+    for (String[] names : new String[][] {null, {}, {"Revenue", "Sales"}}) {
+      Metric metric =
+          Metric.builder()
+              .withName("total")
+              .withExpression(expression("ANSI_SQL", "SUM(amount)"))
+              .withGlossaryTerms(names)
+              .build();
+      var definition =
+          SemanticModelDefinition.builder()
+              .withDatasets(new Dataset[] {dataset()})
+              .withMetrics(new Metric[] {metric})
+              .build();
+      OssieDocument document =
+          OssieDocumentConverter.exportDocument(semanticModel(definition, Map.of()), format);
+      JsonNode output =
+          (format == OssieFormat.JSON ? JSON_MAPPER : YAML_MAPPER)
+              .readTree(document.content())
+              .at("/metrics/0");
+      assertEquals(names != null, output.has("glossary_terms"));
+      assertEquals(definition, OssieDocumentConverter.importDocument(document).definition());
+    }
+  }
+
   @Test
   public void testPreservesCustomDialectOnImportAndExport() throws Exception {
     Metric metric =

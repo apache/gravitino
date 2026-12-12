@@ -461,6 +461,25 @@ loaded = models.load_semantic_model(ident)
 </TabItem>
 </Tabs>
 
+### Save glossary terms with a metric
+
+Set `"glossaryTerms": ["Revenue", "Sales"]` on a metric in a native model definition.
+Use `glossary_terms: [Revenue, Sales]` in an Ossie document. The Java builder accepts
+`withGlossaryTerms(new String[] {"Revenue", "Sales"})` and Python accepts
+`glossary_terms=["Revenue", "Sales"]`.
+
+A draft stores the selected names. Reading or exporting that revision returns the saved
+names even if the live bindings change. For example, changing a metric from `Sales` to
+`Revenue` in a draft leaves the live `USED_BY` lookup on `Sales` until publication.
+The server resolves the names in the model's metalake and checks permissions again at
+publication. A missing term or a denied change rolls back the publication.
+
+Publishing a revision, including publishing on save, replaces the live bindings of each
+metric with an explicit list. An empty list removes all bindings. Omitting the field
+preserves existing bindings for a retained metric. The named metric binding endpoint
+updates live bindings immediately without changing saved revisions. Publishing a later
+explicit list replaces those edits.
+
 ### Discover Metrics in a Schema
 
 Use schema-level metric discovery to find metrics across the current definitions of Semantic

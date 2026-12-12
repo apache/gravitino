@@ -719,6 +719,138 @@ public final class GlossaryManager {
         });
   }
 
+  /**
+   * Validates explicit metric selections in the model write transaction. Only activation replaces
+   * live bindings. The caller holds the parent model and metric identity locks.
+   *
+   * @param model the model being saved or published
+   * @param ids the locked model and ancestor identities
+   * @param selections locked metric IDs mapped to their complete desired term names
+   * @param retired metric IDs scheduled for cleanup in the same transaction
+   * @param activate whether this snapshot becomes the active revision
+   */
+  public void reconcileMetricTerms(
+      NameIdentifier model,
+      NamespacedEntityId ids,
+      Map<Long, String[]> selections,
+      Set<Long> retired,
+      boolean activate) {
+    Preconditions.checkState(SqlSessions.hasActiveSession(), "Expected a model write transaction");
+    String lake = NameIdentifierUtil.getMetalake(model);
+    long lakeId = ids.namespaceIds()[0];
+    MetadataObject object = NameIdentifierUtil.toMetadataObject(model, EntityType.SEMANTIC_MODEL);
+    GlossaryBindingAccess scope =
+        GlossaryBindingAccess.forResolvedTarget(lake, authorizationEnabled, object, ids);
+    boolean canRead = scope.canReadTarget(object);
+    boolean canAdmin = scope.canAdminTarget(object);
+    if (!canRead && !canAdmin) {
+      throw new ForbiddenException(
+          "Caller lacks permission to modify bindings on %s", object.fullName());
+    }
+
+    // Group the diff by term so changing several metrics advances each term only once.
+    Map<String, Set<Long>> requested = new LinkedHashMap<>();
+    selections.forEach(
+        (metricId, names) -> {
+          for (String name : names) {
+            GlossaryTermNames.validate(name);
+            Preconditions.checkArgument(
+                requested
+                    .computeIfAbsent(GlossaryTermNames.key(name), ignored -> new HashSet<>())
+                    .add(metricId),
+                "Duplicate glossary term: %s",
+                name);
+          }
+        });
+    Map<String, Long> byName = terms.getIdsByKeys(lakeId, requested.keySet());
+    Map<Long, Set<Long>> current = new HashMap<>();
+    Set<Long> retiringTerms = new HashSet<>();
+    Set<Long> targets = new HashSet<>(selections.keySet());
+    targets.addAll(retired);
+    for (GlossaryTermBindingPO row : BINDINGS.listByTargets(lakeId, TargetType.METRIC, targets)) {
+      if (retired.contains(row.getTargetId())) {
+        retiringTerms.add(row.getTermId());
+      } else {
+        current.computeIfAbsent(row.getTermId(), ignored -> new HashSet<>()).add(row.getTargetId());
+      }
+    }
+    // Cleanup takes term locks too. Acquire the union in global order before changing any rows.
+    Set<Long> affected = new TreeSet<>(byName.values());
+    affected.addAll(current.keySet());
+    Set<Long> all = new HashSet<>(affected);
+    all.addAll(retiringTerms);
+    Map<Long, GlossaryTermEntity> locked =
+        terms.lockByIds(NamespaceUtil.ofGlossaryTerm(lake), lakeId, all);
+    GlossaryAccess access = accessForMetalake(lake);
+    Map<Long, Set<Long>> desired = new HashMap<>();
+    requested.forEach(
+        (key, metricIds) -> {
+          GlossaryTermEntity term = locked.get(byName.get(key));
+          if (term == null
+              || !key.equals(GlossaryTermNames.key(term.name()))
+              || !isTermVisible(term, access, null)) {
+            throw missingRelationRoot(NameIdentifierUtil.ofGlossaryTerm(lake, key));
+          }
+          desired.put(term.id(), metricIds);
+        });
+    for (long termId : affected) {
+      Set<Long> before = current.getOrDefault(termId, Set.of());
+      Set<Long> after = desired.getOrDefault(termId, Set.of());
+      if (before.equals(after)) {
+        continue;
+      }
+      GlossaryTermEntity term = locked.get(termId);
+      if (term == null || !isTermVisible(term, access, null)) {
+        throw new ForbiddenException("Cannot replace inaccessible metric bindings");
+      }
+      authorizeBinding(term, access, canRead, canAdmin);
+      if (!activate) {
+        continue;
+      }
+      if (policy.requiresApproval(lake)) {
+        throw new ForbiddenException(
+            "Changing bindings is disabled while publication requires approval");
+      }
+      for (long metricId : before) {
+        if (!after.contains(metricId)) {
+          Preconditions.checkState(
+              BINDINGS.remove(termId, TargetType.METRIC, metricId),
+              "Missing locked metric binding");
+        }
+      }
+      for (long metricId : after) {
+        if (!before.contains(metricId)) {
+          BINDINGS.add(lakeId, termId, TargetType.METRIC, metricId);
+        }
+      }
+      // The retirement path advances and audits terms that also lost a removed metric.
+      if (!retiringTerms.contains(termId)) {
+        GlossaryTermEntity updated = TermEdits.apply(term, new TermChange[0], true);
+        terms.advanceBindingRevision(lakeId, termId, term.version(), updated.auditInfo());
+      }
+    }
+  }
+
+  private static void authorizeBinding(
+      GlossaryTermEntity term,
+      GlossaryAccess termAccess,
+      boolean canReadObject,
+      boolean canAdminObject) {
+    // Visibility of a draft already required an edit check on this locked term.
+    if (canReadObject && (term.status() == GlossaryTerm.Status.DRAFT || termAccess.canEdit(term))) {
+      return;
+    }
+    if (canAdminObject) {
+      if (term.status() != GlossaryTerm.Status.APPROVED) {
+        throw new IllegalArgumentException(
+            "Object administrators can bind or unbind only APPROVED glossary terms");
+      }
+      return;
+    }
+    throw new ForbiddenException(
+        "Caller lacks permission to bind or unbind glossary term %s", term.name());
+  }
+
   private String[] associateTargetTerms(
       String metalake,
       MetadataObject targetObject,
@@ -793,20 +925,7 @@ public final class GlossaryManager {
               if (term == null || !termAccess.canRead(term) || !readable.test(term)) {
                 throw missingRelationRoot(termIdent);
               }
-              // Visibility of a draft already required an edit check on this locked term.
-              if (canReadObject
-                  && (term.status() == GlossaryTerm.Status.DRAFT || termAccess.canEdit(term))) {
-                continue;
-              }
-              if (canAdminObject) {
-                if (term.status() != GlossaryTerm.Status.APPROVED) {
-                  throw new IllegalArgumentException(
-                      "Object administrators can bind or unbind only APPROVED glossary terms");
-                }
-                continue;
-              }
-              throw new ForbiddenException(
-                  "Caller lacks permission to bind or unbind glossary term %s", term.name());
+              authorizeBinding(term, termAccess, canReadObject, canAdminObject);
             }
 
             // Cancel out terms appearing in both add and remove lists.
