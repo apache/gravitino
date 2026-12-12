@@ -22,6 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.junit.jupiter.api.Test;
 
@@ -112,5 +115,35 @@ public class TestFileSystemCacheKey {
 
     assertNotEquals(key, "not a FileSystemCacheKey");
     assertNotEquals(key, null);
+  }
+
+  @Test
+  public void testLoginSettingsAreComparedByContent() throws IOException {
+    UserGroupInformation ugi = UserGroupInformation.getCurrentUser();
+    // The key compares the maps by content, null values included.
+    Map<String, String> settings = new HashMap<>();
+    settings.put("authentication.type", "kerberos");
+    settings.put("authentication.kerberos.principal", null);
+
+    BaseGVFSOperations.FileSystemCacheKey key1 =
+        new BaseGVFSOperations.FileSystemCacheKey(
+            "hdfs", "namenode:8020", ugi, Collections.unmodifiableMap(new HashMap<>(settings)));
+    BaseGVFSOperations.FileSystemCacheKey key2 =
+        new BaseGVFSOperations.FileSystemCacheKey(
+            "hdfs", "namenode:8020", ugi, Collections.unmodifiableMap(new HashMap<>(settings)));
+    assertEquals(key1, key2);
+    assertEquals(key1.hashCode(), key2.hashCode());
+
+    settings.put("authentication.kerberos.principal", "svc@A.COM");
+    BaseGVFSOperations.FileSystemCacheKey key3 =
+        new BaseGVFSOperations.FileSystemCacheKey(
+            "hdfs", "namenode:8020", ugi, Collections.unmodifiableMap(new HashMap<>(settings)));
+    assertNotEquals(key1, key3);
+    assertNotEquals(key1.hashCode(), key3.hashCode());
+    // The three-argument key has no settings.
+    assertNotEquals(key1, new BaseGVFSOperations.FileSystemCacheKey("hdfs", "namenode:8020", ugi));
+    assertEquals(
+        Collections.emptyMap(),
+        new BaseGVFSOperations.FileSystemCacheKey("hdfs", "namenode:8020", ugi).loginSettings());
   }
 }
