@@ -577,14 +577,20 @@ pending-content rules are specified separately below.
   requiring effective content should read the published term after a write or inspect the
   publication result. Ordinary reads, search and traversal only see materialized definitions.
 - **Decisions** target the stable ID and exact submitted version. Further proposals against the
-  live term supersede the previous candidate. A conditional edit with the current candidate token
-  continues from that candidate. Until a proposed rename is published, edits to an already
-  published term use its live name. Unpublished ownership follows the registered creator ID.
-  Publication checks the base revision, referenced identities and reviewer read access to every
-  added or removed relationship endpoint under lock. It updates the definition, relationships
-  and published pointer in one transaction. Rejection keeps the previous published version. Existing definitions acquire
-  a baseline snapshot on first history access or mutation. Existing audit describes creation;
-  a baseline does not imply a reviewer decision. The extension supplies reviewer authorization.
+  live term supersede the previous candidate. A conditional edit with the current draft token
+  continues from that draft. A submitted candidate is frozen for review. An authorized reviewer
+  can return a current submission to draft, retaining its proposed definition and allocating a new
+  revision ID. If a peer changed a symmetric relationship, returning the submission fails with a
+  conflict and the reviewer can still reject it. The author can propose against the current term.
+  Until a proposed rename is published, edits to an already published term use its live name.
+  Unpublished ownership follows the registered creator ID. Publication checks the base published
+  content revision, referenced identities and reviewer read access to every added or removed
+  relationship endpoint under lock. It updates the definition, relationships and published pointer
+  in one transaction. Binding-only changes advance the live concurrency revision and leave the
+  candidate valid. Approval records the live version in the published snapshot so its revision token
+  matches the live term at publication. Rejection keeps the previous published version. Existing
+  definitions acquire a baseline snapshot on first history access or mutation. Baseline audit
+  information describes the original creation. The extension supplies reviewer authorization.
 - The server discovers a single `TermPublicationPolicy` using `ServiceLoader`. With no provider
   it publishes on save. Multiple providers fail startup. Approval actions are server extension points.
 - With approval enabled, an approved definition must go through deprecation before a manager
@@ -897,7 +903,7 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
   any update or no-op detection. A mismatch returns 409 `TermVersionConflictException` with no
   changes, increment or success event; malformed tokens return 400. A hidden or missing root
   still returns 404 before any token comparison or disclosure. Clients reload, reconcile and
-  explicitly resubmit rather than blindly retrying a stale replacement list. A matching no-op
+  explicitly resubmit rather than blindly retrying a stale replacement list. An accepted no-op
   succeeds without changing either version or token. Java/Python clients expose conditional-alter
   overloads; unsupported implementations fail before writes rather than ignoring the condition.
   Tokens are concurrency guards, not credentials. Step 2 proposals likewise record their base

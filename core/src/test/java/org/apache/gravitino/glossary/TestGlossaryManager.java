@@ -38,6 +38,9 @@ import java.util.stream.IntStream;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.GravitinoEnv;
+import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
@@ -105,6 +108,190 @@ class TestGlossaryManager extends TestJDBCBackend {
     return new GlossaryManager(ids::incrementAndGet, false, policy);
   }
 
+  private GlossaryTermEntity returnToDraft(GlossaryManager gated, GlossaryTermEntity submitted) {
+    TermPublication draft =
+        gated.returnCandidateToDraft(LAKE, submitted.id(), submitted.publication().revisionId());
+    return gated.getTermRevision(LAKE, submitted.id(), draft.revisionId()).term();
+  }
+
+  @TestTemplate
+  void testReturnSubmittedCandidateToDraft() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity submitted =
+        gated.createTerm(LAKE, TermSpec.builder("original").withDefinition("proposal").build());
+    long id = submitted.id();
+    long revision = submitted.publication().revisionId();
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () -> gated.alterTerm(LAKE, "original", TermChange.rename("changed")));
+    Assertions.assertThrows(
+        ForbiddenException.class, () -> manager.returnCandidateToDraft(LAKE, id, revision));
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () -> gated.returnCandidateToDraft(LAKE, id, revision + 1));
+    Assertions.assertEquals(List.of(revision), gated.listTermRevisions(LAKE, id));
+
+    GlossaryTermEntity draft = returnToDraft(gated, submitted);
+    Assertions.assertEquals(TermPublication.State.DRAFT, draft.publication().state());
+    Assertions.assertEquals("proposal", draft.definition());
+    Assertions.assertNull(draft.publication().publishedRevisionId());
+    Assertions.assertEquals(
+        draft.publication().revisionId(), draft.publication().candidateRevisionId());
+    Assertions.assertEquals(
+        TermPublication.State.SUPERSEDED,
+        gated.getTermRevision(LAKE, id, revision).term().publication().state());
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () -> gated.returnCandidateToDraft(LAKE, id, draft.publication().revisionId()));
+    Assertions.assertThrows(
+        TermVersionConflictException.class, () -> gated.rejectCandidate(LAKE, id, revision));
+    GlossaryTermEntity edited =
+        gated.alterTerm(LAKE, "original", draft.revisionToken(), TermChange.rename("changed"));
+    Assertions.assertThrows(
+        TermVersionConflictException.class, () -> gated.publishCandidate(LAKE, id, revision));
+    gated.publishCandidate(LAKE, id, edited.publication().revisionId());
+    Assertions.assertEquals(id, manager.getTerm(LAKE, "changed").id());
+  }
+
+  @TestTemplate
+  void testCandidateSurvivesBindingRevisions() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "catalog");
+    MetadataObject asset = MetadataObjects.of(null, "catalog", MetadataObject.Type.CATALOG);
+    GlossaryTermEntity live = manager.createTerm(LAKE, TermSpec.builder("term").build());
+    String[] names = {live.name()};
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity draft =
+        gated.alterTerm(
+            LAKE,
+            live.name(),
+            TermChange.updateDefinition("proposal"),
+            TermChange.setStatus(GlossaryTerm.Status.DRAFT));
+    manager.associateTerms(LAKE, asset, names, null);
+    GlossaryTermEntity edited =
+        gated.alterTerm(
+            LAKE,
+            live.name(),
+            draft.revisionToken(),
+            TermChange.setProperty("key", "value"),
+            TermChange.setStatus(GlossaryTerm.Status.DRAFT));
+    manager.associateTerms(LAKE, asset, null, names);
+    TermPublication submitted =
+        gated.submitDraft(LAKE, live.id(), edited.publication().revisionId());
+    manager.associateTerms(LAKE, asset, names, null);
+    long boundVersion = manager.getTerm(LAKE, live.name()).version();
+    Assertions.assertEquals(live.version() + 3, boundVersion);
+    GlossaryManager filtered = gated.withTermVisibility(t -> t.version() != boundVersion + 1);
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () -> filtered.publishCandidate(LAKE, live.id(), submitted.revisionId()));
+    GlossaryManager visiblePublishedVersion =
+        gated.withTermVisibility(
+            t ->
+                t.publication() == null
+                    || t.publication().state() != TermPublication.State.PUBLISHED
+                    || t.version() == boundVersion + 1);
+    visiblePublishedVersion.publishCandidate(LAKE, live.id(), submitted.revisionId());
+    GlossaryTermEntity published = manager.getTerm(LAKE, live.name());
+    Assertions.assertEquals("proposal", published.definition());
+    Assertions.assertEquals("value", published.properties().get("key"));
+    Assertions.assertEquals(boundVersion + 1, published.version());
+    Assertions.assertEquals(live.id(), manager.listObjectTerms(LAKE, asset, null).get(0).id());
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    TermDTO history = views.getTermRevision(LAKE, live.name(), submitted.revisionId());
+    Assertions.assertEquals(published.revisionToken(), history.getRevisionToken());
+    GlossaryTermEntity unchanged =
+        manager.alterTerm(
+            LAKE, live.name(), history.getRevisionToken(), TermChange.updateDefinition("proposal"));
+    Assertions.assertEquals(published.revisionToken(), unchanged.revisionToken());
+
+    manager.associateTerms(LAKE, asset, null, names);
+    Assertions.assertEquals(
+        history.getRevisionToken(),
+        views.getTermRevision(LAKE, live.name(), submitted.revisionId()).getRevisionToken());
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () ->
+            manager.alterTerm(
+                LAKE,
+                live.name(),
+                history.getRevisionToken(),
+                TermChange.updateDefinition("later")));
+  }
+
+  @TestTemplate
+  void testReturnToDraftAfterPeerChangesRelated() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryTermEntity live = manager.createTerm(LAKE, TermSpec.builder("term").build());
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity submitted =
+        gated.alterTerm(LAKE, live.name(), TermChange.updateDefinition("proposal"));
+    long revision = submitted.publication().revisionId();
+    manager.createTerm(LAKE, TermSpec.builder("peer").withRelated(live.name()).build());
+    List<Long> history = gated.listTermRevisions(LAKE, live.id());
+
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () -> gated.returnCandidateToDraft(LAKE, live.id(), revision));
+    Assertions.assertEquals(history, gated.listTermRevisions(LAKE, live.id()));
+    Assertions.assertEquals(
+        TermPublication.State.SUBMITTED,
+        gated.getTermRevision(LAKE, live.id(), revision).term().publication().state());
+    Assertions.assertEquals(
+        TermPublication.State.REJECTED, gated.rejectCandidate(LAKE, live.id(), revision).state());
+  }
+
+  @TestTemplate
+  void testPublishedDefinitionChangeSupersedesCandidate() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    GlossaryTermEntity live = manager.createTerm(LAKE, TermSpec.builder("term").build());
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity submitted =
+        gated.alterTerm(LAKE, live.name(), TermChange.updateDefinition("proposal"));
+    long revision = submitted.publication().revisionId();
+    manager.alterTerm(LAKE, live.name(), TermChange.updateDefinition("new live definition"));
+
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () -> gated.publishCandidate(LAKE, live.id(), revision));
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () -> gated.returnCandidateToDraft(LAKE, live.id(), revision));
+    Assertions.assertEquals(
+        TermPublication.State.SUPERSEDED,
+        gated.getTermRevision(LAKE, live.id(), revision).term().publication().state());
+    Assertions.assertEquals("new live definition", manager.getTerm(LAKE, live.name()).definition());
+  }
+
+  @TestTemplate
+  void testSubmittedCandidateSurvivesBoundAssetDeletion() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    createAndInsertCatalog(LAKE, "asset");
+    MetadataObject asset = MetadataObjects.of(null, "asset", MetadataObject.Type.CATALOG);
+    GlossaryTermEntity live = manager.createTerm(LAKE, TermSpec.builder("term").build());
+    manager.associateTerms(LAKE, asset, new String[] {live.name()}, null);
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity submitted =
+        gated.alterTerm(LAKE, live.name(), TermChange.updateDefinition("reviewed"));
+    Assertions.assertTrue(
+        backend.delete(NameIdentifier.of(LAKE, "asset"), EntityType.CATALOG, true));
+    long version = manager.getTerm(LAKE, live.name()).version();
+    Assertions.assertEquals(live.version() + 2, version);
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () ->
+            gated.alterTerm(
+                LAKE,
+                live.name(),
+                submitted.revisionToken(),
+                TermChange.updateDefinition("other")));
+    gated.publishCandidate(LAKE, live.id(), submitted.publication().revisionId());
+    GlossaryTermEntity published = manager.getTerm(LAKE, live.name());
+    Assertions.assertEquals("reviewed", published.definition());
+    Assertions.assertEquals(version + 1, published.version());
+  }
+
   @TestTemplate
   void testInitialContainmentIsSavedWithCandidateUntilPublication() throws IOException {
     createAndInsertMakeLake(LAKE);
@@ -160,7 +347,8 @@ class TestGlossaryManager extends TestJDBCBackend {
             LAKE,
             original.name(),
             TermChange.addContains("Part"),
-            TermChange.setReplacement("Next"));
+            TermChange.setReplacement("Next"),
+            TermChange.setStatus(GlossaryTerm.Status.DRAFT));
     GlossaryManager restricted =
         gated.withTermVisibility(endpoint -> !endpoint.name().equals("Next"));
     Assertions.assertThrows(
@@ -225,7 +413,8 @@ class TestGlossaryManager extends TestJDBCBackend {
         manager.createTerm(
             LAKE, TermSpec.builder("Old").withStatus(GlossaryTerm.Status.DEPRECATED).build());
     manager.createTerm(LAKE, TermSpec.builder("Next").build());
-    GlossaryTermEntity pending = gated.alterTerm(LAKE, "Old", TermChange.setReplacement("Next"));
+    GlossaryTermEntity pending =
+        returnToDraft(gated, gated.alterTerm(LAKE, "Old", TermChange.setReplacement("Next")));
     Assertions.assertTrue(manager.dropTerm(LAKE, "Next"));
     manager.createTerm(LAKE, TermSpec.builder("Next").build());
 
@@ -237,7 +426,7 @@ class TestGlossaryManager extends TestJDBCBackend {
                     LAKE, "Old", pending.revisionToken(), TermChange.updateDefinition("edited")));
     Assertions.assertEquals("Referenced term is no longer visible", missing.getMessage());
     Assertions.assertEquals(
-        TermPublication.State.SUBMITTED,
+        TermPublication.State.DRAFT,
         gated
             .getTermRevision(LAKE, old.id(), pending.publication().revisionId())
             .term()
@@ -322,12 +511,18 @@ class TestGlossaryManager extends TestJDBCBackend {
         NoSuchTermException.class, () -> approvedOnly.publishCandidate(LAKE, submitted.id(), 1L));
     Assertions.assertThrows(
         NoSuchTermException.class, () -> approvedOnly.rejectCandidate(LAKE, submitted.id(), 1L));
+    Assertions.assertThrows(
+        NoSuchTermException.class,
+        () -> submittedOnly.returnCandidateToDraft(LAKE, submitted.id(), 1L));
+    GlossaryTermEntity editable =
+        gated.createTerm(
+            LAKE, TermSpec.builder("editable").withStatus(GlossaryTerm.Status.DRAFT).build());
     GlossaryManager filtered = gated.withTermVisibility(term -> !term.name().equals("hidden"));
     Assertions.assertThrows(
         NoSuchTermException.class,
         () ->
             filtered.alterTerm(
-                LAKE, "candidate", submitted.revisionToken(), TermChange.rename("hidden")));
+                LAKE, "editable", editable.revisionToken(), TermChange.rename("hidden")));
     Assertions.assertEquals(List.of(1L), gated.listTermRevisions(LAKE, submitted.id()));
     gated.publishCandidate(LAKE, submitted.id(), 1L);
     Assertions.assertEquals("candidate", manager.getTerm(LAKE, "candidate").name());
@@ -487,14 +682,21 @@ class TestGlossaryManager extends TestJDBCBackend {
 
     GlossaryTermViews filtered =
         new GlossaryTermViews(gated.withTermVisibility(t -> !t.name().equals("next-parent")));
+    TermPublication returned =
+        gated.returnCandidateToDraft(LAKE, id, proposed.getPublication().getRevisionId());
+    String draftToken =
+        gated.getTermRevision(LAKE, id, returned.revisionId()).term().revisionToken();
     TermDTO continued =
         filtered.alterTerm(
             LAKE,
             "root",
-            proposed.getRevisionToken(),
-            new TermChange[] {TermChange.updateDefinition("proposed")});
+            draftToken,
+            new TermChange[] {
+              TermChange.updateDefinition("proposed"),
+              TermChange.setStatus(GlossaryTerm.Status.DRAFT)
+            });
     Assertions.assertArrayEquals(new String[0], continued.getBroader());
-    Assertions.assertEquals(proposed.getRevisionToken(), continued.getRevisionToken());
+    Assertions.assertEquals(draftToken, continued.getRevisionToken());
 
     TermDTO draft =
         reviewed.createTerm(
@@ -1063,7 +1265,11 @@ class TestGlossaryManager extends TestJDBCBackend {
         manager.createTerm(LAKE, TermSpec.builder("Child").withDefinition("live").build());
     GlossaryManager gated = approvalManager();
     GlossaryTermEntity first =
-        gated.alterTerm(LAKE, "Child", TermChange.updateDefinition("pending"));
+        gated.alterTerm(
+            LAKE,
+            "Child",
+            TermChange.updateDefinition("pending"),
+            TermChange.setStatus(GlossaryTerm.Status.DRAFT));
     String token =
         gated
             .getTermRevision(LAKE, term.id(), first.publication().revisionId())
@@ -1123,7 +1329,12 @@ class TestGlossaryManager extends TestJDBCBackend {
     createAndInsertMakeLake(LAKE);
     GlossaryManager gated = approvalManager();
     manager.createTerm(LAKE, TermSpec.builder("parent").build());
-    gated.createTerm(LAKE, TermSpec.builder("child").withBroader("parent").build());
+    gated.createTerm(
+        LAKE,
+        TermSpec.builder("child")
+            .withBroader("parent")
+            .withStatus(GlossaryTerm.Status.DRAFT)
+            .build());
     manager.alterTerm(LAKE, "parent", TermChange.rename("private-name"));
     GlossaryManager restricted =
         gated.withTermVisibility(term -> !term.name().equals("private-name"));
@@ -1152,15 +1363,16 @@ class TestGlossaryManager extends TestJDBCBackend {
     Assertions.assertEquals(TermPublication.State.SUBMITTED, submitted.getPublication().getState());
     Assertions.assertNull(submitted.getPublication().getPublishedRevisionId());
     Assertions.assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "child"));
+    GlossaryTermEntity draft = returnToDraft(gated, child);
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () ->
-            gated.alterTerm(LAKE, "child", child.revisionToken(), TermChange.addBroader("parent")));
+            gated.alterTerm(LAKE, "child", draft.revisionToken(), TermChange.addBroader("parent")));
     GlossaryTermEntity addThenRemove =
         gated.alterTerm(
             LAKE,
             "child",
-            child.revisionToken(),
+            draft.revisionToken(),
             TermChange.addBroader("parent"),
             TermChange.removeBroader("parent"),
             TermChange.removeBroader("parent"),
@@ -1168,12 +1380,13 @@ class TestGlossaryManager extends TestJDBCBackend {
     Assertions.assertThrows(
         NoSuchTermException.class,
         () -> gated.publishCandidate(LAKE, child.id(), addThenRemove.publication().revisionId()));
+    GlossaryTermEntity repairDraft = returnToDraft(gated, addThenRemove);
     manager.dropTerm(LAKE, "peer");
     GlossaryTermEntity repaired =
         gated.alterTerm(
             LAKE,
             "child",
-            addThenRemove.revisionToken(),
+            repairDraft.revisionToken(),
             TermChange.removeBroader("parent"),
             TermChange.removeRelated("peer"),
             TermChange.removeRelated("peer"));
@@ -1291,7 +1504,7 @@ class TestGlossaryManager extends TestJDBCBackend {
         TermPublication.State.DRAFT,
         gated.getTermRevision(LAKE, unpublished.id(), 1).term().publication().state());
 
-    // Continuing a candidate fails fast when a live symmetric RELATED edge changed.
+    // Submitted content stays frozen even if a peer changes a symmetric RELATED edge.
     GlossaryTermEntity root = manager.createTerm(LAKE, TermSpec.builder("root").build());
     GlossaryTermEntity cand = gated.alterTerm(LAKE, "root", TermChange.updateDefinition("pending"));
     manager.createTerm(LAKE, TermSpec.builder("neighbor").withRelated("root").build());
@@ -1301,7 +1514,7 @@ class TestGlossaryManager extends TestJDBCBackend {
             gated.alterTerm(LAKE, "root", cand.revisionToken(), TermChange.setProperty("a", "b")));
     Assertions.assertEquals(List.of(2L, 1L), gated.listTermRevisions(LAKE, root.id()));
 
-    // Submitting a saved draft fails fast when a live symmetric RELATED edge changed.
+    // Editing or submitting a saved draft fails if a peer changed a symmetric RELATED edge.
     GlossaryTermEntity draftRoot = manager.createTerm(LAKE, TermSpec.builder("draftRoot").build());
     GlossaryTermEntity savedDraft =
         gated.alterTerm(
@@ -1310,6 +1523,11 @@ class TestGlossaryManager extends TestJDBCBackend {
             TermChange.updateDefinition("drafted"),
             TermChange.setStatus(GlossaryTerm.Status.DRAFT));
     manager.createTerm(LAKE, TermSpec.builder("peerOfDraft").withRelated("draftRoot").build());
+    Assertions.assertThrows(
+        TermVersionConflictException.class,
+        () ->
+            gated.alterTerm(
+                LAKE, "draftRoot", savedDraft.revisionToken(), TermChange.setProperty("a", "b")));
     Assertions.assertThrows(
         TermVersionConflictException.class,
         () -> gated.submitDraft(LAKE, draftRoot.id(), savedDraft.publication().revisionId()));
