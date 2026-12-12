@@ -302,6 +302,13 @@ public class ConfigEntry<T> {
       }
     }
 
+    // when the config key (and its deprecated alternatives) are absent, look up the
+    // credential store using the key name itself as alias. This runs before default values so a
+    // secret in JCEKS always takes precedence over a built-in default.
+    if (value == null) {
+      value = JceksResolver.resolveMissingKey(key, properties);
+    }
+
     if (value == null) {
       if (defaultValue != null) {
         return defaultValue;

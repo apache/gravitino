@@ -57,6 +57,26 @@ public class IdpRESTFeature implements Feature {
   /** Environment variable for the initial password of configured service admins. */
   public static final String INITIAL_ADMIN_PASSWORD_ENV = "GRAVITINO_INITIAL_ADMIN_PASSWORD";
 
+  /** Alias used in the Hadoop credential store for the initial admin password. */
+  private static final String INITIAL_ADMIN_SECRET_ALIAS = "INITIAL_ADMIN_PASSWORD";
+
+  /**
+   * Resolve the initial admin password without exposing it in config file or process arguments.
+   * Priority: Hadoop credential store (JCEKS) alias -> legacy env var.
+   */
+  private static String resolveInitialAdminPassword(Config config) {
+    try {
+      String fromStore = org.apache.gravitino.config.JceksResolver.readCredential(
+          INITIAL_ADMIN_SECRET_ALIAS, config.getConfigsWithPrefix(""));
+      if (fromStore != null) {
+        return fromStore;
+      }
+    } catch (Exception e) {
+      LOG.warn("Failed to read initial admin password from credential store", e);
+    }
+    return System.getenv(INITIAL_ADMIN_PASSWORD_ENV);
+  }
+
   @Override
   public boolean configure(FeatureContext context) {
     GravitinoEnv env = GravitinoEnv.getInstance();
@@ -66,7 +86,7 @@ public class IdpRESTFeature implements Feature {
 
     try {
       IdpUserGroupManager manager = IdpUserGroupManager.getInstance(config, env.idGenerator());
-      manager.initializeConfiguredServiceAdmins(config, System.getenv(INITIAL_ADMIN_PASSWORD_ENV));
+      manager.initializeConfiguredServiceAdmins(config, resolveInitialAdminPassword(config));
       LOG.info("Initialized built-in IdP service admins");
     } catch (IOException e) {
       throw new IllegalStateException("Failed to initialize built-in IdP service admins", e);

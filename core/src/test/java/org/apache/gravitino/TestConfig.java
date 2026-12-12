@@ -28,6 +28,7 @@ import java.util.Optional;
 import java.util.Properties;
 import org.apache.gravitino.config.ConfigBuilder;
 import org.apache.gravitino.config.ConfigEntry;
+import org.apache.gravitino.config.JceksResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -186,5 +187,40 @@ public class TestConfig {
           config.set(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_MAX_IDLE_CONNECTIONS, 0);
           config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_MAX_IDLE_CONNECTIONS);
         });
+  }
+
+  @Test
+  public void testAbsentKeyResolvesFromCredentialStore() {
+    // Hive-style: an absent config key is looked up in the credential store by key name.
+    JceksResolver.setCredentialReaderForTest(
+        (alias, providerPath) -> "jdbc-secret".equals(alias) ? "from-jceks" : null);
+    try {
+      ConfigEntry<String> entry =
+          new ConfigBuilder("jdbc-secret").stringConf().createWithDefault("default-value");
+      Map<String, String> props = new HashMap<>();
+      // Key absent -> credential store wins over the built-in default.
+      Assertions.assertEquals("from-jceks", entry.readFrom(props));
+
+      // Present key -> config value wins, no credential lookup.
+      props.put("jdbc-secret", "from-config");
+      Assertions.assertEquals("from-config", entry.readFrom(props));
+    } finally {
+      JceksResolver.setCredentialReaderForTest(null);
+    }
+  }
+
+  @Test
+  public void testGetRawStringAbsentKeyResolvesFromCredentialStore() {
+    JceksResolver.setCredentialReaderForTest(
+        (alias, providerPath) -> "secret.key".equals(alias) ? "raw-from-jceks" : null);
+    try {
+      Config config = new Config(false) {};
+      Assertions.assertEquals("raw-from-jceks", config.getRawString("secret.key"));
+      Assertions.assertEquals(
+          "raw-from-jceks", config.getRawString("secret.key", "fallback"));
+      Assertions.assertEquals("fallback", config.getRawString("other.key", "fallback"));
+    } finally {
+      JceksResolver.setCredentialReaderForTest(null);
+    }
   }
 }
