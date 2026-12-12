@@ -325,35 +325,62 @@ tasks {
     val versions = project.findProperty("lanceRayVersions") as? String
     val keepGoing = project.hasProperty("lanceRayKeepGoing")
     // Bootstrap interpreter resolution (lowest to highest priority):
-    //   1. system `python3` on PATH (final fallback)
-    //   2. miniforge plugin's conda env (set up by `pythonPlugin {}` block
-    //      above), if its `python` exists. This keeps the matrix consistent
-    //      with the python toolchain the rest of the python client uses.
+    //   1. system `python3` on PATH (fallback on unsupported OSes)
+    //   2. miniforge managed Python matching `pythonVersion` (reuses the
+    //      plugin's conda env if present, otherwise creates a dedicated
+    //      bootstrap env via `miniforgeSetup` without triggering `envSetup`'s
+    //      full dev-dependency install and lint pipeline)
     //   3. `-PlanceRayPython=/path/to/python` explicit override.
     //
-    // The matrix script provisions its own per-version venvs from this
-    // interpreter, so all that's required is a Python 3 with the `venv`
-    // module — the choice does not affect what lance-ray sees at runtime.
+    // The matrix script creates per-version venvs from this interpreter, so
+    // its Python version is the version pip enforces against `lance-ray`'s
+    // `Requires-Python` constraint.
     val pythonVersion = project.rootProject.extra["pythonVersion"].toString()
     val osDir = when {
       org.gradle.internal.os.OperatingSystem.current().isMacOsX -> "MacOSX"
       org.gradle.internal.os.OperatingSystem.current().isLinux -> "Linux"
       else -> null
     }
-    val condaPython = osDir?.let {
-      file("${project.rootDir}/.gradle/python/$it/Miniforge3/envs/python-$pythonVersion/bin/python")
-    }
     val explicitPython =
       (project.findProperty("lanceRayPython") as? String)?.takeIf { it.isNotBlank() }
-    val pythonExecutable = when {
-      explicitPython != null -> explicitPython
-      condaPython != null && condaPython.exists() -> condaPython.absolutePath
-      else -> "python3"
+    val miniforgeDir = osDir?.let {
+      project.file("${project.rootDir}/.gradle/python/$it/Miniforge3")
     }
+    val condaPython = miniforgeDir?.resolve("envs/python-$pythonVersion/bin/python")
+    val condaExecutable = miniforgeDir?.resolve("bin/conda")
+    val bootstrapEnvDir =
+      project.layout.buildDirectory.dir("lance-ray-matrix-python-$pythonVersion").get().asFile
+    val bootstrapPython = bootstrapEnvDir.resolve("bin/python")
+
+    if (explicitPython == null && osDir != null) {
+      dependsOn("miniforgeSetup")
+    }
+
     val script = projectDir.resolve("scripts/run_lance_ray_matrix.py")
     val gravitinoHome = file("${project.rootDir}/distribution/package")
 
     doLast {
+      val pythonExecutable = when {
+        explicitPython != null -> explicitPython
+        condaPython != null && condaPython.exists() -> condaPython.absolutePath
+        condaExecutable != null -> {
+          if (!bootstrapPython.exists()) {
+            if (bootstrapEnvDir.exists()) {
+              bootstrapEnvDir.deleteRecursively()
+            }
+            project.exec {
+              executable = condaExecutable.absolutePath
+              args = listOf(
+                "create", "--prefix", bootstrapEnvDir.absolutePath,
+                "python=$pythonVersion", "--yes"
+              )
+            }
+          }
+          bootstrapPython.absolutePath
+        }
+        else -> "python3"
+      }
+
       gravitinoServer("start")
       try {
         val matrixArgs = mutableListOf(

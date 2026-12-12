@@ -54,6 +54,7 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -94,6 +95,34 @@ LANCE_REST_CONF = Path("conf") / "gravitino.conf"
 LANCE_REST_METALAKE_BINDING = (
     "gravitino.lance-rest.gravitino-metalake = lance_ray_test_metalake"
 )
+_SAFE_VERSION_COMPONENT_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._+!-]*[A-Za-z0-9])?$"
+)
+
+
+def _validate_version_component(version: str) -> None:
+    """Reject versions that are not a single safe path component."""
+    if not _SAFE_VERSION_COMPONENT_RE.fullmatch(version):
+        raise ValueError(
+            f"invalid lance-ray version {version!r}: "
+            "must be a single safe path component"
+        )
+
+
+def venv_dir_for_version(matrix_dir: Path, version: str) -> Path:
+    """Return the per-version venv path constrained directly under ``matrix_dir``."""
+    _validate_version_component(version)
+    resolved_root = matrix_dir.resolve()
+    venv_dir = resolved_root / f".venv-{version}"
+    if venv_dir.is_symlink():
+        raise ValueError(
+            f"refusing to use symlinked venv path {venv_dir} for version {version!r}"
+        )
+    if venv_dir.parent != resolved_root or venv_dir.resolve().parent != resolved_root:
+        raise ValueError(
+            f"lance-ray version {version!r} resolves outside {resolved_root}"
+        )
+    return venv_dir
 
 
 @dataclass
@@ -121,7 +150,7 @@ def parse_version_specs(
     ``<lance-ray-version>=<lance-namespace-version>``. An entry without a
     pairing falls back to ``default_lance_namespace_spec``, so the plain
     ``--versions 0.4.2,0.3.0`` form keeps working. Blank entries are ignored;
-    a malformed or repeated entry raises :class:`ValueError`.
+    a malformed, unsafe, or repeated entry raises :class:`ValueError`.
     """
     specs: List[VersionSpec] = []
     seen = set()
@@ -134,6 +163,7 @@ def parse_version_specs(
         lance_namespace_version = lance_namespace_version.strip()
         if not version:
             raise ValueError(f"missing lance-ray version in entry {entry!r}")
+        _validate_version_component(version)
         if separator and not lance_namespace_version:
             raise ValueError(
                 f"missing lance-namespace version after '=' in entry {entry!r}"
@@ -217,14 +247,65 @@ def run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=False, **kwargs)
 
 
+def python_minor_version(python: str) -> tuple[int, int] | None:
+    """Return ``(major, minor)`` for a Python executable, or ``None`` if unusable."""
+    try:
+        result = subprocess.run(
+            [
+                python,
+                "-c",
+                "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')",
+            ],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        stdout = result.stdout.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return None
+    parts = stdout.split(".")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        return None
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+
+
 def ensure_venv(python: str, venv_dir: Path) -> Path:
-    """Create the venv if it doesn't already exist. Returns the venv python path."""
+    """Create the venv if missing or built with a different Python minor version."""
+    expected_version = python_minor_version(python)
+    if expected_version is None:
+        raise RuntimeError(f"Bootstrap Python interpreter is not runnable: {python}")
+
     venv_python = venv_dir / "bin" / "python"
-    if not venv_python.exists():
-        venv_dir.parent.mkdir(parents=True, exist_ok=True)
-        rc = run([python, "-m", "venv", str(venv_dir)]).returncode
-        if rc != 0:
-            raise RuntimeError(f"Failed to create venv at {venv_dir}")
+    if venv_python.exists():
+        existing_version = python_minor_version(str(venv_python))
+        if existing_version == expected_version:
+            return venv_python
+        existing_desc = (
+            f"{existing_version[0]}.{existing_version[1]}"
+            if existing_version is not None
+            else "unknown"
+        )
+        print(
+            f"[matrix] recreating {venv_dir}: existing venv Python "
+            f"{existing_desc} does not match bootstrap Python "
+            f"{expected_version[0]}.{expected_version[1]}"
+        )
+        shutil.rmtree(venv_dir)
+    elif venv_dir.exists():
+        print(f"[matrix] recreating {venv_dir}: missing or broken venv python")
+        shutil.rmtree(venv_dir)
+
+    venv_dir.parent.mkdir(parents=True, exist_ok=True)
+    rc = run([python, "-m", "venv", str(venv_dir)]).returncode
+    if rc != 0:
+        raise RuntimeError(f"Failed to create venv at {venv_dir}")
     return venv_python
 
 
@@ -430,6 +511,18 @@ def main() -> int:
         )
         return 2
 
+    bootstrap_version = python_minor_version(args.python)
+    if bootstrap_version is None:
+        print(
+            f"Bootstrap Python interpreter is not runnable: {args.python}",
+            file=sys.stderr,
+        )
+        return 2
+    print(
+        f"[matrix] bootstrap python: {args.python} "
+        f"(Python {bootstrap_version[0]}.{bootstrap_version[1]})"
+    )
+
     conf_path = gravitino_home / LANCE_REST_CONF
     original_binding_count = count_lance_rest_binding(conf_path)
     results: List[VersionResult] = []
@@ -440,8 +533,8 @@ def main() -> int:
                 f"\n========== lance-ray=={version} "
                 f"({spec.lance_namespace_spec}) =========="
             )
-            venv_dir = matrix_dir / f".venv-{version}"
             try:
+                venv_dir = venv_dir_for_version(matrix_dir, version)
                 venv_python = ensure_venv(args.python, venv_dir)
                 install_deps(
                     venv_python,
