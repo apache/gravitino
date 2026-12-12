@@ -205,8 +205,8 @@ public final class GlossaryTermViews {
   }
 
   /**
-   * Returns visible direct terms and the matching children of a table or semantic model. Target
-   * authorization, status and nested domain visibility are evaluated within the binding read
+   * Returns visible direct terms and the matching children of a table, view or semantic model.
+   * Target authorization, status and nested domain visibility are evaluated within the binding read
    * snapshot.
    *
    * @throws IllegalArgumentException when the target does not support the requested expansion

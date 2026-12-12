@@ -132,6 +132,7 @@ public final class GlossaryInvariants {
                   + "   WHEN 'CATALOG' THEN (SELECT c.catalog_id FROM catalog_meta c WHERE c.catalog_id=b.target_id AND c.metalake_id=b.metalake_id AND c.deleted_at=0)"
                   + "   WHEN 'SCHEMA' THEN (SELECT s.schema_id FROM schema_meta s WHERE s.schema_id=b.target_id AND s.metalake_id=b.metalake_id AND s.deleted_at=0)"
                   + "   WHEN 'TABLE' THEN (SELECT tb.table_id FROM table_meta tb WHERE tb.table_id=b.target_id AND tb.metalake_id=b.metalake_id AND tb.deleted_at=0)"
+                  + "   WHEN 'VIEW_COLUMN' THEN (SELECT v.view_id FROM view_meta v WHERE v.view_id=b.target_id AND v.metalake_id=b.metalake_id AND v.deleted_at=0 AND b.view_column_name<>'')"
                   + "   WHEN 'VIEW' THEN (SELECT v.view_id FROM view_meta v WHERE v.view_id=b.target_id AND v.metalake_id=b.metalake_id AND v.deleted_at=0)"
                   + "   WHEN 'COLUMN' THEN (SELECT c.column_id FROM table_column_version_info c"
                   + "     JOIN table_meta tb ON tb.table_id=c.table_id AND tb.deleted_at=0"
@@ -145,7 +146,7 @@ public final class GlossaryInvariants {
                   + "   WHEN 'METRIC' THEN (SELECT sm.metric_id FROM semantic_model_metric_meta sm"
                   + "     JOIN semantic_model_meta model ON model.semantic_model_id=sm.semantic_model_id AND model.deleted_at=0"
                   + "     WHERE sm.metric_id=b.target_id AND sm.metalake_id=b.metalake_id AND sm.deleted_at=0)"
-                  + "   ELSE NULL END AS live_target_id"
+                  + "   ELSE NULL END AS live_target_id, b.view_column_name"
                   + " FROM glossary_term_binding b"
                   + " LEFT JOIN glossary_term_meta t ON t.term_id=b.term_id AND t.metalake_id=b.metalake_id AND t.deleted_at=0"
                   + " WHERE b.deleted_at=0")) {
@@ -153,7 +154,14 @@ public final class GlossaryInvariants {
           Assertions.assertNotNull(rows.getObject(2), "term_id must not be null");
           Assertions.assertNotNull(rows.getObject(3), "target_type must not be null");
           Assertions.assertNotNull(rows.getObject(4), "target_id must not be null");
-          String key = rows.getLong(2) + ":" + rows.getString(3) + ":" + rows.getLong(4);
+          String key =
+              rows.getLong(2)
+                  + ":"
+                  + rows.getString(3)
+                  + ":"
+                  + rows.getLong(4)
+                  + ":"
+                  + rows.getString(7);
           Assertions.assertTrue(keys.add(key), "Duplicate live binding: " + key);
           Assertions.assertNotNull(
               rows.getObject(5), "Live binding must reference a live term: " + key);

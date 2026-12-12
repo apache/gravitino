@@ -88,6 +88,7 @@ import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.UserEntity;
+import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.TableChange;
@@ -219,7 +220,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
     createAndInsertSchema(LAKE, CAT, SCH);
     schNs = Namespace.of(LAKE, CAT, SCH);
     insertTable(TBL, List.of(col("customer_id", 0), col("is_active", 1), col("email", 2)));
-    backend.insert(createViewEntity(ids.incrementAndGet(), schNs, VIEW), false);
+    backend.insert(viewWithOutputs("id", "label"), false);
     backend.insert(createFilesetEntity(ids.incrementAndGet(), schNs, FILESET, AUDIT_INFO), false);
     backend.insert(createTopicEntity(ids.incrementAndGet(), schNs, TOPIC, AUDIT_INFO), false);
     backend.insert(
@@ -686,31 +687,69 @@ class TestGlossaryBindings extends TestJDBCBackend {
             .anyMatch(t -> t.name().equals("DeprecatedTerm") || t.name().equals("AdminApproved")));
   }
 
-  /**
-   * Covers T11.16 (guard): view binding works, COLUMN under a view-only parent returns 404 and
-   * writes nothing, table-column request resolves table and column IDs.
-   */
   @TestTemplate
-  void testViewBindingAndRejectViewColumn() throws Exception {
-    as("lakeOwner", () -> manager.createTerm(LAKE, TermSpec.builder("ActiveUser").build()));
-    MetadataObject viewObj = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
-    assertArrayEquals(
-        new String[] {"ActiveUser"},
-        as(
-            "lakeOwner",
-            () -> manager.associateTerms(LAKE, viewObj, new String[] {"ActiveUser"}, null)));
-    assertEquals(2L, as("lakeOwner", () -> manager.getTerm(LAKE, "ActiveUser")).version());
-
-    // COLUMN under a view-only parent name must fail with 404 (NoSuchMetadataObjectException).
-    MetadataObject viewCol =
-        MetadataObjects.of(List.of(CAT, SCH, VIEW, "id"), MetadataObject.Type.COLUMN);
+  void testViewAlterRetiresOutputBindingsAndTableTakesPrecedence() throws Exception {
+    MetadataObject output =
+        MetadataObjects.of(List.of(CAT, SCH, VIEW, "label"), MetadataObject.Type.COLUMN);
+    String[] terms = {"Label"};
+    openManager.createTerm(LAKE, TermSpec.builder("Label").build());
+    openManager.associateTerms(LAKE, output, terms, null);
+    ViewMetaService.getInstance()
+        .updateView(
+            NameIdentifier.of(schNs, VIEW), (ViewEntity old) -> viewWithOutputs(old.id(), "id"));
+    assertTrue(openManager.listTermBindings(LAKE, "Label", null, null, null).isEmpty());
+    assertEquals("label", auditRecords.get(0).lostBindings().get(0).targetName());
+    backend.insert(viewWithOutputs("label"), true);
+    insertTable(VIEW, List.of(col("other", 0)));
     assertThrows(
         NoSuchMetadataObjectException.class,
-        () ->
-            as(
-                "lakeOwner",
-                () -> manager.associateTerms(LAKE, viewCol, new String[] {"ActiveUser"}, null)));
-    assertEquals(2L, as("lakeOwner", () -> manager.getTerm(LAKE, "ActiveUser")).version());
+        () -> openManager.associateTerms(LAKE, output, terms, null));
+    assertTrue(openManager.listTermBindings(LAKE, "Label", null, null, null).isEmpty());
+  }
+
+  @TestTemplate
+  void testViewOutputBindings() throws Exception {
+    MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
+    MetadataObject id = MetadataObjects.of(view.fullName(), "id", MetadataObject.Type.COLUMN);
+    MetadataObject label = MetadataObjects.of(view.fullName(), "label", MetadataObject.Type.COLUMN);
+    String[] terms = {"ActiveUser"};
+    openManager.createTerm(LAKE, TermSpec.builder("ActiveUser").build());
+    for (MetadataObject target : List.of(view, id, label)) {
+      assertArrayEquals(terms, openManager.associateTerms(LAKE, target, terms, null));
+    }
+    assertEquals(
+        Set.of(TermBinding.implementedBy(id), TermBinding.implementedBy(label)),
+        Set.copyOf(
+            openManager.listTermBindings(
+                LAKE,
+                "ActiveUser",
+                TermBinding.Kind.IMPLEMENTED_BY,
+                Set.of(MetadataObject.Type.COLUMN),
+                null)));
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    assertEquals(
+        List.of("id", "label"),
+        views.listTargetTermsWithChildren(LAKE, view, null).getChildren().stream()
+            .map(child -> child.getName())
+            .toList());
+    assertArrayEquals(new String[0], openManager.associateTerms(LAKE, id, null, terms));
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, view, null, null));
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, label, null, null));
+    openManager.associateTerms(LAKE, id, terms, null);
+    long version = openManager.getTerm(LAKE, "ActiveUser").version();
+    backend.insert(viewWithOutputs("label"), true);
+    assertEquals(version + 1, openManager.getTerm(LAKE, "ActiveUser").version());
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> openManager.associateTerms(LAKE, id, terms, null));
+    backend.insert(viewWithOutputs("label", "id"), true);
+    assertTrue(openManager.listObjectTerms(LAKE, id, null).isEmpty());
+    assertEquals(1, openManager.listObjectTerms(LAKE, label, null).size());
+    ViewMetaService.getInstance().deleteView(NameIdentifier.of(schNs, VIEW));
+    assertEquals(version + 2, openManager.getTerm(LAKE, "ActiveUser").version());
+    backend.insert(viewWithOutputs("label"), false);
+    assertTrue(openManager.listObjectTerms(LAKE, label, null).isEmpty());
+    assertTrue(openManager.listTermBindings(LAKE, "ActiveUser", null, null, null).isEmpty());
   }
 
   /**
@@ -1851,7 +1890,39 @@ class TestGlossaryBindings extends TestJDBCBackend {
 
     // View/Fileset/Topic/Model/SemanticModel: reader-only cannot act as object admin;
     // reader + term-creator (assetReaderWriter) CAN bind own draft across all asset types;
-    // VIEW::OWNER can bind APPROVED on view.
+    // A view output inherits view access, even for callers who can modify tables.
+    MetadataObject output =
+        MetadataObjects.of(viewObj.fullName(), "id", MetadataObject.Type.COLUMN);
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "tableAdmin",
+                () -> manager.associateTerms(LAKE, output, new String[] {"AuthApproved"}, null)));
+    assertArrayEquals(
+        new String[] {"AuthApproved"},
+        as(
+            "viewOwnerUser",
+            () -> manager.associateTerms(LAKE, output, new String[] {"AuthApproved"}, null)));
+    assertEquals(1, as("assetReader", () -> manager.listObjectTerms(LAKE, output, null)).size());
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("viewerWithTableRead", () -> manager.listObjectTerms(LAKE, output, null)));
+    assertTrue(
+        as(
+                "viewerWithTableRead",
+                () ->
+                    manager.listTermBindings(
+                        LAKE, "AuthApproved", null, Set.of(MetadataObject.Type.COLUMN), null))
+            .isEmpty());
+    assertEquals(
+        1,
+        as(
+                "assetReader",
+                () ->
+                    manager.listTermBindings(
+                        LAKE, "AuthApproved", null, Set.of(MetadataObject.Type.COLUMN), null))
+            .size());
     as(
         "assetReader",
         () -> {
@@ -2894,9 +2965,10 @@ class TestGlossaryBindings extends TestJDBCBackend {
         as(
             "limited",
             () -> views.listTargetTermNames(LAKE, view, null, GlossaryTerm.Status.APPROVED)));
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> as("limited", () -> views.listTargetTermsWithChildren(LAKE, view, null)));
+    assertTrue(
+        as("limited", () -> views.listTargetTermsWithChildren(LAKE, view, null))
+            .getChildren()
+            .isEmpty());
     assertArrayEquals(
         new String[] {"Approved", "Draft", "Other"},
         as("limited", () -> views.listTargetTermNames(LAKE, model, null, null)));
@@ -3226,6 +3298,25 @@ class TestGlossaryBindings extends TestJDBCBackend {
       assertEquals(expected, resolved.get());
       return error;
     }
+  }
+
+  private ViewEntity viewWithOutputs(String... outputs) {
+    return viewWithOutputs(ids.incrementAndGet(), outputs);
+  }
+
+  private ViewEntity viewWithOutputs(long viewId, String... outputs) {
+    ViewEntity view = createViewEntity(viewId, schNs, VIEW);
+    return ViewEntity.builder()
+        .withId(view.id())
+        .withName(VIEW)
+        .withNamespace(schNs)
+        .withColumns(
+            Arrays.stream(outputs)
+                .map(name -> Column.of(name, Types.StringType.get()))
+                .toArray(Column[]::new))
+        .withRepresentations(view.representations())
+        .withAuditInfo(AUDIT_INFO)
+        .build();
   }
 
   private TableEntity insertTable(String name, List<ColumnEntity> columns) throws Exception {

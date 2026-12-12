@@ -25,8 +25,10 @@ import static org.apache.gravitino.storage.relational.po.ViewPO.initializeViewPO
 
 import com.google.common.base.Preconditions;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
@@ -39,6 +41,7 @@ import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.metrics.Monitored;
+import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
@@ -46,6 +49,7 @@ import org.apache.gravitino.storage.relational.mapper.ViewMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewVersionInfoMapper;
 import org.apache.gravitino.storage.relational.po.ViewPO;
 import org.apache.gravitino.storage.relational.po.ViewVersionInfoPO;
+import org.apache.gravitino.storage.relational.service.GlossaryTermBindingService.TargetType;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -189,7 +193,8 @@ public class ViewMetaService {
             () ->
                 SessionUtils.doWithoutCommit(
                     ViewVersionInfoMapper.class,
-                    mapper -> mapper.insertViewVersionInfo(newViewPO.getViewVersionInfoPO())));
+                    mapper -> mapper.insertViewVersionInfo(newViewPO.getViewVersionInfoPO())),
+            () -> retireMissingColumns(newViewPO, newEntity));
       } else {
         SchemaMetaService.getInstance()
             .doWithSchemaWriteLock(
@@ -209,7 +214,8 @@ public class ViewMetaService {
                 () ->
                     SessionUtils.doWithoutCommit(
                         ViewVersionInfoMapper.class,
-                        mapper -> mapper.insertViewVersionInfo(newViewPO.getViewVersionInfoPO())));
+                        mapper -> mapper.insertViewVersionInfo(newViewPO.getViewVersionInfoPO())),
+                () -> retireMissingColumns(newViewPO, newEntity));
       }
       return newEntity;
     } catch (RuntimeException re) {
@@ -356,6 +362,7 @@ public class ViewMetaService {
     SessionUtils.doWithoutCommit(
         ViewVersionInfoMapper.class,
         mapper -> mapper.insertViewVersionInfo(replacementPO.getViewVersionInfoPO()));
+    retireMissingColumns(replacementPO, viewEntity);
   }
 
   private void insertNewViewWithoutCommit(ViewPO viewPO) {
@@ -412,6 +419,24 @@ public class ViewMetaService {
         .withDeletedAt(incomingPO.getDeletedAt())
         .withViewVersionInfoPO(persistedVersionPO)
         .build();
+  }
+
+  // View outputs have no stable column IDs. Retire absent names in the transaction that
+  // publishes the replacement so a later version cannot revive their bindings.
+  private void retireMissingColumns(ViewPO view, ViewEntity replacement) {
+    GlossaryTermBindingService bindings = GlossaryTermBindingService.getInstance();
+    Set<String> names =
+        replacement.columns() == null
+            ? Set.of()
+            : Arrays.stream(replacement.columns()).map(Column::name).collect(Collectors.toSet());
+    bindings.retireCollectedBindings(
+        view.getMetalakeId(),
+        bindings
+            .listByTargets(view.getMetalakeId(), TargetType.VIEW_COLUMN, List.of(view.getViewId()))
+            .stream()
+            .filter(row -> !names.contains(row.getViewColumnName()))
+            .toList(),
+        "ALTER_VIEW");
   }
 
   private void deleteViewDependents(ViewPO viewPO) {

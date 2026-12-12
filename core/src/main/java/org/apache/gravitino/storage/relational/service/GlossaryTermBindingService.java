@@ -66,6 +66,8 @@ public final class GlossaryTermBindingService {
     VIEW,
     /** A table column implementing a term. */
     COLUMN,
+    /** A view output identified by its parent view ID and output name. */
+    VIEW_COLUMN,
     /** A fileset implementing a term. */
     FILESET,
     /** A topic implementing a term. */
@@ -98,7 +100,7 @@ public final class GlossaryTermBindingService {
     /** Returns the corresponding {@link MetadataObject.Type} for Implemented-by target types. */
     public MetadataObject.Type toMetadataObjectType() {
       Preconditions.checkState(this != METRIC, "METRIC is not a MetadataObject.Type");
-      return MetadataObject.Type.valueOf(name());
+      return this == VIEW_COLUMN ? MetadataObject.Type.COLUMN : MetadataObject.Type.valueOf(name());
     }
   }
 
@@ -148,12 +150,18 @@ public final class GlossaryTermBindingService {
 
   /** Inserts a live binding row. The caller holds the endpoint and term locks. */
   public void add(long metalakeId, long termId, TargetType targetType, long targetId) {
-    Preconditions.checkArgument(targetType != null, "targetType cannot be null");
+    add(metalakeId, termId, targetType, targetId, "");
+  }
+
+  /** Inserts a live binding with an output name for view columns. */
+  public void add(
+      long metalakeId, long termId, TargetType targetType, long targetId, String viewColumnName) {
+    validateTarget(targetType, viewColumnName);
     SessionUtils.doWithoutCommit(
         GlossaryTermBindingMapper.class,
         mapper ->
             Preconditions.checkState(
-                mapper.insert(metalakeId, termId, targetType.name(), targetId) == 1,
+                mapper.insert(metalakeId, termId, targetType.name(), targetId, viewColumnName) == 1,
                 "Failed to add binding for term %s to %s:%s",
                 termId,
                 targetType,
@@ -162,7 +170,12 @@ public final class GlossaryTermBindingService {
 
   /** Retires one live binding row if present. The caller holds the endpoint and term locks. */
   public boolean remove(long termId, TargetType targetType, long targetId) {
-    Preconditions.checkArgument(targetType != null, "targetType cannot be null");
+    return remove(termId, targetType, targetId, "");
+  }
+
+  /** Retires the binding for the specified target and view output, if present. */
+  public boolean remove(long termId, TargetType targetType, long targetId, String viewColumnName) {
+    validateTarget(targetType, viewColumnName);
     return SessionUtils.getWithoutCommit(
         GlossaryTermBindingMapper.class,
         mapper ->
@@ -170,17 +183,24 @@ public final class GlossaryTermBindingService {
                     termId,
                     targetType.name(),
                     targetId,
+                    viewColumnName,
                     nextDeletedAt(mapper.lastDeletedAt(termId)))
                 == 1);
   }
 
   /** Lists live term IDs bound to a single target. */
   public Set<Long> listTermIds(long metalakeId, TargetType targetType, long targetId) {
-    Preconditions.checkArgument(targetType != null, "targetType cannot be null");
+    return listTermIds(metalakeId, targetType, targetId, "");
+  }
+
+  /** Lists live term IDs for a target, including its output name for view columns. */
+  public Set<Long> listTermIds(
+      long metalakeId, TargetType targetType, long targetId, String viewColumnName) {
+    validateTarget(targetType, viewColumnName);
     return new LinkedHashSet<>(
         SessionUtils.getWithoutCommit(
             GlossaryTermBindingMapper.class,
-            mapper -> mapper.listTermIds(metalakeId, targetType.name(), targetId)));
+            mapper -> mapper.listTermIds(metalakeId, targetType.name(), targetId, viewColumnName)));
   }
 
   /** Lists live bindings for a collection of target IDs of one type, in bounded batches. */
@@ -242,6 +262,9 @@ public final class GlossaryTermBindingService {
       String triggeringOperation) {
     try {
       List<GlossaryTermBindingPO> live = listByTargets(metalakeId, targetType, List.of(targetId));
+      if (targetType == TargetType.VIEW) {
+        live.addAll(listByTargets(metalakeId, TargetType.VIEW_COLUMN, List.of(targetId)));
+      }
       if (live.isEmpty()) {
         return;
       }
@@ -538,6 +561,13 @@ public final class GlossaryTermBindingService {
         });
   }
 
+  private static void validateTarget(TargetType type, String output) {
+    Preconditions.checkArgument(type != null, "targetType cannot be null");
+    Preconditions.checkArgument(
+        output != null && (type == TargetType.VIEW_COLUMN ? !output.isBlank() : output.isEmpty()),
+        "Only view columns require an output name");
+  }
+
   private void cleanupBindings(
       long metalakeId,
       List<GlossaryTermBindingPO> bindings,
@@ -574,7 +604,12 @@ public final class GlossaryTermBindingService {
             long termId = entry.getKey();
             for (GlossaryTermBindingPO row : entry.getValue()) {
               int removed =
-                  bindingMapper.remove(termId, row.getTargetType(), row.getTargetId(), deletedAt);
+                  bindingMapper.remove(
+                      termId,
+                      row.getTargetType(),
+                      row.getTargetId(),
+                      row.getViewColumnName(),
+                      deletedAt);
               if (removed == 1 && lockedTerms.containsKey(termId)) {
                 actuallyRemovedByTerm
                     .computeIfAbsent(termId, ignored -> new ArrayList<>())
@@ -601,7 +636,15 @@ public final class GlossaryTermBindingService {
       for (GlossaryTermBindingPO row : entry.getValue()) {
         String key = bindingKey(row.getTargetType(), row.getTargetId());
         LostBinding detail = metadataByKey.get(key);
-        if (detail == null) {
+        if (TargetType.VIEW_COLUMN.name().equals(row.getTargetType())) {
+          detail =
+              new LostBinding(
+                  TargetType.VIEW_COLUMN,
+                  row.getTargetId(),
+                  row.getViewColumnName(),
+                  row.getTargetId(),
+                  null);
+        } else if (detail == null) {
           detail =
               new LostBinding(
                   TargetType.valueOf(row.getTargetType()), row.getTargetId(), null, null, null);

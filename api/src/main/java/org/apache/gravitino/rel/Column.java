@@ -123,8 +123,7 @@ public interface Column {
   }
 
   /**
-   * Returns the glossary term operations for this table column. Glossary bindings on view output
-   * columns are outside Step 1 and are not supported by this capability.
+   * Returns the glossary term operations for this table column or view output column.
    *
    * @return The {@link SupportsTerms} if the column supports glossary term operations.
    * @throws UnsupportedOperationException If the column does not support glossary term operations.

@@ -127,7 +127,7 @@ public class TestGlossaryTermBindingService extends TestJDBCBackend {
     run(() -> service.add(LAKE_ID, 101L, TargetType.TABLE, 801L));
     SessionUtils.doWithCommit(
         GlossaryTermBindingMapper.class,
-        mapper -> mapper.remove(101L, TargetType.TABLE.name(), 801L, retained));
+        mapper -> mapper.remove(101L, TargetType.TABLE.name(), 801L, "", retained));
     for (int i = 1; i <= 2; i++) {
       run(() -> service.add(LAKE_ID, 101L, TargetType.TABLE, 801L));
       Assertions.assertTrue(read(() -> service.remove(101L, TargetType.TABLE, 801L)));
@@ -146,6 +146,29 @@ public class TestGlossaryTermBindingService extends TestJDBCBackend {
         0, scalar("SELECT COUNT(*) FROM glossary_term_binding WHERE deleted_at = 0"));
     GlossaryTermMetaService.getInstance().collect(Long.MAX_VALUE, 1000);
     Assertions.assertEquals(0, scalar("SELECT COUNT(*) FROM glossary_term_binding"));
+  }
+
+  @TestTemplate
+  void testOutputNameDistinguishesBindingsAcrossPagesAndCleanup() throws Exception {
+    setup();
+    for (String name : List.of("first", "second")) {
+      run(() -> service.add(LAKE_ID, 101L, TargetType.VIEW_COLUMN, 501L, name));
+    }
+    Assertions.assertThrows(
+        RuntimeException.class,
+        () -> run(() -> service.add(LAKE_ID, 101L, TargetType.VIEW_COLUMN, 501L, "first")));
+    SessionUtils.doWithCommit(
+        GlossaryTermBindingMapper.class,
+        mapper -> {
+          var first = mapper.listBindingCandidates(LAKE_ID, List.of(101L), null, 1).get(0);
+          var second = mapper.listBindingCandidates(LAKE_ID, List.of(101L), first, 1).get(0);
+          Assertions.assertEquals("first", first.getViewColumnName());
+          Assertions.assertEquals("second", second.getViewColumnName());
+        });
+    run(() -> service.removeTerm(101L));
+    Assertions.assertEquals(1, read(() -> service.collect(Long.MAX_VALUE, 1)));
+    Assertions.assertEquals(1, scalar("SELECT COUNT(*) FROM glossary_term_binding"));
+    Assertions.assertEquals(1, read(() -> service.collect(Long.MAX_VALUE, 1)));
   }
 
   private void setup() throws Exception {

@@ -940,7 +940,9 @@ public class TestSQLScripts extends TestJDBCBackend {
       }
     }
     Assertions.assertEquals(
-        Set.of("metalake_id", "term_id", "target_type", "target_id", "deleted_at"), columns);
+        Set.of(
+            "metalake_id", "term_id", "target_type", "target_id", "view_column_name", "deleted_at"),
+        columns);
   }
 
   private void seedExternalGovernance(int generation) throws SQLException {

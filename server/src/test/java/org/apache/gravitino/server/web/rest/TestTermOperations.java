@@ -806,6 +806,17 @@ public class TestTermOperations extends BaseOperationsTest {
     when(dispatcher.associateTerms("test", model, null, names, null)).thenReturn(names);
     when(dispatcher.listTargetTermNames("test", table, null, null)).thenReturn(names);
     when(dispatcher.listTargetTermNames("test", model, "revenue net", null)).thenReturn(names);
+    MetadataObject view = MetadataObjects.parse("dw.sales.v", MetadataObject.Type.VIEW);
+    when(dispatcher.listTargetTermsWithChildren("test", view, null)).thenReturn(detail);
+    try (Response r =
+        target("/metalakes/test/objects/view/dw.sales.v/terms")
+            .queryParam("children", true)
+            .request()
+            .get()) {
+      assertEquals(200, r.getStatus());
+      assertEquals(
+          "amount", r.readEntity(ObjectTermsResponse.class).getChildren().get(0).getName());
+    }
     when(dispatcher.listTargetTermsWithChildren("test", table, GlossaryTerm.Status.APPROVED))
         .thenReturn(detail);
     when(dispatcher.listDirectTargetTerms("test", model, "revenue net", null))
@@ -975,7 +986,7 @@ public class TestTermOperations extends BaseOperationsTest {
     for (Response r :
         List.of(
             target(BASE + "/T/objects").queryParam("types", "unknown").request().get(),
-            target("/metalakes/test/objects/view/dw.sales.v/terms")
+            target("/metalakes/test/objects/topic/dw.sales.v/terms")
                 .queryParam("children", true)
                 .request()
                 .get(),

@@ -336,11 +336,18 @@ request "$term_url/objects?kind=USED_BY&types=SEMANTIC_MODEL" | jq -c '.bindings
 </TabItem>
 </Tabs>
 
-`IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table columns, filesets, topics,
+`IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table and view columns, filesets, topics,
 models and semantic models. To bind the semantic model `dw.s.metrics` itself, send the same
 POST request to `$api/objects/semantic_model/dw.s.metrics/terms`. When listing bindings with
 `types=SEMANTIC_MODEL`, use `kind=IMPLEMENTED_BY` for the model or `kind=USED_BY` for its
-metrics. Bind a view at the view level. A binding grants no access to its target.
+metrics. A binding grants no access to its target.
+
+To bind an output column of a registered view, use the same column endpoint, for example
+`$api/objects/column/dw.s.active_orders.amount/terms`. Read the view and its column terms with
+`$api/objects/view/dw.s.active_orders/terms?children=true`. The view and its outputs have
+independent bindings. Access follows the parent view. Removing or renaming an output retires
+its bindings. Reusing the old name does not restore them. If a table and a view share a name,
+the column endpoint resolves the table.
 
 Java applications can use GET and POST on the same model endpoint to list, add or remove terms.
 The Java client's `SemanticModel.supportsTerms()` currently throws `UnsupportedOperationException`.
