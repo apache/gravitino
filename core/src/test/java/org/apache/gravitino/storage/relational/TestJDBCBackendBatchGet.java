@@ -33,6 +33,7 @@ import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.FilesetEntity;
 import org.apache.gravitino.meta.GroupEntity;
 import org.apache.gravitino.meta.JobEntity;
@@ -46,6 +47,7 @@ import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.TopicEntity;
 import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.meta.ViewEntity;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.junit.jupiter.api.Assertions;
@@ -1065,5 +1067,65 @@ public class TestJDBCBackendBatchGet extends TestJDBCBackend {
 
     Assertions.assertEquals(1, result.size());
     Assertions.assertEquals("view1", result.get(0).name());
+  }
+
+  @TestTemplate
+  public void testBatchGetTablesKeepsColumns() throws IOException {
+    String metalakeName = "metalake_for_table_batch_columns";
+    String catalogName = "catalog_for_table_batch_columns";
+    String schemaName = "schema_for_table_batch_columns";
+    createParentEntities(metalakeName, catalogName, schemaName, AUDIT_INFO);
+
+    Namespace tableNs = NamespaceUtil.ofTable(metalakeName, catalogName, schemaName);
+    TableEntity table1 = tableWithColumns(tableNs, "table1");
+    TableEntity table2 = tableWithColumns(tableNs, "table2");
+    backend.insert(table1, false);
+    backend.insert(table2, false);
+
+    // A batch read feeds the entity cache, so it has to return complete entities: a TableEntity
+    // without columns there makes every later get() of that table report an empty column list.
+    List<TableEntity> result =
+        backend.batchGet(
+            Lists.newArrayList(table1.nameIdentifier(), table2.nameIdentifier()),
+            Entity.EntityType.TABLE);
+
+    Assertions.assertEquals(2, result.size());
+    for (TableEntity table : result) {
+      Assertions.assertEquals(2, table.columns().size(), "batch read lost the columns");
+      Assertions.assertEquals("col1", table.columns().get(0).name());
+      Assertions.assertEquals("col2", table.columns().get(1).name());
+    }
+  }
+
+  private TableEntity tableWithColumns(Namespace namespace, String name) {
+    List<ColumnEntity> columns =
+        Lists.newArrayList(
+            ColumnEntity.builder()
+                .withId(RandomIdGenerator.INSTANCE.nextId())
+                .withName("col1")
+                .withPosition(0)
+                .withComment("")
+                .withDataType(Types.StringType.get())
+                .withNullable(true)
+                .withAutoIncrement(false)
+                .withAuditInfo(AUDIT_INFO)
+                .build(),
+            ColumnEntity.builder()
+                .withId(RandomIdGenerator.INSTANCE.nextId())
+                .withName("col2")
+                .withPosition(1)
+                .withComment("")
+                .withDataType(Types.IntegerType.get())
+                .withNullable(true)
+                .withAutoIncrement(false)
+                .withAuditInfo(AUDIT_INFO)
+                .build());
+    return TableEntity.builder()
+        .withId(RandomIdGenerator.INSTANCE.nextId())
+        .withName(name)
+        .withNamespace(namespace)
+        .withAuditInfo(AUDIT_INFO)
+        .withColumns(columns)
+        .build();
   }
 }
