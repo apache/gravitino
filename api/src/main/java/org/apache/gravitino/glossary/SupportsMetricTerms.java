@@ -34,6 +34,10 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
  * currently retires the old identity and creates a new one, so it loses its bindings. Removing and
  * later reintroducing the same name must not revive the retired identity's bindings.
  *
+ * <p>These operations act on live bindings. They leave saved model revisions unchanged. Publishing
+ * a revision with an explicit metric glossary term list replaces the live bindings for that metric.
+ * Omitting the list preserves bindings for a retained metric.
+ *
  * <p>Reads authorize semantic-model read access before checking metrics or listing their terms.
  * Glossary view or management privileges grant no semantic-model access. Returned terms, including
  * their domains and nested relations, follow {@link GlossaryTerm}'s visibility rules.

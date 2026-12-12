@@ -98,6 +98,7 @@ class TestSemanticWireCompatibility(unittest.TestCase):
             "metrics": [
                 {
                     "name": "total_revenue",
+                    "glossaryTerms": ["Revenue", "Sales"],
                     "expression": {
                         "dialects": [
                             {

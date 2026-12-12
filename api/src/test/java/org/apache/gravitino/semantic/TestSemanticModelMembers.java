@@ -29,6 +29,21 @@ import org.apache.gravitino.NameIdentifier;
 import org.junit.jupiter.api.Test;
 
 public class TestSemanticModelMembers {
+  @Test
+  void testMetricGlossaryTermsAreImmutable() {
+    String[] terms = {"Sales"};
+    Metric.Builder builder = Metric.builder().withName("count").withExpression(expression("id"));
+    Metric metric = builder.withGlossaryTerms(terms).build();
+    terms[0] = "Other";
+    metric.glossaryTerms()[0] = "Other";
+    assertEquals("Sales", metric.glossaryTerms()[0]);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> builder.withGlossaryTerms(new String[] {" "}).build());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> builder.withGlossaryTerms(new String[] {null}).build());
+  }
 
   @Test
   public void testBuildMembers() {
