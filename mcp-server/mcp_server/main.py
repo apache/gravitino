@@ -49,11 +49,16 @@ def do_main():
         oauth_client_id=args.oauth_client_id,
         oauth_client_secret=args.oauth_client_secret,
         oauth_scope=args.oauth_scope,
+        kerberos_principal=args.kerberos_principal,
+        kerberos_keytab=args.kerberos_keytab,
+        kerberos_spn=args.kerberos_spn,
+        kerberos_ccache=args.kerberos_ccache,
         no_service_identity_fallback=args.no_service_identity_fallback,
     )
     _init_logging(setting)
     try:
         setting.validate_oauth()
+        setting.validate_kerberos()
     except ValueError as exc:
         logging.error("%s", exc)
         raise SystemExit(1) from None
@@ -202,13 +207,49 @@ def _parse_args():
     )
 
     parser.add_argument(
+        "--kerberos-principal",
+        type=str,
+        default=os.environ.get("GRAVITINO_KERBEROS_PRINCIPAL", ""),
+        help="Kerberos principal used to authenticate to Gravitino, including "
+        "the realm, for example hadoop/host@EXAMPLE.COM. Requires a reachable "
+        "KDC (krb5.conf) and either a keytab or an existing credential cache. "
+        "Ignored when --token is set. "
+        "Can also be set via GRAVITINO_KERBEROS_PRINCIPAL.",
+    )
+    parser.add_argument(
+        "--kerberos-keytab",
+        type=str,
+        default=os.environ.get("GRAVITINO_KERBEROS_KEYTAB", ""),
+        help="Keytab holding --kerberos-principal. When omitted, the process "
+        "credential cache (KRB5CCNAME) is used. "
+        "Can also be set via GRAVITINO_KERBEROS_KEYTAB.",
+    )
+    parser.add_argument(
+        "--kerberos-spn",
+        type=str,
+        default=os.environ.get("GRAVITINO_KERBEROS_SPN", ""),
+        help="Gravitino service principal to request tickets for, for example "
+        "HTTP/gravitino.example.com@EXAMPLE.COM. Defaults to "
+        "HTTP/<host of --gravitino-uri>@<realm of --kerberos-principal>; set "
+        "it explicitly when --gravitino-uri uses an IP address. "
+        "Can also be set via GRAVITINO_KERBEROS_SPN.",
+    )
+    parser.add_argument(
+        "--kerberos-ccache",
+        type=str,
+        default=os.environ.get("GRAVITINO_KERBEROS_CCACHE", ""),
+        help="Credential-cache location for the TGT obtained from the keytab. "
+        "Can also be set via GRAVITINO_KERBEROS_CCACHE.",
+    )
+
+    parser.add_argument(
         "--no-service-identity-fallback",
         action="store_true",
         default=_env_truthy("GRAVITINO_NO_SERVICE_IDENTITY_FALLBACK"),
         help="HTTP only: reject incoming requests that omit Authorization "
-        "when OAuth client-credentials or --token is configured, instead of "
-        "using the service identity. Ignored for stdio transport. Can also "
-        "be enabled via GRAVITINO_NO_SERVICE_IDENTITY_FALLBACK.",
+        "when OAuth client-credentials, Kerberos or --token is configured, "
+        "instead of using the service identity. Ignored for stdio transport. "
+        "Can also be enabled via GRAVITINO_NO_SERVICE_IDENTITY_FALLBACK.",
     )
 
     parser.add_argument(

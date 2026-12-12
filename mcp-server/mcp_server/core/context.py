@@ -23,6 +23,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from mcp_server.client.factory import RESTClientFactory
+from mcp_server.core.kerberos import KerberosAuth, KerberosUnavailable
 from mcp_server.core.oauth import RefreshableBearerAuth
 from mcp_server.core.setting import Setting
 
@@ -207,18 +208,32 @@ def service_fallback_authorization(setting: Setting) -> str:
 
     Prefers the static ``--token``. When only OAuth client-credentials is
     configured, returns ``OAuth <client_id>`` so audit logs can attribute
-    stdio / no-header calls to the service client.
+    stdio / no-header calls to the service client. Kerberos has no static
+    header value; :func:`service_fallback_principal` names that identity.
     """
     static = startup_authorization(setting)
     if static:
         return static
-    if setting.has_oauth_client():
+    if setting.has_oauth_client() and not setting.has_kerberos():
         return f"OAuth {setting.oauth_client_id.strip()}"
     return ""
 
 
+def service_fallback_principal(setting: Setting) -> str:
+    """Audit principal for calls that carry no incoming Authorization header.
+
+    Only Kerberos needs this: its identity lives in the client credential, not
+    in a header value, so the audit record would otherwise say "anonymous".
+    """
+    if setting.token.strip():
+        return ""
+    if setting.has_kerberos():
+        return f"kerberos:{setting.kerberos_principal.strip()}"
+    return ""
+
+
 def _service_auth(setting: Setting):
-    """httpx ``auth=`` hook for service OAuth, or None for static/anonymous."""
+    """httpx ``auth=`` hook for the service identity, or None for static."""
     setting.validate_oauth()
     static = startup_authorization(setting)
     if static:
@@ -226,7 +241,22 @@ def _service_auth(setting: Setting):
             _LOG.warning(
                 "Ignoring OAuth client credentials because --token is set"
             )
+        if setting.has_kerberos():
+            _LOG.warning(
+                "Ignoring Kerberos configuration because --token is set"
+            )
         return None
+    if setting.has_kerberos():
+        if setting.has_oauth_client():
+            _LOG.warning(
+                "Ignoring OAuth client credentials because Kerberos is configured"
+            )
+        return KerberosAuth(
+            principal=setting.kerberos_principal.strip(),
+            spn=setting.resolved_spn(),
+            keytab=setting.kerberos_keytab.strip(),
+            ccache=setting.kerberos_ccache.strip(),
+        )
     if not setting.has_oauth_client():
         return None
     return RefreshableBearerAuth(
@@ -243,12 +273,26 @@ class GravitinoContext:
         # GravitinoContext directly - not just the CLI entrypoint - fails fast
         # on an invalid Setting.
         setting.validate_oauth()
+        setting.validate_kerberos()
         self._setting = setting
         # Built once and shared by every service-identity client. Separate
         # instances share the token cache key but each owns its own refresh
         # lock and 401 retry state, so per-metalake instances would bypass
         # refresh coalescing and hit the IdP once per metalake.
         self._service_auth = _service_auth(setting)
+        # KerberosAuth can prove the keytab/KDC work up front; OAuth fetches its
+        # token lazily on the first request, so it has nothing to check here.
+        validate = getattr(self._service_auth, "validate", None)
+        if validate is not None:
+            try:
+                validate()
+            except KerberosUnavailable:
+                raise
+            except Exception as exc:  # pylint: disable=broad-except
+                # Keep serving when the KDC is transiently unreachable: runtime
+                # GSS failures will surface on tool calls instead of
+                # crash-looping the server at startup.
+                _LOG.error("Kerberos service identity unavailable: %s", exc)
         # Eagerly built only when a startup default is configured, so the
         # common single-metalake deployment pays no extra cost. Left unset
         # (None) when metalake resolution must come from a per-request header
