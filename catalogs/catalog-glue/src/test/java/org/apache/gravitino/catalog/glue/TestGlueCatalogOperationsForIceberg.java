@@ -36,6 +36,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -62,6 +63,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.services.glue.GlueClient;
+import software.amazon.awssdk.services.glue.model.CreateTableRequest;
 import software.amazon.awssdk.services.glue.model.Database;
 import software.amazon.awssdk.services.glue.model.DeleteTableRequest;
 import software.amazon.awssdk.services.glue.model.GetDatabaseRequest;
@@ -388,6 +390,166 @@ class TestGlueCatalogOperationsForIceberg {
                     Indexes.EMPTY_INDEXES));
     assertTrue(e.getMessage().contains("bogus"), e.getMessage());
     verify(mockIcebergCatalog).dropTable(TableIdentifier.of(DB, TABLE), false);
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testCreateIcebergTableRefusesTheRegisteredMarker() {
+    // The marker is written by Gravitino alone, when it registers a table; whatever its value.
+    String expected =
+        String.format(
+            "Property %s is written by Gravitino when it registers a table; do not set it",
+            GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM);
+    // Without the refusal the request would go through, with the marker as a table property: the
+    // stubs are those of a successful Iceberg create, so that the test fails if it is not refused.
+    software.amazon.awssdk.services.glue.model.Table created =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .parameters(
+                Map.of(
+                    TABLE_TYPE_PARAM,
+                    ICEBERG_TABLE_TYPE_VALUE,
+                    METADATA_LOCATION,
+                    LOCATION + "/metadata/00000.metadata.json"))
+            .storageDescriptor(StorageDescriptor.builder().build())
+            .build();
+    Catalog.TableBuilder mockBuilder = mock(Catalog.TableBuilder.class, Mockito.RETURNS_SELF);
+    when(mockIcebergCatalog.buildTable(any(TableIdentifier.class), any(Schema.class)))
+        .thenReturn(mockBuilder);
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(created).build());
+    stubIcebergTable();
+
+    for (String value : new String[] {"true", "false", "yes"}) {
+      IllegalArgumentException error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  ops.createTable(
+                      NameIdentifier.of("cat", "ns", DB, TABLE),
+                      icebergColumns(),
+                      null,
+                      Map.of(
+                          GlueConstants.TABLE_FORMAT,
+                          "iceberg",
+                          GlueConstants.LOCATION,
+                          LOCATION,
+                          GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                          value),
+                      new Transform[0],
+                      Distributions.NONE,
+                      null,
+                      Indexes.EMPTY_INDEXES));
+
+      assertEquals(expected, error.getMessage());
+    }
+    verify(mockIcebergCatalog, never()).buildTable(any(TableIdentifier.class), any(Schema.class));
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockClient, never()).createTable(any(CreateTableRequest.class));
+  }
+
+  @Test
+  void testRegisterIcebergTableRefusesTheRegisteredMarker() {
+    String expected =
+        String.format(
+            "Property %s is written by Gravitino when it registers a table; do not set it",
+            GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM);
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    // Without the refusal the request would register the table and mark it: the stubs are those
+    // of a successful registration, so that the test fails if it is not refused.
+    Table registered = stubIcebergTable();
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    stubGlueTable(
+        Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, METADATA_LOCATION, metadataLocation));
+
+    for (String value : new String[] {"true", "false", "yes"}) {
+      IllegalArgumentException error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  ops.createTable(
+                      NameIdentifier.of("cat", "ns", DB, TABLE),
+                      new Column[0],
+                      null,
+                      Map.of(
+                          GlueConstants.TABLE_FORMAT,
+                          "iceberg",
+                          METADATA_LOCATION,
+                          metadataLocation,
+                          GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                          value),
+                      new Transform[0],
+                      Distributions.NONE,
+                      null,
+                      Indexes.EMPTY_INDEXES));
+
+      assertEquals(expected, error.getMessage());
+    }
+    verify(mockIcebergCatalog, never())
+        .loadStaticTable(any(TableIdentifier.class), any(String.class));
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockIcebergCatalog, never()).buildTable(any(TableIdentifier.class), any(Schema.class));
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testRegisterIcebergTableNeedsNoTableFormatWhenTheCatalogDefaultsToIceberg() {
+    // The documentation offers two ways to register: table-format=ICEBERG on the table, or a
+    // catalog whose default-table-format is iceberg.
+    ops.defaultTableFormat = GlueConstants.TABLE_FORMAT_ICEBERG;
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mockIcebergTable();
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    when(mockIcebergCatalog.loadTable(any(TableIdentifier.class))).thenReturn(registered);
+    when(mockIcebergCatalog.loadStaticTable(any(TableIdentifier.class), any()))
+        .thenReturn(registered);
+    stubGlueTable(
+        Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, METADATA_LOCATION, metadataLocation));
+
+    ops.createTable(
+        NameIdentifier.of("cat", "ns", DB, TABLE),
+        icebergColumns(),
+        null,
+        Map.of(METADATA_LOCATION, metadataLocation),
+        new Transform[0],
+        Distributions.NONE,
+        null,
+        Indexes.EMPTY_INDEXES);
+
+    verify(mockIcebergCatalog).registerTable(TableIdentifier.of(DB, TABLE), metadataLocation);
+    verify(mockIcebergCatalog, never()).buildTable(any(TableIdentifier.class), any(Schema.class));
+  }
+
+  @Test
+  void testAlterIcebergTableRefusesToChangeTheTwoProperties() {
+    // Registered or not: where the metadata file is and whether the table is registered are
+    // Gravitino's to write. This is what the metadata_location row of the Glue catalog page says.
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+    for (Map<String, String> parameters :
+        Arrays.asList(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE), registeredParams())) {
+      stubGlueTable(parameters);
+      for (String property :
+          new String[] {METADATA_LOCATION, GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM}) {
+        for (TableChange change :
+            new TableChange[] {
+              TableChange.setProperty(property, LOCATION + "/metadata/00002.metadata.json"),
+              TableChange.removeProperty(property)
+            }) {
+          IllegalArgumentException error =
+              assertThrows(IllegalArgumentException.class, () -> ops.alterTable(ident, change));
+
+          assertEquals(
+              String.format("Property %s of an Iceberg table cannot be changed", property),
+              error.getMessage());
+        }
+      }
+    }
     verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
   }
 
