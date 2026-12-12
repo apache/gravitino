@@ -68,7 +68,10 @@ import { fetchPolicies } from '@/lib/store/policies'
 const CatalogsListPage = () => {
   const dispatch = useAppDispatch()
   const searchParams = useSearchParams()
-  const paramsSize = [...searchParams.keys()].length
+
+  const paramsSize = [...searchParams.keys()].filter(
+    key => key !== 'semanticModelTab' || !searchParams.get('semanticModel')
+  ).length
   const store = useAppSelector(state => state.metalakes)
 
   const treeRef = useRef()
