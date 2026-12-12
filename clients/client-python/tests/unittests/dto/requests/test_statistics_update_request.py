@@ -76,6 +76,25 @@ class TestStatisticsUpdateRequest(unittest.TestCase):
         )
         self.assertEqual(request.to_json(), expected_json)
 
+    def test_signed_long_endpoints(self):
+        for value in (-(2**63), 2**63 - 1):
+            with self.subTest(value=value):
+                request = StatisticsUpdateRequest(
+                    {"count": StatisticValues.long_value(value)}
+                )
+                request.validate()
+                self.assertEqual(
+                    json.loads(request.to_json()), {"updates": {"count": value}}
+                )
+                self.assertEqual(
+                    StatisticsUpdateRequest.from_json(request.to_json()), request
+                )
+
+    def test_out_of_range_long_rejected_before_request(self):
+        for value in (-(2**63) - 1, 2**63):
+            with self.subTest(value=value), self.assertRaises(IllegalArgumentException):
+                StatisticsUpdateRequest({"count": StatisticValues.long_value(value)})
+
     def test_statistics_update_request_deserialize(self):
         json_str = json.dumps(
             {
