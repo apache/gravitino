@@ -92,12 +92,12 @@ import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.ClusterConstants;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.DistributedTableConstants;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.TableConstants;
+import org.apache.gravitino.catalog.clickhouse.ClickHouseExpressionUtils;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata.ENGINE;
 import org.apache.gravitino.catalog.clickhouse.converter.ClickHouseColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
-import org.apache.gravitino.catalog.jdbc.bean.JdbcIndexBean;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
 import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
@@ -133,6 +133,9 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
   private static final long DEFAULT_INDEX_GRANULARITY = 1;
 
   private static final int DEFAULT_VECTOR_SIMILARITY_GRANULARITY = 100_000_000;
+  /** GRANULARITY that ClickHouse 25.12+ stores for every text index, ignoring the DDL value. */
+  private static final long FIXED_TEXT_INDEX_GRANULARITY = 100_000_000;
+
   private static final int DEFAULT_HNSW_MAX_CONNECTIONS_PER_LAYER = 32;
   private static final int DEFAULT_HNSW_CANDIDATE_LIST_SIZE_FOR_CONSTRUCTION = 128;
   private static final String DEFAULT_VECTOR_SIMILARITY_TYPE = "hnsw";
@@ -175,20 +178,16 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
   private static final Pattern NUMERIC_SETTING_LITERAL_PATTERN =
       Pattern.compile("^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$");
 
+  // primary_key is the key's expression list, e.g. "a, b". It is split in Java because only a
+  // top-level split keeps commas inside quoted names and function calls, e.g. "`x,y`, b".
   private static final String QUERY_INDEXES_SQL =
       """
-      SELECT NULL AS TABLE_CAT,
-             system.tables.database AS TABLE_SCHEM,
-             system.tables.name AS TABLE_NAME,
-             trim(c.1) AS COLUMN_NAME,
-             c.2 AS KEY_SEQ,
-             'PRIMARY' AS PK_NAME
+      SELECT 'PRIMARY' AS PK_NAME,
+             system.tables.primary_key AS PRIMARY_KEY
       FROM system.tables
-      ARRAY JOIN arrayZip(splitByChar(',', primary_key), arrayEnumerate(splitByChar(',', primary_key))) as c
       WHERE system.tables.primary_key <> ''
         AND system.tables.database = '%s'
         AND system.tables.name = '%s'
-      ORDER BY PK_NAME, KEY_SEQ
       """;
 
   private static final String SECONDARY_INDEX_QUERY =
@@ -314,41 +313,26 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
     try (PreparedStatement preparedStatement = connection.prepareStatement(sql);
         ResultSet resultSet = preparedStatement.executeQuery()) {
 
-      Map<String, List<JdbcIndexBean>> primaryKeysByName = new LinkedHashMap<>();
+      Map<String, List<String>> primaryKeysByName = new LinkedHashMap<>();
       while (resultSet.next()) {
         // ClickHouse exposes one primary-key expression without a constraint name; the query
         // synthesizes PRIMARY to match Gravitino's default primary-key name.
         String indexName = resultSet.getString("PK_NAME");
-        String columnName = resultSet.getString("COLUMN_NAME");
-        int keySequence = resultSet.getInt("KEY_SEQ");
-        Preconditions.checkArgument(
-            !resultSet.wasNull() && keySequence > 0,
-            "Primary key %s column %s has invalid KEY_SEQ %s",
-            indexName,
-            columnName,
-            keySequence);
-        primaryKeysByName
-            .computeIfAbsent(indexName, ignored -> new ArrayList<>())
-            .add(
-                new JdbcIndexBean(Index.IndexType.PRIMARY_KEY, columnName, indexName, keySequence));
+        List<String> columnNames =
+            primaryKeysByName.computeIfAbsent(indexName, ignored -> new ArrayList<>());
+        for (String element :
+            ClickHouseExpressionUtils.splitTopLevel(resultSet.getString("PRIMARY_KEY"))) {
+          // Since 26.5 ClickHouse keeps parentheses around single key elements, e.g. "(a), (b)"
+          // for PRIMARY KEY ((a), (b)). A composite key is never enclosed as a whole.
+          columnNames.add(
+              ClickHouseTableSqlUtils.normalizeIdentifier(
+                  ClickHouseExpressionUtils.stripEnclosingParentheses(element)));
+        }
       }
 
       List<Index> indexes = new ArrayList<>();
-      for (Map.Entry<String, List<JdbcIndexBean>> entry : primaryKeysByName.entrySet()) {
-        Set<Integer> keySequences = new HashSet<>();
-        for (JdbcIndexBean primaryKeyColumn : entry.getValue()) {
-          Preconditions.checkArgument(
-              keySequences.add(primaryKeyColumn.getOrder()),
-              "Primary key %s has duplicate KEY_SEQ %s",
-              entry.getKey(),
-              primaryKeyColumn.getOrder());
-        }
-        List<String> columnNames =
-            entry.getValue().stream()
-                .sorted(Comparator.comparingInt(JdbcIndexBean::getOrder))
-                .map(JdbcIndexBean::getColName)
-                .collect(Collectors.toList());
-        indexes.add(Indexes.primary(entry.getKey(), convertIndexFieldNames(columnNames)));
+      for (Map.Entry<String, List<String>> entry : primaryKeysByName.entrySet()) {
+        indexes.add(Indexes.primary(entry.getKey(), convertIndexFieldNames(entry.getValue())));
       }
       indexes.addAll(getSecondaryIndexes(connection, databaseName, tableName));
       return indexes;
@@ -1895,41 +1879,17 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
     if (StringUtils.isBlank(orderClause)) {
       return SortOrders.NONE;
     }
-    String trimmed = orderClause.trim();
-    if (trimmed.startsWith("(") && trimmed.endsWith(")")) {
-      trimmed = trimmed.substring(1, trimmed.length() - 1);
-    }
+    // Only remove parentheses that enclose the whole key: "(a) + (b)" must stay intact.
+    String trimmed = ClickHouseExpressionUtils.stripEnclosingParentheses(orderClause);
 
-    List<String> expressions = splitExpressions(trimmed);
+    List<String> expressions = ClickHouseExpressionUtils.splitTopLevel(trimmed);
     List<SortOrder> sortOrders = new ArrayList<>();
     for (String expression : expressions) {
-      Expression sortExpr = toSortExpression(expression);
+      Expression sortExpr =
+          toSortExpression(ClickHouseExpressionUtils.stripEnclosingParentheses(expression));
       sortOrders.add(SortOrders.of(sortExpr, SortDirection.ASCENDING));
     }
     return sortOrders.toArray(new SortOrder[0]);
-  }
-
-  private List<String> splitExpressions(String expressionList) {
-    List<String> expressions = new ArrayList<>();
-    StringBuilder current = new StringBuilder();
-    int depth = 0;
-    for (int i = 0; i < expressionList.length(); i++) {
-      char ch = expressionList.charAt(i);
-      if (ch == '(') {
-        depth++;
-      } else if (ch == ')') {
-        depth--;
-      } else if (ch == ',' && depth == 0) {
-        expressions.add(current.toString());
-        current.setLength(0);
-        continue;
-      }
-      current.append(ch);
-    }
-    if (current.length() > 0) {
-      expressions.add(current.toString());
-    }
-    return expressions;
   }
 
   private Expression toSortExpression(String expression) {
@@ -1951,7 +1911,7 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
       String funcName = unquoted.substring(0, firstParen).trim();
       if (funcName.matches("[A-Za-z_][A-Za-z0-9_]*")) {
         String argsString = unquoted.substring(firstParen + 1, lastParen);
-        List<String> args = splitExpressions(argsString);
+        List<String> args = ClickHouseExpressionUtils.splitTopLevel(argsString);
         Expression[] parsedArgs =
             args.stream().map(this::toSortExpression).toArray(Expression[]::new);
         return FunctionExpression.of(funcName, parsedArgs);
@@ -2176,7 +2136,13 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
               indexType == Index.IndexType.DATA_SKIPPING_VECTOR_SIMILARITY
                   ? DEFAULT_VECTOR_SIMILARITY_GRANULARITY
                   : DEFAULT_INDEX_GRANULARITY;
-          if (granularity != defaultGranularity || isLegacyAnnUsearchIndex(indexType)) {
+          // Since 25.12 ClickHouse stores every text index with GRANULARITY 100000000, whatever
+          // the DDL says, so that value carries no information about the index.
+          boolean isFixedTextIndexGranularity =
+              indexType == Index.IndexType.DATA_SKIPPING_TEXT
+                  && granularity == FIXED_TEXT_INDEX_GRANULARITY;
+          if ((granularity != defaultGranularity && !isFixedTextIndexGranularity)
+              || isLegacyAnnUsearchIndex(indexType)) {
             properties.put(GRANULARITY, String.valueOf(granularity));
           }
           if (!includesTypeFull
