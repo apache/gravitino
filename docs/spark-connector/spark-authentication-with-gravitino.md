@@ -54,6 +54,46 @@ In the OAuth2 mode, you could use the following configuration to fetch an OAuth2
 | spark.sql.gravitino.oauth2.credential | string | None          | The credential to request the OAuth2 token.   | Yes, for OAuth2 mode |
 | spark.sql.gravitino.oauth2.scope      | string | None          | The scope to request the OAuth2 token.        | Yes, for OAuth2 mode |
 
+The `spark.sql.gravitino.oauth2.credential` property accepts the following formats:
+
+- `client_secret`
+- `client_id:client_secret`
+
+Both use the `client_credentials` grant, so the Spark job acts as a service account. Everything
+after the first `:` is the client secret, so a client secret may itself contain `:`.
+
+To request the token on behalf of the user who submitted the job instead of a service account,
+select the `password` grant explicitly and provide that user's username and password:
+
+| Property                              | Type   | Default Value        | Description                                          | Required                    |
+|---------------------------------------|--------|----------------------|------------------------------------------------------|-----------------------------|
+| spark.sql.gravitino.oauth2.grantType  | string | `client_credentials` | The grant type: `client_credentials` or `password`.   | No                          |
+| spark.sql.gravitino.oauth2.username   | string | None                 | The username used by the `password` grant.            | Yes, for the password grant |
+| spark.sql.gravitino.oauth2.password   | string | None                 | The password used by the `password` grant.            | Yes, for the password grant |
+
+The grant type is independent of the credential, so a client ID such as `password` is not reserved
+and existing credentials keep their meaning. The password is sent to the token endpoint verbatim,
+so leading and trailing whitespace is significant.
+
+For example, to submit a Spark job as the user `usera`, whose password is `pass:word`:
+
+```shell
+spark-sql \
+  --conf spark.sql.gravitino.oauth2.serverUri=http://localhost:8080 \
+  --conf spark.sql.gravitino.oauth2.tokenPath=/realms/gravitinorealm/protocol/openid-connect/token \
+  --conf spark.sql.gravitino.oauth2.credential=gravitino-client:client-secret \
+  --conf spark.sql.gravitino.oauth2.grantType=password \
+  --conf spark.sql.gravitino.oauth2.username=usera \
+  --conf spark.sql.gravitino.oauth2.password=pass:word \
+  --conf spark.sql.gravitino.oauth2.scope=openid
+```
+
+:::caution
+Passing a user password through `--conf` exposes it in the shell history, the process list, and the
+Spark UI and event logs. Prefer a configuration file that is readable only by the submitting user,
+or another secret management mechanism.
+:::
+
 ## Kerberos Mode
 
 In kerberos mode, you could use the Spark kerberos configuration to fetch a kerberos ticket to access Gravitino server, use `spark.kerberos.principal`, `spark.kerberos.keytab` to specify kerberos principal and keytab.

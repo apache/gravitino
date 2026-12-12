@@ -33,6 +33,7 @@ import org.apache.gravitino.client.DefaultOAuth2TokenProvider;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.client.KerberosTokenProvider;
+import org.apache.gravitino.client.OAuth2GrantType;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.slf4j.Logger;
@@ -300,6 +301,12 @@ public class GravitinoCatalogManager {
     String credential = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_CREDENTIAL);
     String path = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_TOKEN_PATH);
     String scope = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_SCOPE);
+    String grantType =
+        config.getOrDefault(
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_GRANT_TYPE,
+            OAuth2GrantType.CLIENT_CREDENTIALS.value());
+    String username = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_USERNAME);
+    String password = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_PASSWORD);
 
     // Remove OAuth-specific config entries from a copy of the client config map. These keys are
     // only used to construct the OAuth2 token provider and are not valid GravitinoAdminClient
@@ -312,6 +319,9 @@ public class GravitinoCatalogManager {
             GravitinoCatalogStoreFactoryOptions.AUTH_TYPE,
             GravitinoCatalogStoreFactoryOptions.OAUTH2_SERVER_URI,
             GravitinoCatalogStoreFactoryOptions.OAUTH2_CREDENTIAL,
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_GRANT_TYPE,
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_USERNAME,
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_PASSWORD,
             GravitinoCatalogStoreFactoryOptions.OAUTH2_TOKEN_PATH,
             GravitinoCatalogStoreFactoryOptions.OAUTH2_SCOPE);
     for (String key : oauthConfigKeys) {
@@ -322,6 +332,9 @@ public class GravitinoCatalogManager {
         DefaultOAuth2TokenProvider.builder()
             .withUri(serverUri)
             .withCredential(credential)
+            .withGrantType(OAuth2GrantType.fromValue(grantType))
+            .withUsername(username)
+            .withPassword(password)
             .withPath(path)
             .withScope(scope)
             .build();

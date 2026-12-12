@@ -20,12 +20,13 @@ package org.apache.gravitino.client;
 
 import com.google.common.base.Preconditions;
 import java.util.Collections;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 
 /** This class is the default implement of OAuth2TokenProvider. */
 public class DefaultOAuth2TokenProvider extends OAuth2TokenProvider {
 
-  private String credential;
+  private OAuth2Credential credential;
   private String scope;
   private String path;
   private String token;
@@ -61,6 +62,9 @@ public class DefaultOAuth2TokenProvider extends OAuth2TokenProvider {
       extends OAuth2TokenProviderBuilder<Builder, DefaultOAuth2TokenProvider> {
 
     private String credential;
+    private OAuth2GrantType grantType = OAuth2GrantType.CLIENT_CREDENTIALS;
+    private String username;
+    private String password;
     private String scope;
     private String path;
     private OAuth2ClientAuthenticationMethod authenticationMethod =
@@ -102,9 +106,60 @@ public class DefaultOAuth2TokenProvider extends OAuth2TokenProvider {
     }
 
     /**
-     * Sets the credential for the HTTP token requests.
+     * Sets the grant type used to request the access token.
      *
-     * @param credential The credential for the HTTP token requests.
+     * <p>Defaults to {@link OAuth2GrantType#CLIENT_CREDENTIALS}, so existing configurations keep
+     * their meaning. Selecting the grant explicitly instead of encoding it in the credential
+     * guarantees that a credential is never reinterpreted because of its content.
+     *
+     * @param grantType The grant type used to request the access token.
+     * @return This Builder instance for method chaining.
+     */
+    public Builder withGrantType(OAuth2GrantType grantType) {
+      this.grantType = Preconditions.checkNotNull(grantType, "OAuth2 grant type cannot be null");
+      return this;
+    }
+
+    /**
+     * Sets the resource owner username, used only by the {@link OAuth2GrantType#PASSWORD} grant.
+     *
+     * @param username The resource owner username, or null to leave it unset.
+     * @return This Builder instance for method chaining.
+     */
+    public Builder withUsername(@Nullable String username) {
+      this.username = username;
+      return this;
+    }
+
+    /**
+     * Sets the resource owner password, used only by the {@link OAuth2GrantType#PASSWORD} grant.
+     *
+     * <p>The password is passed to the token endpoint verbatim, so leading and trailing whitespace
+     * is significant.
+     *
+     * @param password The resource owner password, or null to leave it unset.
+     * @return This Builder instance for method chaining.
+     */
+    public Builder withPassword(@Nullable String password) {
+      this.password = password;
+      return this;
+    }
+
+    /**
+     * Sets the client credential for the HTTP token requests.
+     *
+     * <p>The credential can be one of the following:
+     *
+     * <ul>
+     *   <li>{@code client_secret};
+     *   <li>{@code client_id:client_secret}, where the client secret may contain ':'.
+     * </ul>
+     *
+     * <p>The credential always describes the client itself. The resource owner of the password
+     * grant is configured separately with {@link #withUsername(String)} and {@link
+     * #withPassword(String)}, so a client ID such as {@code password} is not reserved.
+     *
+     * @param credential The client credential for the HTTP token requests.
      * @return This Builder instance for method chaining.
      */
     public Builder withCredential(String credential) {
@@ -123,15 +178,23 @@ public class DefaultOAuth2TokenProvider extends OAuth2TokenProvider {
       Preconditions.checkArgument(
           StringUtils.isNotBlank(path), "OAuth2TokenProvider must set path");
 
+      OAuth2Credential parsedCredential =
+          OAuth2ClientUtil.parseCredential(credential, grantType, username, password);
+
       DefaultOAuth2TokenProvider provider = new DefaultOAuth2TokenProvider();
       provider.client = client;
-      provider.credential = credential;
+      provider.credential = parsedCredential;
       provider.scope = scope;
       provider.path = path;
       provider.authenticationMethod = authenticationMethod;
       provider.token =
           OAuth2ClientUtil.fetchToken(
-                  client, Collections.emptyMap(), credential, scope, path, authenticationMethod)
+                  client,
+                  Collections.emptyMap(),
+                  parsedCredential,
+                  scope,
+                  path,
+                  authenticationMethod)
               .getAccessToken();
       return provider;
     }

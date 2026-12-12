@@ -81,6 +81,12 @@ public class GravitinoSparkConfig {
       GRAVITINO_PREFIX + AuthProperties.GRAVITINO_OAUTH2_CREDENTIAL;
   public static final String GRAVITINO_OAUTH2_SCOPE =
       GRAVITINO_PREFIX + AuthProperties.GRAVITINO_OAUTH2_SCOPE;
+  public static final String GRAVITINO_OAUTH2_GRANT_TYPE =
+      GRAVITINO_PREFIX + AuthProperties.GRAVITINO_OAUTH2_GRANT_TYPE;
+  public static final String GRAVITINO_OAUTH2_USERNAME =
+      GRAVITINO_PREFIX + AuthProperties.GRAVITINO_OAUTH2_USERNAME;
+  public static final String GRAVITINO_OAUTH2_PASSWORD =
+      GRAVITINO_PREFIX + AuthProperties.GRAVITINO_OAUTH2_PASSWORD;
   public static final String GRAVITINO_BASIC_USERNAME =
       GRAVITINO_PREFIX + AuthProperties.GRAVITINO_BASIC_USERNAME;
   public static final String GRAVITINO_BASIC_PASSWORD =
