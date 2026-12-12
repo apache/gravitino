@@ -21,6 +21,7 @@ package org.apache.gravitino.storage.relational.service;
 import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATIONAL_STORE_METRIC_NAME;
 
 import com.google.common.collect.Lists;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -50,6 +51,7 @@ import org.apache.gravitino.storage.relational.utils.SessionUtils;
 public class TableColumnMetaService {
 
   private static final int COLUMN_INSERT_BATCH_SIZE = 1000;
+  private static final int COLUMN_SELECT_BATCH_SIZE = 500;
   private static final TableColumnMetaService INSTANCE = new TableColumnMetaService();
 
   private TableColumnMetaService() {}
@@ -71,6 +73,53 @@ public class TableColumnMetaService {
     return columnPOs.stream()
         .filter(c -> c.getColumnOpType() != ColumnPO.ColumnOpType.DELETE.value())
         .collect(Collectors.toList());
+  }
+
+  /**
+   * Returns the columns of several tables, keyed by table id. Each table keeps, per column, the
+   * newest row not newer than its own current version, which is what the single table query does
+   * with its MAX(table_version) sub-select.
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "getColumnsByTableIdsAndVersions")
+  Map<Long, List<ColumnPO>> getColumnsByTableIdsAndVersions(Map<Long, Long> tableIdToVersion) {
+    if (tableIdToVersion.isEmpty()) {
+      return new HashMap<>();
+    }
+
+    List<Long> tableIds = new ArrayList<>(tableIdToVersion.keySet());
+    List<ColumnPO> columnPOs = new ArrayList<>();
+    for (int i = 0; i < tableIds.size(); i += COLUMN_SELECT_BATCH_SIZE) {
+      List<Long> batch =
+          tableIds.subList(i, Math.min(i + COLUMN_SELECT_BATCH_SIZE, tableIds.size()));
+      columnPOs.addAll(
+          SessionUtils.getWithoutCommit(
+              TableColumnMapper.class, mapper -> mapper.listColumnPOsByTableIds(batch)));
+    }
+
+    Map<Long, Map<Long, ColumnPO>> newestByTableAndColumn = new HashMap<>();
+    for (ColumnPO columnPO : columnPOs) {
+      Long currentVersion = tableIdToVersion.get(columnPO.getTableId());
+      if (currentVersion == null || columnPO.getTableVersion() > currentVersion) {
+        continue;
+      }
+      newestByTableAndColumn
+          .computeIfAbsent(columnPO.getTableId(), key -> new HashMap<>())
+          .merge(
+              columnPO.getColumnId(),
+              columnPO,
+              (left, right) -> left.getTableVersion() >= right.getTableVersion() ? left : right);
+    }
+
+    Map<Long, List<ColumnPO>> columnsByTable = new HashMap<>();
+    for (Map.Entry<Long, Map<Long, ColumnPO>> entry : newestByTableAndColumn.entrySet()) {
+      List<ColumnPO> columns = new ArrayList<>(entry.getValue().values());
+      columns.removeIf(column -> column.getColumnOpType() == ColumnPO.ColumnOpType.DELETE.value());
+      columns.sort(Comparator.comparing(ColumnPO::getColumnPosition));
+      columnsByTable.put(entry.getKey(), columns);
+    }
+    return columnsByTable;
   }
 
   @Monitored(

@@ -24,6 +24,7 @@ import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -479,7 +480,27 @@ public class TableMetaService {
         TableMetaMapper.class,
         mapper -> {
           List<TablePO> tableList = ops.listPOs(mapper, firstIdent.namespace(), tableNames);
-          return POConverters.fromTablePOs(tableList, firstIdent.namespace());
+
+          // The batch rows do not carry columns, and these entities are cached by the caller
+          // (RelationalEntityStore#batchGet), so a TableEntity without columns would make every
+          // later get() of the table report an empty column list. Load them for the whole batch.
+          Map<Long, Long> tableIdToVersion = new HashMap<>();
+          for (TablePO tablePO : tableList) {
+            tableIdToVersion.put(tablePO.getTableId(), tablePO.getCurrentVersion());
+          }
+          Map<Long, List<ColumnPO>> columnsByTable =
+              TableColumnMetaService.getInstance()
+                  .getColumnsByTableIdsAndVersions(tableIdToVersion);
+
+          List<TableEntity> tableEntities = new ArrayList<>(tableList.size());
+          for (TablePO tablePO : tableList) {
+            tableEntities.add(
+                POConverters.fromTableAndColumnPOs(
+                    tablePO,
+                    columnsByTable.getOrDefault(tablePO.getTableId(), Collections.emptyList()),
+                    firstIdent.namespace()));
+          }
+          return tableEntities;
         });
   }
 
