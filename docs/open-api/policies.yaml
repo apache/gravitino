@@ -607,6 +607,14 @@ components:
           minimum: 1
           default: 100
           description: Inclusive manifest count trigger. Aligns with Iceberg commit.manifest.min-count-to-merge.
+        manifest_target_size_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          default: 8388608
+          description: >
+            Target manifest size in bytes for default score-expr. Aligns with Iceberg
+            commit.manifest.target-size-bytes (8 MiB).
         spec_id:
           type: integer
           format: int32

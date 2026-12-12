@@ -46,6 +46,7 @@ import org.apache.gravitino.maintenance.optimizer.common.IcebergManifestStatisti
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
 import org.apache.gravitino.maintenance.optimizer.recommender.handler.ManifestRewriteStrategyHandler;
 import org.apache.gravitino.maintenance.optimizer.recommender.job.GravitinoManifestRewriteJobAdapter;
+import org.apache.gravitino.maintenance.optimizer.recommender.statistics.ManifestRewriteTableStatistics;
 import org.apache.gravitino.maintenance.optimizer.recommender.strategy.GravitinoStrategy;
 import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
 import org.apache.gravitino.policy.PolicyContents;
@@ -373,20 +374,25 @@ public class TestIcebergRewriteManifestsJobWithSpark {
       PolicyDTO policy, List<StatisticEntry<?>> measurements) throws Exception {
     TableMetadata metadata =
         ((BaseTable) Spark3Util.loadIcebergTable(spark, TABLE)).operations().current();
+    GravitinoStrategy strategy = new GravitinoStrategy(policy);
+    TableDTO table =
+        TableDTO.builder()
+            .withName("events")
+            .withAudit(AuditDTO.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
+            .withProperties(
+                Map.of(
+                    "current-snapshot-id",
+                    Long.toString(metadata.currentSnapshot().snapshotId()),
+                    "default-spec-id",
+                    Integer.toString(metadata.defaultSpecId())))
+            .build();
+    List<StatisticEntry<?>> expressionStats =
+        ManifestRewriteTableStatistics.toExpressionStatistics(
+            measurements, table, strategy.rules());
     return StrategyHandlerContext.builder(
-            NameIdentifier.of("manifest_catalog", "db", "events"), new GravitinoStrategy(policy))
-        .withTableStatistics(measurements)
-        .withTableMetadata(
-            TableDTO.builder()
-                .withName("events")
-                .withAudit(
-                    AuditDTO.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
-                .withProperties(
-                    Map.of(
-                        "current-snapshot-id",
-                            Long.toString(metadata.currentSnapshot().snapshotId()),
-                        "default-spec-id", Integer.toString(metadata.defaultSpecId())))
-                .build())
+            NameIdentifier.of("manifest_catalog", "db", "events"), strategy)
+        .withTableStatistics(expressionStats)
+        .withTableMetadata(table)
         .build();
   }
 

@@ -34,15 +34,19 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.maintenance.optimizer.api.common.PartitionEntry;
 import org.apache.gravitino.maintenance.optimizer.api.common.PartitionPath;
 import org.apache.gravitino.maintenance.optimizer.api.recommender.JobExecutionContext;
 import org.apache.gravitino.maintenance.optimizer.api.updater.StatisticsUpdater;
+import org.apache.gravitino.maintenance.optimizer.common.IcebergManifestStatistics;
 import org.apache.gravitino.maintenance.optimizer.common.PartitionEntryImpl;
 import org.apache.gravitino.maintenance.optimizer.common.StatisticEntryImpl;
 import org.apache.gravitino.maintenance.optimizer.common.conf.OptimizerConfig;
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
 import org.apache.gravitino.maintenance.optimizer.recommender.Recommender;
+import org.apache.gravitino.maintenance.optimizer.recommender.handler.ManifestRewriteJobContext;
+import org.apache.gravitino.maintenance.optimizer.recommender.handler.ManifestRewriteStrategyHandler;
 import org.apache.gravitino.maintenance.optimizer.recommender.handler.compaction.CompactionJobContext;
 import org.apache.gravitino.maintenance.optimizer.recommender.handler.compaction.CompactionStrategyHandler;
 import org.apache.gravitino.maintenance.optimizer.recommender.handler.orphan.OrphanFileRemovalStrategyHandler;
@@ -50,7 +54,9 @@ import org.apache.gravitino.maintenance.optimizer.recommender.job.GravitinoOrpha
 import org.apache.gravitino.maintenance.optimizer.recommender.util.StrategyUtils;
 import org.apache.gravitino.maintenance.optimizer.updater.statistics.GravitinoStatisticsUpdater;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
+import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
 import org.apache.gravitino.policy.PolicyContents;
+import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.stats.StatisticValues;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -84,6 +90,11 @@ public class RecommenderIT extends AbstractGravitinoOptimizerEnvIT {
             + OrphanFileRemovalStrategyHandler.NAME
             + ".className",
         OrphanFileRemovalStrategyHandler.class.getName(),
+        OptimizerConfig.OPTIMIZER_PREFIX
+            + "strategyHandler."
+            + ManifestRewriteStrategyHandler.NAME
+            + ".className",
+        ManifestRewriteStrategyHandler.class.getName(),
         OptimizerConfig.JOB_SUBMITTER_CONFIG.getKey(),
         RecordingJobSubmitterForIT.NAME,
         RecordingJobSubmitterForIT.SESSION_ID_KEY,
@@ -422,6 +433,91 @@ public class RecommenderIT extends AbstractGravitinoOptimizerEnvIT {
               .map(p -> p.partitionName() + "=" + p.partitionValue())
               .toList());
     }
+  }
+
+  @Test
+  void testRecommendRewriteManifests() throws Exception {
+    String policyName = "rewrite_manifests_policy";
+    String higher = "rewrite_manifests_higher";
+    String lower = "rewrite_manifests_lower";
+    String belowThreshold = "rewrite_manifests_below_threshold";
+    // Past trigger threshold but avg == default target (8 MiB) → score 0, not enqueued.
+    String scoreZero = "rewrite_manifests_score_zero";
+
+    createTable(higher);
+    createTable(lower);
+    createTable(belowThreshold);
+    createTable(scoreZero);
+
+    metalakeClient.createPolicy(
+        policyName,
+        "system_iceberg_rewrite_manifests",
+        "rewrite manifests recommender IT",
+        true,
+        PolicyContents.icebergRewriteManifests());
+    createTagForPolicy(policyName);
+    associatePolicyTagToSchema(policyName, TEST_SCHEMA);
+
+    // By-spec collector shape; snapshot/spec must match live Iceberg table metadata for projection.
+    seedManifestRewriteStatistics(higher, 500L, 1024 * 1024D);
+    seedManifestRewriteStatistics(lower, 200L, 1024 * 1024D);
+    seedManifestRewriteStatistics(belowThreshold, 10L, 1024 * 1024D);
+    seedManifestRewriteStatistics(
+        scoreZero,
+        100L,
+        (double) IcebergRewriteManifestsContent.DEFAULT_MANIFEST_TARGET_SIZE_BYTES);
+
+    try (Recommender recommender = new Recommender(optimizerEnv)) {
+      List<JobExecutionContext> jobs =
+          recommendForOneStrategy(
+              recommender,
+              Arrays.asList(
+                  getTableIdentifier(scoreZero),
+                  getTableIdentifier(belowThreshold),
+                  getTableIdentifier(lower),
+                  getTableIdentifier(higher)),
+              policyName);
+
+      Assertions.assertEquals(2, jobs.size());
+      Assertions.assertEquals(higher, jobs.get(0).nameIdentifier().name());
+      Assertions.assertEquals(lower, jobs.get(1).nameIdentifier().name());
+      Assertions.assertEquals(
+          IcebergRewriteManifestsContent.JOB_TEMPLATE_NAME_VALUE, jobs.get(0).jobTemplateName());
+      Assertions.assertInstanceOf(ManifestRewriteJobContext.class, jobs.get(0));
+      Assertions.assertInstanceOf(ManifestRewriteJobContext.class, jobs.get(1));
+
+      String expectedSpec =
+          catalogClient
+              .asTableCatalog()
+              .loadTable(NameIdentifier.of(TEST_SCHEMA, higher))
+              .properties()
+              .get(IcebergConstants.DEFAULT_SPEC_ID);
+      Assertions.assertEquals(expectedSpec, jobs.get(0).jobOptions().get("spec_id"));
+      Assertions.assertEquals(expectedSpec, jobs.get(1).jobOptions().get("spec_id"));
+    }
+  }
+
+  private void seedManifestRewriteStatistics(String tableName, long count, double averageBytes) {
+    Table table =
+        catalogClient.asTableCatalog().loadTable(NameIdentifier.of(TEST_SCHEMA, tableName));
+    String currentSnapshot = table.properties().get(IcebergConstants.CURRENT_SNAPSHOT_ID);
+    String defaultSpec = table.properties().get(IcebergConstants.DEFAULT_SPEC_ID);
+    Assertions.assertNotNull(currentSnapshot, "Iceberg table must expose current-snapshot-id");
+    Assertions.assertNotNull(defaultSpec, "Iceberg table must expose default-spec-id");
+    long collectedSnapshot = "none".equals(currentSnapshot) ? -1L : Long.parseLong(currentSnapshot);
+    statisticsUpdater.updateTableStatistics(
+        getTableIdentifier(tableName),
+        Arrays.asList(
+            new StatisticEntryImpl<>(
+                IcebergManifestStatistics.MANIFEST_NUMBER,
+                StatisticValues.objectValue(Map.of(defaultSpec, StatisticValues.longValue(count)))),
+            new StatisticEntryImpl<>(
+                IcebergManifestStatistics.AVG_MANIFEST_SIZE,
+                StatisticValues.objectValue(
+                    Map.of(defaultSpec, StatisticValues.doubleValue(averageBytes)))),
+            new StatisticEntryImpl<>(
+                IcebergManifestStatistics.SNAPSHOT_ID,
+                StatisticValues.longValue(collectedSnapshot))));
   }
 
   private HttpResponse<String> policyRequest(String method, String suffix, String body)

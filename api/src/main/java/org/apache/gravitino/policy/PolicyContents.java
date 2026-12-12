@@ -274,8 +274,34 @@ public class PolicyContents {
       @Nullable Long manifestCountThreshold,
       @Nullable Integer specId,
       @Nullable Boolean useCaching) {
+    return icebergRewriteManifests(manifestCountThreshold, specId, useCaching, null);
+  }
+
+  /**
+   * Creates a manifest rewrite policy. Null threshold or target size use built-in defaults.
+   *
+   * @param manifestCountThreshold inclusive manifest count that triggers rewrite
+   * @param specId requested existing spec, or null to resolve Iceberg's current default at
+   *     evaluation
+   * @param useCaching caching option, or null for the Iceberg default
+   * @param manifestTargetSizeBytes target manifest size in bytes for scoring, or null for default
+   * @return manifest rewrite policy
+   */
+  public static IcebergRewriteManifestsContent icebergRewriteManifests(
+      @Nullable Long manifestCountThreshold,
+      @Nullable Integer specId,
+      @Nullable Boolean useCaching,
+      @Nullable Long manifestTargetSizeBytes) {
     return icebergRewriteManifests(
-        manifestCountThreshold, specId, useCaching, null, null, null, null, null);
+        manifestCountThreshold,
+        specId,
+        useCaching,
+        manifestTargetSizeBytes,
+        null,
+        null,
+        null,
+        null,
+        null);
   }
 
   /**
@@ -302,6 +328,7 @@ public class PolicyContents {
    * @param specId requested existing spec, or null to resolve Iceberg's current default at
    *     evaluation
    * @param useCaching caching option, or null for the Iceberg default
+   * @param manifestTargetSizeBytes target manifest size in bytes for scoring, or null for default
    * @param timeTrigger optional cron expression
    * @param commitTrigger optional commit-trigger flag
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
@@ -313,6 +340,7 @@ public class PolicyContents {
       @Nullable Long manifestCountThreshold,
       @Nullable Integer specId,
       @Nullable Boolean useCaching,
+      @Nullable Long manifestTargetSizeBytes,
       @Nullable String timeTrigger,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
@@ -322,6 +350,7 @@ public class PolicyContents {
         manifestCountThreshold,
         specId,
         useCaching,
+        manifestTargetSizeBytes,
         PolicyExecutionSpec.of(
             timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }

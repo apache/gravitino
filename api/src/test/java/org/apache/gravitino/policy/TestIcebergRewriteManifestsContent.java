@@ -27,6 +27,9 @@ class TestIcebergRewriteManifestsContent {
     IcebergRewriteManifestsContent content = new IcebergRewriteManifestsContent();
     content.validate();
     Assertions.assertEquals(100L, content.manifestCountThreshold());
+    Assertions.assertEquals(
+        IcebergRewriteManifestsContent.DEFAULT_MANIFEST_TARGET_SIZE_BYTES,
+        content.manifestTargetSizeBytes());
     Assertions.assertNull(content.specId());
     Assertions.assertNull(content.useCaching());
     Assertions.assertTrue(
@@ -37,6 +40,10 @@ class TestIcebergRewriteManifestsContent {
             .contains(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC));
     Assertions.assertTrue(
         content.rules().containsKey(IcebergRewriteManifestsContent.MANIFEST_COUNT_THRESHOLD));
+    Assertions.assertTrue(
+        content.rules().containsKey(IcebergRewriteManifestsContent.MANIFEST_TARGET_SIZE_BYTES));
+    Assertions.assertTrue(
+        content.rules().containsKey(IcebergRewriteManifestsContent.SCORE_EXPR_KEY));
     Assertions.assertEquals(content, PolicyContents.icebergRewriteManifests());
     Assertions.assertEquals(
         content.hashCode(), PolicyContents.icebergRewriteManifests().hashCode());
