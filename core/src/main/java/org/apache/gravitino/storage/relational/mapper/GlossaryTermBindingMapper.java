@@ -42,7 +42,8 @@ public interface GlossaryTermBindingMapper {
       @Param("metalakeId") long metalakeId,
       @Param("termId") long termId,
       @Param("targetType") String targetType,
-      @Param("targetId") long targetId);
+      @Param("targetId") long targetId,
+      @Param("viewColumnName") String viewColumnName);
 
   /** Retires one live binding row. */
   @UpdateProvider(type = GlossaryTermBindingSQLProviderFactory.class, method = "remove")
@@ -50,6 +51,7 @@ public interface GlossaryTermBindingMapper {
       @Param("termId") long termId,
       @Param("targetType") String targetType,
       @Param("targetId") long targetId,
+      @Param("viewColumnName") String viewColumnName,
       @Param("deletedAt") long deletedAt);
 
   /** Retires every live binding row of a term. */
@@ -78,7 +80,8 @@ public interface GlossaryTermBindingMapper {
   List<Long> listTermIds(
       @Param("metalakeId") long metalakeId,
       @Param("targetType") String targetType,
-      @Param("targetId") long targetId);
+      @Param("targetId") long targetId,
+      @Param("viewColumnName") String viewColumnName);
 
   /** Lists live bindings for a nonempty batch of target IDs of one target type. */
   @Options(useCache = false, flushCache = FlushCachePolicy.TRUE)

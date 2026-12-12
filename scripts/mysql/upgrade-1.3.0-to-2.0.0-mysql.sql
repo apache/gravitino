@@ -1175,10 +1175,11 @@ CREATE TABLE IF NOT EXISTS domain_member_rel (
 CREATE TABLE IF NOT EXISTS glossary_term_binding (
     metalake_id BIGINT NOT NULL COMMENT 'owning metalake id',
     term_id BIGINT NOT NULL COMMENT 'bound glossary term id',
-    target_type VARCHAR(64) NOT NULL COMMENT 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, or METRIC)',
+    target_type VARCHAR(64) NOT NULL COMMENT 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, VIEW_COLUMN, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, or METRIC)',
     target_id BIGINT NOT NULL COMMENT 'stable id of the bound metadata object, table column, or semantic-model metric',
+    view_column_name VARCHAR(300) NOT NULL DEFAULT '' COMMENT 'view output name for VIEW_COLUMN targets, empty for all other targets',
     deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live',
-    PRIMARY KEY (term_id, target_type, target_id, deleted_at),
+    PRIMARY KEY (term_id, target_type, target_id, view_column_name, deleted_at),
     KEY idx_glossary_binding_target (target_type, target_id, deleted_at),
     KEY idx_glossary_binding_metalake (metalake_id, deleted_at),
     KEY idx_glossary_binding_deleted (deleted_at, term_id, target_type, target_id)

@@ -515,7 +515,7 @@ paths:
             default: false
         - in: query
           name: children
-          description: Include matching columns or metrics and return details. Supported on tables and semantic models.
+          description: Include matching columns or metrics and return details. Supported on tables, views and semantic models.
           schema:
             type: boolean
             default: false

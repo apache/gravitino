@@ -50,7 +50,7 @@ version comparisons and grants on domains. Implementation Steps lists what each 
    terms come from the other side. `RELATED` links two terms both ways. The server rejects cycles.
 3. **Bindings**: a term can be linked to catalogs, schemas, tables, views, columns, filesets,
    topics, models and semantic models. Individual metrics use terms independently of the model.
-   Column bindings in Step 1 support table columns only; views themselves can be bound. A term
+   Tables and views have independent object and column bindings. A term
    lists its objects, and an object lists its terms. A binding never gives access to data.
 4. **Domains**: each term belongs to one governing domain. Omitting it at creation selects General. Domains group and filter terms. Definition privileges on a domain apply to its terms.
 5. **OSS default status policy**: terms can be `DRAFT`, `APPROVED` or `DEPRECATED`. New terms are
@@ -146,7 +146,7 @@ TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 busine
 | `glossary_term_synonym` | `(term_id, synonym_key, deleted_at)`                                           | `(metalake_id, synonym_key, deleted_at)`                                       |
 | `glossary_term_rel`     | `(from_term_id, to_term_id, rel_type, deleted_at)`                             | `(to_term_id, rel_type)`                                                       |
 | `domain_member_rel`     | `(member_type, member_id, domain_id, deleted_at)`                              | `(domain_id, deleted_at, member_type, member_id)`, `(metalake_id, deleted_at)` |
-| `glossary_term_binding` | `(term_id, target_type, target_id, deleted_at)`                                | `(target_type, target_id)`                                                     |
+| `glossary_term_binding` | `(term_id, target_type, target_id, view_column_name, deleted_at)`              | `(target_type, target_id)`                                                     |
 
 - The tables are added to the H2, MySQL and PostgreSQL schemas and to the `upgrade-1.3.0-to-2.0.0`
   scripts.
@@ -366,7 +366,7 @@ page shows the terms linked to the object.
 | **Implemented by** | The object stores or computes the term         | `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`, `MODEL`, `SEMANTIC_MODEL` | `Customer` is implemented by table `sales.public.customers` and column `customers.customer_id` |
 | **Used by**        | A semantic-model metric is built from the term | `METRIC`, identified by its existing `metric_id`                                              | metric `net_revenue` uses `Net revenue` and `Order`                                            |
 
-**Column scope in Step 1**: `COLUMN` means a table column. Resolve its identity as
+**Column scope**. A `COLUMN` belongs to a table or a registered view. Resolve a table column as
 `catalog.schema.table.column`, using the table and column IDs, and authorize through that table.
 The endpoint fence is metalake -> catalog -> schema -> table, followed by the existing column
 identity check. Table alteration fences column changes and cleans up removed-column bindings;
@@ -376,11 +376,16 @@ rename into drop/add and lose the column ID and its bindings, as with column tag
 by [#14279](https://github.com/apache/gravitino/issues/14279); binding endpoint fences alone do
 not solve it. Step 1 inherits this limitation rather than adding a separate column-identity
 protocol. Until that fix is available, avoid concurrent loads/alters during column rename and
-verify bindings afterwards. A COLUMN lookup whose parent resolves only as a view returns 404;
-do not reinterpret a view as a table. View-column bindings are outside Step 1. Binding a view
-itself remains supported, but `children=true` on a view returns 400.
+verify bindings afterwards.
 
-Both kinds are stored in `glossary_term_binding`, using the target's own stable ID:
+For a registered view, resolve `catalog.schema.view.column` against the current output list.
+The view is the authorization and locking scope. A registered table takes precedence when
+both parents share a name. A view output has no independent ID. Store `VIEW_COLUMN` with the
+view ID and exact output name, and expose it as `COLUMN` in the API. Retire bindings for
+missing names when updating or replacing a view. Dropping a view retires its direct and
+output bindings together. Reusing a dropped name does not restore its bindings.
+
+Both kinds are stored in `glossary_term_binding` using the following keys.
 
 - `target_type` identifies the asset type for Implemented by, or `METRIC` for Used by.
   This is a binding-specific type; it does not add `METRIC` to `MetadataObject.Type`.
@@ -388,9 +393,9 @@ Both kinds are stored in `glossary_term_binding`, using the target's own stable 
   existing `semantic_model_metric_meta.metric_id` for `METRIC`. It is never the containing
   semantic-model ID for a metric binding. The containing table or semantic model is resolved
   from the target identity for authorization, endpoint locking and cleanup.
-- All columns of `(term_id, target_type, target_id, deleted_at)` are `NOT NULL`, with
+- All columns of `(term_id, target_type, target_id, view_column_name, deleted_at)` are `NOT NULL`, with
   `deleted_at = 0` for a live row. This key prevents duplicate bindings on H2, MySQL and PostgreSQL
-  without nullable fields, empty-string markers or metric names in the key.
+  with `view_column_name` empty for all targets except `VIEW_COLUMN`.
 - REST and client inputs still identify a metric by semantic model and exact metric name. The
   server resolves that input to a live metric ID before binding. Responses resolve the ID back
   to its current model/name; the existing `TermBindingDTO` and MCP argument shapes are unchanged.
@@ -418,9 +423,9 @@ Both can write bindings. The server checks each term in the request separately:
 | Term editor  | Edit privilege on the term, and read access to the object        | Any status, so a draft can get its bindings early |
 
 - **Admin privilege on an object**:
-  - tables and columns: the existing `MODIFY_TABLE_AUTHORIZATION_EXPRESSION` (owner of the table or
+  - tables and their columns use the existing `MODIFY_TABLE_AUTHORIZATION_EXPRESSION` (owner of the table or
     of a parent, or `MODIFY_TABLE` with `USE_CATALOG` and `USE_SCHEMA`);
-  - views: the existing `VIEW_OWNER_AUTHORIZATION_EXPRESSION` (owner of the view or of a parent);
+  - views and their outputs use the existing `VIEW_OWNER_AUTHORIZATION_EXPRESSION` (owner of the view or of a parent);
   - metrics: `MODIFY_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION`;
   - other types have no modify privilege, so the caller must own the object or one of its parents
     (metalake, catalog, schema).
@@ -442,25 +447,24 @@ Both can write bindings. The server checks each term in the request separately:
 
 - `GET /terms/{term}/objects?kind=IMPLEMENTED_BY|USED_BY&types=` lists the bindings of a term. It
   first checks read access to the root term, then returns only objects and metrics the caller
-  can access (`filterMetadataObject`). A table column requires read access to its table. A metric
+  can access (`filterMetadataObject`). A column requires read access to its table or view. A metric
   requires read access to its semantic model.
 - `GET /objects/{type}/{fullName}/terms` and `GET /objects/semantic_model/{fullName}/metrics/{metric}/terms`
   first authorize reading the target using its ordinary metadata-read expression, then list only
-  terms the caller can see. For COLUMN, authorize its table; for a metric, authorize its semantic
+  terms the caller can see. For COLUMN, authorize its table or view; for a metric, authorize its semantic
   model and verify the metric exists. Glossary VIEW or MANAGE never replaces target access.
   Insufficient target read access returns 403, and a missing target returns 404, with no terms,
   child names or counts in the error. Check target access before enumerating children or reading
   their bindings. Reuse `LOAD_TABLE_AUTHORIZATION_EXPRESSION` for tables and table columns,
-  `LOAD_VIEW_AUTHORIZATION_EXPRESSION` for views, `LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION`
+  `LOAD_VIEW_AUTHORIZATION_EXPRESSION` for views and their outputs, `LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION`
   for models' metrics, and the existing load expression for each other supported type.
-- `?children=true` on a table or semantic model also returns the terms of each table column or
+- `?children=true` on a table, view or semantic model also returns the terms of each column or
   metric that has readable terms. A schema tab or a metric table then loads in one call, not one
-  call per column. On the server it is one query on `glossary_term_binding`, by the table and its
+  call per column. For a table the server issues one query on `glossary_term_binding`, by the table and its
   column IDs. For a semantic model, one query selects both `SEMANTIC_MODEL` rows for
   the model's ID and `METRIC` rows for the IDs of its live metrics. Visible direct model terms
   appear in `terms` even when no metric has a visible term and `children` is empty.
-  Other types, including VIEW, reject `children=true` with 400. Views still support listing
-  their own terms with no children.
+  Views group visible output terms by name. Other types reject `children=true` with 400.
 
 **Cleanup**
 
@@ -869,9 +873,9 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
   effective state changes. `narrower` is
   computed and cannot be set. `version` is the current revision. `updateLinks` replaces the whole
   link list. On create, omitting `status` delegates publication to the server policy.
-- **Terms of an object**: `children=true` works on `table` and `semantic_model` after target-read
-  authorization. It adds one entry to `children` for each table column or metric with terms
-  passing the authorization and optional status filter. A semantic model can have direct terms as well as terms on individual metrics. A view supports its own terms, without `children=true`.
+- **Terms of an object**: `children=true` works on `table`, `view` and `semantic_model` after target-read
+  authorization. It adds one entry to `children` for each column or metric with terms
+  passing the authorization and optional status filter. A semantic model can have direct terms as well as terms on individual metrics.
 - **Binding list**: `GET /terms/{term}/objects` returns all matching bindings visible to the
   caller in one response. Check root visibility, status and target access in the same read
   snapshot. An empty list means no visible bindings matched.
@@ -924,8 +928,8 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
     without binding expansion. It is also usable by agents that do not use MCP.
   - On a `Term`: `broader()`, `narrower()`, and `listBindings(kind)` for all visible bindings.
   - `SupportsTerms` (`listTerms()`, `associateTerms(add, remove)`) on catalogs, schemas, tables,
-    views, table columns, filesets, topics, models and semantic models. Tables also have
-    `listColumnTerms()`; views do not support column-term operations in Step 1.
+    views, columns, filesets, topics, models and semantic models. Tables and views support
+    `listColumnTerms()`.
     `SemanticModel.supportsMetricTerms()` exposes metric-level operations. For direct model
     bindings, Java applications use the object terms REST endpoint until
     [Java client glossary support](https://github.com/apache/gravitino/issues/15549) is implemented.
@@ -949,7 +953,7 @@ On conflict they reload and ask the user to reconcile the edit.
 | Glossary, Add or Edit term   | Name, Definition, Synonyms, Domain, Broader, Related, Documentation             | `POST /terms` or `PUT /terms/{term}` with the changed fields; pickers use `/domains` and `/terms`         |
 | Glossary, Add term           | Owner other than the creator                                                    | `POST /terms`, then `PUT /owners/glossary_term/{term}` (allowed, because the creator is the owner)        |
 | Explore, table               | Terms N, Update terms drawer, column chips and the term filter                  | `GET /objects/table/{fullName}/terms?details=true&children=true`; `POST .../terms` per change             |
-| Explore, view                | Terms N, Update terms drawer and the term filter; no view-column chips          | `GET /objects/view/{fullName}/terms?details=true`; `POST .../terms` per change                            |
+| Explore, view                | Terms N, Update terms drawer, column chips and the term filter                  | `GET /objects/view/{fullName}/terms?details=true&children=true`; `POST .../terms` per change              |
 | Explore, Update terms drawer | Term picker (approved, grouped by domain)                                       | `GET /terms?details=true&status=APPROVED&nameContains=`                                                   |
 | Semantic model               | Glossary terms of each metric                                                   | `GET /objects/semantic_model/{fullName}/terms?details=true&children=true`                                 |
 | Metric editor                | Terms (approved only)                                                           | the picker call above; `POST /objects/semantic_model/{fullName}/metrics/{metric}/terms`                   |
@@ -1130,14 +1134,14 @@ User question
 4. A binding shows where a meaning is stored. It never gives access. Reading the data still needs
    the normal privileges.
 
-| Tool                      | REST calls                                                                                                                | Use                                                              |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `resolve_business_term`   | `GET /terms?match=&status=APPROVED&details=true&bindings={include_bindings}`                                              | Map the words of a question to terms and their data              |
-| `get_term`                | `GET /terms/{term}?status=APPROVED`                                                                                       | Definition, synonyms, authorized domains and approved relations  |
-| `list_terms`              | `GET /terms?details=true&status=APPROVED` (+ `domain`, `name_contains`)                                                   | Browse the terms of a domain                                     |
-| `get_term_hierarchy`      | `GET /terms/{term}/hierarchy?status=APPROVED`                                                                             | Find approved wider or narrower terms                            |
-| `list_metadata_by_term`   | `GET /terms/{term}/objects?status=APPROVED&kind=&types=`                                                                  | All matching authorized bindings                                 |
-| `list_terms_for_metadata` | `GET /objects/{type}/{fullName}/terms?details=true&status=APPROVED`; add `children=true` only for table or semantic model | Explain an authorized object, its table columns or model metrics |
+| Tool                      | REST calls                                                                                                                    | Use                                                              |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `resolve_business_term`   | `GET /terms?match=&status=APPROVED&details=true&bindings={include_bindings}`                                                  | Map the words of a question to terms and their data              |
+| `get_term`                | `GET /terms/{term}?status=APPROVED`                                                                                           | Definition, synonyms, authorized domains and approved relations  |
+| `list_terms`              | `GET /terms?details=true&status=APPROVED` (+ `domain`, `name_contains`)                                                       | Browse the terms of a domain                                     |
+| `get_term_hierarchy`      | `GET /terms/{term}/hierarchy?status=APPROVED`                                                                                 | Find approved wider or narrower terms                            |
+| `list_metadata_by_term`   | `GET /terms/{term}/objects?status=APPROVED&kind=&types=`                                                                      | All matching authorized bindings                                 |
+| `list_terms_for_metadata` | `GET /objects/{type}/{fullName}/terms?details=true&status=APPROVED`; add `children=true` for tables, views or semantic models | Explain an authorized object, its columns or model metrics       |
 
 Every tool passes `status=APPROVED` to the server. The server applies the read contract in REST
 API to the root and every nested term, including name-only relations. A direct draft or deprecated
@@ -1279,7 +1283,7 @@ For one metalake, it reads the glossary tables directly and checks the live rows
    `from_term_id < to_term_id`.
 6. Every binding has non-NULL `term_id`, `target_type` and `target_id`, and resolves to a live
    target of that type. `METRIC` uses the metric's own ID, not the containing model's ID. No two
-   live bindings have the same `(term_id, target_type, target_id)`.
+   live bindings have the same `(term_id, target_type, target_id, view_column_name)`.
 7. `glossary_hierarchy_lock` has at most one row for the metalake. Version pointers and immutable content are stored per stable term ID.
 
 Integration tests cannot read the tables. They use the REST form of the helper. It reads all terms
@@ -1325,8 +1329,7 @@ different answer, change it here first.
     it. Users cannot configure the limit.
 11. **Read status filters** apply to roots and nested terms, and stop hierarchy traversal at a
     nonmatching node. A named nonmatching root returns 404, including on the bindings endpoint.
-12. **Column scope** is table columns only. Views have their own term bindings, but no column
-    operations or `children=true` in Step 1.
+12. **Column scope** includes table and view columns. Check access on the parent.
 
 ### Where tests go and how to run them
 
@@ -1665,7 +1668,7 @@ The users for these cases:
   when several metrics bound to it are removed in one alter. Unaffected terms keep their revisions.
 - T11.11 Race: one thread binds a term to a table while another drops the table. No live binding
   to the dropped table is left.
-- T11.12 At the storage layer, insert the same live `(term_id, target_type, target_id)` twice:
+- T11.12 At the storage layer, insert the same live `(term_id, target_type, target_id, view_column_name)` twice:
   the unique key rejects the second insert. Repeat for TABLE, COLUMN and METRIC, using each
   target's own ID. Different metric IDs on the same model work. A NULL in any key column fails,
   and a soft-deleted binding does not block a new live binding to a still-live target. Run on
@@ -1683,10 +1686,8 @@ The users for these cases:
   the semantic-model ID and name, the retired metric ID and name, the triggering alter operation
   and its new revision. Removing multiple metrics in one alter groups the losses per term. A
   failed alter leaves no successful cleanup entry.
-- T11.16 Bind a term to a view itself: it works. A COLUMN request under a view-only parent name
-  returns 404 and writes nothing. A table-column request resolves table and column IDs and
-  authorizes and locks the table chain. Verify its rename/drop behavior through T11.8 and
-  T11.9; do not resolve a view as a table or create a view-column binding. **(guard)**
+- T11.16 Bind a term to a view and two outputs. Unbind one output and verify the others.
+  Check authorization on the view, missing output handling and cleanup on replacement and drop.
 - T11.17 Bind metrics with long names, including two names sharing a long prefix, through their
   model/name API inputs. Stored bindings use their distinct metric IDs; responses return the
   correct model/name without truncation. Content edits and a semantic-model rename preserve
@@ -1703,15 +1704,14 @@ The users for these cases:
 **T12. Binding reads**
 
 - T12.1 `GET /terms/{term}/objects` leaves out objects the caller cannot access. For a metric, the
-  caller needs access to the semantic model; for a column, access to its table. A hidden root
+  caller needs access to the semantic model; for a column, access to its table or view. A hidden root
   term returns 404 before any bindings are returned.
 - T12.2 `GET /objects/.../terms` requires target read access and leaves out terms the caller
   cannot see. The metric endpoint checks semantic-model read access and metric existence.
 - T12.3 `children=true` on a table with 3 columns, where 2 have terms, returns 2 entries in
   `children`. Repeat for a semantic model with 3 metrics, where 2 have terms. Each case sends
   one query to `glossary_term_binding`; metric IDs are resolved in a batch, not per metric.
-- T12.4 `children=true` on a type other than table or semantic model, including VIEW, fails
-  with 400. A view's own terms can still be listed without children.
+- T12.4 `children=true` on a type other than table, view or semantic model fails with 400.
 - T12.5 A glossary viewer guesses a restricted table or model name. Reverse reads, including
   `children=true` and the metric endpoint, return 403 with no terms, child names or counts.
   Assert that child enumeration and binding queries are not called before target authorization.
@@ -1777,8 +1777,7 @@ The users for these cases:
   reads the response.
 - T14.2 / T15.2 Each REST error turns into the matching client exception.
 - T14.3 / T15.3 `matchTerms` / `match_terms` returns only `APPROVED` terms, with their bindings.
-- T14.4 / T15.4 View bindings use the view itself, without column operations or `children=true`.
-  Table-column operations use the table parent; `listColumnTerms` is exposed for tables only.
+- T14.4 / T15.4 Verify `listColumnTerms` for tables and views using `children=true`.
 - T14.5 / T15.5 Preserve the revision token and conditional-alter parameter end to end. Binding
   reads return all matching visible bindings in one call.
 
@@ -1806,8 +1805,7 @@ The users for these cases:
   do not share authorization state. All successful modes still enforce APPROVED-only.
 - T16.8 Capture REST requests for all glossary tools: each term read passes `status=APPROVED`,
   including root-bindings and hierarchy calls. An error never triggers an unfiltered retry.
-  `list_terms_for_metadata` uses `children=true` for tables and semantic models, and lists a
-  view's own terms without it. **(guard)**
+  `list_terms_for_metadata` uses `children=true` for tables, views and semantic models. **(guard)**
 - T16.9 A lookup-work error is a tool error, not unmatched words or an empty binding list. Retry
   explicitly with `include_bindings=false`, retaining identity, domain and APPROVED filtering;
   assert no binding expansion and absent binding fields. Pass kind/types to the binding list and return
@@ -1971,8 +1969,8 @@ parallel once the tasks they depend on are merged.
 ### Group D: Bindings and lookup
 
 - [ ] **T11. Add term bindings** (`core/`). `glossary_term_binding` storage; bind and unbind on all
-      supported objects and on metrics, with both privilege paths; COLUMN means table columns
-      only, with table identity, authorization and fencing; binding-specific target types and
+      supported objects and on metrics, with both privilege paths. COLUMN covers tables and views
+      with parent authorization and fencing. Use binding-specific target types and
       target IDs, reusing existing metric IDs; non-NULL unique keys and storage-level duplicate
       tests on all backends; cleanup on object drop, column drop and
       metric removal, with surviving-term revisions and audit details for metric rename and
@@ -1983,7 +1981,7 @@ parallel once the tasks they depend on are merged.
 - [ ] **T12. Add binding REST APIs and reads** (`server/`). Bind and unbind endpoints; objects of a
       term filtered by kind, type, root status and visibility in a consistent read snapshot;
       target authorization for terms of an object or metric; nested domain and status filtering;
-      `children=true` for tables and semantic models only; OpenAPI. Depends on: T8, T11.
+      `children=true` for tables, views and semantic models only; OpenAPI. Depends on: T8, T11.
 - [ ] **T13. Add term lookup filters** (`core/`, `server/`). `domain`, `status`, `nameContains`
       and `match` on the list endpoint, `matchedBy` in the result, and `bindings=true` with the limit
       and truncation flag computed after authorization. Depends on: T12.
@@ -2078,7 +2076,7 @@ publication. Public request/response shapes remain reusable; write behavior inte
 | Relations            | Several broader terms, related terms, cycle check, cleanup                                                                | Relation changes are reviewed                                                            |
 | Domain membership    | Explicit relations (Option A); one optional governing domain; filters and cleanup                                         | Same membership source; changes are reviewed and domains become the scope of grants      |
 | Tags                 | Ordinary tags on terms through the existing tag APIs                                                                      | Same                                                                                     |
-| Bindings             | Catalogs, schemas, tables, views, table columns, filesets, topics, models, semantic models and metrics; both grant paths  | Binding changes are reviewed, on both paths                                              |
+| Bindings             | Catalogs, schemas, tables, views, columns, filesets, topics, models, semantic models and metrics; both grant paths        | Binding changes are reviewed, on both paths                                              |
 | Privileges           | Metalake grants; CREATE maintains own terms; MANAGE reads, edits and deletes any term; private drafts, deny and filtering | MANAGE retains scoped administration and adds approval/rejection; grants also on domains |
 | Status               | Default `APPROVED`, immediately readable with VIEW; ordinary status edits; no approval decision                           | Submitted by default; explicit approval required, including for MANAGE submissions       |
 | Changes              | Take effect at once; `TermChangeHandler` is the write hook                                                                | Always reviewed; proposed changes are kept apart; nobody approves their own change       |

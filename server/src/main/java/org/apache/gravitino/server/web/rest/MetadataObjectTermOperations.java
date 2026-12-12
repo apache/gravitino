@@ -66,7 +66,8 @@ public class MetadataObjectTermOperations {
   }
 
   /**
-   * Lists direct terms and optionally the visible terms of table columns or semantic-model metrics.
+   * Lists direct terms and optionally the visible terms of table columns, view outputs or
+   * semantic-model metrics.
    */
   @GET
   @Path("terms")
@@ -152,8 +153,9 @@ public class MetadataObjectTermOperations {
               !expand
                   || metric == null
                       && (object.type() == MetadataObject.Type.TABLE
+                          || object.type() == MetadataObject.Type.VIEW
                           || object.type() == MetadataObject.Type.SEMANTIC_MODEL),
-              "children requires a table or semantic model");
+              "children requires a table, view or semantic model");
           GlossaryTerm.Status filter = TermOperations.parseStatus(status);
           if (expand) {
             return Response.ok(views.listTargetTermsWithChildren(metalake, object, filter)).build();

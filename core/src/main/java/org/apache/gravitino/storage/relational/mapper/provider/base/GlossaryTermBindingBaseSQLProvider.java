@@ -40,18 +40,19 @@ public class GlossaryTermBindingBaseSQLProvider {
   private static final String TABLE = GlossaryTermBindingMapper.TABLE_NAME;
   private static final String SELECT_COLUMNS =
       "b.metalake_id AS metalakeId, b.term_id AS termId, b.target_type AS targetType,"
-          + " b.target_id AS targetId, b.deleted_at AS deletedAt";
+          + " b.target_id AS targetId, b.view_column_name AS viewColumnName, b.deleted_at AS deletedAt";
 
   /** Inserts a live binding row. */
   public String insert(
       @Param("metalakeId") long metalakeId,
       @Param("termId") long termId,
       @Param("targetType") String targetType,
-      @Param("targetId") long targetId) {
+      @Param("targetId") long targetId,
+      @Param("viewColumnName") String viewColumnName) {
     return "INSERT INTO "
         + TABLE
-        + " (metalake_id, term_id, target_type, target_id, deleted_at)"
-        + " VALUES (#{metalakeId}, #{termId}, #{targetType}, #{targetId}, 0)";
+        + " (metalake_id, term_id, target_type, target_id, view_column_name, deleted_at)"
+        + " VALUES (#{metalakeId}, #{termId}, #{targetType}, #{targetId}, #{viewColumnName}, 0)";
   }
 
   /** Retires one live binding row. */
@@ -59,11 +60,12 @@ public class GlossaryTermBindingBaseSQLProvider {
       @Param("termId") long termId,
       @Param("targetType") String targetType,
       @Param("targetId") long targetId,
+      @Param("viewColumnName") String viewColumnName,
       @Param("deletedAt") long deletedAt) {
     return "UPDATE "
         + TABLE
         + " SET deleted_at=#{deletedAt}"
-        + " WHERE term_id=#{termId} AND target_type=#{targetType} AND target_id=#{targetId}"
+        + " WHERE term_id=#{termId} AND target_type=#{targetType} AND target_id=#{targetId} AND view_column_name=#{viewColumnName}"
         + " AND deleted_at=0";
   }
 
@@ -96,11 +98,12 @@ public class GlossaryTermBindingBaseSQLProvider {
   public String listTermIds(
       @Param("metalakeId") long metalakeId,
       @Param("targetType") String targetType,
-      @Param("targetId") long targetId) {
+      @Param("targetId") long targetId,
+      @Param("viewColumnName") String viewColumnName) {
     return "SELECT term_id FROM "
         + TABLE
         + " WHERE metalake_id=#{metalakeId} AND target_type=#{targetType}"
-        + " AND target_id=#{targetId} AND deleted_at=0 ORDER BY term_id";
+        + " AND target_id=#{targetId} AND view_column_name=#{viewColumnName} AND deleted_at=0 ORDER BY term_id";
   }
 
   /** Lists live bindings for a nonempty batch of target IDs of one target type. */
@@ -115,7 +118,7 @@ public class GlossaryTermBindingBaseSQLProvider {
         + " b WHERE b.metalake_id=#{metalakeId} AND b.target_type=#{targetType} AND b.deleted_at=0"
         + " AND b.target_id IN "
         + "<foreach collection='targetIds' item='id' open='(' separator=',' close=')'>#{id}"
-        + "</foreach> ORDER BY b.term_id, b.target_type, b.target_id</script>";
+        + "</foreach> ORDER BY b.term_id, b.target_type, b.target_id, b.view_column_name</script>";
   }
 
   /** Lists live bindings of a term ordered by target type and ID. */
@@ -135,7 +138,7 @@ public class GlossaryTermBindingBaseSQLProvider {
           .append(
               "<foreach collection='targetTypes' item='t' open='(' separator=',' close=')'>#{t}</foreach>");
     }
-    sql.append(" ORDER BY b.target_type, b.target_id</script>");
+    sql.append(" ORDER BY b.target_type, b.target_id, b.view_column_name</script>");
     return sql.toString();
   }
 
@@ -193,7 +196,7 @@ public class GlossaryTermBindingBaseSQLProvider {
         + " WHERE schema_id IN "
         + inSchemas
         + " AND deleted_at=0)) OR "
-        + "(b.target_type='VIEW' AND b.target_id IN (SELECT view_id FROM "
+        + "(b.target_type IN ('VIEW','VIEW_COLUMN') AND b.target_id IN (SELECT view_id FROM "
         + ViewMetaMapper.TABLE_NAME
         + " WHERE schema_id IN "
         + inSchemas
@@ -223,7 +226,7 @@ public class GlossaryTermBindingBaseSQLProvider {
         + " WHERE schema_id IN "
         + inSchemas
         + " AND deleted_at=0))"
-        + ") ORDER BY b.term_id, b.target_type, b.target_id</script>";
+        + ") ORDER BY b.term_id, b.target_type, b.target_id, b.view_column_name</script>";
   }
 
   /** Lists live bindings on a catalog and all its live descendant objects and metrics. */
@@ -244,7 +247,7 @@ public class GlossaryTermBindingBaseSQLProvider {
         + "(b.target_type='COLUMN' AND b.target_id IN (SELECT DISTINCT column_id FROM "
         + TableColumnMapper.COLUMN_TABLE_NAME
         + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
-        + "(b.target_type='VIEW' AND b.target_id IN (SELECT view_id FROM "
+        + "(b.target_type IN ('VIEW','VIEW_COLUMN') AND b.target_id IN (SELECT view_id FROM "
         + ViewMetaMapper.TABLE_NAME
         + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
         + "(b.target_type='FILESET' AND b.target_id IN (SELECT fileset_id FROM "
@@ -268,10 +271,10 @@ public class GlossaryTermBindingBaseSQLProvider {
   /** Selects a bounded batch of retired rows for garbage collection. */
   public String expired(@Param("cutoff") long cutoff, @Param("limit") int limit) {
     return "SELECT metalake_id AS metalakeId, term_id AS termId, target_type AS targetType,"
-        + " target_id AS targetId, deleted_at AS deletedAt FROM "
+        + " target_id AS targetId, view_column_name AS viewColumnName, deleted_at AS deletedAt FROM "
         + TABLE
         + " WHERE deleted_at>0 AND deleted_at<#{cutoff}"
-        + " ORDER BY deleted_at, term_id, target_type, target_id LIMIT #{limit}";
+        + " ORDER BY deleted_at, term_id, target_type, target_id, view_column_name LIMIT #{limit}";
   }
 
   /** Deletes only the selected retired generation. */
@@ -279,7 +282,7 @@ public class GlossaryTermBindingBaseSQLProvider {
     return "DELETE FROM "
         + TABLE
         + " WHERE term_id=#{row.termId} AND target_type=#{row.targetType}"
-        + " AND target_id=#{row.targetId} AND deleted_at=#{row.deletedAt} AND deleted_at>0";
+        + " AND target_id=#{row.targetId} AND view_column_name=#{row.viewColumnName} AND deleted_at=#{row.deletedAt} AND deleted_at>0";
   }
 
   /** Identifies roots with live bindings before expanding a multi-term preview. */
@@ -301,14 +304,16 @@ public class GlossaryTermBindingBaseSQLProvider {
   public String listBindingCandidates() {
     return """
         <script>
-        SELECT term_id AS termId, target_type AS targetType, target_id AS targetId FROM %s
+        SELECT term_id AS termId, target_type AS targetType, target_id AS targetId, view_column_name AS viewColumnName FROM %s
         WHERE metalake_id=#{metalakeId} AND deleted_at=0 AND term_id IN
         <foreach collection="termIds" item="id" open="(" separator="," close=")">#{id}</foreach>
         <if test="after != null">
           AND (target_type &gt; #{after.targetType}
-            OR (target_type=#{after.targetType} AND target_id &gt; #{after.targetId}))
+            OR (target_type=#{after.targetType} AND target_id &gt; #{after.targetId})
+            OR (target_type=#{after.targetType} AND target_id=#{after.targetId}
+                AND view_column_name &gt; #{after.viewColumnName}))
         </if>
-        ORDER BY term_id, target_type, target_id LIMIT #{limit}
+        ORDER BY term_id, target_type, target_id, view_column_name LIMIT #{limit}
         </script>
         """
         .formatted(TABLE);
