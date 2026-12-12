@@ -29,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -41,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
@@ -56,6 +59,8 @@ import org.apache.iceberg.Table;
 import org.apache.iceberg.Transaction;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.AlreadyExistsException;
+import org.apache.iceberg.exceptions.NoSuchIcebergTableException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -333,10 +338,7 @@ class TestGlueCatalogOperationsForIceberg {
   void testRegisterIcebergTableUsesMetadataFileAndMarksTable() {
     String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
     Table registered = mockIcebergTable();
-    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
-        .thenReturn(registered);
-    when(mockIcebergCatalog.loadTable(any(TableIdentifier.class))).thenReturn(registered);
-    when(mockIcebergCatalog.loadStaticTable(any(TableIdentifier.class), any()))
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
         .thenReturn(registered);
     stubGlueTable(
         Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, METADATA_LOCATION, metadataLocation));
@@ -360,13 +362,17 @@ class TestGlueCatalogOperationsForIceberg {
     assertEquals(metadataLocation, params.get(METADATA_LOCATION));
     assertEquals("registered", captor.getValue().tableInput().description());
     verify(mockIcebergCatalog, never()).buildTable(any(TableIdentifier.class), any(Schema.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+    verify(mockIcebergCatalog).registerTable(TableIdentifier.of(DB, TABLE), metadataLocation);
+    verify(mockIcebergCatalog, atLeastOnce())
+        .loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation);
   }
 
   @Test
-  void testRegisterIcebergTableRefusesDifferentColumnsAndDropsGlueEntry() {
+  void testRegisterIcebergTableRefusesDifferentColumnsBeforeCreatingTheEntry() {
     String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
     Table registered = mockIcebergTable();
-    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
         .thenReturn(registered);
     GlueColumn[] cols = {
       GlueColumn.builder().withName("bogus").withType(Types.DateType.get()).build()
@@ -387,7 +393,12 @@ class TestGlueCatalogOperationsForIceberg {
                     null,
                     Indexes.EMPTY_INDEXES));
     assertTrue(e.getMessage().contains("bogus"), e.getMessage());
-    verify(mockIcebergCatalog).dropTable(TableIdentifier.of(DB, TABLE), false);
+    assertFalse(e.getMessage().contains("[id]"), e.getMessage());
+    // The request is checked against the metadata file before anything is created in Glue, so
+    // no entry has to be dropped again.
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
     verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
   }
 
@@ -455,7 +466,7 @@ class TestGlueCatalogOperationsForIceberg {
     String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
     Table registered = mockIcebergTable();
     when(registered.properties()).thenReturn(Map.of("write.format.default", "parquet"));
-    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
         .thenReturn(registered);
 
     IllegalArgumentException e =
@@ -478,7 +489,264 @@ class TestGlueCatalogOperationsForIceberg {
                     null,
                     Indexes.EMPTY_INDEXES));
     assertTrue(e.getMessage().contains("write.format.default"), e.getMessage());
+    assertFalse(e.getMessage().contains("parquet"), e.getMessage());
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testRegisterIcebergTableReportsAFileTheParserRejects() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mock(Table.class);
+    when(registered.schema()).thenThrow(new IllegalArgumentException("Cannot parse: [not json]"));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    new Column[0],
+                    null,
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+    assertTrue(e.getMessage().contains("reading the metadata of table " + TABLE), e.getMessage());
+    assertTrue(e.getMessage().contains(metadataLocation), e.getMessage());
+    assertFalse(e.getMessage().contains("not json"), e.getMessage());
+    assertTrue(e.getCause().getMessage().contains("Cannot parse"), e.getMessage());
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testRegisterIcebergTableDropsTheEntryWhenTheMarkerCannotBeWritten() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mockIcebergTable();
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    stubGlueTable(
+        Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, METADATA_LOCATION, metadataLocation));
+    when(mockClient.updateTable(any(UpdateTableRequest.class)))
+        .thenThrow(GlueException.builder().message("marker cannot be written").build());
+
+    RuntimeException e =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    icebergColumns(),
+                    null,
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    // The failure is the one of the marker update, so the update was reached.
+    assertTrue(e.getMessage().contains("marker cannot be written"), e.getMessage());
+    verify(mockClient).updateTable(any(UpdateTableRequest.class));
+
+    verify(mockIcebergCatalog).registerTable(TableIdentifier.of(DB, TABLE), metadataLocation);
+    // Without the marker the table would be altered as its own, so the entry is not left behind.
+    // Dropping it keeps the metadata and data files.
     verify(mockIcebergCatalog).dropTable(TableIdentifier.of(DB, TABLE), false);
+  }
+
+  @Test
+  void testRegisterIcebergTableRefusesUnreadableMetadataBeforeCreatingTheEntry() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    // The static table reads the metadata file on first access. Here the file is missing, and a
+    // Glue entry of the name exists as well: that entry used to be reported first. The stub of
+    // registerTable stands for the entry; the request must not get as far as that call.
+    Table registered = mock(Table.class);
+    when(registered.schema())
+        .thenThrow(
+            S3Exception.builder()
+                .statusCode(404)
+                .awsErrorDetails(
+                    AwsErrorDetails.builder()
+                        .errorCode("NoSuchKey")
+                        .errorMessage("missing")
+                        .build())
+                .build());
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenThrow(new AlreadyExistsException("Table already exists: %s", DB + "." + TABLE));
+
+    NotFoundException e =
+        assertThrows(
+            NotFoundException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    icebergColumns(),
+                    null,
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    // Reported as a read of the metadata, not as a registration.
+    assertTrue(e.getMessage().contains("reading the metadata of table " + TABLE), e.getMessage());
+    assertTrue(e.getMessage().contains(metadataLocation), e.getMessage());
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+  }
+
+  @Test
+  void testRegisterIcebergTableReportsAMismatchBeforeAnExistingEntry() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mockIcebergTable();
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    // The stub of registerTable stands for the existing Glue entry; the request must not get as
+    // far as that call.
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenThrow(new AlreadyExistsException("Table already exists: %s", DB + "." + TABLE));
+    GlueColumn[] cols = {
+      GlueColumn.builder().withName("bogus").withType(Types.DateType.get()).build()
+    };
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    cols,
+                    null,
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    // The fault of the request comes first now; it used to be TableAlreadyExistsException.
+    assertTrue(e.getMessage().contains("bogus"), e.getMessage());
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testRegisterIcebergTableRefusesAMissingMetadataFileBeforeCreatingTheEntry() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    // The read fails with Iceberg's own NotFoundException this time, not with an S3 error: the
+    // failure is reported as a read of the metadata whatever kind of failure it is.
+    Table registered = mock(Table.class);
+    when(registered.schema())
+        .thenThrow(
+            new org.apache.iceberg.exceptions.NotFoundException(
+                "Location does not exist: %s", metadataLocation));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+
+    NotFoundException e =
+        assertThrows(
+            NotFoundException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    icebergColumns(),
+                    null,
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    assertTrue(e.getMessage().contains("reading the metadata of table " + TABLE), e.getMessage());
+    assertTrue(e.getMessage().contains(metadataLocation), e.getMessage());
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+  }
+
+  @Test
+  void testRegisterIcebergTableDropsNothingWhenTheIcebergCatalogRefusesTheRegistration() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mockIcebergTable();
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenThrow(new AlreadyExistsException("Table already exists: %s", DB + "." + TABLE));
+
+    TableAlreadyExistsException e =
+        assertThrows(
+            TableAlreadyExistsException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    icebergColumns(),
+                    null,
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    assertTrue(e.getMessage().contains("registering table"), e.getMessage());
+    // This request created nothing, so there is nothing of its own to undo: a table that exists
+    // must stay.
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testRegisterIcebergTableRefusesAGlueTableOfAnotherFormatWithoutDroppingIt() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mockIcebergTable();
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    // Iceberg's registerTable does not count a Glue table of another format as existing: it
+    // fails inside its commit instead. A matching request gets that failure, before and after
+    // the check was moved, and the Glue table is not this request's to undo.
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenThrow(
+            new NoSuchIcebergTableException(
+                "Input Glue table is not an iceberg table: %s (type=%s)",
+                DB + "." + TABLE, "HIVE"));
+
+    NoSuchTableException e =
+        assertThrows(
+            NoSuchTableException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    icebergColumns(),
+                    null,
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+
+    assertTrue(e.getMessage().contains("registering table"), e.getMessage());
+    assertTrue(e.getMessage().contains("not an iceberg table"), e.getMessage());
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
     verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
   }
 
