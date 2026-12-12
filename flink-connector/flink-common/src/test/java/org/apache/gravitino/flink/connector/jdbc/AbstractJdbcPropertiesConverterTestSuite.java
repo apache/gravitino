@@ -119,6 +119,18 @@ public abstract class AbstractJdbcPropertiesConverterTestSuite {
   }
 
   @Test
+  void testToJdbcCatalogPropertiesUsingUrlWithIpv6Host() {
+    assertBaseUrl(
+        "jdbc:postgresql://[2001:db8::1]:5432/myDatabase", "jdbc:postgresql://[2001:db8::1]:5432/");
+    assertBaseUrl("jdbc:postgresql://[::1]/myDatabase", "jdbc:postgresql://[::1]/");
+    assertBaseUrl(
+        "jdbc:postgresql://[::ffff:192.0.2.1]:5432/myDatabase?ssl=true",
+        "jdbc:postgresql://[::ffff:192.0.2.1]:5432/");
+    assertBaseUrl(
+        "jdbc:postgresql://[fe80::1%25en0]/myDatabase", "jdbc:postgresql://[fe80::1%25en0]/");
+  }
+
+  @Test
   public void testToGravitinoCatalogProperties() {
     Configuration configuration =
         Configuration.fromMap(
@@ -208,5 +220,17 @@ public abstract class AbstractJdbcPropertiesConverterTestSuite {
     Assertions.assertEquals(ImmutableMap.of("engine", "InnoDB"), gravitinoProperties);
     Assertions.assertEquals(
         password, flinkTableOptions.get(JdbcPropertiesConstants.FLINK_JDBC_PASSWORD));
+  }
+
+  /** Checks the base-url that the converter derives from a jdbc-url. */
+  private void assertBaseUrl(String jdbcUrl, String baseUrl) {
+    Map<String, String> catalogPropertiesWithUrl = new HashMap<>(catalogProperties);
+    catalogPropertiesWithUrl.put(JdbcPropertiesConstants.GRAVITINO_JDBC_URL, jdbcUrl);
+    Assertions.assertEquals(
+        baseUrl,
+        getConverter(catalogPropertiesWithUrl)
+            .toFlinkCatalogProperties(catalogPropertiesWithUrl)
+            .get(JdbcPropertiesConstants.FLINK_JDBC_URL),
+        jdbcUrl);
   }
 }

@@ -121,6 +121,26 @@ public class TestPostgresqlPropertiesConverter extends AbstractJdbcPropertiesCon
   }
 
   @Test
+  void testToFlinkTablePropertiesWithDatabaseFromIpv6Url() {
+    // The database comes from jdbc-url, and the IPv6 address is the host of the scan URL.
+    String ipv6Url = "jdbc:postgresql://[2001:db8::1]:5432/myDatabase";
+    Map<String, String> catalogPropertiesWithUrlDatabase = new HashMap<>(catalogProperties);
+    catalogPropertiesWithUrlDatabase.put(FLINK_BYPASS_DEFAULT_DATABASE, "public");
+    catalogPropertiesWithUrlDatabase.put(JdbcPropertiesConstants.GRAVITINO_JDBC_URL, ipv6Url);
+
+    Map<String, String> flinkCatalogProperties =
+        getConverter(catalogPropertiesWithUrlDatabase)
+            .toFlinkCatalogProperties(catalogPropertiesWithUrlDatabase);
+    Map<String, String> tableProperties =
+        getConverter(catalogPropertiesWithUrlDatabase)
+            .toFlinkTableProperties(
+                flinkCatalogProperties, ImmutableMap.of(), new ObjectPath("public", "t"));
+
+    Assertions.assertEquals(
+        ipv6Url, tableProperties.get(JdbcPropertiesConstants.FLINK_JDBC_TABLE_DATABASE_URL));
+  }
+
+  @Test
   public void testConnectionDatabaseFromJdbcUrl() {
     // Without jdbc-database, the database in jdbc-url is the connection database, but not the
     // Flink default database, which names a schema.
