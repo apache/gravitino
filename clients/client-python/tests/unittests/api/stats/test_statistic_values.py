@@ -60,6 +60,11 @@ class TestStatisticValues(unittest.TestCase):
         self.assertNotEqual(value, another_value)
         self.assertNotEqual(value, StatisticValues.LongValue(self._rand_int))
 
+    def test_invalid_double_inputs(self):
+        for value in (float("nan"), float("inf"), -float("inf"), 10**400, True):
+            with self.subTest(value=value), self.assertRaises(IllegalArgumentException):
+                StatisticValues.double_value(value)
+
     def test_string_value(self):
         value = StatisticValues.StringValue(self._rand_str)
         twin_value = StatisticValues.string_value(self._rand_str)
