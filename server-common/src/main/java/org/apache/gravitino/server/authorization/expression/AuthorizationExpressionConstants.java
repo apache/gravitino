@@ -447,6 +447,25 @@ public class AuthorizationExpressionConstants {
 
   public static final String LOAD_JOB_AUTHORIZATION_EXPRESSION = "METALAKE::OWNER || JOB::OWNER";
 
+  /**
+   * Authorization token that is true when the job template being checked is a built-in job
+   * template, i.e. its name starts with {@link
+   * org.apache.gravitino.job.JobTemplateProvider#BUILTIN_NAME_PREFIX}. Built-in job templates are
+   * managed by the system and have no owner, so this token lets metalake users see them.
+   *
+   * <p>The token checks only the name prefix, not where the template came from. It is safe only
+   * because {@link org.apache.gravitino.job.JobTemplateValidationDispatcher} stops users from
+   * registering a job template with that prefix or renaming one to it. If that rule is ever
+   * relaxed, this token must check the template's provenance instead.
+   */
+  public static final String BUILT_IN_JOB_TEMPLATE = "BUILT_IN_JOB_TEMPLATE";
+
+  /**
+   * Built-in job templates are visible to every metalake user unless USE_JOB_TEMPLATE is denied to
+   * that user. Running a job template still requires the run-job authorization.
+   */
   public static final String LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION =
-      "METALAKE::OWNER || JOB_TEMPLATE::OWNER || ANY_USE_JOB_TEMPLATE";
+      "METALAKE::OWNER || JOB_TEMPLATE::OWNER || ANY_USE_JOB_TEMPLATE"
+          + " || (BUILT_IN_JOB_TEMPLATE && METALAKE_USER"
+          + " && !(ANY(DENY_USE_JOB_TEMPLATE, METALAKE, JOB_TEMPLATE)))";
 }
