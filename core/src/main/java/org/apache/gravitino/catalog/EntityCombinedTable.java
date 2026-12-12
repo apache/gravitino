@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
@@ -65,6 +66,13 @@ public final class EntityCombinedTable implements Table {
   // The columns to report instead of the catalog's, set only when the catalog reports none.
   private Column[] columnsOverride;
 
+  // The stored registration that belongs to an earlier table of the same name, set only when the
+  // source reports a different physical identity than the one stored with that registration.
+  @Nullable private TableEntity replacedEntity;
+
+  // The physical identity of the table that the source reported while loading, if it was asked.
+  @Nullable private String sourceIdentity;
+
   private EntityCombinedTable(Table table, TableEntity tableEntity) {
     this.table = table;
     this.tableEntity = tableEntity;
@@ -101,6 +109,37 @@ public final class EntityCombinedTable implements Table {
   public EntityCombinedTable withImported(boolean imported) {
     this.imported = imported;
     return this;
+  }
+
+  EntityCombinedTable withReplacedEntity(TableEntity replacedEntity) {
+    this.replacedEntity = replacedEntity;
+    return this;
+  }
+
+  EntityCombinedTable withSourceIdentity(@Nullable String sourceIdentity) {
+    this.sourceIdentity = sourceIdentity;
+    return this;
+  }
+
+  /**
+   * Returns the stored registration of an earlier table that had the same name as this table.
+   *
+   * @return the stale registration to replace, or null if the stored registration matches this
+   *     table or there is none
+   */
+  @Nullable
+  TableEntity replacedEntity() {
+    return replacedEntity;
+  }
+
+  /**
+   * Returns the physical identity of the table that the source reported while loading.
+   *
+   * @return the identity, or null if it was not requested or the source reports none
+   */
+  @Nullable
+  String sourceIdentity() {
+    return sourceIdentity;
   }
 
   EntityCombinedTable withCreatedTableId(long id) {

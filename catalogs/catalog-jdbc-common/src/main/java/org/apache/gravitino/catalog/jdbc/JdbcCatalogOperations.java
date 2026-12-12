@@ -60,6 +60,7 @@ import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.SupportsSchemas;
 import org.apache.gravitino.connector.SupportsTableNameResolution;
+import org.apache.gravitino.connector.SupportsTableSourceIdentity;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
@@ -85,7 +86,11 @@ import org.slf4j.LoggerFactory;
 
 /** Operations for interacting with the Jdbc catalog in Apache Gravitino. */
 public class JdbcCatalogOperations
-    implements CatalogOperations, SupportsSchemas, TableCatalog, SupportsTableNameResolution {
+    implements CatalogOperations,
+        SupportsSchemas,
+        TableCatalog,
+        SupportsTableNameResolution,
+        SupportsTableSourceIdentity {
 
   private static final String GRAVITINO_ATTRIBUTE_DOES_NOT_EXIST_MSG =
       "The Gravitino id attribute does not exist in properties";
@@ -599,6 +604,18 @@ public class JdbcCatalogOperations
     return resolved.equals(normalizedIdent.name())
         ? normalizedIdent
         : NameIdentifier.of(normalizedIdent.namespace(), resolved);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Delegates to {@link TableOperation#loadTableSourceIdentity(String, String)}; the default
+   * backend implementation reports no identity, so this is a no-op unless a backend overrides it.
+   */
+  @Override
+  public String loadTableSourceIdentity(NameIdentifier ident) throws NoSuchTableException {
+    String databaseName = NameIdentifier.of(ident.namespace().levels()).name();
+    return tableOperation.loadTableSourceIdentity(databaseName, ident.name());
   }
 
   /**

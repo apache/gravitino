@@ -170,6 +170,59 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
   }
 
   @Test
+  void testTableSourceIdentityTellsRecreatedTableApart() {
+    String table = RandomNameUtils.genRandomName("source_identity_");
+    JdbcColumn[] columns =
+        new JdbcColumn[] {
+          JdbcColumn.builder()
+              .withName("c1")
+              .withType(Types.IntegerType.get())
+              .withNullable(true)
+              .build()
+        };
+    try {
+      TABLE_OPERATIONS.create(
+          TEST_DB_NAME,
+          table,
+          columns,
+          null,
+          Map.of(),
+          null,
+          Distributions.NONE,
+          Indexes.EMPTY_INDEXES);
+      String first = TABLE_OPERATIONS.loadTableSourceIdentity(TEST_DB_NAME, table);
+      Assertions.assertNotNull(first);
+
+      // The identity survives an ALTER TABLE and a rename-free rewrite of the table.
+      TABLE_OPERATIONS.alterTable(
+          TEST_DB_NAME,
+          table,
+          TableChange.addColumn(new String[] {"c2"}, Types.StringType.get()),
+          TableChange.updateColumnType(new String[] {"c1"}, Types.LongType.get()));
+      Assertions.assertEquals(first, TABLE_OPERATIONS.loadTableSourceIdentity(TEST_DB_NAME, table));
+
+      // A table dropped and created again under the same name is a different table.
+      TABLE_OPERATIONS.drop(TEST_DB_NAME, table);
+      Assertions.assertThrows(
+          NoSuchTableException.class,
+          () -> TABLE_OPERATIONS.loadTableSourceIdentity(TEST_DB_NAME, table));
+      TABLE_OPERATIONS.create(
+          TEST_DB_NAME,
+          table,
+          columns,
+          null,
+          Map.of(),
+          null,
+          Distributions.NONE,
+          Indexes.EMPTY_INDEXES);
+      Assertions.assertNotEquals(
+          first, TABLE_OPERATIONS.loadTableSourceIdentity(TEST_DB_NAME, table));
+    } finally {
+      TABLE_OPERATIONS.drop(TEST_DB_NAME, table);
+    }
+  }
+
+  @Test
   void testFunctionDefaultsRemainExpressionsAfterCreateAndAlter() throws SQLException {
     String table = RandomNameUtils.genRandomName("function_read_");
     try {

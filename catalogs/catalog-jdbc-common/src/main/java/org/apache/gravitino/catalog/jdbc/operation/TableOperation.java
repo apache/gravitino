@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog.jdbc.operation;
 
 import java.util.List;
 import java.util.Map;
+import javax.annotation.Nullable;
 import javax.sql.DataSource;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
@@ -172,5 +173,27 @@ public interface TableOperation {
    */
   default String resolveTableName(String databaseName, String normalizedName) {
     return normalizedName;
+  }
+
+  /**
+   * Loads the physical identity of a table in the source, which tells a table apart from a table of
+   * the same name that was dropped and created again.
+   *
+   * <p>The default returns {@code null}, meaning the backend reports no identity, and tables
+   * matched by name only. A backend overrides it only when it has a value that stays the same for
+   * the lifetime of a physical table, including after {@code ALTER TABLE}, and differs for a table
+   * created again with the same name. See {@link
+   * org.apache.gravitino.connector.SupportsTableSourceIdentity#loadTableSourceIdentity} for the
+   * contract.
+   *
+   * @param databaseName The name of the database (schema).
+   * @param tableName The name of the table.
+   * @return The opaque physical identity, or {@code null} if the backend reports none.
+   * @throws NoSuchTableException If the table does not exist.
+   */
+  @Nullable
+  default String loadTableSourceIdentity(String databaseName, String tableName)
+      throws NoSuchTableException {
+    return null;
   }
 }
