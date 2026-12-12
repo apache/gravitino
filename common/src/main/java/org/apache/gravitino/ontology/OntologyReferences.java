@@ -118,12 +118,22 @@ public final class OntologyReferences {
 
   private void validateDeclaration(Concept concept) {
     String conceptName = concept.node.path("concept").asText();
+    boolean valueType = isValueType(conceptName);
+    if (valueType && concept.node.path("extends").isEmpty()) {
+      throw new IllegalOntologyException(
+          "%s.extends: value type '%s' must extend a value type", concept.path, conceptName);
+    }
     visit(
         concept.node.path("extends"),
         concept.path + ".extends",
         (item, path) -> {
           String parent = item.asText();
           requireOntologyConcept(parent, path);
+          if (isValueType(parent) != valueType) {
+            throw new IllegalOntologyException(
+                "%s: '%s' and its parent '%s' must both be entity types or both be value types",
+                path, conceptName, parent);
+          }
           concept.parents.add(parent);
         });
     visit(

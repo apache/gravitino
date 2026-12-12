@@ -35,6 +35,37 @@ import org.junit.jupiter.api.Test;
 class TestOssieOntologyDocuments {
 
   @Test
+  void testExtendsRespectsConceptKinds() {
+    String ontology =
+        """
+        version: 0.3.0.dev0
+        name: Orders
+        ontology:
+          - {concept: OrderCode, type: ValueType, extends: [Code]}
+          - {concept: Code, type: ValueType, extends: [String]}
+          - {concept: Order, type: EntityType}
+          - {concept: WebOrder, type: EntityType, extends: [Order]}
+        """;
+    OntologyReferences.of(
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology)).definition());
+
+    for (String declaration :
+        List.of(
+            "{concept: BadOrder, type: EntityType, extends: [String]}",
+            "{concept: BadOrder, type: EntityType, extends: [OrderCode]}",
+            "{concept: BadCode, type: ValueType}",
+            "{concept: BadCode, type: ValueType, extends: [Order]}")) {
+      OntologyDefinition definition =
+          OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology + "  - " + declaration))
+              .definition();
+      IllegalOntologyException error =
+          Assertions.assertThrows(
+              IllegalOntologyException.class, () -> OntologyReferences.of(definition));
+      Assertions.assertTrue(error.getMessage().contains("$.ontology[4].extends"));
+    }
+  }
+
+  @Test
   void testPinnedFlightsOntologyAndMapping() throws IOException {
     OssieOntologyDocuments.ParsedOntology ontology =
         OssieOntologyDocuments.importOntology(fixture("flights.ontology.yaml"));
