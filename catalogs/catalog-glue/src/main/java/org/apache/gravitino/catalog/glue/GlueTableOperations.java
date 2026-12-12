@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.connector.TableOperations;
 import org.apache.gravitino.exceptions.NoSuchPartitionException;
@@ -99,11 +100,7 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
     String nextToken = null;
     try {
       do {
-        GetPartitionsRequest.Builder req =
-            GetPartitionsRequest.builder().databaseName(dbName).tableName(tableName);
-        GlueCatalogOperations.applyCatalogId(catalogId, req::catalogId);
-        if (nextToken != null) req.nextToken(nextToken);
-        GetPartitionsResponse resp = glueClient.getPartitions(req.build());
+        GetPartitionsResponse resp = glueClient.getPartitions(partitionsRequest(nextToken));
         for (software.amazon.awssdk.services.glue.model.Partition p : resp.partitions()) {
           names.add(buildPartitionName(p.values()));
         }
@@ -122,11 +119,7 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
     String nextToken = null;
     try {
       do {
-        GetPartitionsRequest.Builder req =
-            GetPartitionsRequest.builder().databaseName(dbName).tableName(tableName);
-        GlueCatalogOperations.applyCatalogId(catalogId, req::catalogId);
-        if (nextToken != null) req.nextToken(nextToken);
-        GetPartitionsResponse resp = glueClient.getPartitions(req.build());
+        GetPartitionsResponse resp = glueClient.getPartitions(partitionsRequest(nextToken));
         for (software.amazon.awssdk.services.glue.model.Partition p : resp.partitions()) {
           partitions.add(toGravitinoPartition(p));
         }
@@ -268,6 +261,20 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
       throw GlueExceptionConverter.toGenericException(
           e, "dropping partition " + partitionName + " of table " + tableName, glueClient);
     }
+  }
+
+  /** Requests one page without the column schema repeated in each partition. */
+  private GetPartitionsRequest partitionsRequest(@Nullable String nextToken) {
+    GetPartitionsRequest.Builder req =
+        GetPartitionsRequest.builder()
+            .databaseName(dbName)
+            .tableName(tableName)
+            .excludeColumnSchema(true);
+    GlueCatalogOperations.applyCatalogId(catalogId, req::catalogId);
+    if (nextToken != null) {
+      req.nextToken(nextToken);
+    }
+    return req.build();
   }
 
   /**
