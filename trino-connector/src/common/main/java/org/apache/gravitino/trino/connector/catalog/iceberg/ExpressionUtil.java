@@ -217,7 +217,7 @@ public class ExpressionUtil {
 
   private static String transFormToString(Transform transform) {
     if (transform instanceof Transforms.IdentityTransform) {
-      return ((Transforms.IdentityTransform) transform).fieldName()[0];
+      return String.join(".", ((Transforms.IdentityTransform) transform).fieldName());
 
     } else if (transform instanceof Transforms.YearTransform
         || transform instanceof Transforms.MonthTransform
@@ -230,13 +230,17 @@ public class ExpressionUtil {
       Transforms.BucketTransform bucketTransform = (Transforms.BucketTransform) transform;
       return String.format(
           "%s(%s, %s)",
-          bucketTransform.name(), bucketTransform.fieldNames()[0][0], bucketTransform.numBuckets());
+          bucketTransform.name(),
+          String.join(".", bucketTransform.fieldNames()[0]),
+          bucketTransform.numBuckets());
 
     } else if (transform instanceof Transforms.TruncateTransform) {
       Transforms.TruncateTransform truncateTransform = (Transforms.TruncateTransform) transform;
       return String.format(
           "%s(%s, %s)",
-          truncateTransform.name(), truncateTransform.fieldName()[0], truncateTransform.width());
+          truncateTransform.name(),
+          String.join(".", truncateTransform.fieldName()),
+          truncateTransform.width());
     }
 
     throw new IllegalArgumentException(
@@ -247,7 +251,7 @@ public class ExpressionUtil {
 
   private static String expressionToString(Expression expression) {
     if (expression instanceof NamedReference) {
-      return ((NamedReference) expression).fieldName()[0];
+      return String.join(".", ((NamedReference) expression).fieldName());
     } else if (expression instanceof Literal<?>) {
       return ((Literal<?>) expression).value().toString();
     }
@@ -261,7 +265,7 @@ public class ExpressionUtil {
           "Only supported sort expression of NamedReference, the expression: " + orderExpression);
     }
 
-    String columnName = columnToIdentifier(((NamedReference) orderExpression).fieldName()[0]);
+    String columnName = columnToIdentifier(expressionToString(orderExpression));
     if (order.direction() == SortDirection.ASCENDING) {
       if (order.nullOrdering() == NullOrdering.NULLS_LAST) {
         return String.format("%s ASC NULLS LAST", columnName);

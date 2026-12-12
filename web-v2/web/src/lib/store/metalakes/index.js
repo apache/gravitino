@@ -1242,27 +1242,23 @@ export const getTableDetails = createAsyncThunk(
         type: 'partitioning',
         icon: 'tabler:circle-letter-p-filled',
         items: partitioning.map(i => {
-          let fields = i.fieldName || []
+          let fields = i.fieldName ? [i.fieldName] : []
           let sub = ''
-          let last = i.fieldName
 
           switch (i.strategy) {
             case 'bucket':
               sub = `[${i.numBuckets}]`
               fields = i.fieldNames
-              last = i.fieldNames.map(v => v[0]).join(',')
               break
             case 'truncate':
               sub = `[${i.width}]`
               break
             case 'list':
               fields = i.fieldNames
-              last = i.fieldNames.map(v => v[0]).join(',')
               break
             case 'function':
               sub = `[${i.funcName}]`
               fields = i.funcArgs.map(v => v.fieldName)
-              last = fields.join(',')
               break
             default:
               break
@@ -1274,7 +1270,7 @@ export const getTableDetails = createAsyncThunk(
             width: i.width,
             funcName: i.funcName,
             fields,
-            text: `${i.strategy}${sub}(${last})`
+            text: `${i.strategy}${sub}(${fields.map(path => path?.join('.')).join(',')})`
           }
         })
       },
@@ -1286,10 +1282,10 @@ export const getTableDetails = createAsyncThunk(
             i.sortTerm?.type === 'field' ? i.sortTerm.fieldName : i.sortTerm?.funcArgs.find(f => f.fieldName)?.fieldName
 
           return {
-            fields: fields,
+            fields: fields?.length ? [fields] : [],
             dir: i.direction,
             no: i.nullOrdering,
-            text: `${fields[0]} ${i.direction} ${i.nullOrdering}`
+            text: `${fields?.join('.')} ${i.direction} ${i.nullOrdering}`
           }
         })
       },

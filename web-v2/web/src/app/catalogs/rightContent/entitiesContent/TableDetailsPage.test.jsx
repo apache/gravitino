@@ -70,8 +70,8 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function renderTable(columns) {
-  const table = { name: 'orders', columns, distribution: { strategy: 'none', funcArgs: [] } }
+async function renderTable(columns, layout = {}) {
+  const table = { name: 'orders', columns, distribution: { strategy: 'none', funcArgs: [] }, ...layout }
   defHttp.get.mockImplementation(({ url }) =>
     Promise.resolve(url.endsWith('/tables/orders') ? { table } : { catalog: { name: 'sales' } })
   )
@@ -141,4 +141,48 @@ it('distinguishes empty string and explicit NULL defaults from a missing default
   ])
 
   expect(columnValues('Default Value')).toEqual(["''", 'NULL', '-'])
+})
+
+it('displays complete nested partition and sort paths', async () => {
+  await renderTable(
+    [
+      { name: 'point', type: 'long' },
+      { name: 'id', type: 'long' }
+    ],
+    {
+      partitioning: [
+        { strategy: 'identity', fieldName: ['point', 'nested.id'] },
+        {
+          strategy: 'bucket',
+          numBuckets: 4,
+          fieldNames: [
+            ['point', 'id'],
+            ['line', 'id']
+          ]
+        }
+      ],
+      sortOrders: [
+        {
+          sortTerm: { type: 'field', fieldName: ['point', 'nested.id'] },
+          direction: 'asc',
+          nullOrdering: 'nulls_first'
+        },
+        { sortTerm: { type: 'field', fieldName: ['point', 'id'] }, direction: 'asc', nullOrdering: 'nulls_first' }
+      ]
+    }
+  )
+
+  const { tableProps } = store.getState().metalakes
+  expect(tableProps.find(({ type }) => type === 'partitioning').items.map(({ text }) => text)).toEqual([
+    'identity(point.nested.id)',
+    'bucket[4](point.id,line.id)'
+  ])
+  expect(tableProps.find(({ type }) => type === 'sortOrders').items[0].text).toBe('point.nested.id asc nulls_first')
+  expect(container.querySelector('[data-refer="overview-sortOrders-items"]').textContent).toBe(
+    'point.nested.id, point.id'
+  )
+  expect(container.querySelector('[data-refer="col-icon-partitioning-point"]')).not.toBeNull()
+  expect(container.querySelector('[data-refer="col-icon-sortOrders-point"]')).not.toBeNull()
+  expect(container.querySelector('[data-refer="col-icon-partitioning-id"]')).toBeNull()
+  expect(container.querySelector('[data-refer="col-icon-sortOrders-id"]')).toBeNull()
 })
