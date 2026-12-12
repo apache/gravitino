@@ -88,7 +88,11 @@ public class MetricDTO {
     this.customExtensions = SemanticDTOUtils.copyArray(customExtensions);
   }
 
-  /** Returns a copy of the saved term names, or null when omitted. */
+  /**
+   * Returns the glossary term names associated with the metric.
+   *
+   * @return A defensive copy of the term names, or {@code null} when not provided.
+   */
   @Nullable
   public String[] getGlossaryTerms() {
     return SemanticDTOUtils.copyArray(glossaryTerms);
