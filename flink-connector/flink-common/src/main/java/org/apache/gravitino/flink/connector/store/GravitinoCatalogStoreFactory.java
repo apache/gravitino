@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.flink.connector.store;
 
+import static org.apache.flink.table.api.config.TableConfigOptions.TABLE_CATALOG_MODIFICATION_LISTENERS;
 import static org.apache.flink.table.factories.FactoryUtil.createCatalogStoreFactoryHelper;
 import static org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions.GRAVITINO;
 import static org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions.GRAVITINO_CLIENT_CONFIG;
@@ -31,19 +32,23 @@ import static org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFa
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.table.catalog.CatalogStore;
 import org.apache.flink.table.catalog.GenericInMemoryCatalogStore;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
+import org.apache.flink.table.catalog.listener.CatalogModificationListenerFactory;
 import org.apache.flink.table.factories.CatalogStoreFactory;
 import org.apache.flink.table.factories.FactoryUtil;
 import org.apache.gravitino.client.GravitinoClientConfiguration;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerHold;
 import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,7 +57,7 @@ import org.slf4j.LoggerFactory;
 public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogStoreFactory.class);
 
-  private GravitinoCatalogManager catalogManager;
+  @Nullable private CatalogManagerHold managerHold;
   private boolean enableSessionCatalogSupport;
   private GravitinoCatalogStore gravitinoCatalogStore;
   private GenericInMemoryCatalogStore memoryCatalogStore;
@@ -88,10 +93,26 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
         parseSessionCatalogShadowing(
             options.get(GRAVITINO_ENABLE_SESSION_CATALOG_SHADOWING), sessionCatalogSupport);
 
-    this.catalogManager =
+    // Flink can abandon the factory without closing it if listener discovery fails. Check that
+    // the factories are discoverable before taking a hold. Flink creates the listeners itself.
+    List<String> listenerIdentifiers =
+        context
+            .getConfiguration()
+            .getOptional(TABLE_CATALOG_MODIFICATION_LISTENERS)
+            .orElse(Collections.emptyList());
+    for (String identifier : listenerIdentifiers) {
+      FactoryUtil.discoverFactory(
+          context.getClassLoader(), CatalogModificationListenerFactory.class, identifier);
+    }
+
+    GravitinoCatalogManager catalogManager =
         GravitinoCatalogManager.create(gravitinoUri, gravitinoName, extractClientConfig(options));
     this.enableSessionCatalogSupport = sessionCatalogSupport;
-    this.gravitinoCatalogStore = new GravitinoCatalogStore(catalogManager);
+    GravitinoCatalogStore store = new GravitinoCatalogStore(catalogManager);
+    // Flink can discard a factory after open() without calling close(). Keep the hold while the
+    // store is reachable and release it if the store is abandoned.
+    this.managerHold = CatalogManagerHold.track(store, catalogManager);
+    this.gravitinoCatalogStore = store;
     if (enableSessionCatalogSupport) {
       this.memoryCatalogStore = new GenericInMemoryCatalogStore();
       this.memoryCatalogStore.open();
@@ -115,9 +136,11 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
   }
 
   @Override
-  public void close() throws CatalogException {
-    if (catalogManager != null) {
-      catalogManager.close();
+  public synchronized void close() throws CatalogException {
+    CatalogManagerHold hold = managerHold;
+    if (hold != null) {
+      managerHold = null;
+      hold.close();
     }
     if (memoryCatalogStore != null) {
       memoryCatalogStore.close();

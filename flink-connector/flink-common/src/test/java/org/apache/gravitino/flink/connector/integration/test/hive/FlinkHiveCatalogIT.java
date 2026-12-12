@@ -382,7 +382,8 @@ public abstract class FlinkHiveCatalogIT extends FlinkCommonIT {
   }
 
   @Test
-  public void testStreamExecutionEnvironmentLoadsGravitinoCatalogStoreConfiguration() {
+  public void testStreamExecutionEnvironmentLoadsGravitinoCatalogStoreConfiguration()
+      throws Exception {
     String catalogName = "gravitino_hive_stream_env";
     if (metalake.catalogExists(catalogName)) {
       metalake.dropCatalog(catalogName, true);
@@ -403,15 +404,25 @@ public abstract class FlinkHiveCatalogIT extends FlinkCommonIT {
           "table.catalog-store.gravitino.gravitino.metalake", GRAVITINO_METALAKE);
       configuration.setString("table.catalog-store.gravitino.gravitino.uri", gravitinoUri);
 
-      StreamExecutionEnvironment env =
-          StreamExecutionEnvironment.getExecutionEnvironment(configuration);
-      EnvironmentSettings settings =
-          EnvironmentSettings.newInstance().withConfiguration(configuration).build();
-      StreamTableEnvironment streamTableEnv = StreamTableEnvironment.create(env, settings);
-
-      Assertions.assertTrue(
-          Arrays.asList(streamTableEnv.listCatalogs()).contains(catalogName),
-          "StreamTableEnvironment should load Gravitino catalog store configs");
+      flinkUser()
+          .doAs(
+              (PrivilegedAction<Void>)
+                  () -> {
+                    StreamExecutionEnvironment env =
+                        StreamExecutionEnvironment.getExecutionEnvironment(configuration);
+                    EnvironmentSettings settings =
+                        EnvironmentSettings.newInstance().withConfiguration(configuration).build();
+                    StreamTableEnvironment streamTableEnv =
+                        StreamTableEnvironment.create(env, settings);
+                    try {
+                      Assertions.assertTrue(
+                          Arrays.asList(streamTableEnv.listCatalogs()).contains(catalogName),
+                          "StreamTableEnvironment should load Gravitino catalog store configs");
+                    } finally {
+                      ((TableEnvironmentImpl) streamTableEnv).getCatalogManager().close();
+                    }
+                    return null;
+                  });
     } finally {
       metalake.dropCatalog(catalogName, true);
     }
@@ -1432,17 +1443,20 @@ public abstract class FlinkHiveCatalogIT extends FlinkCommonIT {
   @Override
   protected void initFlinkEnv() {
     try {
-      UserGroupInformation proxyUser =
-          UserGroupInformation.createProxyUser(
-              FLINK_USER_NAME, UserGroupInformation.getCurrentUser());
-      proxyUser.doAs(
-          (PrivilegedAction<Void>)
-              () -> {
-                super.initFlinkEnv();
-                return null;
-              });
+      flinkUser()
+          .doAs(
+              (PrivilegedAction<Void>)
+                  () -> {
+                    super.initFlinkEnv();
+                    return null;
+                  });
     } catch (IOException e) {
       throw new RuntimeException("Failed to obtain UGI for Flink user", e);
     }
+  }
+
+  private static UserGroupInformation flinkUser() throws IOException {
+    return UserGroupInformation.createProxyUser(
+        FLINK_USER_NAME, UserGroupInformation.getCurrentUser());
   }
 }

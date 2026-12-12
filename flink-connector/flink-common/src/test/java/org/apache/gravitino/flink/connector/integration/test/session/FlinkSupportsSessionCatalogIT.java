@@ -24,14 +24,17 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.api.EnvironmentSettings;
 import org.apache.flink.table.api.TableEnvironment;
+import org.apache.flink.table.api.internal.TableEnvironmentImpl;
 import org.apache.flink.table.catalog.Catalog;
 import org.apache.flink.table.catalog.CatalogDescriptor;
 import org.apache.flink.table.catalog.CatalogManager;
@@ -43,6 +46,7 @@ import org.apache.gravitino.flink.connector.hive.GravitinoHiveCatalogFactoryOpti
 import org.apache.gravitino.flink.connector.integration.test.FlinkEnvIT;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -78,6 +82,17 @@ public abstract class FlinkSupportsSessionCatalogIT extends FlinkEnvIT {
 
   private static String hiveConfDir;
   private static Path hiveConfDirPath;
+
+  private final List<CatalogManager> additionalCatalogManagers = new ArrayList<>();
+
+  @AfterEach
+  void closeAdditionalSessions() {
+    try {
+      Assertions.assertAll(additionalCatalogManagers.stream().map(manager -> manager::close));
+    } finally {
+      additionalCatalogManagers.clear();
+    }
+  }
 
   @Override
   protected String getProvider() {
@@ -652,29 +667,31 @@ public abstract class FlinkSupportsSessionCatalogIT extends FlinkEnvIT {
     Assertions.assertTrue(metalake.catalogExists(catalogName));
   }
 
-  /**
-   * Creates a separate Flink session that excludes the given catalog names. The session is not
-   * closed, because closing its catalog store would also close the Gravitino client shared with
-   * {@code tableEnv}.
-   */
+  /** Creates a separate Flink session that excludes the given catalog names. */
   private TableEnvironment createTableEnvExcluding(String... catalogNames) {
     Configuration configuration = sessionCatalogConfiguration();
     configuration.setString(
         "table.catalog-store.gravitino.gravitino.excludedCatalogs", String.join(";", catalogNames));
-    return TableEnvironment.create(
-        EnvironmentSettings.newInstance().withConfiguration(configuration).inBatchMode().build());
+    return createAdditionalTableEnv(configuration);
   }
 
-  /**
-   * Creates a separate Flink session with session catalog shadowing enabled. The session is not
-   * closed, for the same reason as {@link #createTableEnvExcluding(String...)}.
-   */
+  /** Creates a separate Flink session with session catalog shadowing enabled. */
   private TableEnvironment createTableEnvWithShadowing() {
     Configuration configuration = sessionCatalogConfiguration();
     configuration.setString(
         "table.catalog-store.gravitino.gravitino.enableSessionCatalogShadowing", "true");
-    return TableEnvironment.create(
-        EnvironmentSettings.newInstance().withConfiguration(configuration).inBatchMode().build());
+    return createAdditionalTableEnv(configuration);
+  }
+
+  private TableEnvironment createAdditionalTableEnv(Configuration configuration) {
+    TableEnvironment additionalEnv =
+        TableEnvironment.create(
+            EnvironmentSettings.newInstance()
+                .withConfiguration(configuration)
+                .inBatchMode()
+                .build());
+    additionalCatalogManagers.add(((TableEnvironmentImpl) additionalEnv).getCatalogManager());
+    return additionalEnv;
   }
 
   private Configuration sessionCatalogConfiguration() {

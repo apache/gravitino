@@ -273,14 +273,13 @@ public class TestGravitinoCatalogStoreFactory {
 
   /**
    * Builds a {@link GravitinoCatalogStoreFactory} with {@code enableSessionCatalogSupport} and a
-   * mocked {@link GravitinoCatalogManager} injected via reflection, bypassing {@code open()} which
+   * store backed by a mocked {@link GravitinoCatalogManager}, bypassing {@code open()} which
    * requires a live Gravitino server.
    */
   private static GravitinoCatalogStoreFactory factoryWith(boolean enableSessionCatalogSupport)
       throws Exception {
     GravitinoCatalogStoreFactory factory = new GravitinoCatalogStoreFactory();
     GravitinoCatalogManager mockCatalogManager = mock(GravitinoCatalogManager.class);
-    setField(factory, "catalogManager", mockCatalogManager);
     setField(factory, "enableSessionCatalogSupport", enableSessionCatalogSupport);
     GravitinoCatalogStore gravitinoStore = new GravitinoCatalogStore(mockCatalogManager);
     setField(factory, "gravitinoCatalogStore", gravitinoStore);

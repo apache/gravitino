@@ -24,16 +24,22 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.Collections;
+import java.util.Map;
+import java.util.UUID;
 import org.apache.flink.configuration.Configuration;
-import org.apache.flink.table.api.EnvironmentSettings;
-import org.apache.flink.table.api.TableEnvironment;
-import org.apache.flink.table.api.internal.TableEnvironmentImpl;
+import org.apache.flink.runtime.util.EnvironmentInformation;
+import org.apache.flink.table.catalog.CatalogManager;
 import org.apache.flink.table.gateway.SqlGateway;
+import org.apache.flink.table.gateway.api.session.SessionEnvironment;
+import org.apache.flink.table.gateway.api.session.SessionHandle;
+import org.apache.flink.table.gateway.rest.util.SqlGatewayRestAPIVersion;
 import org.apache.flink.table.gateway.service.context.DefaultContext;
 import org.apache.flink.table.gateway.service.session.SessionManager;
 import org.apache.gravitino.client.GravitinoMetalake;
+import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.gravitino.integration.test.util.BaseIT;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.rest.RESTUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -50,9 +56,9 @@ public abstract class GravitinoCatalogManagerIT extends BaseIT {
 
   protected static GravitinoMetalake metalake;
 
-  protected static TableEnvironment tableEnv;
-
   protected static SqlGateway sqlGateway;
+
+  private static SessionManager sessionManager;
 
   private static String gravitinoUri = "http://127.0.0.1:8090";
 
@@ -73,7 +79,13 @@ public abstract class GravitinoCatalogManagerIT extends BaseIT {
 
   @AfterAll
   void stop() throws Exception {
-    stopFlinkEnv();
+    if (sqlGateway != null) {
+      sqlGateway.stop();
+    }
+    IllegalStateException unregistered =
+        Assertions.assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    Assertions.assertEquals(
+        "GravitinoCatalogManager has not created yet", unregistered.getMessage());
     // JUnit stops the server through BaseIT after this method.
     LOG.info("Stop Flink env successfully.");
   }
@@ -100,28 +112,23 @@ public abstract class GravitinoCatalogManagerIT extends BaseIT {
     configuration.setString("table.catalog-store.gravitino.gravitino.uri", gravitinoUri);
     configuration.setString("sql-gateway.endpoint.rest.address", sqlGatewayHost);
     configuration.setString("sql-gateway.endpoint.rest.port", String.valueOf(sqlGatewayPort));
-    EnvironmentSettings.Builder builder =
-        EnvironmentSettings.newInstance().withConfiguration(configuration);
-    tableEnv = TableEnvironment.create(builder.inBatchMode().build());
     DefaultContext defaultContext = new DefaultContext(configuration, Collections.emptyList());
-    sqlGateway =
-        new SqlGateway(defaultContext.getFlinkConfig(), SessionManager.create(defaultContext));
+    sessionManager = SessionManager.create(defaultContext);
+    sqlGateway = new SqlGateway(defaultContext.getFlinkConfig(), sessionManager);
     sqlGateway.start();
   }
 
-  private static void stopFlinkEnv() {
-    if (tableEnv != null) {
-      try {
-        TableEnvironmentImpl env = (TableEnvironmentImpl) tableEnv;
-        env.getCatalogManager().close();
-        sqlGateway.stop();
-      } catch (Exception e) {
-        LOG.error("Close Flink environment failed", e);
-      }
-    }
+  SessionHandle openSession(Map<String, String> configuration) {
+    return sessionManager
+        .openSession(
+            SessionEnvironment.newBuilder()
+                .setSessionEndpointVersion(SqlGatewayRestAPIVersion.V1)
+                .addSessionConfig(configuration)
+                .build())
+        .getSessionHandle();
   }
 
-  private HttpResponse<String> sendOpenSessionRequest() throws IOException, InterruptedException {
+  SessionHandle openSession() throws IOException, InterruptedException {
     String urlString = String.format("%s/v1/sessions", sqlGatewayRestUri);
     HttpClient client = HttpClient.newHttpClient();
     HttpRequest request =
@@ -129,12 +136,41 @@ public abstract class GravitinoCatalogManagerIT extends BaseIT {
             .uri(URI.create(urlString))
             .POST(HttpRequest.BodyPublishers.noBody())
             .build();
-    return client.send(request, HttpResponse.BodyHandlers.ofString());
+    HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+    Assertions.assertEquals(200, response.statusCode());
+    String handle =
+        JsonUtils.objectMapper().readTree(response.body()).get("sessionHandle").asText();
+    return new SessionHandle(UUID.fromString(handle));
+  }
+
+  void closeSession(SessionHandle handle) throws Exception {
+    // Flink 1.x closes each catalog but leaves the catalog store open (FLINK-35735).
+    CatalogManager legacyCatalogManager =
+        EnvironmentInformation.getVersion().startsWith("1.")
+            ? sessionManager
+                .getSession(handle)
+                .createExecutor()
+                .getTableEnvironment()
+                .getCatalogManager()
+            : null;
+    try {
+      sessionManager.closeSession(handle);
+    } finally {
+      if (legacyCatalogManager != null) {
+        legacyCatalogManager.close();
+      }
+    }
   }
 
   @Test
-  public void testCreateGravitinoCatalogManager() throws IOException, InterruptedException {
-    Assertions.assertEquals(200, this.sendOpenSessionRequest().statusCode());
-    Assertions.assertEquals(200, this.sendOpenSessionRequest().statusCode());
+  public void testCreateGravitinoCatalogManager() throws Exception {
+    SessionHandle first = openSession();
+    try {
+      GravitinoCatalogManager manager = GravitinoCatalogManager.get();
+      closeSession(openSession());
+      Assertions.assertSame(manager, GravitinoCatalogManager.get());
+    } finally {
+      closeSession(first);
+    }
   }
 }

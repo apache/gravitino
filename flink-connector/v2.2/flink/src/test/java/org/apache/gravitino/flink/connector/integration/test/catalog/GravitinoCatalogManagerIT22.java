@@ -19,4 +19,52 @@
 
 package org.apache.gravitino.flink.connector.integration.test.catalog;
 
-public class GravitinoCatalogManagerIT22 extends GravitinoCatalogManagerIT {}
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Map;
+import org.apache.flink.table.api.ValidationException;
+import org.apache.flink.table.api.config.TableConfigOptions;
+import org.apache.flink.table.catalog.listener.CatalogModificationListenerFactory;
+import org.apache.flink.table.gateway.api.session.SessionHandle;
+import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
+import org.junit.jupiter.api.Test;
+
+/** Integration tests for the Gravitino catalog manager on Flink 2.2 SQL Gateway. */
+public class GravitinoCatalogManagerIT22 extends GravitinoCatalogManagerIT {
+
+  @Test
+  void testRetryAfterListenerDiscoveryFails() throws Exception {
+    String missingListener = "missing-gravitino-test-listener";
+    String newMetalake = "flink_new_session";
+    client.createMetalake(newMetalake, "", Map.of());
+    SessionHandle working = openSession();
+    GravitinoCatalogManager original = GravitinoCatalogManager.get();
+    try {
+      ValidationException failure =
+          assertThrows(
+              ValidationException.class,
+              () ->
+                  openSession(
+                      Map.of(
+                          TableConfigOptions.TABLE_CATALOG_MODIFICATION_LISTENERS.key(),
+                          missingListener)));
+      assertTrue(
+          failure.getMessage().contains(CatalogModificationListenerFactory.class.getName()),
+          failure::getMessage);
+      assertSame(original, GravitinoCatalogManager.get());
+    } finally {
+      closeSession(working);
+    }
+
+    SessionHandle reconfigured =
+        openSession(Map.of("table.catalog-store.gravitino.gravitino.metalake", newMetalake));
+    try {
+      assertNotSame(original, GravitinoCatalogManager.get());
+    } finally {
+      closeSession(reconfigured);
+    }
+  }
+}

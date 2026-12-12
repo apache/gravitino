@@ -18,3 +18,4 @@
 #
 
 org.apache.gravitino.flink.connector.utils.FakeExternalCatalogFactory
+org.apache.gravitino.flink.connector.catalog.NoOpCatalogModificationListenerFactory

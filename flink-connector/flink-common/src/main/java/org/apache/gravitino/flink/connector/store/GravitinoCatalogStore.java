@@ -39,6 +39,7 @@ import org.apache.gravitino.Catalog;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerHold;
 import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
 import org.apache.gravitino.flink.connector.utils.PropertyUtils;
 import org.slf4j.Logger;
@@ -47,6 +48,7 @@ import org.slf4j.LoggerFactory;
 /** GravitinoCatalogStore is used to store catalog information to Apache Gravitino server. */
 public class GravitinoCatalogStore extends AbstractCatalogStore {
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogStore.class);
+
   private final GravitinoCatalogManager gravitinoCatalogManager;
 
   public GravitinoCatalogStore(GravitinoCatalogManager catalogManager) {
@@ -61,12 +63,16 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     BaseCatalogFactory catalogFactory = getCatalogFactory(gravitino);
     Map<String, String> gravitinoProperties =
         catalogFactory.catalogPropertiesConverter().toGravitinoCatalogProperties(configuration);
-    gravitinoCatalogManager.createCatalog(
-        catalogName,
-        catalogFactory.gravitinoCatalogType(),
-        null,
-        catalogFactory.gravitinoCatalogProvider(),
-        gravitinoProperties);
+    try {
+      gravitinoCatalogManager.createCatalog(
+          catalogName,
+          catalogFactory.gravitinoCatalogType(),
+          null,
+          catalogFactory.gravitinoCatalogProvider(),
+          gravitinoProperties);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
+    }
   }
   /**
    * Removes the specified catalog.
@@ -84,6 +90,8 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
       }
     } catch (Exception e) {
       throw new CatalogException(String.format("Failed to remove the catalog: %s", catalogName), e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -111,6 +119,8 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
       return Optional.empty();
     } catch (Exception e) {
       throw new CatalogException(String.format("Failed to get the catalog: %s", catalogName), e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -120,12 +130,18 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
       return gravitinoCatalogManager.listCatalogs();
     } catch (Exception e) {
       throw new CatalogException("Failed to list catalog.", e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
   @Override
   public boolean contains(String catalogName) throws CatalogException {
-    return gravitinoCatalogManager.contains(catalogName);
+    try {
+      return gravitinoCatalogManager.contains(catalogName);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
+    }
   }
 
   /**
