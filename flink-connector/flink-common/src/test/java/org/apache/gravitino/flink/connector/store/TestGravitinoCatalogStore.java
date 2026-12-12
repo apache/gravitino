@@ -45,6 +45,7 @@ import org.apache.gravitino.credential.SupportsCredentials;
 import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
 import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
+import org.apache.gravitino.flink.connector.paimon.PaimonPropertiesConverter;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SecretPropertyUtils;
@@ -149,6 +150,34 @@ public class TestGravitinoCatalogStore {
             "Unexpected factory loading error.");
 
     assertSame(expectedFactory, actualFactory);
+  }
+
+  /** Verifies that the stored Paimon catalog resolves its warehouse to the Flink mount. */
+  @Test
+  public void testGetPaimonCatalogUsesBypassWarehouse() {
+    String flinkWarehouse = "file:///srv/flink/warehouse";
+    Catalog catalog = mock(Catalog.class);
+    when(gravitinoCatalogMockManager.getGravitinoCatalogInfo("paimon")).thenReturn(catalog);
+    when(catalog.provider()).thenReturn("lakehouse-paimon");
+    when(catalog.properties())
+        .thenReturn(
+            Map.of(
+                "catalog-backend", "filesystem",
+                "warehouse", "file:///srv/gravitino/warehouse",
+                "flink.bypass.warehouse", flinkWarehouse));
+    BaseCatalogFactory factory = mock(BaseCatalogFactory.class);
+    when(factory.catalogPropertiesConverter()).thenReturn(PaimonPropertiesConverter.INSTANCE);
+    GravitinoCatalogStore store =
+        new GravitinoCatalogStore(gravitinoCatalogMockManager) {
+          @Override
+          BaseCatalogFactory catalogFactoryForProvider(String provider) {
+            return factory;
+          }
+        };
+
+    CatalogDescriptor descriptor = store.getCatalog("paimon").orElseThrow();
+
+    assertEquals(flinkWarehouse, descriptor.getConfiguration().toMap().get("warehouse"));
   }
 
   @Test
