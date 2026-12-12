@@ -58,7 +58,6 @@ const { Search } = Input
 export default function PoliciesPage() {
   const [open, setOpen] = useState(false)
   const [editPolicy, setEditPolicy] = useState('')
-  const [search, setSearch] = useState('')
   const [modal, contextHolder] = Modal.useModal()
   const router = useRouter()
   const [currentPolicy, setCurrentPolicy] = useState(null)
@@ -68,6 +67,7 @@ export default function PoliciesPage() {
   const store = useAppSelector(state => state.policies)
   const searchParams = useSearchParams()
   const currentMetalake = searchParams.get('metalake')
+  const [search, setSearch] = useState(searchParams.get('policy') ?? '')
   const [detailsLoading, setDetailsLoading] = useState(false)
   const auth = useAppSelector(state => state.auth)
   const { anthEnable } = auth
@@ -258,7 +258,7 @@ export default function PoliciesPage() {
       <Paragraph type='secondary'>This table lists the policies you have access to.</Paragraph>
       <Flex justify='flex-end' className='mb-4'>
         <div className='flex w-1/3 gap-4'>
-          <Search name='searchCatalogInput' placeholder='Search...' onChange={onSearchTable} />
+          <Search name='searchCatalogInput' placeholder='Search...' defaultValue={search} onChange={onSearchTable} />
           <Button type='primary' icon={<PlusOutlined />} onClick={handleCreatePolicy}>
             Create Policy
           </Button>
