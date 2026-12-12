@@ -46,6 +46,7 @@ import static org.apache.gravitino.rel.types.Types.VariantType;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -79,6 +80,7 @@ import org.apache.iceberg.NullOrder;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.Transaction;
 import org.apache.iceberg.UpdateProperties;
 import org.apache.iceberg.UpdateSchema;
@@ -93,8 +95,10 @@ import org.apache.iceberg.transforms.PartitionSpecVisitor;
 import org.apache.iceberg.transforms.SortOrderVisitor;
 import org.apache.iceberg.types.EdgeAlgorithm;
 import org.apache.iceberg.types.Types;
+import org.apache.iceberg.util.LocationUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import software.amazon.awssdk.services.glue.model.StorageDescriptor;
 
 /**
  * Helper that delegates all Iceberg table operations to the Iceberg SDK's {@code GlueCatalog}.
@@ -286,25 +290,88 @@ final class GlueIcebergTableHelper {
       GlueTable table) {
     Table icebergTable =
         icebergCatalog.loadStaticTable(TableIdentifier.of(dbName, tableName), metadataLocation);
+    applyIcebergTable(
+        icebergTable.schema(),
+        icebergTable.spec(),
+        icebergTable.sortOrder(),
+        icebergTable.properties(),
+        table);
+  }
 
-    // Merge Iceberg table properties (stored in metadata.json) into the Gravitino properties.
+  /**
+   * Builds the Gravitino table of an Iceberg table that has just been created, from what the create
+   * was told to write and without reading anything. The table that the SDK's create returned is not
+   * used: the accessors that carry its data read Glue and the metadata file again. Compared with
+   * what the next load gives, the properties Iceberg adds to the metadata, {@code
+   * metadata_location} and the audit times are missing.
+   *
+   * @param definition what the create was told to write, except the reserved property keys
+   * @param dbName the Glue database name
+   * @param tableName the table name
+   * @param typeConverter the converter of the Glue column types
+   * @return the table, without an operations context
+   */
+  static GlueTable toGlueTable(
+      IcebergTableDefinition definition,
+      String dbName,
+      String tableName,
+      GlueTypeConverter typeConverter) {
+    // What the SDK stores in Glue for a new table as far as the definition goes: an external table
+    // whose description is the comment property, at the location of the definition.
+    Map<String, String> parameters = new HashMap<>();
+    parameters.put(GlueConstants.TABLE_TYPE_PARAM, GlueConstants.ICEBERG_TABLE_TYPE_VALUE);
+    software.amazon.awssdk.services.glue.model.Table glueTable =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .databaseName(dbName)
+            .name(tableName)
+            .description(definition.properties().get(IcebergConstants.COMMENT))
+            .tableType(GlueConstants.EXTERNAL_TABLE_TYPE)
+            .parameters(parameters)
+            .storageDescriptor(StorageDescriptor.builder().location(definition.location()).build())
+            .build();
+    GlueTable table = GlueTable.fromGlueTable(glueTable, typeConverter);
+    applyIcebergTable(
+        definition.schema(),
+        definition.spec(),
+        definition.sortOrder(),
+        definition.properties(),
+        table);
+    return table;
+  }
+
+  /**
+   * Takes the columns of an Iceberg table in place of the Glue columns, and takes its partitioning
+   * and sort order where it has any, because only Iceberg knows them and the Glue columns are only
+   * a Hive-style copy. Its properties are merged into the table's properties: they take precedence,
+   * except for the ones Glue holds about the table itself.
+   *
+   * @param icebergSchema the schema of the Iceberg table
+   * @param spec the partition spec of the Iceberg table
+   * @param sortOrder the sort order of the Iceberg table
+   * @param icebergProperties the properties of the Iceberg table
+   * @param table the GlueTable to populate
+   */
+  static void applyIcebergTable(
+      Schema icebergSchema,
+      PartitionSpec spec,
+      org.apache.iceberg.SortOrder sortOrder,
+      Map<String, String> icebergProperties,
+      GlueTable table) {
+    // Merge the Iceberg table properties into the Gravitino properties.
     // Iceberg properties take precedence over Glue parameters for overlapping keys, except for the
     // ones Glue holds about the table itself, such as its format and metadata file.
     Map<String, String> mergedProps = new HashMap<>(table.properties());
-    icebergTable
-        .properties()
-        .forEach(
-            (key, value) -> {
-              if (!GLUE_OWNED_PROPS.contains(key)) {
-                mergedProps.put(key, value);
-              }
-            });
+    icebergProperties.forEach(
+        (key, value) -> {
+          if (!GLUE_OWNED_PROPS.contains(key)) {
+            mergedProps.put(key, value);
+          }
+        });
     table.setProperties(mergedProps);
 
     // Overwrite Glue's Hive-style column types with the accurate types from the Iceberg schema.
     // Glue stores Iceberg TIME as "string", REAL as "float", etc., so the Iceberg schema is the
     // authoritative source for column types on Iceberg tables.
-    Schema icebergSchema = icebergTable.schema();
     Column[] columns =
         icebergSchema.columns().stream()
             .map(
@@ -318,11 +385,11 @@ final class GlueIcebergTableHelper {
             .toArray(Column[]::new);
     table.setColumns(columns);
 
-    if (!icebergTable.spec().fields().isEmpty()) {
-      table.setPartitioning(convertPartitionSpec(icebergTable.spec(), icebergTable.schema()));
+    if (!spec.fields().isEmpty()) {
+      table.setPartitioning(convertPartitionSpec(spec, icebergSchema));
     }
-    if (!icebergTable.sortOrder().fields().isEmpty()) {
-      table.setSortOrders(convertIcebergSortOrder(icebergTable.sortOrder(), icebergTable.schema()));
+    if (!sortOrder.fields().isEmpty()) {
+      table.setSortOrders(convertIcebergSortOrder(sortOrder, icebergSchema));
     }
   }
 
@@ -424,8 +491,10 @@ final class GlueIcebergTableHelper {
    * @param properties Gravitino table properties (must contain {@code location})
    * @param partitions partition transforms
    * @param sortOrders sort orders
+   * @return what the create was told to write, except the reserved property keys, once the SDK has
+   *     created the table
    */
-  static void createTable(
+  static IcebergTableDefinition createTable(
       Catalog icebergCatalog,
       String dbName,
       String tableName,
@@ -448,7 +517,7 @@ final class GlueIcebergTableHelper {
           }
         });
     if (comment != null) {
-      tableProps.put("comment", comment);
+      tableProps.put(IcebergConstants.COMMENT, comment);
     }
 
     String location = properties.get(GlueConstants.LOCATION);
@@ -462,6 +531,10 @@ final class GlueIcebergTableHelper {
         location,
         GlueConstants.LOCATION,
         GlueConstants.WAREHOUSE);
+    // The SDK stores the location without trailing slashes, in the metadata and in Glue. It is
+    // stripped here with the SDK's own rule, so that the table built from the definition reports
+    // the location a load reports.
+    location = LocationUtil.stripTrailingSlash(location);
 
     String format = properties.get(GlueConstants.FORMAT);
     if (format != null) {
@@ -469,7 +542,6 @@ final class GlueIcebergTableHelper {
     }
 
     TableIdentifier tableId = TableIdentifier.of(dbName, tableName);
-
     LOG.info("Creating Iceberg table {} at location {} via Iceberg SDK", tableId, location);
 
     try {
@@ -486,6 +558,11 @@ final class GlueIcebergTableHelper {
     } catch (ValidationException e) {
       throw new IllegalArgumentException("Invalid table definition: " + e.getMessage(), e);
     }
+    // The SDK validates the properties during create and omits the reserved keys from metadata.
+    Map<String, String> keptProps = new HashMap<>(tableProps);
+    keptProps.keySet().removeAll(TableProperties.RESERVED_PROPERTIES);
+    return new IcebergTableDefinition(
+        schema, spec, icebergSortOrder, ImmutableMap.copyOf(keptProps), location);
   }
 
   /**
@@ -1208,5 +1285,51 @@ final class GlueIcebergTableHelper {
         "No column found for Iceberg field ID %s; schema may be out of sync",
         sourceId);
     return colName;
+  }
+
+  /**
+   * What an Iceberg create was told to write, except the reserved property keys, which Iceberg
+   * keeps no table property for. It is what is known about the table without reading anything.
+   */
+  static final class IcebergTableDefinition {
+
+    private final Schema schema;
+    private final PartitionSpec spec;
+    private final org.apache.iceberg.SortOrder sortOrder;
+    private final Map<String, String> properties;
+    private final String location;
+
+    IcebergTableDefinition(
+        Schema schema,
+        PartitionSpec spec,
+        org.apache.iceberg.SortOrder sortOrder,
+        Map<String, String> properties,
+        String location) {
+      this.schema = schema;
+      this.spec = spec;
+      this.sortOrder = sortOrder;
+      this.properties = properties;
+      this.location = location;
+    }
+
+    Schema schema() {
+      return schema;
+    }
+
+    PartitionSpec spec() {
+      return spec;
+    }
+
+    org.apache.iceberg.SortOrder sortOrder() {
+      return sortOrder;
+    }
+
+    Map<String, String> properties() {
+      return properties;
+    }
+
+    String location() {
+      return location;
+    }
   }
 }
