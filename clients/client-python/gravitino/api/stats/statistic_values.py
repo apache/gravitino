@@ -150,6 +150,10 @@ class StatisticValues:
         """A statistic value that holds a Long value."""
 
         def __init__(self, value: int) -> None:
+            Precondition.check_argument(
+                -(2**63) <= value <= 2**63 - 1,
+                "Long statistic value must be within the signed 64-bit range",
+            )
             self._value = value
 
         def value(self) -> int:
