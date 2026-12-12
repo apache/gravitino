@@ -176,7 +176,12 @@ public class ClickHouseTypeConverter extends JdbcTypeConverter {
       case IPV6:
         return Types.ExternalType.of(IPV6);
       default:
-        return Types.ExternalType.of(typeBean.getTypeName());
+        // Use the stripped typeName, not typeBean.getTypeName(): the raw name may still carry a
+        // Nullable(...)/LowCardinality(...) wrapper (nullability is tracked separately by the
+        // column), and keeping it here makes a later MODIFY COLUMN re-wrap the type as
+        // Nullable(Nullable(...)), which ClickHouse rejects. Consistent with the Enum and wide
+        // integer branches above.
+        return Types.ExternalType.of(typeName);
     }
   }
 
