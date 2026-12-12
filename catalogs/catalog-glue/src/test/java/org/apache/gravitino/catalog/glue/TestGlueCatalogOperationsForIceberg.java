@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -54,6 +55,7 @@ import org.apache.iceberg.Schema;
 import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.Transaction;
+import org.apache.iceberg.UpdateProperties;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.junit.jupiter.api.BeforeEach;
@@ -431,6 +433,59 @@ class TestGlueCatalogOperationsForIceberg {
   }
 
   @Test
+  void testAlterRegisteredIcebergTableStoresABlankLocationInTheGlueParameters() {
+    // The blank-value refusal is for Hive-format tables only. On a registered Iceberg table the
+    // value is stored in the Glue parameters like any other property; the loaded table does not
+    // take it as its location.
+    stubGlueTable(registeredParams());
+    stubIcebergTable();
+
+    ops.alterTable(
+        NameIdentifier.of("cat", "ns", DB, TABLE),
+        TableChange.setProperty(GlueConstants.LOCATION, ""));
+
+    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
+    verify(mockClient).updateTable(captor.capture());
+    assertEquals("", captor.getValue().tableInput().parameters().get(GlueConstants.LOCATION));
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableStoresALocationPathInTheGlueParameters() {
+    // As with a blank value, the path is stored in the Glue parameters only; the loaded table
+    // keeps the location from its metadata.
+    stubGlueTable(registeredParams());
+    stubIcebergTable();
+
+    ops.alterTable(
+        NameIdentifier.of("cat", "ns", DB, TABLE),
+        TableChange.setProperty(GlueConstants.LOCATION, "s3://bucket/moved"));
+
+    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
+    verify(mockClient).updateTable(captor.capture());
+    assertEquals(
+        "s3://bucket/moved",
+        captor.getValue().tableInput().parameters().get(GlueConstants.LOCATION));
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableRemovesLocationLikeAnyProperty() {
+    // The removal refusal is for Hive-format tables only as well. On a registered Iceberg table
+    // the Glue parameter is removed, as any other property would be.
+    Map<String, String> params = new HashMap<>(registeredParams());
+    params.put(GlueConstants.LOCATION, "s3://old");
+    stubGlueTable(params);
+    stubIcebergTable();
+
+    ops.alterTable(
+        NameIdentifier.of("cat", "ns", DB, TABLE),
+        TableChange.removeProperty(GlueConstants.LOCATION));
+
+    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
+    verify(mockClient).updateTable(captor.capture());
+    assertFalse(captor.getValue().tableInput().parameters().containsKey(GlueConstants.LOCATION));
+  }
+
+  @Test
   void testAlterRegisteredIcebergTableRefusesMetadataProperties() {
     stubGlueTable(registeredParams());
     Table table = stubIcebergTable();
@@ -553,6 +608,29 @@ class TestGlueCatalogOperationsForIceberg {
       assertThrows(IllegalArgumentException.class, () -> ops.alterTable(ident, change));
     }
     verify(mockIcebergCatalog, never()).loadTable(any(TableIdentifier.class));
+  }
+
+  @Test
+  void testIcebergAlterPassesLocationChangesToTheSdk() {
+    // Only a Hive-format table is refused to drop or blank its location. An Iceberg table takes
+    // its location from its metadata, so both changes go to the Iceberg SDK as any property does.
+    stubGlueTable(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE));
+    Table mockTable = stubIcebergTable();
+    Transaction mockTransaction = mock(Transaction.class);
+    UpdateProperties mockUpdateProperties = mock(UpdateProperties.class);
+    when(mockTable.newTransaction()).thenReturn(mockTransaction);
+    when(mockTransaction.updateProperties()).thenReturn(mockUpdateProperties);
+
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+    ops.alterTable(ident, TableChange.removeProperty(GlueConstants.LOCATION));
+    ops.alterTable(ident, TableChange.setProperty(GlueConstants.LOCATION, ""));
+    ops.alterTable(ident, TableChange.setProperty(GlueConstants.LOCATION, "s3://bucket/moved"));
+
+    verify(mockUpdateProperties).remove(GlueConstants.LOCATION);
+    verify(mockUpdateProperties).set(GlueConstants.LOCATION, "");
+    verify(mockUpdateProperties).set(GlueConstants.LOCATION, "s3://bucket/moved");
+    verify(mockUpdateProperties, times(3)).commit();
+    verify(mockTransaction, times(3)).commitTransaction();
   }
 
   private static Map<String, String> registeredParams() {
