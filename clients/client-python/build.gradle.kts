@@ -17,8 +17,15 @@
  * under the License.
  */
 import io.github.piyushroshan.python.VenvTask
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 
 plugins {
   id("io.github.piyushroshan.python-gradle-miniforge-plugin") version "1.0.0"
@@ -153,6 +160,88 @@ fun generatePypiProjectHomePage() {
   } catch (e: Exception) {
     throw GradleException("Failed to generate client-python/README.md.")
   }
+}
+
+val SAFE_LANCE_RAY_PYTHON_VERSION_REGEX =
+  Regex("[A-Za-z0-9](?:[A-Za-z0-9._+-]*[A-Za-z0-9])?")
+
+fun validateLanceRayPythonVersion(pythonVersion: String): String {
+  if (!SAFE_LANCE_RAY_PYTHON_VERSION_REGEX.matches(pythonVersion) ||
+    pythonVersion.contains("..")
+  ) {
+    throw GradleException(
+      "Invalid pythonVersion '$pythonVersion': must be a single safe path component"
+    )
+  }
+  return pythonVersion
+}
+
+fun resolveLanceRayBootstrapEnvDir(buildDir: File, pythonVersion: String): File {
+  val safeVersion = validateLanceRayPythonVersion(pythonVersion)
+  val normalizedBuildDir = buildDir.toPath().toAbsolutePath().normalize()
+  val expectedName = "lance-ray-matrix-python-$safeVersion"
+  val bootstrapEnvPath = normalizedBuildDir.resolve(expectedName).normalize()
+  if (bootstrapEnvPath.parent != normalizedBuildDir ||
+    bootstrapEnvPath.fileName.toString() != expectedName
+  ) {
+    throw GradleException(
+      "Bootstrap environment path '$bootstrapEnvPath' escapes build directory '$normalizedBuildDir'"
+    )
+  }
+  if (Files.isSymbolicLink(bootstrapEnvPath)) {
+    throw GradleException(
+      "Refusing to use symlinked bootstrap environment path: $bootstrapEnvPath"
+    )
+  }
+  if (Files.exists(bootstrapEnvPath, LinkOption.NOFOLLOW_LINKS)) {
+    val realBuildDir = normalizedBuildDir.toRealPath()
+    val realBootstrapDir = bootstrapEnvPath.toRealPath()
+    if (realBootstrapDir.parent != realBuildDir ||
+      realBootstrapDir.fileName.toString() != expectedName
+    ) {
+      throw GradleException(
+        "Bootstrap environment path '$bootstrapEnvPath' resolves outside build directory '$realBuildDir'"
+      )
+    }
+  }
+  return bootstrapEnvPath.toFile()
+}
+
+fun deletePathNoFollow(target: Path) {
+  if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+    return
+  }
+  Files.walkFileTree(
+    target,
+    object : SimpleFileVisitor<Path>() {
+      override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+        Files.delete(file)
+        return FileVisitResult.CONTINUE
+      }
+
+      override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+        if (exc != null) {
+          throw exc
+        }
+        Files.delete(dir)
+        return FileVisitResult.CONTINUE
+      }
+    }
+  )
+}
+
+fun ensureLanceRayBootstrapPython(
+  buildDir: File,
+  pythonVersion: String,
+  createEnv: (File, String) -> Unit
+): File {
+  val bootstrapEnvDir = resolveLanceRayBootstrapEnvDir(buildDir, pythonVersion)
+  val bootstrapPython = bootstrapEnvDir.resolve("bin/python")
+  if (!bootstrapPython.exists()) {
+    deletePathNoFollow(resolveLanceRayBootstrapEnvDir(buildDir, pythonVersion).toPath())
+    createEnv(bootstrapEnvDir, pythonVersion)
+  }
+  return bootstrapPython
 }
 
 tasks {
@@ -335,22 +424,30 @@ tasks {
     // The matrix script creates per-version venvs from this interpreter, so
     // its Python version is the version pip enforces against `lance-ray`'s
     // `Requires-Python` constraint.
-    val pythonVersion = project.rootProject.extra["pythonVersion"].toString()
+    val explicitPython =
+      (project.findProperty("lanceRayPython") as? String)?.takeIf { it.isNotBlank() }
+    val pythonVersion = if (explicitPython == null) {
+      validateLanceRayPythonVersion(project.rootProject.extra["pythonVersion"].toString())
+    } else {
+      null
+    }
     val osDir = when {
       org.gradle.internal.os.OperatingSystem.current().isMacOsX -> "MacOSX"
       org.gradle.internal.os.OperatingSystem.current().isLinux -> "Linux"
       else -> null
     }
-    val explicitPython =
-      (project.findProperty("lanceRayPython") as? String)?.takeIf { it.isNotBlank() }
-    val miniforgeDir = osDir?.let {
-      project.file("${project.rootDir}/.gradle/python/$it/Miniforge3")
+    val miniforgeDir = if (explicitPython == null && osDir != null) {
+      project.file("${project.rootDir}/.gradle/python/$osDir/Miniforge3")
+    } else {
+      null
     }
-    val condaPython = miniforgeDir?.resolve("envs/python-$pythonVersion/bin/python")
+    val condaPython = if (miniforgeDir != null && pythonVersion != null) {
+      miniforgeDir.resolve("envs/python-$pythonVersion/bin/python")
+    } else {
+      null
+    }
     val condaExecutable = miniforgeDir?.resolve("bin/conda")
-    val bootstrapEnvDir =
-      project.layout.buildDirectory.dir("lance-ray-matrix-python-$pythonVersion").get().asFile
-    val bootstrapPython = bootstrapEnvDir.resolve("bin/python")
+    val buildDirFile = project.layout.buildDirectory.get().asFile
 
     if (explicitPython == null && osDir != null) {
       dependsOn("miniforgeSetup")
@@ -363,20 +460,16 @@ tasks {
       val pythonExecutable = when {
         explicitPython != null -> explicitPython
         condaPython != null && condaPython.exists() -> condaPython.absolutePath
-        condaExecutable != null -> {
-          if (!bootstrapPython.exists()) {
-            if (bootstrapEnvDir.exists()) {
-              bootstrapEnvDir.deleteRecursively()
-            }
+        condaExecutable != null && pythonVersion != null -> {
+          ensureLanceRayBootstrapPython(buildDirFile, pythonVersion) { envDir, version ->
             project.exec {
               executable = condaExecutable.absolutePath
               args = listOf(
-                "create", "--prefix", bootstrapEnvDir.absolutePath,
-                "python=$pythonVersion", "--yes"
+                "create", "--prefix", envDir.absolutePath,
+                "python=$version", "--yes"
               )
             }
-          }
-          bootstrapPython.absolutePath
+          }.absolutePath
         }
         else -> "python3"
       }
@@ -410,6 +503,186 @@ tasks {
     }
   }
 
+  val testLanceRayBootstrapEnv by registering {
+    group = "verification"
+    description =
+      "Verify lanceRayMatrixTest bootstrap environment path validation and safe cleanup."
+    doLast {
+      fun expectGradleException(expectedMessage: String, action: () -> Unit) {
+        val failure = try {
+          action()
+          null
+        } catch (e: GradleException) {
+          e
+        }
+        check(failure != null) {
+          "Expected GradleException containing '$expectedMessage', but action succeeded"
+        }
+        check(failure.message?.contains(expectedMessage) == true) {
+          "Expected GradleException containing '$expectedMessage', got: ${failure.message}"
+        }
+      }
+
+      val tempRoot = Files.createTempDirectory("lance-ray-bootstrap-test-")
+      try {
+        val buildDir = tempRoot.resolve("build")
+        val existingCache = buildDir.resolve("lance-ray-matrix-python-3.12")
+        Files.createDirectories(existingCache)
+
+        val siblingDir = tempRoot.resolve("unrelated")
+        Files.createDirectories(siblingDir)
+        val markerFile = siblingDir.resolve("keep.txt")
+        Files.writeString(markerFile, "keep")
+
+        // Regression for PR 15672 review: with an existing bootstrap cache, an unsafe
+        // pythonVersion containing path separators must be rejected before building paths
+        // or cleaning up, leaving a sibling directory and its marker file intact.
+        val badVersions = listOf(
+          "3.12/../../unrelated",
+          "../unrelated",
+          "/tmp/unrelated",
+          "3.12/sub",
+          "3.12/",
+          "3.12\\..\\unrelated",
+          "..",
+          ".",
+          "",
+          " 3.12",
+          "3.12 ",
+          "3..12",
+          ".3.12",
+          "3.12.",
+          "-3.12",
+          "C:3.12",
+          "3.12\u0000",
+          "3.12\n",
+        )
+        for (badVersion in badVersions) {
+          var created = false
+          expectGradleException("single safe path component") {
+            ensureLanceRayBootstrapPython(buildDir.toFile(), badVersion) { _, _ ->
+              created = true
+            }
+          }
+          check(!created) { "createEnv should not run for invalid version '$badVersion'" }
+          check(Files.exists(markerFile) && Files.readString(markerFile) == "keep") {
+            "Sibling marker file must survive invalid pythonVersion '$badVersion'"
+          }
+          check(Files.isDirectory(existingCache)) {
+            "Existing bootstrap cache must survive invalid pythonVersion '$badVersion'"
+          }
+        }
+
+        // Regression for PR 15672 review: cleanup must refuse a symlinked bootstrap
+        // directory pointing to a sibling directory, another directory inside build/,
+        // or a nonexistent target.
+        deletePathNoFollow(existingCache)
+        Files.createSymbolicLink(existingCache, siblingDir)
+        var symlinkCreateCalled = false
+        expectGradleException("symlinked bootstrap environment path") {
+          ensureLanceRayBootstrapPython(buildDir.toFile(), "3.12") { _, _ ->
+            symlinkCreateCalled = true
+          }
+        }
+        check(!symlinkCreateCalled) { "createEnv must not run for symlinked bootstrap dir" }
+        check(Files.isSymbolicLink(existingCache)) { "Symlinked bootstrap path must not be removed" }
+        check(Files.exists(markerFile) && Files.readString(markerFile) == "keep") {
+          "Sibling marker file must survive symlinked bootstrap dir"
+        }
+        Files.delete(existingCache)
+
+        val internalOtherDir = buildDir.resolve("other-build-dir")
+        Files.createDirectories(internalOtherDir)
+        val internalMarker = internalOtherDir.resolve("keep.txt")
+        Files.writeString(internalMarker, "keep-internal")
+        val internalLink = buildDir.resolve("lance-ray-matrix-python-3.11")
+        Files.createSymbolicLink(internalLink, internalOtherDir)
+        expectGradleException("symlinked bootstrap environment path") {
+          ensureLanceRayBootstrapPython(buildDir.toFile(), "3.11") { _, _ -> }
+        }
+        check(Files.exists(internalMarker) && Files.readString(internalMarker) == "keep-internal") {
+          "Internal build target must survive symlinked bootstrap dir"
+        }
+        Files.delete(internalLink)
+
+        val brokenLink = buildDir.resolve("lance-ray-matrix-python-3.10")
+        Files.createSymbolicLink(brokenLink, tempRoot.resolve("does-not-exist"))
+        expectGradleException("symlinked bootstrap environment path") {
+          ensureLanceRayBootstrapPython(buildDir.toFile(), "3.10") { _, _ -> }
+        }
+        Files.delete(brokenLink)
+
+        // Expected behavior: a real partial bootstrap directory under build/ lacking
+        // bin/python is removed without following nested symlinks before createEnv runs.
+        Files.createDirectories(existingCache.resolve("bin"))
+        val staleFile = existingCache.resolve("stale.txt")
+        Files.writeString(staleFile, "stale")
+        Files.createSymbolicLink(
+          existingCache.resolve("bin/python"),
+          tempRoot.resolve("deleted-python")
+        )
+        Files.createSymbolicLink(existingCache.resolve("nested-link"), siblingDir)
+        var createCount = 0
+        var createdEnvDir: File? = null
+        var createdVersion: String? = null
+        val createdPython = ensureLanceRayBootstrapPython(buildDir.toFile(), "3.12") { envDir, version ->
+          createCount += 1
+          createdEnvDir = envDir
+          createdVersion = version
+          check(!Files.exists(envDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            "Partial bootstrap dir must be deleted before createEnv runs"
+          }
+          val binDir = envDir.toPath().resolve("bin")
+          Files.createDirectories(binDir)
+          val realBinary = binDir.resolve("python3.12")
+          Files.writeString(realBinary, "#!/bin/sh\n")
+          Files.createSymbolicLink(binDir.resolve("python"), Path.of("python3.12"))
+        }
+        check(createCount == 1) { "Expected createEnv to run once, got $createCount" }
+        check(createdEnvDir == existingCache.toFile()) { "Unexpected created env dir: $createdEnvDir" }
+        check(createdVersion == "3.12") { "Unexpected created version: $createdVersion" }
+        check(createdPython == existingCache.resolve("bin/python").toFile()) {
+          "Unexpected python path: $createdPython"
+        }
+        check(!Files.exists(staleFile)) { "Stale file in partial bootstrap dir should be removed" }
+        check(Files.exists(markerFile) && Files.readString(markerFile) == "keep") {
+          "Sibling marker file must survive nested symlink inside partial bootstrap dir"
+        }
+
+        // Expected behavior: an existing valid bootstrap dir (with real conda-style
+        // bin/python -> python3.12 symlink) is reused without cleanup or createEnv.
+        val cacheMarker = existingCache.resolve("cached.txt")
+        Files.writeString(cacheMarker, "cached")
+        var reuseCreateCalled = false
+        val reusedPython = ensureLanceRayBootstrapPython(buildDir.toFile(), "3.12") { _, _ ->
+          reuseCreateCalled = true
+        }
+        check(!reuseCreateCalled) { "Valid cached bootstrap env should not recreate" }
+        check(reusedPython == existingCache.resolve("bin/python").toFile()) {
+          "Unexpected reused python path: $reusedPython"
+        }
+        check(Files.exists(cacheMarker)) { "Valid cached bootstrap env files must be preserved" }
+
+        // Expected behavior: valid single-component versions work even when build/ does
+        // not yet exist.
+        val missingBuildDir = tempRoot.resolve("fresh-build")
+        for (validVersion in listOf("3.10", "3.12", "3.12.7", "3.13.0rc1", "3.12-dev")) {
+          val resolved = resolveLanceRayBootstrapEnvDir(missingBuildDir.toFile(), validVersion)
+          check(resolved.toPath() == missingBuildDir.resolve("lance-ray-matrix-python-$validVersion")) {
+            "Unexpected resolved bootstrap dir for '$validVersion': $resolved"
+          }
+        }
+        var freshCreateCalled = false
+        ensureLanceRayBootstrapPython(missingBuildDir.toFile(), "3.12") { _, _ ->
+          freshCreateCalled = true
+        }
+        check(freshCreateCalled) { "Missing build dir should invoke createEnv" }
+      } finally {
+        deletePathNoFollow(tempRoot)
+      }
+    }
+  }
+
   register("test", VenvTask::class) {
     val skipUTs = project.hasProperty("skipTests")
     val skipITs = project.hasProperty("skipITs")
@@ -417,7 +690,7 @@ tasks {
     if (!skipAllTests) {
       dependsOn(pipInstall, pylint)
       if (!skipUTs) {
-        dependsOn(unitTests)
+        dependsOn(unitTests, testLanceRayBootstrapEnv)
       }
       if (!skipITs) {
         dependsOn(integrationTest)
