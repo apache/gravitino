@@ -147,8 +147,8 @@ public interface SemanticModelCatalog {
    * @throws NoSuchTermException If a selected metric term is missing or hidden.
    * @throws ForbiddenException If permissions or publication policy prevent the binding change.
    * @throws IllegalArgumentException If metric term names are invalid or duplicate after
-   *     normalization, or a model administrator without term edit access selects an unapproved
-   *     term.
+   *     normalization, or a model administrator without term edit access changes a binding to an
+   *     unapproved term.
    */
   SemanticModel createSemanticModel(
       NameIdentifier ident,
@@ -184,8 +184,8 @@ public interface SemanticModelCatalog {
    * @throws NoSuchTermException If a selected metric term is missing or hidden.
    * @throws ForbiddenException If permissions or publication policy prevent the binding change.
    * @throws IllegalArgumentException If metric term names are invalid or duplicate after
-   *     normalization, or a model administrator without term edit access selects an unapproved
-   *     term.
+   *     normalization, or a model administrator without term edit access changes a binding to an
+   *     unapproved term.
    */
   default SemanticModel importOssieDocument(Namespace namespace, OssieDocument document)
       throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
@@ -253,8 +253,8 @@ public interface SemanticModelCatalog {
    * @throws NoSuchTermException If a selected metric term is missing or hidden.
    * @throws ForbiddenException If permissions or publication policy prevent the binding change.
    * @throws IllegalArgumentException If metric term names are invalid or duplicate after
-   *     normalization, or a model administrator without term edit access selects an unapproved
-   *     term.
+   *     normalization, or a model administrator without term edit access changes a binding to an
+   *     unapproved term.
    */
   SemanticModel alterSemanticModel(NameIdentifier ident, SemanticModelChange... changes)
       throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
@@ -270,8 +270,8 @@ public interface SemanticModelCatalog {
    * @throws NoSuchTermException If a selected metric term is missing or hidden.
    * @throws ForbiddenException If permissions or publication policy prevent the binding change.
    * @throws IllegalArgumentException If metric term names are invalid or duplicate after
-   *     normalization, or a model administrator without term edit access selects an unapproved
-   *     term.
+   *     normalization, or a model administrator without term edit access changes a binding to an
+   *     unapproved term.
    */
   default SemanticModel alterSemanticModel(
       NameIdentifier ident, int expectedRevision, SemanticModelChange... changes) {

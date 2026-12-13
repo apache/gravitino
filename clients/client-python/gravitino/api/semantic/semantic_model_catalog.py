@@ -162,6 +162,9 @@ class SemanticModelCatalog(ABC):
         Raises:
             NoSuchTermException: If a selected metric term is missing or hidden.
             ForbiddenException: If permissions or publication policy block a binding change.
+            IllegalArgumentException: If metric term names are invalid or duplicate
+                after normalization, or a model administrator without term edit access
+                changes a binding to an unapproved term.
             NoSuchSchemaException:
                 If the schema does not exist.
             SemanticModelAlreadyExistsException:
@@ -192,7 +195,10 @@ class SemanticModelCatalog(ABC):
         Raises:
             NoSuchTermException: If a selected metric term is missing or hidden.
             ForbiddenException: If permissions or publication policy block a binding change.
-            IllegalArgumentException: If the text is blank or the format is unsupported.
+            IllegalArgumentException: If metric term names are invalid or duplicate
+                after normalization, or a model administrator without term edit access
+                changes a binding to an unapproved term. Also raised for blank text
+                or an unsupported format.
             IllegalSemanticModelException: If the document or definition is invalid.
             NoSuchSchemaException: If the destination schema does not exist.
             SemanticModelAlreadyExistsException: If the model already exists.
@@ -252,6 +258,9 @@ class SemanticModelCatalog(ABC):
         Raises:
             NoSuchTermException: If a selected metric term is missing or hidden.
             ForbiddenException: If permissions or publication policy block a binding change.
+            IllegalArgumentException: If metric term names are invalid or duplicate
+                after normalization, or a model administrator without term edit access
+                changes a binding to an unapproved term.
             NoSuchSemanticModelException:
                 If the Semantic Model does not exist.
             SemanticModelAlreadyExistsException:
