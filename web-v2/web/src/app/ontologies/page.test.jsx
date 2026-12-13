@@ -19,6 +19,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act } from 'react'
+import { Simulate } from 'react-dom/test-utils'
 import { createRoot } from 'react-dom/client'
 import { defHttp } from '@/lib/utils/axios'
 import OntologiesPage from './page'
@@ -30,7 +31,7 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => navigation.params
 }))
 vi.mock('next/link', () => ({ default: props => <a {...props} /> }))
-vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn(), post: vi.fn() } }))
+vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }))
 
 const ontology = {
   name: 'Commerce',
@@ -219,4 +220,66 @@ it('limits mapping fetch concurrency and skips queued requests after cancellatio
   firstBatch.forEach(resolve => resolve({ ontologyMapping: mapping }))
   expect((await details).entries).toHaveLength(6)
   expect(defHttp.get).toHaveBeenCalledTimes(6)
+})
+
+const changeEditInput = (name, value) =>
+  act(async () => {
+    const input = document.querySelector('#ontology-editor_' + name)
+    input.value = value
+    Simulate.change(input)
+  })
+
+it('adds a concept using an ordered definition change and focuses the saved concept', async () => {
+  defHttp.put.mockResolvedValue({})
+  await render()
+  await click('button', 'Add concept')
+  await changeEditInput('concept', ' VIP ')
+  await changeEditInput('description', 'Priority customer')
+  await click('button', 'Save')
+  const update = defHttp.put.mock.lastCall[0].data.updates[0]
+  expect(update['@type']).toBe('replaceDefinition')
+  expect(update.definition.ontology).toEqual([
+    ...ontology.definition.ontology,
+    { concept: 'VIP', description: 'Priority customer', type: 'EntityType' }
+  ])
+  expect(navigation.replace).toHaveBeenCalledWith('/ontologies?metalake=demo&ontology=Commerce&concept=VIP', {
+    scroll: false
+  })
+})
+
+it('shows the server-authorized mapping conflicts and retains a relationship edit for correction', async () => {
+  const message =
+    'Ontology Commerce is used by catalog.schema.Model.match at $.conceptMappings[0], 1 mapping the caller cannot load'
+  defHttp.put.mockRejectedValueOnce({ response: { status: 409, data: { type: 'OntologyInUseException', message } } })
+  await render()
+  await act(async () => document.querySelector('button[aria-label="Edit relationship code"]').click())
+  await changeEditInput('name', 'identifier')
+  await click('button', 'Save')
+  expect(document.body.textContent).toContain('Ontology change blocked by live mappings')
+  expect(document.body.textContent).toContain(message)
+  expect(document.querySelector('#ontology-editor_name').value).toBe('identifier')
+  const concept = defHttp.put.mock.lastCall[0].data.updates[0].definition.ontology[0]
+  expect(concept.identifyBy).toEqual(['identifier'])
+  expect(concept.relationships).toEqual([{ ...ontology.definition.ontology[0].relationships[0], name: 'identifier' }])
+})
+
+it('does not overwrite a concept that changed while an editor was open', async () => {
+  await render()
+  await click('button', 'Edit concept')
+  await changeEditInput('description', 'My update')
+  defHttp.get.mockResolvedValueOnce({
+    ontology: {
+      ...ontology,
+      definition: {
+        ontology: [
+          { ...ontology.definition.ontology[0], description: 'Someone else updated it' },
+          ...ontology.definition.ontology.slice(1)
+        ]
+      }
+    }
+  })
+  await click('button', 'Save')
+  expect(document.body.textContent).toContain('This concept changed while the editor was open')
+  expect(document.querySelector('#ontology-editor_description').value).toBe('My update')
+  expect(defHttp.put).not.toHaveBeenCalled()
 })

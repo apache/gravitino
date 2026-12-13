@@ -17,12 +17,13 @@
  * under the License.
  */
 
-import { useCallback, useMemo } from 'react'
-import { Descriptions, Empty, Flex, Spin, Typography } from 'antd'
+import { useCallback, useMemo, useState } from 'react'
+import { Button, Descriptions, Empty, Flex, Spin, Typography } from 'antd'
 import Link from 'next/link'
 import OssieExport from '@/components/OssieExport'
 import { exportOntology, listMappingsByOntology, loadOntology } from '@/lib/api/ontologies'
 import { describeConceptMappings, indexConcepts, mappingKey, modelHref } from '@/lib/utils/ontology'
+import OntologyEditor from './OntologyEditor'
 import OntologyGraph from './OntologyGraph'
 import OntologyRequestAlert from './OntologyRequestAlert'
 import { loadMappingDetails, useOntologyRequest } from './useOntologyRequest'
@@ -87,9 +88,11 @@ const conceptProperties = [
 export default function OntologyDetails({ metalake, ontology, concept, onSelectConcept }) {
   const load = useCallback(signal => loadOntology({ metalake, ontology }, signal), [metalake, ontology])
   const { data, error, loading, retry } = useOntologyRequest(load)
+  const [edit, setEdit] = useState(null)
   const details = data?.ontology
   const concepts = useMemo(() => indexConcepts(details?.definition || {}), [details])
   const selected = concepts.get(concept) || concepts.values().next().value
+  const declared = selected?.type ? selected : null
 
   if (loading) return <Spin aria-label='Loading ontology' />
   if (error) return <OntologyRequestAlert error={error} retry={retry} />
@@ -104,13 +107,23 @@ export default function OntologyDetails({ metalake, ontology, concept, onSelectC
           </Typography.Title>
           {details.comment && <Typography.Paragraph className='!mb-0'>{details.comment}</Typography.Paragraph>}
         </div>
-        <OssieExport name={ontology} loadDocument={format => exportOntology({ metalake, ontology, format })} />
+        <Flex gap={8} wrap='wrap'>
+          <Button onClick={() => setEdit({ kind: 'concept' })}>Add concept</Button>
+          <OssieExport name={ontology} loadDocument={format => exportOntology({ metalake, ontology, format })} />
+        </Flex>
       </Flex>
       {selected ? (
         <div className='grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]'>
           <OntologyGraph concepts={concepts} selected={selected.concept} onSelect={onSelectConcept} />
           <section aria-label='Concept details' className='min-w-0 break-words rounded border border-borderColor p-4'>
-            <Typography.Title level={4}>{selected.concept}</Typography.Title>
+            <Flex align='start' justify='space-between' gap={8}>
+              <Typography.Title level={4}>{selected.concept}</Typography.Title>
+              {declared && (
+                <Button size='small' onClick={() => setEdit({ kind: 'concept', concept: declared })}>
+                  Edit concept
+                </Button>
+              )}
+            </Flex>
             <Descriptions
               size='small'
               column={1}
@@ -132,11 +145,47 @@ export default function OntologyDetails({ metalake, ontology, concept, onSelectC
                   )
                 }))}
             />
+            {declared && (
+              <section aria-label='Edit relationships' className='mb-4'>
+                <Flex align='baseline' justify='space-between' wrap='wrap' gap={8}>
+                  <Typography.Title level={5}>Declared relationships</Typography.Title>
+                  <Button size='small' onClick={() => setEdit({ kind: 'relationship', concept: declared })}>
+                    Add relationship
+                  </Button>
+                </Flex>
+                {(declared.relationships || []).map(relationship => (
+                  <div key={relationship.name}>
+                    <Button
+                      type='link'
+                      className='px-0'
+                      aria-label={`Edit relationship ${relationship.name}`}
+                      onClick={() => setEdit({ kind: 'relationship', concept: declared, relationship })}
+                    >
+                      {relationship.name}
+                    </Button>
+                  </div>
+                ))}
+              </section>
+            )}
             <MappedModels metalake={metalake} ontology={ontology} concepts={concepts} selected={selected.concept} />
           </section>
         </div>
       ) : (
         <Empty description='No concepts in this ontology' />
+      )}
+      {edit && (
+        <OntologyEditor
+          metalake={metalake}
+          ontology={ontology}
+          definition={details.definition}
+          edit={edit}
+          onClose={() => setEdit(null)}
+          onSaved={name => {
+            setEdit(null)
+            retry()
+            if (name !== selected?.concept) onSelectConcept(name)
+          }}
+        />
       )}
     </>
   )

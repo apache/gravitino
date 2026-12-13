@@ -71,9 +71,9 @@ export function getConceptNeighborhood(concepts, selected) {
   return { neighbors, local }
 }
 
-function relationshipTarget(concepts, concept, reference) {
+export function relationshipTarget(concepts, concept, reference, qualified = true) {
   if (!concepts || !concept || !reference) return undefined
-  const separator = reference.indexOf('.')
+  const separator = qualified ? reference.indexOf('.') : -1
   const name = separator < 0 ? reference : reference.slice(separator + 1)
   const qualifier = separator < 0 ? concept : reference.slice(0, separator)
   const remaining = [qualifier]

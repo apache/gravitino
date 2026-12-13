@@ -20,6 +20,7 @@
 import { defHttp } from '@/lib/utils/axios'
 
 const options = { errorMessageMode: 'none', ignoreCancelToken: true }
+const mutationOptions = { ...options, formatDate: false }
 const ontologiesPath = metalake => `/api/metalakes/${encodeURIComponent(metalake)}/ontologies`
 const ontologyPath = (metalake, ontology) => `${ontologiesPath(metalake)}/${encodeURIComponent(ontology)}`
 
@@ -44,6 +45,15 @@ export const loadOntologyMapping = ({ namespace: [metalake, catalog, schema, sem
     },
     options
   )
+
+export const alterOntology = ({ metalake, ontology, updates }, signal) =>
+  defHttp.put({ url: ontologyPath(metalake, ontology), data: { updates }, signal }, mutationOptions)
+
+export const createOntologyMapping = ({ model, mapping }, signal) =>
+  defHttp.post({ url: mappingsPath(model), data: mapping, signal }, mutationOptions)
+
+export const alterOntologyMapping = ({ model, name, updates }, signal) =>
+  defHttp.put({ url: `${mappingsPath(model)}/${encodeURIComponent(name)}`, data: { updates }, signal }, mutationOptions)
 
 const ossieMediaType = format => (format === 'json' ? 'application/json' : 'application/yaml')
 

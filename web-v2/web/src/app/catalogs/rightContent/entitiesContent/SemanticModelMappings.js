@@ -17,15 +17,19 @@
  * under the License.
  */
 
-import { useCallback } from 'react'
-import { Empty, Spin, Table, Typography } from 'antd'
+import { useCallback, useState } from 'react'
+import { Button, Empty, Spin, Table, Tooltip, Typography } from 'antd'
 import Link from 'next/link'
 import { listMappingsByModel } from '@/lib/api/ontologies'
+import { modelFieldOptions } from '@/lib/utils/ontologyEditing'
+import MapOntologyFieldDialog from './MapOntologyFieldDialog'
 import { describeConceptMappings, mappingKey, ontologyHref } from '@/lib/utils/ontology'
 import OntologyRequestAlert from '@/app/ontologies/OntologyRequestAlert'
 import { loadMappingDetails, useOntologyRequest } from '@/app/ontologies/useOntologyRequest'
 
-export default function SemanticModelMappings({ metalake, catalog, schema, semanticModel }) {
+export default function SemanticModelMappings({ metalake, catalog, schema, semanticModel, definition }) {
+  const [mappingOpen, setMappingOpen] = useState(false)
+
   const load = useCallback(
     async signal =>
       loadMappingDetails(await listMappingsByModel({ metalake, catalog, schema, semanticModel }, signal), signal),
@@ -43,6 +47,8 @@ export default function SemanticModelMappings({ metalake, catalog, schema, seman
       mappingName: mapping.name
     }))
   )
+
+  const hasFields = modelFieldOptions(definition).length > 0
 
   const columns = [
     { title: 'Mapping', dataIndex: 'mappingName' },
@@ -87,6 +93,13 @@ export default function SemanticModelMappings({ metalake, catalog, schema, seman
 
   return (
     <section aria-label='Ontology mappings' className='min-h-0 overflow-auto'>
+      <Tooltip title={hasFields ? undefined : 'This semantic model has no declared fields.'}>
+        <span className='mb-3 inline-block'>
+          <Button disabled={!hasFields} onClick={() => setMappingOpen(true)}>
+            Map field
+          </Button>
+        </span>
+      </Tooltip>
       {(error || data?.failed > 0) && <OntologyRequestAlert error={error} failed={data?.failed} retry={retry} />}
       {!error && rows.length === 0 && !data?.failed && (
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description='No ontology mappings for this semantic model' />
@@ -98,6 +111,18 @@ export default function SemanticModelMappings({ metalake, catalog, schema, seman
           dataSource={rows}
           scroll={{ x: 640 }}
           pagination={{ showSizeChanger: true }}
+        />
+      )}
+      {mappingOpen && (
+        <MapOntologyFieldDialog
+          model={{ metalake, catalog, schema, semanticModel }}
+          definition={definition}
+          mappings={data?.entries || []}
+          onClose={() => setMappingOpen(false)}
+          onSaved={() => {
+            setMappingOpen(false)
+            retry()
+          }}
         />
       )}
     </section>

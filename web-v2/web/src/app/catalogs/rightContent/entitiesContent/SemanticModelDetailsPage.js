@@ -740,6 +740,8 @@ export default function SemanticModelDetailsPage() {
         )}
         {tabKey === 'Mappings' && semanticModel && (
           <SemanticModelMappings
+            key={detailsKey}
+            definition={definition}
             metalake={metalake}
             catalog={catalog}
             schema={schema}

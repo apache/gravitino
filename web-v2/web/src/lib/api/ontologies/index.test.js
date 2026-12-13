@@ -20,6 +20,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { defHttp } from '@/lib/utils/axios'
 import {
+  alterOntology,
+  alterOntologyMapping,
+  createOntologyMapping,
   exportOntology,
   importOntology,
   listMappingsByModel,
@@ -29,7 +32,7 @@ import {
   loadOntologyMapping
 } from './index'
 
-vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn(), post: vi.fn() } }))
+vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }))
 
 const signal = new AbortController().signal
 const metalake = 'demo & prod'
@@ -85,4 +88,26 @@ describe('ontology REST requests', () => {
       options
     )
   })
+})
+
+it('writes ordered changes without applying request normalization to stored metadata', () => {
+  const definition = { ontology: [{ concept: 'New', type: 'EntityType', description: ' preserve spaces ' }] }
+  const updates = [{ '@type': 'replaceDefinition', definition }]
+  alterOntology({ ...scope, updates }, signal)
+  expect(defHttp.put).toHaveBeenLastCalledWith(
+    { url: ontologyPath, data: { updates }, signal },
+    { ...options, formatDate: false }
+  )
+
+  const mapping = { name: 'new one', ontology, definition: { conceptMappings: [] } }
+  createOntologyMapping({ model, mapping }, signal)
+  expect(defHttp.post).toHaveBeenLastCalledWith(
+    { url: mappings, data: mapping, signal },
+    { ...options, formatDate: false }
+  )
+  alterOntologyMapping({ model, name: 'new one', updates }, signal)
+  expect(defHttp.put).toHaveBeenLastCalledWith(
+    { url: `${mappings}/new%20one`, data: { updates }, signal },
+    { ...options, formatDate: false }
+  )
 })
