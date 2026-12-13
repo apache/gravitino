@@ -708,6 +708,24 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testDeniedColumnDoesNotLoadCatalog() throws Exception {
+    MetadataObject output =
+        MetadataObjects.of(List.of(CAT, SCH, VIEW, "id"), MetadataObject.Type.COLUMN);
+    CatalogManager catalogs = env.catalogManager();
+    Mockito.clearInvocations(catalogs);
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("glossaryOnlyAdmin", () -> manager.listObjectTerms(LAKE, output, null)));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "glossaryOnlyAdmin",
+                () -> manager.associateTerms(LAKE, output, new String[] {"Hidden"}, null)));
+    Mockito.verifyNoInteractions(catalogs);
+  }
+
+  @TestTemplate
   void testViewOutputBindings() throws Exception {
     MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
     MetadataObject id = MetadataObjects.of(view.fullName(), "id", MetadataObject.Type.COLUMN);

@@ -349,8 +349,9 @@ independent bindings. Access follows the parent view. Removing or renaming an ou
 its bindings. Reusing the old name does not restore them. If a table and a view share a name,
 the column endpoint resolves the table.
 
-Java applications can use GET and POST on the same model endpoint to list, add or remove terms.
-The Java client's `SemanticModel.supportsTerms()` currently throws `UnsupportedOperationException`.
+Java applications can use the REST endpoints above to list, add or remove terms.
+In the Java client, `View.supportsTerms()`, `Column.supportsTerms()` and
+`SemanticModel.supportsTerms()` currently throw `UnsupportedOperationException`.
 Java client support is tracked in [#15549](https://github.com/apache/gravitino/issues/15549).
 
 ## Find a term or start from an object

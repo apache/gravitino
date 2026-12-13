@@ -265,7 +265,7 @@ public class GlossaryTermBindingBaseSQLProvider {
         + "(b.target_type='METRIC' AND b.target_id IN (SELECT metric_id FROM "
         + SemanticModelMetricMapper.TABLE_NAME
         + " WHERE catalog_id=#{catalogId} AND deleted_at=0))"
-        + ") ORDER BY b.term_id, b.target_type, b.target_id";
+        + ") ORDER BY b.term_id, b.target_type, b.target_id, b.view_column_name";
   }
 
   /** Selects a bounded batch of retired rows for garbage collection. */

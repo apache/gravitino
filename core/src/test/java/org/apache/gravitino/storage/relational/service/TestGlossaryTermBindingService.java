@@ -149,6 +149,27 @@ public class TestGlossaryTermBindingService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testExactViewOutputNames() throws Exception {
+    setup();
+    String name = "Résumé";
+    run(() -> service.add(LAKE_ID, 101L, TargetType.VIEW_COLUMN, 501L, name));
+    for (String other : List.of("résumé", "Resume", name + " ")) {
+      Assertions.assertTrue(
+          read(() -> service.listTermIds(LAKE_ID, TargetType.VIEW_COLUMN, 501L, other)).isEmpty(),
+          other);
+      run(() -> service.add(LAKE_ID, 101L, TargetType.VIEW_COLUMN, 501L, other));
+    }
+    Assertions.assertTrue(read(() -> service.remove(101L, TargetType.VIEW_COLUMN, 501L, name)));
+    Assertions.assertEquals(
+        Set.of("résumé", "Resume", name + " "),
+        Set.copyOf(
+            read(() -> service.listByTargets(LAKE_ID, TargetType.VIEW_COLUMN, List.of(501L)))
+                .stream()
+                .map(row -> row.getViewColumnName())
+                .toList()));
+  }
+
+  @TestTemplate
   void testOutputNameDistinguishesBindingsAcrossPagesAndCleanup() throws Exception {
     setup();
     for (String name : List.of("first", "second")) {
