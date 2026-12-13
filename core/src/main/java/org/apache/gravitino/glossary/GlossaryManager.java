@@ -49,6 +49,7 @@ import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityAlreadyExistsException;
+import org.apache.gravitino.EntityFieldLimits;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -1089,13 +1090,19 @@ public final class GlossaryManager {
     }
   }
 
+  // A view and all of its outputs share the same lookup and authorization identity.
+  private static TargetType resolutionType(TargetType type) {
+    return type == TargetType.VIEW_COLUMN ? TargetType.VIEW : type;
+  }
+
   static List<ResolvedBinding> resolveBindings(
       List<GlossaryTermBindingPO> rows, GlossaryBindingAccess objectAccess) {
     Map<TargetType, Set<Long>> idsByType = new EnumMap<>(TargetType.class);
     for (GlossaryTermBindingPO row : rows) {
       idsByType
           .computeIfAbsent(
-              TargetType.valueOf(row.getTargetType()), ignored -> new LinkedHashSet<>())
+              resolutionType(TargetType.valueOf(row.getTargetType())),
+              ignored -> new LinkedHashSet<>())
           .add(row.getTargetId());
     }
 
@@ -1125,10 +1132,7 @@ public final class GlossaryManager {
         objectsByType.put(
             type,
             MetadataObjectService.resolveMetadataObjects(
-                type == TargetType.VIEW_COLUMN
-                    ? MetadataObject.Type.VIEW
-                    : type.toMetadataObjectType(),
-                List.copyOf(entry.getValue())));
+                type.toMetadataObjectType(), List.copyOf(entry.getValue())));
       }
     }
 
@@ -1156,7 +1160,8 @@ public final class GlossaryManager {
                   row.getTermId(), TermBinding.usedBy(modelObj, metricPO.metricName())));
         }
       } else {
-        MetadataObject obj = objectsByType.getOrDefault(type, Map.of()).get(row.getTargetId());
+        MetadataObject obj =
+            objectsByType.getOrDefault(resolutionType(type), Map.of()).get(row.getTargetId());
         if (obj != null) {
           if (type != TargetType.COLUMN) {
             objectAccess.registerTarget(obj, row.getTargetId());
@@ -1208,11 +1213,11 @@ public final class GlossaryManager {
       // COLUMN does not encode its parent type. Check access before loading a catalog,
       // then enforce the selected parent again using its locked or snapshot identity.
       MetadataObject view = MetadataObjects.parse(object.parent(), MetadataObject.Type.VIEW);
-      boolean canUseView = allowed.test(view);
-      if (canUseObject || canUseView) {
+      if (canUseObject || allowed.test(view)) {
         BindingEndpoint endpoint = registeredViewEndpoint(metalake, object, view);
         if (endpoint != null) {
-          if (canUseView) {
+          // If the table check failed, the view check already passed above.
+          if (!canUseObject || allowed.test(view)) {
             return endpoint;
           }
           canUseObject = false;
@@ -1268,6 +1273,11 @@ public final class GlossaryManager {
         .noneMatch(column -> column.name().equals(target.name()))) {
       throw new NoSuchMetadataObjectException("View column %s does not exist", target.fullName());
     }
+    EntityFieldLimits.checkMaxLength(
+        target.name(),
+        EntityFieldLimits.MAX_COLUMN_NAME_LENGTH,
+        "output column name",
+        EntityType.VIEW);
     return target.name();
   }
 

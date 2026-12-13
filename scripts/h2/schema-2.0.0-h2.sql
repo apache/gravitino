@@ -1038,7 +1038,8 @@ CREATE TABLE IF NOT EXISTS glossary_term_binding (
     term_id BIGINT NOT NULL,
     target_type VARCHAR(64) NOT NULL,
     target_id BIGINT NOT NULL,
-    view_column_name VARCHAR(300) NOT NULL DEFAULT '',
+    -- H2 counts UTF-16 units. Allow two per Unicode code point.
+    view_column_name VARCHAR(600) NOT NULL DEFAULT '',
     deleted_at BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (term_id, target_type, target_id, view_column_name, deleted_at)
 );

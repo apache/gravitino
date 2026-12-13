@@ -726,6 +726,31 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testViewOutputNameLimit() throws Exception {
+    String max = "😀".repeat(300);
+    String longer = "a".repeat(301);
+    backend.insert(viewWithOutputs(max, longer), true);
+    String[] terms = {"Label"};
+    openManager.createTerm(LAKE, TermSpec.builder("Label").build());
+    MetadataObject output =
+        MetadataObjects.of(List.of(CAT, SCH, VIEW, longer), MetadataObject.Type.COLUMN);
+    IllegalArgumentException failure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> openManager.associateTerms(LAKE, output, terms, null));
+    assertTrue(failure.getMessage().contains("300"));
+    assertThrows(
+        IllegalArgumentException.class, () -> openManager.listObjectTerms(LAKE, output, null));
+    assertTrue(openManager.listTermBindings(LAKE, "Label", null, null, null).isEmpty());
+    MetadataObject valid =
+        MetadataObjects.of(List.of(CAT, SCH, VIEW, max), MetadataObject.Type.COLUMN);
+    assertArrayEquals(terms, openManager.associateTerms(LAKE, valid, terms, null));
+    assertEquals(
+        List.of(TermBinding.implementedBy(valid)),
+        openManager.listTermBindings(LAKE, "Label", null, null, null));
+  }
+
+  @TestTemplate
   void testViewOutputBindings() throws Exception {
     MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
     MetadataObject id = MetadataObjects.of(view.fullName(), "id", MetadataObject.Type.COLUMN);

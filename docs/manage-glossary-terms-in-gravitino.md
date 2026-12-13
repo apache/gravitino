@@ -345,9 +345,14 @@ metrics. A binding grants no access to its target.
 To bind an output column of a registered view, use the same column endpoint, for example
 `$api/objects/column/dw.s.active_orders.amount/terms`. Read the view and its column terms with
 `$api/objects/view/dw.s.active_orders/terms?children=true`. The view and its outputs have
-independent bindings. Access follows the parent view. Removing or renaming an output retires
-its bindings. Reusing the old name does not restore them. If a table and a view share a name,
-the column endpoint resolves the table.
+independent bindings. Access follows the parent view. Output names must match exactly and
+may contain up to 300 Unicode code points. If a table and a view share a name, the column
+endpoint resolves the table.
+
+Gravitino retires bindings when it persists a view version that removes or renames an
+output. Reusing the old name after that does not restore its bindings. External changes
+that do not update the registered view, including replacements through Iceberg REST, do
+not trigger cleanup.
 
 Java applications can use the REST endpoints above to list, add or remove terms.
 In the Java client, `View.supportsTerms()`, `Column.supportsTerms()` and
