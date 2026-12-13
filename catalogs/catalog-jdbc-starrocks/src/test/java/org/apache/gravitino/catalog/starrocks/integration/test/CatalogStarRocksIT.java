@@ -322,6 +322,26 @@ public class CatalogStarRocksIT extends BaseIT {
   }
 
   @Test
+  void testJsonTypeRoundTrip() {
+    TableCatalog tables = catalog.asTableCatalog();
+    NameIdentifier identifier = NameIdentifier.of(schemaName, tableName);
+    tables.createTable(
+        identifier,
+        new Column[] {
+          Column.of(STARROCKS_COL_NAME1, Types.IntegerType.get(), null, false, false, null),
+          Column.of("payload", Types.VariantType.get(), null)
+        },
+        table_comment,
+        createTableProperties(),
+        Transforms.EMPTY_TRANSFORM,
+        createDistribution(),
+        null,
+        null);
+
+    assertEquals(Types.VariantType.get(), tables.loadTable(identifier).columns()[1].dataType());
+  }
+
+  @Test
   void testStarRocksTableBasicOperation() {
     // create a table
     NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);

@@ -149,7 +149,7 @@ Refer to
 | `FixedChar`                | `Char`               |
 | `String`                   | `String`             |
 | `Binary`                   | `Binary`/`VarBinary` |
-| `ExternalType("json")`     | `JSON`               |
+| `Variant`                  | `JSON`               |
 | `ExternalType("variant")`  | `Variant`            |
 | `ExternalType("ipv4")`     | `IPv4`               |
 | `ExternalType("ipv6")`     | `IPv6`               |
@@ -163,12 +163,12 @@ The data types other than those listed above are mapped to Gravitino's **[Unpars
 :::note
 The table above describes type mappings; it does not guarantee that every type can be used to create a table through Gravitino. `BITMAP` and `HLL` columns are supported only when loading metadata for existing Doris tables. Creating tables with these column types through Gravitino is not supported.
 
-Doris `array`, `map`, and `struct` types are loaded as `ExternalType` with the full type string preserved (e.g. `array<int(11)>`). They are not resolved into Gravitino native composite types (`ListType`, `MapType`, `StructType`). The type identifier in `ExternalType` is always lowercase (e.g. `"json"`, not `"JSON"`), matching Doris JDBC metadata behavior.
+Doris `array`, `map`, and `struct` types are loaded as `ExternalType` with the full type string preserved (e.g. `array<int(11)>`). They are not resolved into Gravitino native composite types (`ListType`, `MapType`, `StructType`). The type identifier in `ExternalType` is always lowercase (e.g. `"bitmap"`), matching Doris JDBC metadata behavior.
 :::
 
 :::tip Version Compatibility
 - `DateV2` type: Doris 1.2+ (required on 4.0.x where `disable_datev1=true`)
-- `JSON` type name: Doris 2.0+; Doris 1.2 uses `JSONB`, so `ExternalType("json")` cannot be used to create a JSON column on Doris 1.2.
+- `JSON` type name: Doris 2.0+; Doris 1.2 uses `JSONB`, which Gravitino represents as `ExternalType("jsonb")`.
 - `Binary` / `VarBinary` type: Doris 4.0+ (not available on 3.x)
 - `Auto-Increment` column: Doris 2.1+
 - `INVERTED` index: Doris 3.0+
