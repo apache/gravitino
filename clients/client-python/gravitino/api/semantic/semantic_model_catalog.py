@@ -160,6 +160,8 @@ class SemanticModelCatalog(ABC):
             SemanticModel: The created Semantic Model metadata.
 
         Raises:
+            NoSuchTermException: If a selected metric term is missing or hidden.
+            ForbiddenException: If permissions or publication policy block a binding change.
             NoSuchSchemaException:
                 If the schema does not exist.
             SemanticModelAlreadyExistsException:
@@ -188,6 +190,8 @@ class SemanticModelCatalog(ABC):
             SemanticModel: The created model, including its definition and audit info.
 
         Raises:
+            NoSuchTermException: If a selected metric term is missing or hidden.
+            ForbiddenException: If permissions or publication policy block a binding change.
             IllegalArgumentException: If the text is blank or the format is unsupported.
             IllegalSemanticModelException: If the document or definition is invalid.
             NoSuchSchemaException: If the destination schema does not exist.
@@ -246,6 +250,8 @@ class SemanticModelCatalog(ABC):
             SemanticModel: The updated Semantic Model metadata.
 
         Raises:
+            NoSuchTermException: If a selected metric term is missing or hidden.
+            ForbiddenException: If permissions or publication policy block a binding change.
             NoSuchSemanticModelException:
                 If the Semantic Model does not exist.
             SemanticModelAlreadyExistsException:
