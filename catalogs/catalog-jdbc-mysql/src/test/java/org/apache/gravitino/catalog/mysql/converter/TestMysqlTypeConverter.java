@@ -32,6 +32,7 @@ import static org.apache.gravitino.catalog.mysql.converter.MysqlTypeConverter.DE
 import static org.apache.gravitino.catalog.mysql.converter.MysqlTypeConverter.DOUBLE;
 import static org.apache.gravitino.catalog.mysql.converter.MysqlTypeConverter.FLOAT;
 import static org.apache.gravitino.catalog.mysql.converter.MysqlTypeConverter.INT;
+import static org.apache.gravitino.catalog.mysql.converter.MysqlTypeConverter.JSON;
 import static org.apache.gravitino.catalog.mysql.converter.MysqlTypeConverter.TINYINT;
 
 import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
@@ -86,6 +87,8 @@ public class TestMysqlTypeConverter {
     checkJdbcTypeToGravitinoType(Types.FixedCharType.of(20), CHAR, 20, null, 0);
     checkJdbcTypeToGravitinoType(Types.StringType.get(), TEXT, null, null, 0);
     checkJdbcTypeToGravitinoType(Types.BinaryType.get(), BINARY, null, null, 0);
+    // MySQL native json maps to the semi-structured VariantType, not ExternalType. See #9892.
+    checkJdbcTypeToGravitinoType(Types.VariantType.get(), JSON, null, null, 0);
     checkJdbcTypeToGravitinoType(
         Types.ExternalType.of(USER_DEFINED_TYPE), USER_DEFINED_TYPE, null, null, 0);
   }
@@ -111,6 +114,7 @@ public class TestMysqlTypeConverter {
     checkGravitinoTypeToJdbcType(TEXT, Types.StringType.get());
     checkGravitinoTypeToJdbcType(BINARY, Types.BinaryType.get());
     checkGravitinoTypeToJdbcType(USER_DEFINED_TYPE, Types.ExternalType.of(USER_DEFINED_TYPE));
+    checkGravitinoTypeToJdbcType(JSON, Types.VariantType.get());
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> MYSQL_TYPE_CONVERTER.fromGravitino(Types.UnparsedType.of(USER_DEFINED_TYPE)));

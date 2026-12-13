@@ -56,6 +56,11 @@ public class SparkJdbcTypeConverter extends SparkTypeConverter {
     if (gravitinoType instanceof Types.VarCharType) {
       // Spark's JDBC dialects reject VarcharType, so widen it to StringType.
       return DataTypes.StringType;
+    } else if (gravitinoType instanceof Types.VariantType) {
+      // JDBC JSON columns now map to VariantType (#9892). This Spark version has no native variant
+      // type, so read it as a string to keep such a table loadable. A follow-up (#15741) maps it
+      // to Spark's native VariantType on 4.0+.
+      return DataTypes.StringType;
     } else if (gravitinoType instanceof Types.ExternalType) {
       // An external type carries a source type that Gravitino cannot represent, such as an
       // unconstrained PostgreSQL numeric. Reading it as a string keeps an unmapped type from

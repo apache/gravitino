@@ -193,6 +193,41 @@ public class TestMysqlTableOperationsSqlGeneration {
   }
 
   @Test
+  public void testJsonColumnWithoutDefaultGeneratesJsonType() {
+    TestableMysqlTableOperations ops = new TestableMysqlTableOperations();
+    JdbcColumn col =
+        JdbcColumn.builder()
+            .withName("payload")
+            .withType(Types.VariantType.get())
+            .withNullable(true)
+            .build();
+
+    String sql = ops.createTableSql("test_table", new JdbcColumn[] {col});
+    Assertions.assertTrue(sql.contains("json"), "Should map VariantType to json but was: " + sql);
+    Assertions.assertFalse(
+        sql.toUpperCase().contains("DEFAULT"), "JSON column must carry no DEFAULT: " + sql);
+  }
+
+  @Test
+  public void testJsonColumnWithDefaultIsRejected() {
+    TestableMysqlTableOperations ops = new TestableMysqlTableOperations();
+    JdbcColumn col =
+        JdbcColumn.builder()
+            .withName("payload")
+            .withType(Types.VariantType.get())
+            .withNullable(true)
+            .withDefaultValue(Literals.of("{}", Types.VariantType.get()))
+            .build();
+
+    // MySQL rejects a DEFAULT on a JSON column (error 1101); the DDL is refused up front.
+    IllegalArgumentException e =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.createTableSql("test_table", new JdbcColumn[] {col}));
+    Assertions.assertTrue(e.getMessage().contains("JSON"), e.getMessage());
+  }
+
+  @Test
   public void testCreateTableWithNonEmptyStringDefaultValue() {
     TestableMysqlTableOperations ops = new TestableMysqlTableOperations();
     String tableName = "test_table";

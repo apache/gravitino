@@ -935,6 +935,7 @@ public class CatalogMysqlIT extends BaseIT {
             + "  set_col set('x','y','z'),\n"
             + "  blob_col blob,\n"
             + "  bit_col_8 bit(8),\n"
+            + "  json_col json,\n"
             + "  bit_col bit\n"
             + ");\n";
 
@@ -1036,6 +1037,9 @@ public class CatalogMysqlIT extends BaseIT {
           break;
         case "blob_col":
           Assertions.assertEquals(Types.ExternalType.of("BLOB"), column.dataType());
+          break;
+        case "json_col":
+          Assertions.assertEquals(Types.VariantType.get(), column.dataType());
           break;
         default:
           Assertions.fail("Unexpected column name: " + column.name());

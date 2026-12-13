@@ -34,6 +34,8 @@ import static org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeCo
 import static org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeConverter.INT_4;
 import static org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeConverter.INT_8;
 import static org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeConverter.JDBC_ARRAY_PREFIX;
+import static org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeConverter.JSON;
+import static org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeConverter.JSONB;
 import static org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeConverter.NUMERIC;
 import static org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeConverter.SERIAL;
 import static org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeConverter.SMALLSERIAL;
@@ -178,6 +180,16 @@ public class TestPostgreSqlTypeConverter {
     checkJdbcTypeToGravitinoType(Types.UUIDType.get(), UUID, null, null, 0);
     checkJdbcTypeToGravitinoType(
         Types.ExternalType.of(USER_DEFINED_TYPE), USER_DEFINED_TYPE, null, null, 0);
+  }
+
+  @Test
+  public void testJsonType() {
+    // PostgreSQL json and jsonb both map to the semi-structured VariantType on read. See #9892.
+    checkJdbcTypeToGravitinoType(Types.VariantType.get(), JSON, null, null, 0);
+    checkJdbcTypeToGravitinoType(Types.VariantType.get(), JSONB, null, null, 0);
+    // VariantType writes back as jsonb (the indexable, stored form). json and jsonb therefore do
+    // not round-trip to the same spelling; this is an intended normalization.
+    checkGravitinoTypeToJdbcType(JSONB, Types.VariantType.get());
   }
 
   @Test
