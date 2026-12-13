@@ -472,7 +472,10 @@ A draft stores the selected names. Reading or exporting that revision returns th
 names even if the live bindings change. For example, changing a metric from `Sales` to
 `Revenue` in a draft leaves the live `USED_BY` lookup on `Sales` until publication.
 The server resolves the names in the model's metalake and checks permissions again at
-publication. A missing term or a denied change rolls back the publication.
+publication. A missing term or a denied change rolls back the publication. Names are
+matched without regard to case or extra whitespace. Each term may appear only once per
+metric. When glossary publication requires approval, you can save a draft, but you cannot
+activate a selection that changes live bindings.
 
 Publishing a revision, including publishing on save, replaces the live bindings of each
 metric with an explicit list. An empty list removes all bindings. Omitting the field

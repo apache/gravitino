@@ -3363,6 +3363,48 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testMetricTermPublicationChecksPolicyOncePerEffectiveChangeSet() throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var ident = NameIdentifier.of(schNs, SMODEL);
+    AtomicInteger checks = new AtomicInteger();
+    AtomicBoolean approval = new AtomicBoolean(true);
+    GlossaryManager glossary =
+        new GlossaryManager(
+            ids::incrementAndGet,
+            true,
+            lake -> {
+              checks.incrementAndGet();
+              return approval.get();
+            });
+    FieldUtils.writeField(env, "glossaryManager", glossary, true);
+    as(
+        "lakeOwner",
+        () -> {
+          var sales = manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+          var revenue = manager.createTerm(LAKE, TermSpec.builder("Revenue").build());
+          String[] names = {"Sales", "Revenue"};
+          var draft = saveMetricTerms(SemanticModel.Status.DRAFT, names);
+          assertEquals(0, checks.get());
+          assertThrows(
+              ForbiddenException.class,
+              () -> models.publishRevision(ident, draft.revision(), "lakeOwner"));
+          assertEquals(1, checks.getAndSet(0));
+          assertEquals(1, models.getSemanticModelByIdentifier(ident).revision());
+          assertTrue(manager.listTermBindings(LAKE, "Sales", null, null, null).isEmpty());
+          assertTrue(manager.listTermBindings(LAKE, "Revenue", null, null, null).isEmpty());
+          approval.set(false);
+          models.publishRevision(ident, draft.revision(), "lakeOwner");
+          assertEquals(1, checks.getAndSet(0));
+          approval.set(true);
+          saveMetricTerms(SemanticModel.Status.PUBLISHED, new String[] {" revenue ", "SALES"});
+          assertEquals(0, checks.get());
+          assertEquals(sales.version() + 1, manager.getTerm(LAKE, "Sales").version());
+          assertEquals(revenue.version() + 1, manager.getTerm(LAKE, "Revenue").version());
+          return null;
+        });
+  }
+
+  @TestTemplate
   void testMetricTermRevisionRollback() throws Exception {
     var models = SemanticModelMetaService.getInstance();
     var ident = NameIdentifier.of(schNs, SMODEL);

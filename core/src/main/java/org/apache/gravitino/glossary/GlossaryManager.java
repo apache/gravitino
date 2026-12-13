@@ -793,24 +793,29 @@ public final class GlossaryManager {
           }
           desired.put(term.id(), metricIds);
         });
+    // Authorize the entire change before writing. A draft or a no-op does not change
+    // live bindings and must not consult the metalake publication policy.
+    affected.removeIf(
+        id -> current.getOrDefault(id, Set.of()).equals(desired.getOrDefault(id, Set.of())));
     for (long termId : affected) {
-      Set<Long> before = current.getOrDefault(termId, Set.of());
-      Set<Long> after = desired.getOrDefault(termId, Set.of());
-      if (before.equals(after)) {
-        continue;
-      }
       GlossaryTermEntity term = locked.get(termId);
-      if (term == null || !isTermVisible(term, access, null)) {
+      // Requested terms were checked above. Also check terms being removed entirely.
+      if (term == null || (!desired.containsKey(termId) && !isTermVisible(term, access, null))) {
         throw new ForbiddenException("Cannot replace inaccessible metric bindings");
       }
       authorizeBinding(term, access, canRead, canAdmin);
-      if (!activate) {
-        continue;
-      }
-      if (policy.requiresApproval(lake)) {
-        throw new ForbiddenException(
-            "Changing bindings is disabled while publication requires approval");
-      }
+    }
+    if (!activate || affected.isEmpty()) {
+      return;
+    }
+    if (policy.requiresApproval(lake)) {
+      throw new ForbiddenException(
+          "Changing bindings is disabled while publication requires approval");
+    }
+    for (long termId : affected) {
+      GlossaryTermEntity term = locked.get(termId);
+      Set<Long> before = current.getOrDefault(termId, Set.of());
+      Set<Long> after = desired.getOrDefault(termId, Set.of());
       for (long metricId : before) {
         if (!after.contains(metricId)) {
           Preconditions.checkState(
