@@ -1681,6 +1681,9 @@ public class ErrorHandlers {
               .equals(errorResponse.getType())) {
             throw new NoSuchSemanticModelException(errorMessage);
           }
+          if (NoSuchTermException.class.getSimpleName().equals(errorResponse.getType())) {
+            throw new NoSuchTermException("%s", errorMessage);
+          }
           if (NoSuchSemanticModelRevisionException.class
               .getSimpleName()
               .equals(errorResponse.getType())) {

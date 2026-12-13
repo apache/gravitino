@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Config;
@@ -66,6 +67,7 @@ import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SecurableObjects;
 import org.apache.gravitino.catalog.CapabilityHelpers;
 import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.ManagedSemanticModelOperations;
 import org.apache.gravitino.catalog.SchemaOperationDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.catalog.TableOperationDispatcher;
@@ -100,6 +102,8 @@ import org.apache.gravitino.semantic.Metric;
 import org.apache.gravitino.semantic.SemanticModel;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSource;
+import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
@@ -3259,6 +3263,49 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testNewMetricEmptySelectionNeedsNoExistingModelPrivileges() throws Exception {
+    role(
+        "createModel",
+        SecurableObjects.ofMetalake(LAKE, List.of(Privileges.allow("CREATE_SEMANTIC_MODEL"))));
+    user("creator", "readTable", "createModel", "viewDef");
+    var operations =
+        new ManagedSemanticModelOperations(
+            env.entityStore(), ids::incrementAndGet, (ident, definition) -> {});
+    var table = TableMetaService.getInstance().getTableByIdentifier(NameIdentifier.of(schNs, TBL));
+    var sources =
+        SemanticModelSourceUpdate.replace(
+            List.of(new SemanticModelSource("orders", Entity.EntityType.TABLE, table.id())));
+    var ident = NameIdentifier.of(schNs, "created");
+    openManager.createTerm(
+        LAKE, TermSpec.builder("Sales").withStatus(GlossaryTerm.Status.APPROVED).build());
+    as(
+        "creator",
+        () -> {
+          var selected =
+              semanticModelWithExpression(
+                  ids.incrementAndGet(),
+                  ident.name(),
+                  List.of("total"),
+                  "COUNT(*)",
+                  new String[] {"Sales"});
+          assertThrows(
+              ForbiddenException.class,
+              () ->
+                  operations.createSemanticModel(
+                      ident, null, selected.definition(), Map.of(), sources));
+          assertFalse(operations.semanticModelExists(ident));
+          var empty =
+              semanticModelWithExpression(
+                  ids.incrementAndGet(), ident.name(), List.of("total"), "COUNT(*)", new String[0]);
+          var created =
+              operations.createSemanticModel(ident, null, empty.definition(), Map.of(), sources);
+          assertArrayEquals(new String[0], created.definition().metrics()[0].glossaryTerms());
+          return null;
+        });
+    assertTrue(openManager.listTermBindings(LAKE, "Sales", null, null, null).isEmpty());
+  }
+
+  @TestTemplate
   void testMetricTermRevisionPublication() throws Exception {
     var models = SemanticModelMetaService.getInstance();
     var ident = NameIdentifier.of(schNs, SMODEL);
@@ -3326,29 +3373,13 @@ class TestGlossaryBindings extends TestJDBCBackend {
           manager.createTerm(LAKE, TermSpec.builder("Sales").build());
           manager.associateMetricTerms(LAKE, model, "active_users", new String[] {"Sales"}, null);
           long initial = manager.getTerm(LAKE, "Sales").version();
-          SemanticModelEntity replacement =
-              semanticModel(ids.incrementAndGet(), SMODEL, List.of("net_revenue", "new_metric"));
-          Metric[] metrics = replacement.definition().metrics();
-          for (int i = 0; i < metrics.length; i++) {
-            metrics[i] =
-                Metric.builder()
-                    .withName(metrics[i].name())
-                    .withExpression(metrics[i].expression())
-                    .withGlossaryTerms(new String[] {"Sales"})
-                    .build();
-          }
           var entity =
-              SemanticModelEntity.builder()
-                  .withId(replacement.id())
-                  .withName(SMODEL)
-                  .withNamespace(schNs)
-                  .withDefinition(
-                      SemanticModelDefinition.builder()
-                          .withDatasets(replacement.definition().datasets())
-                          .withMetrics(metrics)
-                          .build())
-                  .withAuditInfo(AUDIT_INFO)
-                  .build();
+              semanticModelWithExpression(
+                  ids.incrementAndGet(),
+                  SMODEL,
+                  List.of("net_revenue", "new_metric"),
+                  "COUNT(*)",
+                  new String[] {"Sales"});
           models.insertSemanticModel(entity, true);
           assertEquals(initial + 1, manager.getTerm(LAKE, "Sales").version());
           assertEquals(
@@ -3539,12 +3570,22 @@ class TestGlossaryBindings extends TestJDBCBackend {
 
   private SemanticModelEntity semanticModelWithExpression(
       long id, String name, List<String> metricNames, String sqlExpression) {
+    return semanticModelWithExpression(id, name, metricNames, sqlExpression, null);
+  }
+
+  private SemanticModelEntity semanticModelWithExpression(
+      long id,
+      String name,
+      List<String> metricNames,
+      String sqlExpression,
+      @Nullable String[] terms) {
     Metric[] metrics =
         metricNames.stream()
             .map(
                 metricName ->
                     Metric.builder()
                         .withName(metricName)
+                        .withGlossaryTerms(terms)
                         .withExpression(
                             Expression.builder()
                                 .withDialects(

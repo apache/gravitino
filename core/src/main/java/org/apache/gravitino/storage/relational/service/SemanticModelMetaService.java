@@ -742,8 +742,11 @@ public class SemanticModelMetaService {
             List<SemanticModelMetricPO> addedMetrics = new ArrayList<>(addedNames.size());
             for (String name : addedNames) {
               long metricId = generator.nextId();
-              if (selections.containsKey(name)) {
-                selectedIds.put(metricId, selections.get(name));
+              // A fresh identity has no live bindings to clear. Creation assigns ownership
+              // after persistence, so an empty selection must not require existing model access.
+              String[] terms = selections.get(name);
+              if (terms != null && terms.length > 0) {
+                selectedIds.put(metricId, terms);
               }
               addedMetrics.add(
                   SemanticModelMetricPO.builder()
