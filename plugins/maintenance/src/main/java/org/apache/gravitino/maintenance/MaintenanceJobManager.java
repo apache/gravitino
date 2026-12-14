@@ -39,7 +39,6 @@ import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
 import org.apache.gravitino.meta.JobEntity;
-import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
@@ -77,29 +76,32 @@ public class MaintenanceJobManager {
   private final JobOperationDispatcher jobOperationDispatcher;
   private final boolean authorizationEnabled;
   @Nullable private final String jobSubmitter;
-  /** Test override; production uses {@link GravitinoAuthorizerProvider}. */
-  @Nullable private final GravitinoAuthorizer authorizerOverride;
+  /** Required when {@link #authorizationEnabled}; otherwise {@code null}. */
+  @Nullable private final GravitinoAuthorizer authorizer;
 
   /**
    * Returns the shared TMS job manager for the server process.
    *
-   * <p>Composition roots (for example the table-maintenance REST feature) resolve dispatchers from
-   * {@link org.apache.gravitino.GravitinoEnv} and pass them in.
+   * <p>Composition roots (for example the table-maintenance REST feature) resolve dispatchers and
+   * the authorizer from {@link org.apache.gravitino.GravitinoEnv} and pass them in.
    *
    * @param jobOperationDispatcher job submit/cancel dispatcher
    * @param authorizationEnabled whether {@code gravitino.authorization.enable} is true
    * @param jobSubmitter configured submitter USER when authorization is enabled, else {@code null}
+   * @param authorizer authorizer when authorization is enabled, else {@code null}
    * @return singleton manager
    */
   public static MaintenanceJobManager getInstance(
       JobOperationDispatcher jobOperationDispatcher,
       boolean authorizationEnabled,
-      @Nullable String jobSubmitter) {
+      @Nullable String jobSubmitter,
+      @Nullable GravitinoAuthorizer authorizer) {
     if (instance == null) {
       synchronized (MaintenanceJobManager.class) {
         if (instance == null) {
           instance =
-              new MaintenanceJobManager(jobOperationDispatcher, authorizationEnabled, jobSubmitter);
+              new MaintenanceJobManager(
+                  jobOperationDispatcher, authorizationEnabled, jobSubmitter, authorizer);
         }
       }
     }
@@ -107,44 +109,29 @@ public class MaintenanceJobManager {
   }
 
   /**
-   * Test / override constructor. Production code should use {@link #getInstance}.
+   * Creates a job manager. Production code should use {@link #getInstance}.
    *
    * @param jobOperationDispatcher job submit/cancel dispatcher
    * @param authorizationEnabled whether authorization is enabled
    * @param jobSubmitter configured submitter USER when authorization is enabled, else {@code null}
-   */
-  MaintenanceJobManager(
-      JobOperationDispatcher jobOperationDispatcher,
-      boolean authorizationEnabled,
-      @Nullable String jobSubmitter) {
-    this(jobOperationDispatcher, authorizationEnabled, jobSubmitter, null);
-  }
-
-  /**
-   * Test constructor that injects a {@link GravitinoAuthorizer} instead of reading {@link
-   * GravitinoAuthorizerProvider}.
-   *
-   * @param jobOperationDispatcher job submit/cancel dispatcher
-   * @param authorizationEnabled whether authorization is enabled
-   * @param jobSubmitter configured submitter USER when authorization is enabled, else {@code null}
-   * @param authorizerOverride authorizer used when authorization is enabled; {@code null} uses the
-   *     provider
+   * @param authorizer authorizer when authorization is enabled, else {@code null}
    */
   MaintenanceJobManager(
       JobOperationDispatcher jobOperationDispatcher,
       boolean authorizationEnabled,
       @Nullable String jobSubmitter,
-      @Nullable GravitinoAuthorizer authorizerOverride) {
+      @Nullable GravitinoAuthorizer authorizer) {
     this.jobOperationDispatcher = Preconditions.checkNotNull(jobOperationDispatcher);
     this.authorizationEnabled = authorizationEnabled;
-    this.authorizerOverride = authorizerOverride;
     if (authorizationEnabled) {
       Preconditions.checkArgument(
           jobSubmitter != null && !jobSubmitter.trim().isEmpty(),
           "jobSubmitter is required when authorization is enabled");
       this.jobSubmitter = jobSubmitter.trim();
+      this.authorizer = Preconditions.checkNotNull(authorizer, "authorizer");
     } else {
       this.jobSubmitter = null;
+      this.authorizer = null;
     }
   }
 
@@ -238,24 +225,12 @@ public class MaintenanceJobManager {
             Entity.EntityType.JOB_TEMPLATE,
             NameIdentifierUtil.ofJobTemplate(metalake, template));
     AuthorizationExpressionEvaluator evaluator =
-        new AuthorizationExpressionEvaluator(RUN_JOB_AUTHORIZATION_EXPRESSION, authorizer());
+        new AuthorizationExpressionEvaluator(RUN_JOB_AUTHORIZATION_EXPRESSION, authorizer);
     if (!evaluator.evaluate(metadataContext, new AuthorizationRequestContext())) {
       throw new ForbiddenException(
           "User '%s' is not authorized to perform operation 'runJob' on metadata '%s'",
           jobSubmitter, metalake);
     }
-  }
-
-  private GravitinoAuthorizer authorizer() {
-    if (authorizerOverride != null) {
-      return authorizerOverride;
-    }
-    GravitinoAuthorizer authorizer =
-        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer();
-    Preconditions.checkState(
-        authorizer != null,
-        "GravitinoAuthorizer is not initialized while authorization is enabled");
-    return authorizer;
   }
 
   private JobEntity runJob(String metalake, Map<String, String> jobConf) {

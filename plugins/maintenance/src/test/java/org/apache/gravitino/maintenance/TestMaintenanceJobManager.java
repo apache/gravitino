@@ -67,10 +67,14 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
   void constructorRequiresJobSubmitterWhenAuthorizationEnabled() {
     JobOperationDispatcher jobs = mock(JobOperationDispatcher.class);
     Assertions.assertThrows(
-        IllegalArgumentException.class, () -> new MaintenanceJobManager(jobs, true, null));
+        IllegalArgumentException.class,
+        () -> new MaintenanceJobManager(jobs, true, null, allowAllAuthorizer()));
     Assertions.assertThrows(
-        IllegalArgumentException.class, () -> new MaintenanceJobManager(jobs, true, "  "));
-    Assertions.assertDoesNotThrow(() -> new MaintenanceJobManager(jobs, false, null));
+        IllegalArgumentException.class,
+        () -> new MaintenanceJobManager(jobs, true, "  ", allowAllAuthorizer()));
+    Assertions.assertThrows(
+        NullPointerException.class, () -> new MaintenanceJobManager(jobs, true, SUBMITTER, null));
+    Assertions.assertDoesNotThrow(() -> new MaintenanceJobManager(jobs, false, null, null));
   }
 
   @Test
@@ -81,7 +85,7 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
             eq(METALAKE), eq(MaintenanceJobTemplates.ICEBERG_MAINTENANCE_TEMPLATE), anyMap()))
         .thenReturn(job);
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, false, null);
+    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, false, null, null);
     Map<String, String> conf = new HashMap<>();
     Assertions.assertSame(job, manager.runIcebergMaintenanceJob(METALAKE, conf));
     verify(jobs)
@@ -178,7 +182,7 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
               return job;
             });
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, false, null);
+    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, false, null, null);
     Optional<Long> bound =
         manager.submitAndBind(metalake, jobConfWithoutActionId(), List.of(claim));
 
