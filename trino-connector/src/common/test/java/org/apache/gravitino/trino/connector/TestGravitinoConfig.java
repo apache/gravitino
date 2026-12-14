@@ -598,8 +598,7 @@ public class TestGravitinoConfig {
                 .build());
 
     Map<String, String> restCatalogConfig = config.getIcebergRestCatalogConfig();
-    assertEquals(
-        "OAUTH2_PASSTHROUGH", restCatalogConfig.get("iceberg.rest-catalog.security"));
+    assertEquals("OAUTH2_PASSTHROUGH", restCatalogConfig.get("iceberg.rest-catalog.security"));
     // No derived client credential: the password-grant config must not leak into Iceberg REST.
     assertFalse(restCatalogConfig.containsKey("iceberg.rest-catalog.oauth2.credential"));
   }

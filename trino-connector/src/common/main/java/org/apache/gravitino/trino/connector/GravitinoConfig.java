@@ -908,9 +908,7 @@ public class GravitinoConfig {
       reusesGravitinoCredential =
           StringUtils.isNotBlank(credential) && !config.containsKey(prefix + "oauth2.credential");
       putIfNotBlank(
-          restCatalogConfig,
-          TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.credential",
-          credential);
+          restCatalogConfig, TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.credential", credential);
       putIfNotBlank(
           restCatalogConfig,
           TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.scope",
@@ -968,12 +966,11 @@ public class GravitinoConfig {
 
   /**
    * Fails fast when the Iceberg REST OAuth2 credential is reused from {@code
-   * gravitino.client.oauth2.credential} while the Gravitino client uses the {@code password}
-   * grant. Trino's Iceberg REST client only implements {@code
-   * client_credentials}, so it would run every query as the OAuth2 client while Gravitino runs
-   * them as the configured user. Left unchecked, table reads and writes silently use a different
-   * identity from the metadata calls, or fail when the client cannot use {@code
-   * client_credentials}.
+   * gravitino.client.oauth2.credential} while the Gravitino client uses the {@code password} grant.
+   * Trino's Iceberg REST client only implements {@code client_credentials}, so it would run every
+   * query as the OAuth2 client while Gravitino runs them as the configured user. Left unchecked,
+   * table reads and writes silently use a different identity from the metadata calls, or fail when
+   * the client cannot use {@code client_credentials}.
    */
   private void validateRestCatalogGrantType(boolean reusesGravitinoCredential) {
     if (!reusesGravitinoCredential) {
