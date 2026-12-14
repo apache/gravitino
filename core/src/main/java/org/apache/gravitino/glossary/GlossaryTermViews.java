@@ -166,7 +166,12 @@ public final class GlossaryTermViews {
       @Nullable String childName,
       @Nullable String[] add,
       @Nullable String[] remove) {
-    return manager.associateTargetTerms(metalake, object, childName, add, remove);
+    if (childName == null) {
+      return manager.associateTerms(metalake, object, add, remove);
+    }
+    return object.type() == MetadataObject.Type.VIEW
+        ? manager.associateViewColumnTerms(metalake, object, childName, add, remove)
+        : manager.associateMetricTerms(metalake, object, childName, add, remove);
   }
 
   /** Lists visible direct term names without projecting owners, domains, relations or children. */

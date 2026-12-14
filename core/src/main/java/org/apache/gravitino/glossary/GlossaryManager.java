@@ -605,7 +605,22 @@ public final class GlossaryManager {
       MetadataObject object,
       @Nullable String[] termsToAdd,
       @Nullable String[] termsToRemove) {
-    return associateTargetTerms(metalake, object, null, termsToAdd, termsToRemove);
+    Preconditions.checkArgument(object != null, "Bound object cannot be null");
+    TargetType targetType = TargetType.fromMetadataObjectType(object.type());
+    return associateTargetTerms(metalake, object, targetType, null, termsToAdd, termsToRemove);
+  }
+
+  String[] associateViewColumnTerms(
+      String metalake,
+      MetadataObject view,
+      String column,
+      @Nullable String[] termsToAdd,
+      @Nullable String[] termsToRemove) {
+    Preconditions.checkArgument(
+        view != null && view.type() == MetadataObject.Type.VIEW, "Expected a view");
+    Preconditions.checkArgument(StringUtils.isNotBlank(column), "View column name cannot be blank");
+    return associateTargetTerms(
+        metalake, view, TargetType.VIEW_COLUMN, column, termsToAdd, termsToRemove);
   }
 
   /**
@@ -634,7 +649,8 @@ public final class GlossaryManager {
         "A term can be used only by a metric of a semantic model, not by an object of type %s",
         semanticModel.type());
     Preconditions.checkArgument(StringUtils.isNotBlank(metricName), "Metric name cannot be blank");
-    return associateTargetTerms(metalake, semanticModel, metricName, termsToAdd, termsToRemove);
+    return associateTargetTerms(
+        metalake, semanticModel, TargetType.METRIC, metricName, termsToAdd, termsToRemove);
   }
 
   /**
@@ -718,22 +734,10 @@ public final class GlossaryManager {
         });
   }
 
-  private static TargetType requestedType(MetadataObject object, @Nullable String childName) {
-    Preconditions.checkArgument(object != null, "Bound object cannot be null");
-    if (childName == null) {
-      return TargetType.fromMetadataObjectType(object.type());
-    }
-    Preconditions.checkArgument(StringUtils.isNotBlank(childName), "Child name cannot be blank");
-    return switch (object.type()) {
-      case VIEW -> TargetType.VIEW_COLUMN;
-      case SEMANTIC_MODEL -> TargetType.METRIC;
-      default -> throw new IllegalArgumentException("Expected a view or semantic model");
-    };
-  }
-
-  String[] associateTargetTerms(
+  private String[] associateTargetTerms(
       String metalake,
       MetadataObject targetObject,
+      TargetType requestedType,
       @Nullable String childName,
       @Nullable String[] termsToAdd,
       @Nullable String[] termsToRemove) {
@@ -741,7 +745,6 @@ public final class GlossaryManager {
         !SqlSessions.hasActiveSession(), "Binding writes must own their transaction");
     List<String> addNames = normalizeTermNames(termsToAdd);
     List<String> removeNames = normalizeTermNames(termsToRemove);
-    TargetType requestedType = requestedType(targetObject, childName);
     BindingEndpoint endpoint = prepareBindingEndpoint(metalake, targetObject, requestedType, true);
     TargetType targetType = bindingType(requestedType, endpoint);
     return SessionUtils.doWithCommitAndFetchResult(
@@ -1261,6 +1264,19 @@ public final class GlossaryManager {
     } catch (NotFoundException missing) {
       throw missingTarget(column, missing);
     }
+  }
+
+  private static TargetType requestedType(MetadataObject object, @Nullable String childName) {
+    Preconditions.checkArgument(object != null, "Bound object cannot be null");
+    if (childName == null) {
+      return TargetType.fromMetadataObjectType(object.type());
+    }
+    Preconditions.checkArgument(StringUtils.isNotBlank(childName), "Child name cannot be blank");
+    return switch (object.type()) {
+      case VIEW -> TargetType.VIEW_COLUMN;
+      case SEMANTIC_MODEL -> TargetType.METRIC;
+      default -> throw new IllegalArgumentException("Expected a view or semantic model");
+    };
   }
 
   private static TargetType bindingType(TargetType requested, BindingEndpoint endpoint) {
