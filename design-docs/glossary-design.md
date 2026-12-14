@@ -400,7 +400,7 @@ Both kinds are stored in `glossary_term_binding` using the following keys.
   with `view_column_name` empty for all targets except `VIEW_COLUMN`.
 - REST and client inputs still identify a metric by semantic model and exact metric name. The
   server resolves that input to a live metric ID before binding. Responses resolve the ID back
-  to its current model/name; the existing `TermBindingDTO` and MCP argument shapes are unchanged.
+  to its current model and name. The metric binding response and MCP arguments are unchanged.
 
 A binding is direct only: binding a table does not bind its columns. `glossary_term_rel` stores
 term-to-term relations; `glossary_term_binding` stores term-to-asset and term-to-metric bindings.
@@ -408,11 +408,12 @@ term-to-term relations; `glossary_term_binding` stores term-to-asset and term-to
 - There is no semantic view type in Gravitino. A semantic view from another system (for example
   Snowflake) is stored as a semantic model, so its metrics use Used by.
 
-**One write endpoint, two ways to be allowed**
+**Binding write permissions**
 
-Bindings are written on the object, the same as tags and policies:
-`POST /objects/{type}/{fullName}/terms`, or `POST /objects/semantic_model/{fullName}/metrics/{metric}/terms`
-for a metric. Two kinds of people know about a binding:
+Write object bindings with `POST /objects/{type}/{fullName}/terms`. For a view output, use
+`POST /objects/view/{fullName}/column-terms?viewColumn={name}`. For a metric, use
+`POST /objects/semantic_model/{fullName}/metrics/{metric}/terms`.
+Two kinds of people know about a binding:
 
 - the object admin knows what the object means;
 - the term owner knows which data implements the term.

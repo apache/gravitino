@@ -507,9 +507,9 @@ public final class GlossaryTermBindingService {
   }
 
   /**
-   * Retires bindings previously collected during a cascading drop after all child endpoint locks
-   * have been acquired. Cascade callers do not resolve display names for every deleted descendant,
-   * so {@link LostBinding} entries record target type and target ID with null names.
+   * Retires collected bindings after the caller acquires the endpoint locks. Audit entries include
+   * the target type and ID. View outputs also retain their exact names from the binding key. Other
+   * display names are unavailable without additional target metadata.
    */
   public void retireCollectedBindings(
       long metalakeId, List<GlossaryTermBindingPO> bindings, String triggeringOperation) {
