@@ -19,14 +19,18 @@
 package org.apache.gravitino.integration.test.util;
 
 import com.google.common.annotations.VisibleForTesting;
+import org.apache.gravitino.integration.test.container.ContainerSuite;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.launcher.TestExecutionListener;
 import org.junit.platform.launcher.TestIdentifier;
+import org.junit.platform.launcher.TestPlan;
 
 /**
- * Records whether any test or test class failed in this JVM. A container shared with the next test
- * task is only kept when nothing failed, because a failure may have left it in a bad state.
- * Registered through {@code META-INF/services/org.junit.platform.launcher.TestExecutionListener}.
+ * Records whether any test or test class failed in this JVM, and closes the {@link ContainerSuite}
+ * when the test plan finishes. A container shared with the next test task is only kept when nothing
+ * failed, because a failure may have left it in a bad state. Closing here covers every class that
+ * used the suite, also classes without {@link CloseContainerExtension}. Registered through {@code
+ * META-INF/services/org.junit.platform.launcher.TestExecutionListener}.
  */
 public class TestFailureRecorder implements TestExecutionListener {
 
@@ -48,8 +52,18 @@ public class TestFailureRecorder implements TestExecutionListener {
     }
   }
 
+  @Override
+  public void testPlanExecutionFinished(TestPlan testPlan) {
+    ContainerSuite.closeAtEndOfTestTaskIfCreated();
+  }
+
+  /**
+   * Sets whether a failure was recorded, so tests can check both outcomes and restore the state.
+   *
+   * @param value whether a test or test class failed
+   */
   @VisibleForTesting
-  static void setFailed(boolean value) {
+  public static void setFailed(boolean value) {
     failed = value;
   }
 }

@@ -107,7 +107,9 @@ public class HiveContainer extends BaseContainer {
   @Override
   public void start() {
     super.start();
-    if (statusChecked()) {
+    // Only a container configured for reuse can come from an earlier test task.
+    boolean reusable = container.isShouldBeReused();
+    if (reusable && statusChecked()) {
       // Testcontainers reused a container whose full check already passed in an earlier test
       // task, so only check that the metastore still accepts connections.
       LOG.info("Skip the full status check of the reused Hive container {}", hostName);
@@ -115,7 +117,9 @@ public class HiveContainer extends BaseContainer {
       return;
     }
     Preconditions.check("Hive container startup failed!", checkContainerStatus(15));
-    executeInContainer("touch", STATUS_CHECKED_MARKER);
+    if (reusable) {
+      markStatusChecked();
+    }
   }
 
   @Override
@@ -136,8 +140,12 @@ public class HiveContainer extends BaseContainer {
       container.execInContainer("tar", "cf", hiveLogJarPath, HIVE_LOG_PATH);
       container.execInContainer("tar", "cf", HdfsLogJarPath, HDFS_LOG_PATH);
 
-      container.copyFileFromContainer(hiveLogJarPath, destPath + File.separator + "hive.tar");
-      container.copyFileFromContainer(HdfsLogJarPath, destPath + File.separator + "hdfs.tar");
+      // Include the host name, so a task with both the Hive and the Kerberos Hive container keeps
+      // the logs of both.
+      container.copyFileFromContainer(
+          hiveLogJarPath, destPath + File.separator + "hive-" + hostName + ".tar");
+      container.copyFileFromContainer(
+          HdfsLogJarPath, destPath + File.separator + "hdfs-" + hostName + ".tar");
     } catch (Exception e) {
       LOG.warn("Can't copy Hive log for:", e);
     }
@@ -249,7 +257,28 @@ public class HiveContainer extends BaseContainer {
   // Whether the full status check already passed in this container. The marker is written after
   // the check, so a container whose check failed or was interrupted is checked again.
   private boolean statusChecked() {
-    return executeInContainer("test", "-f", STATUS_CHECKED_MARKER).getExitCode() == 0;
+    try {
+      return executeInContainer("test", "-f", STATUS_CHECKED_MARKER).getExitCode() == 0;
+    } catch (RuntimeException e) {
+      LOG.warn("Can't check the status marker of {}, running the full check", hostName, e);
+      return false;
+    }
+  }
+
+  // A failed write only means that the next test task runs the full check again.
+  private void markStatusChecked() {
+    try {
+      Container.ExecResult result = executeInContainer("touch", STATUS_CHECKED_MARKER);
+      if (result.getExitCode() != 0) {
+        LOG.warn(
+            "Can't write the status marker of {}, exit code {}: {}",
+            hostName,
+            result.getExitCode(),
+            result.getStderr());
+      }
+    } catch (RuntimeException e) {
+      LOG.warn("Can't write the status marker of {}", hostName, e);
+    }
   }
 
   private void waitForMetastorePort() {

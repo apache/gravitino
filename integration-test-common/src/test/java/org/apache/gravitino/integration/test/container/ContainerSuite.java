@@ -1145,6 +1145,20 @@ public class ContainerSuite implements Closeable {
   }
 
   /**
+   * Calls {@link #closeAtEndOfTestTask()} if this JVM created the suite. {@link
+   * TestFailureRecorder} calls it when the test plan finishes, so the containers are closed
+   * whichever classes ran, also when none of them registered {@link
+   * org.apache.gravitino.integration.test.util.CloseContainerExtension}. Closing twice does
+   * nothing.
+   */
+  public static void closeAtEndOfTestTaskIfCreated() {
+    ContainerSuite suite = instance;
+    if (suite != null) {
+      suite.closeAtEndOfTestTask();
+    }
+  }
+
+  /**
    * Closes the containers registered with the closer, and keeps or removes the shared ones.
    *
    * @param keepSharedContainers whether the shared containers keep running for the next test task
