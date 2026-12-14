@@ -378,10 +378,12 @@ not solve it. Step 1 inherits this limitation rather than adding a separate colu
 protocol. Until that fix is available, avoid concurrent loads/alters during column rename and
 verify bindings afterwards.
 
-For a registered view, resolve `catalog.schema.view.column` against the current output list.
-The view is the authorization and locking scope. A registered table takes precedence when
-both parents share a name. A view output has no independent ID. Store `VIEW_COLUMN` with the
-view ID and exact output name, and expose it as `COLUMN` in the API. Retire bindings for
+For a registered view, resolve `/objects/view/{fullName}/column-terms?viewColumn={name}`
+against the current output list. A separate query parameter preserves dots and slashes in names.
+The view is the authorization and locking scope. On the generic `COLUMN` route, a registered table
+takes precedence when both parents share a name. A view output has no independent ID. Store `VIEW_COLUMN` with the
+view ID and exact output name. Include it in the `COLUMN` filter and return the parent view
+and a separate `viewColumn` field in bindings and previews. Retire bindings for
 missing names when updating or replacing a view. Dropping a view retires its direct and
 output bindings together. Reusing a dropped name does not restore its bindings.
 
@@ -389,7 +391,7 @@ Both kinds are stored in `glossary_term_binding` using the following keys.
 
 - `target_type` identifies the asset type for Implemented by, or `METRIC` for Used by.
   This is a binding-specific type; it does not add `METRIC` to `MetadataObject.Type`.
-- `target_id` is the asset's ID, the stable column ID for `COLUMN` (not a version-row ID), or the
+- `target_id` is the asset's ID, the stable column ID for `COLUMN`, the view ID for `VIEW_COLUMN`, or the
   existing `semantic_model_metric_meta.metric_id` for `METRIC`. It is never the containing
   semantic-model ID for a metric binding. The containing table or semantic model is resolved
   from the target identity for authorization, endpoint locking and cleanup.

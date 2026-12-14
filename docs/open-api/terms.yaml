@@ -453,7 +453,7 @@ paths:
             example: IMPLEMENTED_BY
         - in: query
           name: types
-          description: Filter by metadata object types. SEMANTIC_MODEL matches both direct model and metric bindings. Use kind to distinguish them.
+          description: Filter by metadata object types. COLUMN includes table columns and view outputs. SEMANTIC_MODEL matches both direct model and metric bindings. Use kind to distinguish them.
           schema:
             type: array
             items:
@@ -493,6 +493,7 @@ paths:
         required: true
         description: >-
           Accepts CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL and SEMANTIC_MODEL, ignoring case.
+          COLUMN prefers a registered table. Use the view column endpoint for explicit view outputs.
           Use children=true to include metric terms and the named metric endpoint to change them.
         schema:
           type: string
@@ -580,6 +581,94 @@ paths:
           $ref: "#/components/responses/UnsupportedMediaType"
         5XX:
           $ref: "#/components/responses/BindingServerError"
+  "/metalakes/{metalake}/objects/view/{fullName}/column-terms":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - in: path
+        name: fullName
+        required: true
+        description: Fully qualified metadata object name.
+        schema:
+          type: string
+      - in: query
+        name: viewColumn
+        required: true
+        description: Exact registered view output name, including literal dots.
+        schema:
+          type: string
+          maxLength: 300
+    get:
+      operationId: listViewColumnTerms
+      tags: [glossary]
+      summary: List visible glossary terms of a registered view output
+      parameters:
+        - in: query
+          name: details
+          description: Return term definitions in place of names.
+          schema:
+            type: boolean
+            default: false
+        - in: query
+          name: status
+          description: Restrict term visibility to this status.
+          schema:
+            $ref: "#/components/schemas/TermStatusInput"
+      responses:
+        "200":
+          description: Successful glossary binding operation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChildTermsReadResponse"
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/ChildTermsReadResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
+        "409":
+          $ref: "#/components/responses/Conflict"
+        5XX:
+          $ref: "#/components/responses/BindingServerError"
+    post:
+      operationId: associateViewColumnTerms
+      tags: [glossary]
+      summary: Update the glossary terms of a registered view output
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TermsAssociateRequest"
+      responses:
+        "200":
+          description: Successful glossary binding operation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TermNamesResponse"
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/TermNamesResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        5XX:
+          $ref: "#/components/responses/BindingServerError"
   "/metalakes/{metalake}/objects/semantic_model/{fullName}/metrics/{metric}/terms":
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/metalake
@@ -617,10 +706,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MetricTermsReadResponse"
+                $ref: "#/components/schemas/ChildTermsReadResponse"
             application/vnd.gravitino.v1+json:
               schema:
-                $ref: "#/components/schemas/MetricTermsReadResponse"
+                $ref: "#/components/schemas/ChildTermsReadResponse"
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -673,7 +762,7 @@ components:
       oneOf:
         - $ref: "#/components/schemas/TermNamesResponse"
         - $ref: "#/components/schemas/ObjectTermsResponse"
-    MetricTermsReadResponse:
+    ChildTermsReadResponse:
       oneOf:
         - $ref: "#/components/schemas/TermNamesResponse"
         - $ref: "#/components/schemas/TermListResponse"
@@ -728,7 +817,7 @@ components:
           properties:
             fullName:
               type: string
-              description: Fully qualified name of the object or containing semantic model.
+              description: Fully qualified name of the object or containing semantic model or view.
             type:
               type: string
       oneOf:
@@ -744,8 +833,31 @@ components:
                   type: string
                   enum: [catalog, schema, table, view, column, fileset, topic, model, semantic_model]
           not:
+            anyOf:
+              - required: [metric]
+              - required: [viewColumn]
+        - type: object
+          required: [viewColumn]
+          properties:
+            kind:
+              type: string
+              enum: [implemented_by]
+            object:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum: [view]
+            viewColumn:
+              type: string
+              maxLength: 300
+              pattern: '\S'
+              description: Exact output name in the containing view.
+          not:
             required: [metric]
         - type: object
+          not:
+            required: [viewColumn]
           required: [metric]
           properties:
             kind:

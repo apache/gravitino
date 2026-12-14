@@ -157,46 +157,47 @@ public final class GlossaryTermViews {
   }
 
   /**
-   * Atomically changes bindings on an object or an exact metric name and returns its visible direct
+   * Atomically changes bindings on an object, view output or metric and returns its visible direct
    * term names. A missing target or term and an unauthorized write fail the entire change.
    */
   public String[] associateTerms(
       String metalake,
       MetadataObject object,
-      @Nullable String metric,
+      @Nullable String childName,
       @Nullable String[] add,
       @Nullable String[] remove) {
-    return metric == null
-        ? manager.associateTerms(metalake, object, add, remove)
-        : manager.associateMetricTerms(metalake, object, metric, add, remove);
+    return manager.associateTargetTerms(metalake, object, childName, add, remove);
   }
 
   /** Lists visible direct term names without projecting owners, domains, relations or children. */
   public String[] listTargetTermNames(
       String metalake,
       MetadataObject object,
-      @Nullable String metric,
+      @Nullable String childName,
       @Nullable GlossaryTerm.Status status) {
     return manager.readTargetTerms(
         metalake,
         object,
-        metric,
+        childName,
         false,
         false,
         status,
         bound -> bound.direct().stream().map(GlossaryTermEntity::name).toArray(String[]::new));
   }
 
-  /** Returns the visible direct definitions for an object or metric in a single read snapshot. */
+  /**
+   * Returns the visible direct definitions for an object, view output or metric in a single read
+   * snapshot.
+   */
   public TermDTO[] listDirectTargetTerms(
       String metalake,
       MetadataObject object,
-      @Nullable String metric,
+      @Nullable String childName,
       @Nullable GlossaryTerm.Status status) {
     return manager.readTargetTerms(
         metalake,
         object,
-        metric,
+        childName,
         false,
         true,
         status,

@@ -342,12 +342,22 @@ POST request to `$api/objects/semantic_model/dw.s.metrics/terms`. When listing b
 `types=SEMANTIC_MODEL`, use `kind=IMPLEMENTED_BY` for the model or `kind=USED_BY` for its
 metrics. A binding grants no access to its target.
 
-To bind an output column of a registered view, use the same column endpoint, for example
-`$api/objects/column/dw.s.active_orders.amount/terms`. Read the view and its column terms with
-`$api/objects/view/dw.s.active_orders/terms?children=true`. The view and its outputs have
-independent bindings. Access follows the parent view. Output names must match exactly and
-may contain up to 300 Unicode code points. If a table and a view share a name, the column
-endpoint resolves the table.
+Use GET or POST on `$api/objects/view/dw.s.active_orders/column-terms?viewColumn=net.usd` to read or
+change terms on the registered view output `net.usd`. Encode the exact output name as one
+query parameter value. Dots in the output name are literal. Names are case-sensitive and may
+contain up to 300 Unicode code points. The view and its outputs have independent bindings.
+Access follows the parent view. Read both with `$api/objects/view/dw.s.active_orders/terms?children=true`.
+
+When listing bindings for a term, `types=COLUMN` includes table columns and view outputs.
+A view output binding includes the parent view and exact output name.
+
+```json
+{"kind":"implemented_by","object":{"type":"view","fullName":"dw.s.active_orders"},"viewColumn":"net.usd"}
+```
+
+Use `object.fullName` and `viewColumn` in the view output URL above, even if a table has
+the same name. The shorter `$api/objects/column/dw.s.active_orders.amount/terms` form
+accepts simple column names and always prefers a registered table, even if it lacks that column.
 
 Gravitino retires bindings when it persists a view version that removes or renames an
 output. Reusing the old name after that does not restore its bindings. External changes
@@ -463,8 +473,8 @@ If the destination is deleted before approval, publication fails. A steward with
 `MANAGE_DEFINITIONS` on the published term can still reject the proposal.
 
 A caller who can edit the term can bind it to a readable target. A caller with administrative
-authority on a target can bind a readable approved term. For a column, Gravitino checks the table.
-For a metric, it checks the semantic model. An empty binding list means the caller has no visible
+authority on a target can bind a readable approved term. For a column, Gravitino checks
+the parent table or view. For a metric, it checks the semantic model. An empty binding list means the caller has no visible
 matches. Binding a term to another domain's assets preserves the term's governing domain and
 permissions.
 

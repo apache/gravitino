@@ -708,6 +708,64 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testViewOutputSurvivesTableCollision() throws Exception {
+    MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
+    MetadataObject column =
+        MetadataObjects.of(view.fullName(), "label", MetadataObject.Type.COLUMN);
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    String[] terms = {"Label"};
+    openManager.createTerm(LAKE, TermSpec.builder("Label").build());
+    openManager.associateTerms(LAKE, column, terms, null);
+    insertTable(VIEW, List.of(col("label", 0)));
+    assertArrayEquals(new String[0], views.listTargetTermNames(LAKE, column, null, null));
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, view, "label", null));
+    openManager.associateTerms(LAKE, column, terms, null);
+    List<TermBinding> both =
+        openManager.listTermBindings(LAKE, "Label", null, Set.of(MetadataObject.Type.COLUMN), null);
+    assertEquals(
+        Set.of(
+            TermBinding.implementedBy(column), TermBinding.implementedByViewColumn(view, "label")),
+        Set.copyOf(both));
+    TermBinding output =
+        both.stream().filter(binding -> binding.viewColumn().isPresent()).findFirst().orElseThrow();
+    assertArrayEquals(
+        new String[0],
+        views.associateTerms(
+            LAKE, output.object(), output.viewColumn().orElseThrow(), null, terms));
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, column, null, null));
+    assertArrayEquals(new String[0], views.listTargetTermNames(LAKE, view, "label", null));
+    assertEquals(
+        List.of(TermBinding.implementedBy(column)),
+        openManager.listTermBindings(LAKE, "Label", null, null, null));
+  }
+
+  @TestTemplate
+  void testExactViewOutputRoundTrip() throws Exception {
+    backend.insert(viewWithOutputs("net.usd", "usd"), true);
+    MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    String[] terms = {"Revenue"};
+    openManager.createTerm(LAKE, TermSpec.builder("Revenue").build());
+    assertArrayEquals(terms, views.associateTerms(LAKE, view, "net.usd", terms, null));
+    assertArrayEquals(new String[0], views.listTargetTermNames(LAKE, view, null, null));
+    assertArrayEquals(new String[0], views.listTargetTermNames(LAKE, view, "usd", null));
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> views.associateTerms(LAKE, view, "NET.USD", null, terms));
+    TermBinding binding = openManager.listTermBindings(LAKE, "Revenue", null, null, null).get(0);
+    assertEquals(view, binding.object());
+    String name = binding.viewColumn().orElseThrow();
+    assertEquals("net.usd", name);
+    TermBindingDTO preview =
+        views.listTerms(LAKE, null, null, null, List.of("Revenue"), true)[0].getBindings().get(0);
+    assertEquals(view.fullName(), preview.getObject().fullName());
+    assertEquals(name, preview.getViewColumn());
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, view, name, null));
+    assertArrayEquals(new String[0], views.associateTerms(LAKE, view, name, null, terms));
+    assertTrue(openManager.listTermBindings(LAKE, "Revenue", null, null, null).isEmpty());
+  }
+
+  @TestTemplate
   void testDeniedColumnDoesNotLoadCatalog() throws Exception {
     MetadataObject output =
         MetadataObjects.of(List.of(CAT, SCH, VIEW, "id"), MetadataObject.Type.COLUMN);
@@ -722,6 +780,17 @@ class TestGlossaryBindings extends TestJDBCBackend {
             as(
                 "glossaryOnlyAdmin",
                 () -> manager.associateTerms(LAKE, output, new String[] {"Hidden"}, null)));
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    MetadataObject view = MetadataObjects.parse(output.parent(), MetadataObject.Type.VIEW);
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("viewerWithTableRead", () -> views.listTargetTermNames(LAKE, view, "id", null)));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "tableAdmin",
+                () -> views.associateTerms(LAKE, view, "id", new String[] {"Hidden"}, null)));
     Mockito.verifyNoInteractions(catalogs);
   }
 
@@ -746,7 +815,9 @@ class TestGlossaryBindings extends TestJDBCBackend {
         MetadataObjects.of(List.of(CAT, SCH, VIEW, max), MetadataObject.Type.COLUMN);
     assertArrayEquals(terms, openManager.associateTerms(LAKE, valid, terms, null));
     assertEquals(
-        List.of(TermBinding.implementedBy(valid)),
+        List.of(
+            TermBinding.implementedByViewColumn(
+                MetadataObjects.parse(valid.parent(), MetadataObject.Type.VIEW), max)),
         openManager.listTermBindings(LAKE, "Label", null, null, null));
   }
 
@@ -761,7 +832,9 @@ class TestGlossaryBindings extends TestJDBCBackend {
       assertArrayEquals(terms, openManager.associateTerms(LAKE, target, terms, null));
     }
     assertEquals(
-        Set.of(TermBinding.implementedBy(id), TermBinding.implementedBy(label)),
+        Set.of(
+            TermBinding.implementedByViewColumn(view, "id"),
+            TermBinding.implementedByViewColumn(view, "label")),
         Set.copyOf(
             openManager.listTermBindings(
                 LAKE,

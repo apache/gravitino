@@ -340,7 +340,8 @@ final class GlossaryTermQuery {
       TermBinding binding = resolved.binding();
       Preview preview = results.get(resolved.termId());
       if (!preview.truncated()
-          && readableTargets.computeIfAbsent(resolved.scope(), access::canReadTarget)) {
+          && readableTargets.computeIfAbsent(
+              GlossaryBindingAccess.normalizeTarget(binding.object()), access::canReadTarget)) {
         preview.add(binding);
       }
     }
