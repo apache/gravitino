@@ -44,6 +44,7 @@ import org.apache.gravitino.hive.HiveTable;
 import org.apache.gravitino.integration.test.container.ContainerSuite;
 import org.apache.gravitino.integration.test.container.HiveContainer;
 import org.apache.gravitino.integration.test.util.BaseIT;
+import org.apache.gravitino.integration.test.util.ContainerGroup;
 import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
@@ -69,6 +70,7 @@ import org.junit.jupiter.api.TestInstance;
 
 @Tag("gravitino-docker-test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@ContainerGroup(4)
 public class ProxyCatalogHiveIT extends BaseIT {
 
   public static final String METALAKE_NAME =
@@ -107,7 +109,13 @@ public class ProxyCatalogHiveIT extends BaseIT {
     configs.put(Configs.AUTHENTICATORS.getKey(), AuthenticatorType.SIMPLE.name().toLowerCase());
     registerCustomConfigs(configs);
     super.startIntegrationTest();
-    containerSuite.startHiveContainer();
+    // Same settings as CatalogHive2IT, so this class reuses its Hive container.
+    containerSuite.startHiveContainer(
+        ImmutableMap.of(
+            HiveContainer.HIVE_RUNTIME_VERSION,
+            HiveContainer.HIVE2,
+            HiveContainer.ENABLE_SERDE_SCHEMA_TESTS,
+            "true"));
     HIVE_METASTORE_URIS =
         String.format(
             "thrift://%s:%d",

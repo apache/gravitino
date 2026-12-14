@@ -22,7 +22,10 @@ import static java.lang.String.format;
 import static org.testcontainers.shaded.org.awaitility.Awaitility.await;
 import static org.testcontainers.utility.MountableFile.forClasspathResource;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Sets;
 import java.io.File;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -54,6 +57,12 @@ public class HiveContainer extends BaseContainer {
   /** Enables HMS schema resolution and metadata alters for the SerDe schema test fixtures. */
   public static final String ENABLE_SERDE_SCHEMA_TESTS = "ENABLE_SERDE_SCHEMA_TESTS";
 
+  /** Container setting that starts Hive without HiveServer2. */
+  static final String SKIP_HIVESERVER2 = "SKIP_HIVESERVER2";
+
+  // Written in the container after its full status check passed.
+  private static final String STATUS_CHECKED_MARKER = "/tmp/.gravitino-status-checked";
+
   private static final int MYSQL_PORT = 3306;
   public static final int HDFS_DEFAULTFS_PORT = 9000;
   public static final int HIVE_METASTORE_PORT = 9083;
@@ -84,12 +93,13 @@ public class HiveContainer extends BaseContainer {
   @Override
   protected void setupContainer() {
     super.setupContainer();
-    if ("true".equals(container.getEnvMap().get(ENABLE_SERDE_SCHEMA_TESTS))) {
+    Map<String, String> env = container.getEnvMap();
+    if ("true".equals(env.get(ENABLE_SERDE_SCHEMA_TESTS))
+        || "true".equals(env.get(SKIP_HIVESERVER2))) {
       container.withCopyFileToContainer(
-          forClasspathResource("hive/enable-serde-schema-tests.sh"),
-          "/tmp/enable-serde-schema-tests.sh");
+          forClasspathResource("hive/start-hive.sh"), "/tmp/start-hive.sh");
       container.withCreateContainerCmdModifier(
-          command -> command.withEntrypoint("/bin/bash", "/tmp/enable-serde-schema-tests.sh"));
+          command -> command.withEntrypoint("/bin/bash", "/tmp/start-hive.sh"));
     }
     withLogConsumer(new PrintingContainerLog(format("%-14s| ", "HiveContainer-" + hostName)));
   }
@@ -97,7 +107,15 @@ public class HiveContainer extends BaseContainer {
   @Override
   public void start() {
     super.start();
+    if (statusChecked()) {
+      // Testcontainers reused a container whose full check already passed in an earlier test
+      // task, so only check that the metastore still accepts connections.
+      LOG.info("Skip the full status check of the reused Hive container {}", hostName);
+      waitForMetastorePort();
+      return;
+    }
     Preconditions.check("Hive container startup failed!", checkContainerStatus(15));
+    executeInContainer("touch", STATUS_CHECKED_MARKER);
   }
 
   @Override
@@ -106,7 +124,7 @@ public class HiveContainer extends BaseContainer {
     super.close();
   }
 
-  private void copyHiveLog() {
+  void copyHiveLog() {
     try {
       String destPath = System.getenv("IT_PROJECT_DIR");
       LOG.info("Copy Hive log file to {}", destPath);
@@ -137,6 +155,7 @@ public class HiveContainer extends BaseContainer {
   protected boolean checkContainerStatus(int retryLimit) {
     await()
         .atMost(150, TimeUnit.SECONDS)
+        .pollDelay(0, TimeUnit.SECONDS)
         .pollInterval(150 / retryLimit, TimeUnit.SECONDS)
         .until(
             () -> {
@@ -168,6 +187,7 @@ public class HiveContainer extends BaseContainer {
     // takes a long time.
     await()
         .atMost(120, TimeUnit.SECONDS)
+        .pollDelay(0, TimeUnit.SECONDS)
         .pollInterval(120 / retryLimit, TimeUnit.SECONDS)
         .until(
             () -> {
@@ -186,6 +206,7 @@ public class HiveContainer extends BaseContainer {
             + "salary String, destination String) ";
     await()
         .atMost(120, TimeUnit.SECONDS)
+        .pollDelay(0, TimeUnit.SECONDS)
         .pollInterval(120 / retryLimit, TimeUnit.SECONDS)
         .until(
             () -> {
@@ -206,6 +227,32 @@ public class HiveContainer extends BaseContainer {
               return false;
             });
 
+    waitForMetastorePort();
+    return true;
+  }
+
+  /**
+   * Returns whether a Hive container is started without HiveServer2. Ranger and SQL standard
+   * authorization containers keep it, because their plugins live in HiveServer2.
+   *
+   * @param jvmEnv the environment of the test JVM
+   * @param containerEnv the environment variables of the container
+   * @return true if HiveServer2 is skipped
+   */
+  @VisibleForTesting
+  static boolean skipsHiveServer2(Map<String, String> jvmEnv, Map<String, String> containerEnv) {
+    return SharedContainers.skipHiveServer2(jvmEnv)
+        && !containerEnv.containsKey(ENABLE_SQL_BASE_AUTHORIZATION)
+        && containerEnv.keySet().stream().noneMatch(key -> key.contains("RANGER"));
+  }
+
+  // Whether the full status check already passed in this container. The marker is written after
+  // the check, so a container whose check failed or was interrupted is checked again.
+  private boolean statusChecked() {
+    return executeInContainer("test", "-f", STATUS_CHECKED_MARKER).getExitCode() == 0;
+  }
+
+  private void waitForMetastorePort() {
     String containerIp = getContainerIpAddress();
     await()
         .atMost(10, TimeUnit.SECONDS)
@@ -224,8 +271,6 @@ public class HiveContainer extends BaseContainer {
               }
               return false;
             });
-
-    return true;
   }
 
   public static class Builder extends BaseContainer.Builder<Builder, HiveContainer> {
@@ -246,8 +291,18 @@ public class HiveContainer extends BaseContainer {
 
     @Override
     public HiveContainer build() {
+      Set<Integer> ports = exposePorts;
+      Map<String, String> env = envVars;
+      if (skipsHiveServer2(System.getenv(), envVars)) {
+        ports = Sets.difference(exposePorts, ImmutableSet.of(HIVE_SERVICE_PORT)).immutableCopy();
+        env =
+            ImmutableMap.<String, String>builder()
+                .putAll(envVars)
+                .put(SKIP_HIVESERVER2, "true")
+                .build();
+      }
       return new HiveContainer(
-          generateImageName(), hostName, exposePorts, extraHosts, filesToMount, envVars, network);
+          generateImageName(), hostName, ports, extraHosts, filesToMount, env, network);
     }
   }
 }
