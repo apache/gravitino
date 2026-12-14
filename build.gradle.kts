@@ -361,29 +361,6 @@ licenseReport {
 }
 repositories { mavenCentral() }
 
-// 1.15.0 supports both JDK8 and JDK17.
-val googleJavaFormatVersion = "1.15.0"
-// ktlint 0.48 is the oldest line Spotless 8.0 supports.
-val ktlintVersion = "0.48.2"
-
-// Resolve the formatters once, in the root project, instead of in every project. Without this,
-// each project's Spotless task resolves them while Gradle runs tasks in parallel, and one failed
-// resolution makes every later attempt in that project fail with "Cannot add a configuration
-// with name 'spotless...'", which hides the original error. The steps declared here must use the
-// same artifacts as the ones in allprojects below; a missing one fails with a message naming it.
-spotless {
-  predeclareDeps()
-}
-configure<com.diffplug.gradle.spotless.SpotlessExtensionPredeclare> {
-  java {
-    googleJavaFormat(googleJavaFormatVersion)
-    removeUnusedImports()
-  }
-  kotlinGradle {
-    ktlint(ktlintVersion)
-  }
-}
-
 allprojects {
   // Gravitino Python client project didn't need to apply the Spotless plugin
   if (project.name == "client-python") {
@@ -399,7 +376,8 @@ allprojects {
   plugins.withType<com.diffplug.gradle.spotless.SpotlessPlugin>().configureEach {
     configure<com.diffplug.gradle.spotless.SpotlessExtension> {
       java {
-        googleJavaFormat(googleJavaFormatVersion)
+        // 1.15.0 supports both JDK8 and JDK17.
+        googleJavaFormat("1.15.0")
         removeUnusedImports()
         trimTrailingWhitespace()
         replaceRegex(
@@ -458,9 +436,9 @@ allprojects {
 
       kotlinGradle {
         target("*.gradle.kts")
-        // ktlint 0.48 enforces trailing commas by default, so those rules are turned off to keep
-        // the existing formatting.
-        ktlint(ktlintVersion).editorConfigOverride(
+        // ktlint 0.48 is the oldest line Spotless 8.0 supports. It enforces trailing commas by
+        // default, so those rules are turned off to keep the existing formatting.
+        ktlint("0.48.2").editorConfigOverride(
           mapOf(
             "indent_size" to 2,
             "ktlint_standard_trailing-comma-on-call-site" to "disabled",
