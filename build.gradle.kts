@@ -436,7 +436,15 @@ allprojects {
 
       kotlinGradle {
         target("*.gradle.kts")
-        ktlint().editorConfigOverride(mapOf("indent_size" to 2))
+        // ktlint 0.48 is the oldest line Spotless 8.0 supports. It enforces trailing commas by
+        // default, so those rules are turned off to keep the existing formatting.
+        ktlint("0.48.2").editorConfigOverride(
+          mapOf(
+            "indent_size" to 2,
+            "ktlint_standard_trailing-comma-on-call-site" to "disabled",
+            "ktlint_standard_trailing-comma-on-declaration-site" to "disabled"
+          )
+        )
       }
     }
   }
@@ -1144,11 +1152,11 @@ subprojects {
       val isCoreSuiteTask =
         project.path == ":core" &&
           name in setOf(
-          "coreUnitTest",
-          "coreH2Test",
-          "coreMySQLTest",
-          "corePostgreSQLTest"
-        )
+            "coreUnitTest",
+            "coreH2Test",
+            "coreMySQLTest",
+            "corePostgreSQLTest"
+          )
       if (!isCoreSuiteTask) {
         finalizedBy(tasks.getByName("jacocoTestReport"))
       }
