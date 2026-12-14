@@ -66,7 +66,8 @@ public class MetadataObjectTermOperations {
   }
 
   /**
-   * Lists direct terms and optionally the visible terms of table columns or semantic-model metrics.
+   * Lists direct terms and optionally the visible terms of table columns, view outputs or
+   * semantic-model metrics.
    */
   @GET
   @Path("terms")
@@ -80,7 +81,7 @@ public class MetadataObjectTermOperations {
       @QueryParam("details") @DefaultValue("false") String details,
       @QueryParam("children") @DefaultValue("false") String children,
       @QueryParam("status") String status) {
-    return list(metalake, type, fullName, null, details, children, status);
+    return list(metalake, type, fullName, null, null, details, children, status);
   }
 
   /** Lists the caller-visible glossary terms of an exact metric name. */
@@ -97,7 +98,40 @@ public class MetadataObjectTermOperations {
       @QueryParam("details") @DefaultValue("false") String details,
       @QueryParam("children") @DefaultValue("false") String children,
       @QueryParam("status") String status) {
-    return list(metalake, type, fullName, metric, details, children, status);
+    return list(
+        metalake,
+        type,
+        fullName,
+        MetadataObject.Type.SEMANTIC_MODEL,
+        metric,
+        details,
+        children,
+        status);
+  }
+
+  /** Lists the caller-visible glossary terms of an exact view output name. */
+  @GET
+  @Path("column-terms")
+  @Timed(name = "list-view-column-terms." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-view-column-terms", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listViewColumnTerms(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("type") String type,
+      @PathParam("fullName") String fullName,
+      @QueryParam("viewColumn") List<String> columns,
+      @QueryParam("details") @DefaultValue("false") String details,
+      @QueryParam("children") @DefaultValue("false") String children,
+      @QueryParam("status") String status) {
+    return list(
+        metalake,
+        type,
+        fullName,
+        MetadataObject.Type.VIEW,
+        singleColumn(columns),
+        details,
+        children,
+        status);
   }
 
   /** Atomically adds and removes terms on an implemented-by metadata object. */
@@ -112,7 +146,7 @@ public class MetadataObjectTermOperations {
       @PathParam("type") String type,
       @PathParam("fullName") String fullName,
       TermsAssociateRequest request) {
-    return associate(metalake, type, fullName, null, request);
+    return associate(metalake, type, fullName, null, null, request);
   }
 
   /** Atomically adds and removes terms on a semantic-model metric. */
@@ -128,14 +162,32 @@ public class MetadataObjectTermOperations {
       @PathParam("fullName") String fullName,
       @PathParam("metric") String metric,
       TermsAssociateRequest request) {
-    return associate(metalake, type, fullName, metric, request);
+    return associate(metalake, type, fullName, MetadataObject.Type.SEMANTIC_MODEL, metric, request);
+  }
+
+  /** Atomically adds and removes terms on a view output. */
+  @POST
+  @Path("column-terms")
+  @Consumes("application/json")
+  @Timed(name = "associate-view-column-terms." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "associate-view-column-terms", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response associateViewColumnTerms(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("type") String type,
+      @PathParam("fullName") String fullName,
+      @QueryParam("viewColumn") List<String> columns,
+      TermsAssociateRequest request) {
+    return associate(
+        metalake, type, fullName, MetadataObject.Type.VIEW, singleColumn(columns), request);
   }
 
   private Response list(
       String metalake,
       String type,
       String fullName,
-      @Nullable String metric,
+      @Nullable MetadataObject.Type parentType,
+      @Nullable String childName,
       String details,
       String children,
       @Nullable String status) {
@@ -145,15 +197,16 @@ public class MetadataObjectTermOperations {
         metalake,
         fullName,
         () -> {
-          MetadataObject object = target(type, fullName, metric);
+          MetadataObject object = target(type, fullName, parentType, childName);
           boolean expand = flag("children", children);
           boolean detailed = flag("details", details);
           Preconditions.checkArgument(
               !expand
-                  || metric == null
+                  || childName == null
                       && (object.type() == MetadataObject.Type.TABLE
+                          || object.type() == MetadataObject.Type.VIEW
                           || object.type() == MetadataObject.Type.SEMANTIC_MODEL),
-              "children requires a table or semantic model");
+              "children requires a table, view or semantic model");
           GlossaryTerm.Status filter = TermOperations.parseStatus(status);
           if (expand) {
             return Response.ok(views.listTargetTermsWithChildren(metalake, object, filter)).build();
@@ -161,12 +214,12 @@ public class MetadataObjectTermOperations {
           if (!detailed) {
             return Response.ok(
                     new NameListResponse(
-                        views.listTargetTermNames(metalake, object, metric, filter)))
+                        views.listTargetTermNames(metalake, object, childName, filter)))
                 .build();
           }
-          TermDTO[] terms = views.listDirectTargetTerms(metalake, object, metric, filter);
+          TermDTO[] terms = views.listDirectTargetTerms(metalake, object, childName, filter);
           return Response.ok(
-                  metric == null
+                  childName == null
                       ? new ObjectTermsResponse(terms, List.of())
                       : new TermListResponse(terms))
               .build();
@@ -177,7 +230,8 @@ public class MetadataObjectTermOperations {
       String metalake,
       String type,
       String fullName,
-      @Nullable String metric,
+      @Nullable MetadataObject.Type parentType,
+      @Nullable String childName,
       TermsAssociateRequest request) {
     return TermOperations.execute(
         httpRequest,
@@ -191,19 +245,32 @@ public class MetadataObjectTermOperations {
                   new NameListResponse(
                       views.associateTerms(
                           metalake,
-                          target(type, fullName, metric),
-                          metric,
+                          target(type, fullName, parentType, childName),
+                          childName,
                           request.getTermsToAdd(),
                           request.getTermsToRemove())))
               .build();
         });
   }
 
-  private static MetadataObject target(String type, String fullName, @Nullable String metric) {
+  @Nullable
+  private static String singleColumn(List<String> columns) {
+    return columns.size() == 1 ? columns.get(0) : null;
+  }
+
+  private static MetadataObject target(
+      String type,
+      String fullName,
+      @Nullable MetadataObject.Type parentType,
+      @Nullable String childName) {
+    // A missing or repeated output name must never turn a child write into a whole-view write.
+    if (parentType == MetadataObject.Type.VIEW) {
+      Preconditions.checkArgument(
+          childName != null && !childName.isBlank(), "Specify exactly one nonblank viewColumn");
+    }
     MetadataObject.Type objectType = MetadataObject.Type.valueOf(type.toUpperCase(Locale.ROOT));
     Preconditions.checkArgument(
-        metric == null || objectType == MetadataObject.Type.SEMANTIC_MODEL,
-        "Only semantic models have metrics");
+        parentType == null || objectType == parentType, "Expected a %s target", parentType);
     return MetadataObjects.parse(fullName, objectType);
   }
 
