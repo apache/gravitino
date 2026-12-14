@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -350,6 +351,19 @@ class TestLanceRayMatrixVenv(unittest.TestCase):
                 (sys.version_info[0], sys.version_info[1]),
                 matrix.python_minor_version(str(wrapper)),
             )
+
+    def test_python_minor_version_ignores_pythonioencoding_override(self):
+        # Regression for PR 15672 review: setting PYTHONIOENCODING to a BOM or
+        # non-ASCII text encoding (such as utf-8-sig or utf-16) must not alter
+        # the ASCII version bytes emitted by the probe.
+        expected = (sys.version_info[0], sys.version_info[1])
+        for encoding in ("utf-8-sig", "utf-16"):
+            with self.subTest(encoding=encoding):
+                with patch.dict(os.environ, {"PYTHONIOENCODING": encoding}):
+                    self.assertEqual(
+                        expected,
+                        matrix.python_minor_version(sys.executable),
+                    )
 
 
 if __name__ == "__main__":

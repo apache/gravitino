@@ -254,7 +254,13 @@ def python_minor_version(python: str) -> tuple[int, int] | None:
             [
                 python,
                 "-c",
-                "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')",
+                (
+                    "import sys; "
+                    "sys.stdout.buffer.write("
+                    "f'{sys.version_info[0]}.{sys.version_info[1]}\\n'.encode('ascii')"
+                    "); "
+                    "sys.stdout.buffer.flush()"
+                ),
             ],
             capture_output=True,
             check=False,
