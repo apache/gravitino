@@ -136,7 +136,7 @@ GlossaryTerm { id, name, definition, synonyms[], status: DRAFT | APPROVED | DEPR
                // tags: the existing tag relation tables
 TermRelation { fromTermId, toTermId, type: BROADER | RELATED | CONTAINS | REPLACED_BY, audit_info }
 TermDomain   { metalakeId, termId, domainId, deletedAt }     // Option A in Domain membership
-TermBinding  { termId, targetId, targetType, audit_info }
+TermBinding  { termId, targetId, targetType, viewColumnName, deletedAt }
 TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 business version
 ```
 
@@ -798,6 +798,8 @@ All paths are under `/api/metalakes/{metalake}`. They follow the Tag, Policy and
 | Bindings of a term     | `GET /terms/{term}/objects?kind=&types=&status=`                                 | -> `TermBindingListResponse`                                             |
 | Terms of an object     | `GET /objects/{type}/{fullName}/terms?details=&children=&status=`                | -> `NameListResponse` / `ObjectTermsResponse`                            |
 | Bind / unbind          | `POST /objects/{type}/{fullName}/terms`                                          | `TermsAssociateRequest{termsToAdd, termsToRemove}` -> `NameListResponse` |
+| Terms of a view output | `GET /objects/view/{fullName}/column-terms?viewColumn={name}&details=&status=`   | -> `NameListResponse` / `TermListResponse`                               |
+| Bind / unbind output   | `POST /objects/view/{fullName}/column-terms?viewColumn={name}`                   | `TermsAssociateRequest` -> `NameListResponse`                            |
 | Terms of a metric      | `GET /objects/semantic_model/{fullName}/metrics/{metric}/terms?details=&status=` | -> `NameListResponse` / `TermListResponse`                               |
 | Bind / unbind a metric | `POST /objects/semantic_model/{fullName}/metrics/{metric}/terms`                 | `TermsAssociateRequest` -> `NameListResponse`                            |
 | Owner                  | existing `/owners/glossary_term/{term}`                                          |                                                                          |
@@ -829,7 +831,7 @@ TermDTO               { name, definition, synonyms, status, domains, broader, na
                         revisionToken, audit, matchedBy?: [{word, field: NAME | SYNONYM}],
                         bindings?: [TermBindingDTO], bindingsTruncated? }
 TermBindingListResponse { bindings: [TermBindingDTO] }
-TermBindingDTO        { kind: implemented_by | used_by, object: MetadataObjectDTO, metric? }
+TermBindingDTO        { kind: implemented_by | used_by, object: MetadataObjectDTO, metric?, viewColumn? }
 ObjectTermsResponse   { terms: [TermDTO], children: [{ name, terms: [TermDTO] }] }
 TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
 ```
@@ -956,6 +958,7 @@ On conflict they reload and ask the user to reconcile the edit.
 | Glossary, Add term           | Owner other than the creator                                                    | `POST /terms`, then `PUT /owners/glossary_term/{term}` (allowed, because the creator is the owner)        |
 | Explore, table               | Terms N, Update terms drawer, column chips and the term filter                  | `GET /objects/table/{fullName}/terms?details=true&children=true`; `POST .../terms` per change             |
 | Explore, view                | Terms N, Update terms drawer, column chips and the term filter                  | `GET /objects/view/{fullName}/terms?details=true&children=true`; `POST .../terms` per change              |
+| Explore, view output         | Update terms for one exact output name                                          | `POST /objects/view/{fullName}/column-terms?viewColumn={name}`                                            |
 | Explore, Update terms drawer | Term picker (approved, grouped by domain)                                       | `GET /terms?details=true&status=APPROVED&nameContains=`                                                   |
 | Semantic model               | Glossary terms of each metric                                                   | `GET /objects/semantic_model/{fullName}/terms?details=true&children=true`                                 |
 | Metric editor                | Terms (approved only)                                                           | the picker call above; `POST /objects/semantic_model/{fullName}/metrics/{metric}/terms`                   |

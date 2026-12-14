@@ -1207,10 +1207,10 @@ public final class GlossaryManager {
       // then enforce the selected parent again using its locked or snapshot identity.
       MetadataObject view = MetadataObjects.parse(object.parent(), MetadataObject.Type.VIEW);
       if (canUseObject || allowed.test(view)) {
-        BindingEndpoint endpoint = registeredViewEndpoint(metalake, object, view);
+        BindingEndpoint endpoint = registeredColumnEndpoint(metalake, object, view, canUseObject);
         if (endpoint != null) {
           // If the table check failed, the view check already passed above.
-          if (!canUseObject || allowed.test(view)) {
+          if (endpoint.type() == EntityType.COLUMN || !canUseObject || allowed.test(view)) {
             return endpoint;
           }
           canUseObject = false;
@@ -1228,13 +1228,26 @@ public final class GlossaryManager {
   }
 
   @Nullable
-  private static BindingEndpoint registeredViewEndpoint(
-      String metalake, MetadataObject column, MetadataObject view) {
+  private static BindingEndpoint registeredColumnEndpoint(
+      String metalake, MetadataObject column, MetadataObject view, boolean canUseTable) {
     RelationalEntityStoreIdResolver resolver = new RelationalEntityStoreIdResolver();
     try {
+      NameIdentifier table;
+      if (canUseTable) {
+        // Resolve a registered table column in one pass. Its canonical parent already
+        // includes any physical table name mapping made by the catalog.
+        NameIdentifier ident = canonicalTarget(metalake, column);
+        try {
+          return new BindingEndpoint(
+              ident, EntityType.COLUMN, resolver.getEntityIds(ident, EntityType.COLUMN));
+        } catch (NoSuchEntityException missingColumn) {
+          table = NameIdentifier.of(ident.namespace().levels());
+        }
+      } else {
+        table = canonicalTarget(metalake, GlossaryBindingAccess.normalizeTarget(column));
+      }
       // A registered table wins even when it lacks this column.
-      MetadataObject table = GlossaryBindingAccess.normalizeTarget(column);
-      resolver.getEntityId(canonicalTarget(metalake, table), EntityType.TABLE);
+      resolver.getEntityId(table, EntityType.TABLE);
       return null;
     } catch (NoSuchEntityException missingTable) {
       NameIdentifier ident = canonicalTarget(metalake, view);

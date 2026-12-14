@@ -708,6 +708,17 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testRegisteredColumnResolvesPhysicalTableOnlyOnce() throws Exception {
+    MetadataObject column =
+        MetadataObjects.of(List.of(CAT, SCH, TBL, "customer_id"), MetadataObject.Type.COLUMN);
+    CatalogManager catalogs = env.catalogManager();
+    Mockito.clearInvocations(catalogs);
+    assertTrue(openManager.listObjectTerms(LAKE, column, null).isEmpty());
+    // One capability lookup and one physical-name resolution, as for a plain column lookup.
+    Mockito.verify(catalogs, Mockito.times(2)).doWithCatalog(Mockito.any(), Mockito.any());
+  }
+
+  @TestTemplate
   void testViewOutputSurvivesTableCollision() throws Exception {
     MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
     MetadataObject column =
