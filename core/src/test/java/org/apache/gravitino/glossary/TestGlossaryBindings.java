@@ -3306,6 +3306,67 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testClearConcurrentlyDeletedMetricTerm() throws Exception {
+    publishAfterTermDeletion(false);
+  }
+
+  @TestTemplate
+  void testSelectConcurrentlyDeletedMetricTerm() throws Exception {
+    publishAfterTermDeletion(true);
+  }
+
+  private void publishAfterTermDeletion(boolean selectDeletedTerm) throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var ident = NameIdentifier.of(schNs, SMODEL);
+    ExecutorService writer = Executors.newSingleThreadExecutor();
+    try {
+      as(
+          "lakeOwner",
+          () -> {
+            manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+            String[] names = {"Sales"};
+            var active = saveMetricTerms(SemanticModel.Status.PUBLISHED, names);
+            var draft =
+                saveMetricTerms(
+                    SemanticModel.Status.DRAFT, selectDeletedTerm ? names : new String[0]);
+
+            // Commit the drop in a separate transaction after reconciliation reads the bindings.
+            var terms = Mockito.spy(GlossaryTermMetaService.getInstance());
+            Mockito.doAnswer(
+                    invocation -> {
+                      assertTrue(
+                          writer
+                              .submit(() -> as("lakeOwner", () -> manager.dropTerm(LAKE, "Sales")))
+                              .get(15, TimeUnit.SECONDS));
+                      return invocation.callRealMethod();
+                    })
+                .when(terms)
+                .lockByIds(Mockito.any(), Mockito.anyLong(), Mockito.anySet());
+            var publisher = new GlossaryManager(ids::incrementAndGet, true);
+            FieldUtils.writeField(publisher, "terms", terms, true);
+            FieldUtils.writeField(env, "glossaryManager", publisher, true);
+            if (selectDeletedTerm) {
+              assertThrows(
+                  NoSuchTermException.class,
+                  () -> models.publishRevision(ident, draft.revision(), "lakeOwner"));
+              assertEquals(
+                  active.revision(), models.getSemanticModelByIdentifier(ident).revision());
+            } else {
+              models.publishRevision(ident, draft.revision(), "lakeOwner");
+              assertEquals(draft.revision(), models.getSemanticModelByIdentifier(ident).revision());
+            }
+            assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "Sales"));
+            MetadataObject model =
+                MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL);
+            assertTrue(manager.listMetricTerms(LAKE, model, "net_revenue", null).isEmpty());
+            return null;
+          });
+    } finally {
+      writer.shutdownNow();
+    }
+  }
+
+  @TestTemplate
   void testMetricTermRevisionPublication() throws Exception {
     var models = SemanticModelMetaService.getInstance();
     var ident = NameIdentifier.of(schNs, SMODEL);

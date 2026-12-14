@@ -793,6 +793,9 @@ public final class GlossaryManager {
           }
           desired.put(term.id(), metricIds);
         });
+    // Requested terms must pass validation above. A term dropped since listByTargets has
+    // already lost all its bindings in the drop transaction, so there is nothing left to remove.
+    affected.retainAll(locked.keySet());
     // Authorize the entire change before writing. A draft or a no-op does not change
     // live bindings and must not consult the metalake publication policy.
     affected.removeIf(
@@ -800,7 +803,7 @@ public final class GlossaryManager {
     for (long termId : affected) {
       GlossaryTermEntity term = locked.get(termId);
       // Requested terms were checked above. Also check terms being removed entirely.
-      if (term == null || (!desired.containsKey(termId) && !isTermVisible(term, access, null))) {
+      if (!desired.containsKey(termId) && !isTermVisible(term, access, null)) {
         throw new ForbiddenException("Cannot replace inaccessible metric bindings");
       }
       authorizeBinding(term, access, canRead, canAdmin);
