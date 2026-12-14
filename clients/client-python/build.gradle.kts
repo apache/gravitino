@@ -17,6 +17,7 @@
  * under the License.
  */
 import io.github.piyushroshan.python.VenvTask
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -26,6 +27,8 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 plugins {
   id("io.github.piyushroshan.python-gradle-miniforge-plugin") version "1.0.0"
@@ -230,6 +233,118 @@ fun deletePathNoFollow(target: Path) {
   )
 }
 
+val LANCE_RAY_BOOTSTRAP_PROBE_TOKEN = "gravitino-lance-ray-python-ok"
+val LANCE_RAY_BOOTSTRAP_PROBE_MARKER = "$LANCE_RAY_BOOTSTRAP_PROBE_TOKEN\n"
+val LANCE_RAY_BOOTSTRAP_PROBE_CODE =
+  "import sys, venv; " +
+    "sys.stdout.buffer.write(b\"$LANCE_RAY_BOOTSTRAP_PROBE_TOKEN\\n\"); " +
+    "sys.stdout.buffer.flush()"
+
+fun isRunnableLanceRayPython(python: File): Boolean {
+  val pythonPath = python.toPath()
+  if (!Files.isRegularFile(pythonPath) || !Files.isExecutable(pythonPath)) {
+    return false
+  }
+  val expectedStdout = LANCE_RAY_BOOTSTRAP_PROBE_MARKER.toByteArray(Charsets.US_ASCII)
+  val process = try {
+    ProcessBuilder(
+      python.absolutePath,
+      "-c",
+      LANCE_RAY_BOOTSTRAP_PROBE_CODE
+    )
+      .redirectError(ProcessBuilder.Redirect.DISCARD)
+      .start()
+  } catch (_: IOException) {
+    return false
+  }
+  val capturedStdout = AtomicReference<ByteArray?>(null)
+  val stdoutReader = Thread(
+    {
+      try {
+        process.inputStream.use { stream ->
+          val collected = ByteArrayOutputStream(expectedStdout.size)
+          val buffer = ByteArray(4096)
+          var overflowed = false
+          while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) {
+              break
+            }
+            if (!overflowed) {
+              val remaining = expectedStdout.size - collected.size()
+              if (read <= remaining) {
+                collected.write(buffer, 0, read)
+              } else {
+                overflowed = true
+              }
+            }
+          }
+          if (!overflowed) {
+            capturedStdout.set(collected.toByteArray())
+          }
+        }
+      } catch (_: IOException) {
+        // Process was terminated or stream closed while draining.
+      }
+    },
+    "lance-ray-python-probe-stdout"
+  ).apply {
+    isDaemon = true
+    start()
+  }
+  var completed = false
+  try {
+    try {
+      process.outputStream.close()
+    } catch (_: IOException) {
+      // Child may exit before stdin closes; ignore pipe close failures.
+    }
+    completed = process.waitFor(30, TimeUnit.SECONDS)
+    if (!completed) {
+      return false
+    }
+    stdoutReader.join(5_000)
+    if (stdoutReader.isAlive) {
+      return false
+    }
+    val stdoutBytes = capturedStdout.get() ?: return false
+    return process.exitValue() == 0 && stdoutBytes.contentEquals(expectedStdout)
+  } catch (e: InterruptedException) {
+    Thread.currentThread().interrupt()
+    throw e
+  } finally {
+    if (!completed) {
+      process.destroyForcibly()
+    }
+    if (!completed || stdoutReader.isAlive) {
+      try {
+        process.inputStream.close()
+      } catch (_: IOException) {
+        // Ignore close errors while tearing down an aborted probe.
+      }
+      if (stdoutReader.isAlive) {
+        stdoutReader.interrupt()
+      }
+    }
+    if (!Thread.currentThread().isInterrupted) {
+      if (!completed) {
+        try {
+          process.waitFor(5, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+          Thread.currentThread().interrupt()
+        }
+      }
+      if (stdoutReader.isAlive && !Thread.currentThread().isInterrupted) {
+        try {
+          stdoutReader.join(5_000)
+        } catch (_: InterruptedException) {
+          Thread.currentThread().interrupt()
+        }
+      }
+    }
+  }
+}
+
 fun ensureLanceRayBootstrapPython(
   buildDir: File,
   pythonVersion: String,
@@ -237,9 +352,14 @@ fun ensureLanceRayBootstrapPython(
 ): File {
   val bootstrapEnvDir = resolveLanceRayBootstrapEnvDir(buildDir, pythonVersion)
   val bootstrapPython = bootstrapEnvDir.resolve("bin/python")
-  if (!bootstrapPython.exists()) {
+  if (!isRunnableLanceRayPython(bootstrapPython)) {
     deletePathNoFollow(resolveLanceRayBootstrapEnvDir(buildDir, pythonVersion).toPath())
     createEnv(bootstrapEnvDir, pythonVersion)
+    if (!isRunnableLanceRayPython(bootstrapPython)) {
+      throw GradleException(
+        "Bootstrap Python interpreter is not runnable after setup: $bootstrapPython"
+      )
+    }
   }
   return bootstrapPython
 }
@@ -459,7 +579,7 @@ tasks {
     doLast {
       val pythonExecutable = when {
         explicitPython != null -> explicitPython
-        condaPython != null && condaPython.exists() -> condaPython.absolutePath
+        condaPython != null && isRunnableLanceRayPython(condaPython) -> condaPython.absolutePath
         condaExecutable != null && pythonVersion != null -> {
           ensureLanceRayBootstrapPython(buildDirFile, pythonVersion) { envDir, version ->
             project.exec {
@@ -506,7 +626,7 @@ tasks {
   val testLanceRayBootstrapEnv by registering {
     group = "verification"
     description =
-      "Verify lanceRayMatrixTest bootstrap environment path validation and safe cleanup."
+      "Verify lanceRayMatrixTest bootstrap environment validation, probing, and safe cleanup."
     doLast {
       fun expectGradleException(expectedMessage: String, action: () -> Unit) {
         val failure = try {
@@ -534,9 +654,9 @@ tasks {
         val markerFile = siblingDir.resolve("keep.txt")
         Files.writeString(markerFile, "keep")
 
-        // Regression for PR 15672 review: with an existing bootstrap cache, an unsafe
-        // pythonVersion containing path separators must be rejected before building paths
-        // or cleaning up, leaving a sibling directory and its marker file intact.
+        // With an existing bootstrap cache, an unsafe pythonVersion containing path
+        // separators must be rejected before building paths or cleaning up, leaving
+        // a sibling directory and its marker file intact.
         val badVersions = listOf(
           "3.12/../../unrelated",
           "../unrelated",
@@ -573,9 +693,8 @@ tasks {
           }
         }
 
-        // Regression for PR 15672 review: cleanup must refuse a symlinked bootstrap
-        // directory pointing to a sibling directory, another directory inside build/,
-        // or a nonexistent target.
+        // Cleanup must refuse a symlinked bootstrap directory pointing to a sibling
+        // directory, another directory inside build/, or a nonexistent target.
         deletePathNoFollow(existingCache)
         Files.createSymbolicLink(existingCache, siblingDir)
         var symlinkCreateCalled = false
@@ -612,6 +731,28 @@ tasks {
         }
         Files.delete(brokenLink)
 
+        fun writeRunnablePythonStub(target: Path, emitNoisyStderr: Boolean = false) {
+          val stderrLine = if (emitNoisyStderr) "printf '\\377\\376\\n' >&2\n" else ""
+          Files.writeString(
+            target,
+            "#!/bin/sh\n" +
+              "[ \"\$1\" = \"-c\" ] && [ \"\$2\" = '$LANCE_RAY_BOOTSTRAP_PROBE_CODE' ] || exit 2\n" +
+              stderrLine +
+              "printf '$LANCE_RAY_BOOTSTRAP_PROBE_TOKEN\\n'\n"
+          )
+          check(target.toFile().setExecutable(true, false)) {
+            "Failed to mark stub python executable: $target"
+          }
+        }
+
+        fun createRunnableBootstrapEnv(envDir: File, emitNoisyStderr: Boolean = false) {
+          val binDir = envDir.toPath().resolve("bin")
+          Files.createDirectories(binDir)
+          val realBinary = binDir.resolve("python3.12")
+          writeRunnablePythonStub(realBinary, emitNoisyStderr = emitNoisyStderr)
+          Files.createSymbolicLink(binDir.resolve("python"), Path.of("python3.12"))
+        }
+
         // Expected behavior: a real partial bootstrap directory under build/ lacking
         // bin/python is removed without following nested symlinks before createEnv runs.
         Files.createDirectories(existingCache.resolve("bin"))
@@ -632,11 +773,7 @@ tasks {
           check(!Files.exists(envDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             "Partial bootstrap dir must be deleted before createEnv runs"
           }
-          val binDir = envDir.toPath().resolve("bin")
-          Files.createDirectories(binDir)
-          val realBinary = binDir.resolve("python3.12")
-          Files.writeString(realBinary, "#!/bin/sh\n")
-          Files.createSymbolicLink(binDir.resolve("python"), Path.of("python3.12"))
+          createRunnableBootstrapEnv(envDir)
         }
         check(createCount == 1) { "Expected createEnv to run once, got $createCount" }
         check(createdEnvDir == existingCache.toFile()) { "Unexpected created env dir: $createdEnvDir" }
@@ -650,7 +787,9 @@ tasks {
         }
 
         // Expected behavior: an existing valid bootstrap dir (with real conda-style
-        // bin/python -> python3.12 symlink) is reused without cleanup or createEnv.
+        // bin/python -> python3.12 symlink) is reused without cleanup or createEnv,
+        // even when the interpreter writes undecodable bytes to stderr.
+        writeRunnablePythonStub(existingCache.resolve("bin/python3.12"), emitNoisyStderr = true)
         val cacheMarker = existingCache.resolve("cached.txt")
         Files.writeString(cacheMarker, "cached")
         var reuseCreateCalled = false
@@ -663,6 +802,145 @@ tasks {
         }
         check(Files.exists(cacheMarker)) { "Valid cached bootstrap env files must be preserved" }
 
+        // A cached bootstrap directory whose bin/python is non-executable, points to a
+        // non-executable target, is a directory, exits nonzero, fails to exec, is an
+        // empty executable file, or exits zero without emitting the exact ASCII probe
+        // marker must be removed via the guarded cleanup path and recreated before reuse.
+        val brokenBootstrapCases = listOf<Pair<String, (Path) -> Unit>>(
+          "non-executable regular bin/python" to { envDir ->
+            val binPython = envDir.resolve("bin/python")
+            Files.writeString(binPython, "#!/bin/sh\nprintf '$LANCE_RAY_BOOTSTRAP_PROBE_TOKEN\\n'\n")
+            check(binPython.toFile().setExecutable(false, false)) {
+              "Failed to clear execute bit on $binPython"
+            }
+            check(!Files.isExecutable(binPython)) {
+              "Expected $binPython to be non-executable"
+            }
+          },
+          "symlink to non-executable python target" to { envDir ->
+            val target = envDir.resolve("bin/python3.12")
+            Files.writeString(target, "#!/bin/sh\nprintf '$LANCE_RAY_BOOTSTRAP_PROBE_TOKEN\\n'\n")
+            check(target.toFile().setExecutable(false, false)) {
+              "Failed to clear execute bit on $target"
+            }
+            Files.createSymbolicLink(envDir.resolve("bin/python"), Path.of("python3.12"))
+            check(!Files.isExecutable(envDir.resolve("bin/python"))) {
+              "Expected symlink target $target to be non-executable"
+            }
+          },
+          "0-byte executable bin/python" to { envDir ->
+            val binPython = envDir.resolve("bin/python")
+            Files.write(binPython, ByteArray(0))
+            check(binPython.toFile().setExecutable(true, false)) {
+              "Failed to mark 0-byte stub executable: $binPython"
+            }
+          },
+          "executable bin/python exiting zero without probe marker" to { envDir ->
+            val binPython = envDir.resolve("bin/python")
+            Files.writeString(binPython, "#!/bin/sh\nexit 0\n")
+            check(binPython.toFile().setExecutable(true, false)) {
+              "Failed to mark silent stub executable: $binPython"
+            }
+          },
+          "executable bin/python emitting marker with trailing output" to { envDir ->
+            val binPython = envDir.resolve("bin/python")
+            Files.writeString(
+              binPython,
+              "#!/bin/sh\nprintf '$LANCE_RAY_BOOTSTRAP_PROBE_TOKEN\\nx'\n"
+            )
+            check(binPython.toFile().setExecutable(true, false)) {
+              "Failed to mark trailing-output stub executable: $binPython"
+            }
+          },
+          "executable bin/python flooding stdout past pipe buffer" to { envDir ->
+            val binPython = envDir.resolve("bin/python")
+            Files.writeString(binPython, "#!/bin/sh\ndd if=/dev/zero bs=1024 count=128 2>/dev/null\n")
+            check(binPython.toFile().setExecutable(true, false)) {
+              "Failed to mark flooding stub executable: $binPython"
+            }
+          },
+          "executable bin/python exiting nonzero" to { envDir ->
+            val binPython = envDir.resolve("bin/python")
+            Files.writeString(
+              binPython,
+              "#!/bin/sh\nprintf '$LANCE_RAY_BOOTSTRAP_PROBE_TOKEN\\n'\nexit 1\n"
+            )
+            check(binPython.toFile().setExecutable(true, false)) {
+              "Failed to mark failing stub executable: $binPython"
+            }
+          },
+          "executable bin/python with missing interpreter shebang" to { envDir ->
+            val binPython = envDir.resolve("bin/python")
+            Files.writeString(binPython, "#!/nonexistent/gravitino-bootstrap-interpreter\n")
+            check(binPython.toFile().setExecutable(true, false)) {
+              "Failed to mark bad-shebang stub executable: $binPython"
+            }
+          },
+          "directory at bin/python" to { envDir ->
+            Files.createDirectories(envDir.resolve("bin/python"))
+          }
+        )
+        for ((caseName, setupBrokenPython) in brokenBootstrapCases) {
+          deletePathNoFollow(existingCache)
+          Files.createDirectories(existingCache.resolve("bin"))
+          val caseStaleFile = existingCache.resolve("stale.txt")
+          Files.writeString(caseStaleFile, "stale")
+          Files.createSymbolicLink(existingCache.resolve("nested-link"), siblingDir)
+          setupBrokenPython(existingCache)
+
+          var rebuildCount = 0
+          val rebuiltPython = ensureLanceRayBootstrapPython(buildDir.toFile(), "3.12") { envDir, _ ->
+            rebuildCount += 1
+            check(!Files.exists(envDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+              "Broken bootstrap dir ($caseName) must be deleted before createEnv runs"
+            }
+            createRunnableBootstrapEnv(envDir)
+          }
+          check(rebuildCount == 1) {
+            "Expected createEnv to run once for $caseName, got $rebuildCount"
+          }
+          check(rebuiltPython == existingCache.resolve("bin/python").toFile()) {
+            "Unexpected rebuilt python path for $caseName: $rebuiltPython"
+          }
+          check(!Files.exists(caseStaleFile)) {
+            "Stale file must be removed when rebuilding $caseName"
+          }
+          check(Files.exists(markerFile) && Files.readString(markerFile) == "keep") {
+            "Sibling marker file must survive guarded cleanup for $caseName"
+          }
+
+          var secondCallCreated = false
+          ensureLanceRayBootstrapPython(buildDir.toFile(), "3.12") { _, _ ->
+            secondCallCreated = true
+          }
+          check(!secondCallCreated) {
+            "Rebuilt runnable bootstrap env ($caseName) should be reused on retry"
+          }
+        }
+
+        // If createEnv returns without producing a runnable bin/python, fail fast before
+        // returning an unusable interpreter, and allow a subsequent retry to rebuild it.
+        deletePathNoFollow(existingCache)
+        expectGradleException("not runnable after setup") {
+          ensureLanceRayBootstrapPython(buildDir.toFile(), "3.12") { envDir, _ ->
+            val binDir = envDir.toPath().resolve("bin")
+            Files.createDirectories(binDir)
+            val nonExecPython = binDir.resolve("python")
+            Files.writeString(nonExecPython, "#!/bin/sh\nprintf '$LANCE_RAY_BOOTSTRAP_PROBE_TOKEN\\n'\n")
+            check(nonExecPython.toFile().setExecutable(false, false)) {
+              "Failed to clear execute bit on $nonExecPython"
+            }
+          }
+        }
+        var recoveryCount = 0
+        ensureLanceRayBootstrapPython(buildDir.toFile(), "3.12") { envDir, _ ->
+          recoveryCount += 1
+          createRunnableBootstrapEnv(envDir)
+        }
+        check(recoveryCount == 1) {
+          "Retry after failed bootstrap setup should recreate the cache"
+        }
+
         // Expected behavior: valid single-component versions work even when build/ does
         // not yet exist.
         val missingBuildDir = tempRoot.resolve("fresh-build")
@@ -673,8 +951,9 @@ tasks {
           }
         }
         var freshCreateCalled = false
-        ensureLanceRayBootstrapPython(missingBuildDir.toFile(), "3.12") { _, _ ->
+        ensureLanceRayBootstrapPython(missingBuildDir.toFile(), "3.12") { envDir, _ ->
           freshCreateCalled = true
+          createRunnableBootstrapEnv(envDir)
         }
         check(freshCreateCalled) { "Missing build dir should invoke createEnv" }
       } finally {
