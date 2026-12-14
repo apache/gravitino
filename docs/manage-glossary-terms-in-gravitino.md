@@ -250,8 +250,10 @@ business revision, and `publishedRevisionId` and `candidateRevisionId` identify 
 published and pending revisions. Under an approval policy, a saved draft has state `DRAFT` and a
 submitted candidate has state `SUBMITTED`. Both have term status `DRAFT`. Clients that only read the
 legacy fields can fetch the term after writing to see the published definition, if one exists.
-Use `revisionToken` for conditional edits. While a rename awaits approval, edit a published
-term by its live name. For a term awaiting first publication, use its current candidate name.
+Use the draft's `revisionToken` to continue editing it. A submitted candidate is frozen.
+A reviewer can return it to draft, after which you can edit with the new draft token.
+Use the live term's token to start a separate proposal. While a rename awaits approval, edit a
+published term by its live name. For a term awaiting first publication, use its current candidate name.
 
 ### Edit and read directional relationships
 
