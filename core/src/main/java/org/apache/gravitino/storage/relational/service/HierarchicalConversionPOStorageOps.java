@@ -95,6 +95,18 @@ public class HierarchicalConversionPOStorageOps<PO, Mapper> extends BasePOStorag
   }
 
   @Override
+  public List<PO> listPOsWithAggregates(
+      Mapper mapper, Namespace logicalNamespace, List<String> names) {
+    Namespace physicalNamespace = logicalToPhysicalNamespace(logicalNamespace);
+    List<String> physicalNames =
+        names.stream()
+            .map(HierarchicalConversionPOStorageOps::toPhysicalIfHierarchical)
+            .collect(Collectors.toList());
+    return convertPhysicalToLogical(
+        delegate.listPOsWithAggregates(mapper, physicalNamespace, physicalNames));
+  }
+
+  @Override
   public List<PO> listPOs(Mapper mapper, List<Long> entityIds) {
     return convertPhysicalToLogical(delegate.listPOs(mapper, entityIds));
   }

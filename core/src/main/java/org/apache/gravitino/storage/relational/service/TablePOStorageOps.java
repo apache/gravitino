@@ -111,6 +111,22 @@ public class TablePOStorageOps extends BasePOStorageOps<TablePO, TableMetaMapper
     return mapper.batchSelectTableByIdentifier(schemaId, names);
   }
 
+  /**
+   * Lists tables by name together with their columns, all from one statement snapshot.
+   *
+   * <p>Use this instead of {@link #listPOs(TableMetaMapper, Namespace, List)} whenever the result
+   * is turned into entities and cached: a metadata-only row would become a {@code TableEntity}
+   * without columns and hide the stored columns from every later read.
+   */
+  @Override
+  public List<TablePO> listPOsWithAggregates(
+      TableMetaMapper mapper, Namespace namespace, List<String> names) {
+    Long schemaId =
+        EntityIdService.getEntityId(
+            NameIdentifier.of(namespace.levels()), Entity.EntityType.SCHEMA);
+    return mapper.batchSelectTableWithColumnsByIdentifier(schemaId, names);
+  }
+
   @Override
   public List<TablePO> listPOs(TableMetaMapper mapper, List<Long> entityIds) {
     return mapper.listTablePOsByTableIds(entityIds);

@@ -33,6 +33,7 @@ import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.FilesetEntity;
 import org.apache.gravitino.meta.GroupEntity;
 import org.apache.gravitino.meta.JobEntity;
@@ -46,6 +47,8 @@ import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.TopicEntity;
 import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.meta.ViewEntity;
+import org.apache.gravitino.rel.types.Type;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.junit.jupiter.api.Assertions;
@@ -1065,5 +1068,110 @@ public class TestJDBCBackendBatchGet extends TestJDBCBackend {
 
     Assertions.assertEquals(1, result.size());
     Assertions.assertEquals("view1", result.get(0).name());
+  }
+
+  @TestTemplate
+  public void testBatchGetTablesKeepsColumns() throws IOException {
+    String metalakeName = "metalake_for_table_batch_columns";
+    String catalogName = "catalog_for_table_batch_columns";
+    String schemaName = "schema_for_table_batch_columns";
+    createParentEntities(metalakeName, catalogName, schemaName, AUDIT_INFO);
+
+    Namespace tableNs = NamespaceUtil.ofTable(metalakeName, catalogName, schemaName);
+    // Two tables of different shapes: identical fixtures would let a result that hands one table's
+    // columns to the other pass.
+    TableEntity table1 =
+        tableWithColumns(
+            tableNs,
+            RandomIdGenerator.INSTANCE.nextId(),
+            "table1",
+            column("payload", 0, Types.StringType.get()),
+            column("size", 1, Types.IntegerType.get()));
+    TableEntity table2 =
+        tableWithColumns(
+            tableNs,
+            RandomIdGenerator.INSTANCE.nextId(),
+            "table2",
+            column("id", 0, Types.LongType.get()));
+    backend.insert(table1, false);
+    backend.insert(table2, false);
+
+    // Advance only table2, so one batch covers tables at two different versions: its previous
+    // column rows are retired and the new ones carry the next version.
+    TableEntity table2Updated =
+        tableWithColumns(
+            tableNs,
+            table2.id(),
+            "table2",
+            column("occurred_on", 0, Types.DateType.get()),
+            column("amount", 1, Types.DecimalType.of(10, 2)));
+    backend.insert(table2Updated, true);
+
+    // A batch read feeds the entity cache, so it has to return the entity a point read returns: a
+    // TableEntity without columns makes every later get() of that table report no columns.
+    List<TableEntity> result =
+        backend.batchGet(
+            Lists.newArrayList(table1.nameIdentifier(), table2.nameIdentifier()),
+            Entity.EntityType.TABLE);
+
+    Assertions.assertEquals(2, result.size());
+    Map<Long, TableEntity> batchById =
+        result.stream().collect(Collectors.toMap(TableEntity::id, table -> table));
+    for (NameIdentifier tableIdent :
+        Lists.newArrayList(table1.nameIdentifier(), table2.nameIdentifier())) {
+      TableEntity pointRead = backend.get(tableIdent, Entity.EntityType.TABLE);
+      TableEntity batched = batchById.get(pointRead.id());
+      Assertions.assertNotNull(batched, "batch read lost " + tableIdent);
+      assertSameColumns(pointRead.columns(), batched.columns(), tableIdent.name());
+    }
+
+    // The comparison above also passes if both sides lose the columns, so pin the expected shapes,
+    // including table2's post-overwrite columns.
+    Assertions.assertEquals(
+        Lists.newArrayList("payload", "size"), columnNames(batchById.get(table1.id()).columns()));
+    Assertions.assertEquals(
+        Lists.newArrayList("occurred_on", "amount"),
+        columnNames(batchById.get(table2.id()).columns()));
+  }
+
+  private void assertSameColumns(
+      List<ColumnEntity> expected, List<ColumnEntity> actual, String tableName) {
+    Assertions.assertEquals(expected.size(), actual.size(), "column count of " + tableName);
+    for (int i = 0; i < expected.size(); i++) {
+      Assertions.assertEquals(
+          expected.get(i).id(), actual.get(i).id(), "column id of " + tableName);
+      Assertions.assertEquals(
+          expected.get(i).name(), actual.get(i).name(), "column name of " + tableName);
+      Assertions.assertEquals(
+          expected.get(i).position(), actual.get(i).position(), "position of " + tableName);
+    }
+  }
+
+  private List<String> columnNames(List<ColumnEntity> columns) {
+    return columns.stream().map(ColumnEntity::name).collect(Collectors.toList());
+  }
+
+  private ColumnEntity column(String name, int position, Type dataType) {
+    return ColumnEntity.builder()
+        .withId(RandomIdGenerator.INSTANCE.nextId())
+        .withName(name)
+        .withPosition(position)
+        .withComment("")
+        .withDataType(dataType)
+        .withNullable(true)
+        .withAutoIncrement(false)
+        .withAuditInfo(AUDIT_INFO)
+        .build();
+  }
+
+  private TableEntity tableWithColumns(
+      Namespace namespace, long tableId, String name, ColumnEntity... columns) {
+    return TableEntity.builder()
+        .withId(tableId)
+        .withName(name)
+        .withNamespace(namespace)
+        .withAuditInfo(AUDIT_INFO)
+        .withColumns(Lists.newArrayList(columns))
+        .build();
   }
 }

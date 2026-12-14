@@ -995,39 +995,64 @@ public class TestTableMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
-  public void testBatchGetTableByIdentifierDoesNotIncludeColumns() throws IOException {
+  public void testBatchGetTableByIdentifierIncludesColumns() throws IOException {
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, catalogName);
     createAndInsertSchema(metalakeName, catalogName, schemaName);
 
-    ColumnEntity column = column("col1", Types.IntegerType.get());
+    ColumnEntity column = column("col1", 0, Types.IntegerType.get());
+    ColumnEntity secondColumn = column("col2", 1, Types.StringType.get());
     TableEntity table =
         TableEntity.builder()
             .withId(RandomIdGenerator.INSTANCE.nextId())
             .withName("table_with_columns")
             .withNamespace(NamespaceUtil.ofTable(metalakeName, catalogName, schemaName))
-            .withColumns(List.of(column))
+            .withColumns(List.of(column, secondColumn))
             .withAuditInfo(AUDIT_INFO)
             .build();
     TableMetaService.getInstance().insertTable(table, false);
 
-    // Verify getTableByIdentifier (single-get path) returns columns
-    TableEntity singleGetResult =
-        TableMetaService.getInstance()
-            .getTableByIdentifier(
-                NameIdentifier.of(metalakeName, catalogName, schemaName, "table_with_columns"));
-    Assertions.assertEquals(1, singleGetResult.columns().size());
-
-    // batchGetTableByIdentifier does not fetch columns (separate table_column_meta table)
     NameIdentifier tableIdent =
         NameIdentifier.of(metalakeName, catalogName, schemaName, "table_with_columns");
+
+    // The batch result is cached by RelationalEntityStore#batchGet, so it has to be the entity that
+    // a point read returns. Comparing the two keeps them from drifting apart again.
+    TableEntity singleGetResult = TableMetaService.getInstance().getTableByIdentifier(tableIdent);
+    Assertions.assertEquals(2, singleGetResult.columns().size());
+
     List<TableEntity> results =
         TableMetaService.getInstance().batchGetTableByIdentifier(List.of(tableIdent));
 
     Assertions.assertEquals(1, results.size());
-    Assertions.assertTrue(
-        results.get(0).columns().isEmpty(),
-        "batchGetTableByIdentifier does not fetch columns from table_column_meta");
+    compareTwoColumns(singleGetResult.columns(), results.get(0).columns());
+  }
+
+  @TestTemplate
+  public void testBatchGetTableByIdentifierKeepsTableWithoutColumns() throws IOException {
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, catalogName);
+    createAndInsertSchema(metalakeName, catalogName, schemaName);
+
+    // A table that genuinely has no columns must still come back from a batch read, with an empty
+    // column list rather than a failure: the aggregate left-joins the column rows.
+    TableEntity table =
+        TableEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("table_without_columns")
+            .withNamespace(NamespaceUtil.ofTable(metalakeName, catalogName, schemaName))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    TableMetaService.getInstance().insertTable(table, false);
+
+    List<TableEntity> results =
+        TableMetaService.getInstance()
+            .batchGetTableByIdentifier(
+                List.of(
+                    NameIdentifier.of(
+                        metalakeName, catalogName, schemaName, "table_without_columns")));
+
+    Assertions.assertEquals(1, results.size());
+    Assertions.assertTrue(results.get(0).columns().isEmpty());
   }
 
   private void compareTwoColumns(
@@ -1161,10 +1186,14 @@ public class TestTableMetaService extends TestJDBCBackend {
   }
 
   private ColumnEntity column(String name, Type dataType) {
+    return column(name, 0, dataType);
+  }
+
+  private ColumnEntity column(String name, int position, Type dataType) {
     return ColumnEntity.builder()
         .withId(RandomIdGenerator.INSTANCE.nextId())
         .withName(name)
-        .withPosition(0)
+        .withPosition(position)
         .withDataType(dataType)
         .withNullable(true)
         .withAutoIncrement(false)
