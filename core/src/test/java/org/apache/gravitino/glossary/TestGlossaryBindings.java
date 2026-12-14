@@ -795,12 +795,12 @@ class TestGlossaryBindings extends TestJDBCBackend {
     MetadataObject view = MetadataObjects.parse(output.parent(), MetadataObject.Type.VIEW);
     assertThrows(
         ForbiddenException.class,
-        () -> as("viewerWithTableRead", () -> views.listTargetTermNames(LAKE, view, "id", null)));
+        () -> as("glossaryOnlyAdmin", () -> views.listTargetTermNames(LAKE, view, "id", null)));
     assertThrows(
         ForbiddenException.class,
         () ->
             as(
-                "tableAdmin",
+                "glossaryOnlyAdmin",
                 () -> views.associateTerms(LAKE, view, "id", new String[] {"Hidden"}, null)));
     Mockito.verifyNoInteractions(catalogs);
   }
@@ -2026,6 +2026,21 @@ class TestGlossaryBindings extends TestJDBCBackend {
             as(
                 "tableAdmin",
                 () -> manager.associateTerms(LAKE, output, new String[] {"AuthApproved"}, null)));
+    GlossaryTermViews viewTerms = new GlossaryTermViews(manager);
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "tableAdmin",
+                () ->
+                    viewTerms.associateTerms(
+                        LAKE, viewObj, "id", new String[] {"AuthApproved"}, null)));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "viewerWithTableRead",
+                () -> viewTerms.listTargetTermNames(LAKE, viewObj, "id", null)));
     assertArrayEquals(
         new String[] {"AuthApproved"},
         as(
