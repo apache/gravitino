@@ -180,8 +180,10 @@ shadow-plugin = "8.1.1"
 kerby = "2.1.2"
 # Transitive of kerb-admin; raised above the 3.8.8.Final that kerb-admin brings in.
 xnio = "3.8.17.Final"
-# Netty is a transitive dependency of the AWS SDK (Glue catalog); the BOM keeps all modules on one patch.
-netty = "4.1.140.Final"
+# Netty is a transitive dependency of the AWS SDK (Glue catalog), Hadoop/Hive (Hive metastore libs) and
+# lance-core (Arrow); the BOM and constraints keep all modules on one patch. The verifyNettyVersions task
+# fails the build when a module that ships Netty resolves another version.
+netty = "4.1.142.Final"
 node-plugin = "7.0.1"
 commons-cli = "1.2"
 commons-cli-new = "1.9.0"
@@ -252,6 +254,8 @@ guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 kerby-core = { group = "org.apache.kerby", name = "kerb-core", version.ref = "kerby"}
 netty-bom = { group = "io.netty", name = "netty-bom", version.ref = "netty" }
+netty-buffer = { group = "io.netty", name = "netty-buffer", version.ref = "netty" }
+netty-common = { group = "io.netty", name = "netty-common", version.ref = "netty" }
 xnio-api = { group = "org.jboss.xnio", name = "xnio-api", version.ref = "xnio" }
 kerby-simplekdc = { group = "org.apache.kerby", name = "kerb-simplekdc", version.ref = "kerby"}
 lombok = { group = "org.projectlombok", name = "lombok", version.ref = "lombok" }
