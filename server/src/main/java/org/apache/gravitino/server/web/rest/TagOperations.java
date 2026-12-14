@@ -468,7 +468,7 @@ public class TagOperations {
           () -> {
             checkVisibleTag(metalake, tagName);
             tagDispatcher.removePolicyFromTag(metalake, tagName, policyName);
-            return Utils.ok(new BaseResponse());
+            return Response.ok(new BaseResponse()).build();
           });
     } catch (Exception e) {
       return ExceptionHandlers.handleTagException(OperationType.REMOVE, tagName, metalake, e);

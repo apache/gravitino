@@ -25,6 +25,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import java.io.IOException;
@@ -55,7 +56,6 @@ import org.apache.gravitino.dto.requests.TagCreateRequest;
 import org.apache.gravitino.dto.requests.TagUpdateRequest;
 import org.apache.gravitino.dto.requests.TagUpdatesRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
-import org.apache.gravitino.dto.responses.BaseResponse;
 import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.ErrorConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
@@ -313,13 +313,17 @@ public class TestTagOperations extends BaseOperationsTest {
     Mockito.verify(tagManager)
         .addPolicyForTag(metalake, tagName, policyName, AllValuesSelector.get());
 
-    Response removeResponse =
+    MediaType responseType = MediaType.valueOf("application/vnd.gravitino.v1+json");
+    try (Response removeResponse =
         target(tagPath(metalake) + "/" + tagName + "/policies/" + policyName)
-            .request(MediaType.APPLICATION_JSON_TYPE)
-            .accept("application/vnd.gravitino.v1+json")
-            .delete();
-    Assertions.assertEquals(Response.Status.OK.getStatusCode(), removeResponse.getStatus());
-    Assertions.assertEquals(0, removeResponse.readEntity(BaseResponse.class).getCode());
+            .request(responseType)
+            .delete()) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), removeResponse.getStatus());
+      Assertions.assertEquals(responseType, removeResponse.getMediaType());
+      JsonNode code = removeResponse.readEntity(JsonNode.class).path("code");
+      Assertions.assertTrue(code.isInt());
+      Assertions.assertEquals(0, code.intValue());
+    }
     Mockito.verify(tagManager).removePolicyFromTag(metalake, tagName, policyName);
   }
 

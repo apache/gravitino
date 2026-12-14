@@ -618,14 +618,18 @@ class TestPolicyOperationUrlEncoding(unittest.TestCase):
                 self.assertIn(_ENCODED_PATH_TRAVERSAL, url)
                 self.assertIn(_ENCODED_QUERY_INJECTION, url)
 
-    def test_disassociate_policy_from_tag_rejects_invalid_acknowledgements(self):
+    def test_disassociate_policy_from_tag_rejects_invalid_acknowledgements(
+        self,
+    ):
         for body in ({"code": 1}, {"code": False}, {}, []):
             with self.subTest(body=body):
                 client = AsyncMock()
                 client.delete.return_value = httpx.Response(200, json=body)
                 op = PlainRESTClientPolicyOperation(METALAKE, client)
                 with self.assertRaises(GravitinoException):
-                    asyncio.run(op.disassociate_policy_from_tag("tag", "policy"))
+                    asyncio.run(
+                        op.disassociate_policy_from_tag("tag", "policy")
+                    )
 
     def test_list_tags_for_policy_encodes_policy_name(self):
         client = _make_mock_client({"associations": [{"tag": {}}]})

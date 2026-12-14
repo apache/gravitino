@@ -82,7 +82,8 @@ class PlainRESTClientPolicyOperation(PolicyOperation):
             code = payload.get("code") if isinstance(payload, dict) else None
             if (
                 response.status_code != 200
-                or type(code) is not int
+                or not isinstance(code, int)
+                or isinstance(code, bool)
                 or code != 0
             ):
                 raise GravitinoException(

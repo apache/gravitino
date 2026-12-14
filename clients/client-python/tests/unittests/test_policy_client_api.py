@@ -567,18 +567,19 @@ class TestPolicyClientAPI(unittest.TestCase):
     def test_gravitino_remove_policy_from_tag(self, *mock_method) -> None:
         client = self._client()
 
-        with patch(
-            "gravitino.utils.http_client.build_opener",
-            return_value=self._opener_returning(200, b'{"code":0}'),
-        ) as mock_build_opener:
-            self.assertIsNone(client.remove_policy_from_tag("tagA", "policyA"))
-            request = mock_build_opener.return_value.open.call_args.args[0]
-            self.assertEqual("DELETE", request.get_method())
-            self.assertEqual(
-                "http://localhost:9090/api/metalakes/metalake_demo/tags/tagA"
-                "/policies/policyA",
-                request.full_url,
-            )
+        for status, body in ((200, b'{"code":0}'), (204, b"")):
+            with self.subTest(status=status), patch(
+                "gravitino.utils.http_client.build_opener",
+                return_value=self._opener_returning(status, body),
+            ) as mock_build_opener:
+                self.assertIsNone(client.remove_policy_from_tag("tagA", "policyA"))
+                request = mock_build_opener.return_value.open.call_args.args[0]
+                self.assertEqual("DELETE", request.get_method())
+                self.assertEqual(
+                    "http://localhost:9090/api/metalakes/metalake_demo/tags/tagA"
+                    "/policies/policyA",
+                    request.full_url,
+                )
 
     def test_gravitino_add_policy_for_tag_no_such_policy(self, *mock_method) -> None:
         error_body = (
