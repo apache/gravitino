@@ -62,6 +62,7 @@ import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper
 import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.po.KnowledgeBaseArticlePO;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
+import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ArticleIdentityAndStatus;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ExpectedRevision;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.NameConflictException;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ScopedArticle;
@@ -491,36 +492,64 @@ public final class ArticleManager {
   }
 
   /** A page of live Term names for editing an Article's bindings. */
-  public record TermNamePage(List<String> names, @Nullable String nextCursor) {}
+  public record TermNamePage(List<String> names, boolean hasMore) {}
 
   /** Lists bound Term names for a caller authorized to edit the Article. */
-  public TermNamePage listTermNamesForEdit(
-      String metalake, String name, int limit, @Nullable String cursor) {
+  public TermNamePage listTermNamesForEdit(String metalake, String name, int limit, int offset) {
     return list(
         OperationType.LIST_ARTICLE_TERMS,
         requested(metalake, name),
         () -> {
-          ArticleTerms.checkLimit(limit);
-          Long after = cursor == null ? null : Long.valueOf(cursor);
-          Preconditions.checkArgument(after == null || after >= 0, "cursor must not be negative");
-          NameIdentifier ident = ident(metalake, name);
-          return readArticle(
-              ident,
-              () -> articles.getIdentityAndStatus(ident),
-              (access, current) -> access.requireEdit(ident, current.articleId(), current.status()),
+          ArticleTerms.checkPage(limit, offset);
+          return editorBindingPage(
+              metalake,
+              name,
               current -> {
                 var rows =
                     SessionUtils.getWithoutCommit(
                         KnowledgeBaseArticleMapper.class,
                         mapper ->
                             mapper.boundTerms(
-                                current.metalakeId(), current.articleId(), after, limit + 1));
+                                current.metalakeId(),
+                                current.articleId(),
+                                null,
+                                limit + 1,
+                                offset));
                 return new TermNamePage(
                     rows.stream().limit(limit).map(GlossaryTermPO::getName).toList(),
-                    rows.size() > limit ? Long.toString(rows.get(limit - 1).getTermId()) : null);
+                    rows.size() > limit);
               });
         },
         page -> page.names().size());
+  }
+
+  /** Lists identifiers of all live bound assets for an Article editor. */
+  public AssetBindingPage listAssetIdentifiersForEdit(
+      String metalake, String name, int limit, int offset) {
+    return list(
+        OperationType.LIST_ARTICLE_ASSETS,
+        requested(metalake, name),
+        () -> {
+          ArticleTerms.checkPage(limit, offset);
+          return editorBindingPage(
+              metalake,
+              name,
+              current ->
+                  new ArticleAssets(metalake, authorizationEnabled)
+                      .identifiersForEdit(
+                          current.metalakeId(), current.articleId(), limit, offset));
+        },
+        page -> page.objects().size());
+  }
+
+  private <T> T editorBindingPage(
+      String metalake, String name, Function<ArticleIdentityAndStatus, T> page) {
+    NameIdentifier ident = ident(metalake, name);
+    return readArticle(
+        ident,
+        () -> articles.getIdentityAndStatus(ident),
+        (access, current) -> access.requireEdit(ident, current.articleId(), current.status()),
+        page);
   }
 
   /** Lists the requested window of live, readable assets in stable binding order. */
@@ -671,12 +700,15 @@ public final class ArticleManager {
             ident,
             plan == null ? (authorizationEnabled ? Set.of() : null) : plan.named().keySet(),
             termPlan == null ? Set.of() : termPlan.targets(),
-            lake -> assetPlan == null ? Set.of() : assets.lock(lake, assetPlan),
+            lake -> assetPlan == null ? Set.of() : assets.lockTargets(assetPlan),
             state -> {
               KnowledgeBaseArticleEntity before = state.article();
               requireEdit(metalake, before);
               if (originalId != null && !originalId.equals(before.id())) {
                 throw new ArticleRevisionConflictException("Article %s was replaced", ident);
+              }
+              if (assetPlan != null) {
+                assets.checkEdits(state.metalakeId(), assetPlan, before.bindings());
               }
               Set<Long> desired =
                   plan == null
