@@ -216,7 +216,7 @@ public class MaintenanceJobManager {
    * @throws ForbiddenException when the submitter lacks {@code RUN_JOB} / {@code USE_JOB_TEMPLATE}
    *     (or ownership alternatives in the expression)
    */
-  void requireRunJobPrivilege(String metalake) {
+  private void requireRunJobPrivilege(String metalake) {
     String template = MaintenanceJobTemplates.ICEBERG_MAINTENANCE_TEMPLATE;
     Map<Entity.EntityType, NameIdentifier> metadataContext =
         ImmutableMap.of(
