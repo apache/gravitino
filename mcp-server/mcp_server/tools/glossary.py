@@ -53,6 +53,8 @@ def load_glossary_tools(mcp: FastMCP):
 
         For a TABLE or COLUMN binding, pass catalog, schema and name to
         get_table_metadata_details as catalog_name, schema_name and table_name.
+        For a VIEW, use load_view with catalog_name, schema_name and view_name.
+        The optional column field identifies the exact output name, including dots.
         For a metric, pass them to load_semantic_model as catalog_name, schema_name
         and semantic_model_name, then find the named metric. Use the same metalake.
         These reads require their own privileges. Cite the terms and definitions you used.
@@ -100,7 +102,8 @@ def load_glossary_tools(mcp: FastMCP):
         """List all visible object and metric bindings of an APPROVED term.
 
         Filter by kind (IMPLEMENTED_BY or USED_BY) and object types such as TABLE,
-        COLUMN or SEMANTIC_MODEL. Reading the bound data requires the usual privileges.
+        COLUMN or SEMANTIC_MODEL. COLUMN includes view outputs, returned as VIEW
+        with a column field. Reading the bound data requires the usual privileges.
         """
         return await _glossary(ctx).list_metadata_by_term(term, kind, types)
 
@@ -110,8 +113,8 @@ def load_glossary_tools(mcp: FastMCP):
     ) -> str:
         """List readable APPROVED terms for a qualified metadata object.
 
-        Tables include visible column terms and semantic models include visible metric
-        terms. Other objects, including views, return their direct terms.
+        Tables and views include visible column terms. Semantic models include
+        visible metric terms. Other objects return their direct terms.
         """
         return await _glossary(ctx).list_terms_for_metadata(
             metadata_full_name, metadata_type

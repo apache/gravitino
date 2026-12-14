@@ -49,6 +49,7 @@ import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityAlreadyExistsException;
+import org.apache.gravitino.EntityFieldLimits;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -102,6 +103,7 @@ import org.apache.gravitino.storage.relational.service.MetadataObjectService;
 import org.apache.gravitino.storage.relational.service.MetalakeMetaService;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
 import org.apache.gravitino.storage.relational.service.UserMetaService;
+import org.apache.gravitino.storage.relational.service.ViewMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.MetadataObjectUtil;
@@ -586,7 +588,8 @@ public final class GlossaryManager {
   }
 
   /**
-   * Binds and unbinds glossary terms on an Implemented-by metadata object atomically.
+   * Binds and unbinds glossary terms on an Implemented-by metadata object atomically. A COLUMN
+   * write always targets a table column. View outputs require an explicit view and name.
    *
    * <p>Locks the live endpoint chain first, then all requested term rows in ascending ID order.
    * Each term is authorized independently using the term-editor path (any status) or the
@@ -608,6 +611,19 @@ public final class GlossaryManager {
     Preconditions.checkArgument(object != null, "Bound object cannot be null");
     TargetType targetType = TargetType.fromMetadataObjectType(object.type());
     return associateTargetTerms(metalake, object, targetType, null, termsToAdd, termsToRemove);
+  }
+
+  String[] associateViewColumnTerms(
+      String metalake,
+      MetadataObject view,
+      String column,
+      @Nullable String[] termsToAdd,
+      @Nullable String[] termsToRemove) {
+    Preconditions.checkArgument(
+        view != null && view.type() == MetadataObject.Type.VIEW, "Expected a view");
+    Preconditions.checkArgument(StringUtils.isNotBlank(column), "View column name cannot be blank");
+    return associateTargetTerms(
+        metalake, view, TargetType.VIEW_COLUMN, column, termsToAdd, termsToRemove);
   }
 
   /**
@@ -865,7 +881,7 @@ public final class GlossaryManager {
       String metalake,
       MetadataObject targetObject,
       TargetType targetType,
-      @Nullable String metricName,
+      @Nullable String childName,
       @Nullable String[] termsToAdd,
       @Nullable String[] termsToRemove) {
     Preconditions.checkState(
@@ -878,7 +894,8 @@ public final class GlossaryManager {
       throw new ForbiddenException(
           "Caller lacks permission to modify bindings on %s", targetObject.fullName());
     }
-    BindingEndpoint endpoint = prepareEndpoint(metalake, targetObject);
+    // Keep the requested type on retries, even if a view has replaced a table of the same name.
+    BindingEndpoint endpoint = prepareEndpoint(metalake, targetObject, targetType);
     return SessionUtils.doWithCommitAndFetchResult(
         GlossaryTermBindingMapper.class,
         ignoredMapper -> {
@@ -900,7 +917,8 @@ public final class GlossaryManager {
           }
           long metalakeId = endpoint.ids().namespaceIds()[0];
           long targetId =
-              resolveTargetId(endpoint.ids().entityId(), targetObject, targetType, metricName);
+              resolveTargetId(endpoint.ids().entityId(), targetObject, targetType, childName);
+          String output = viewColumnName(endpoint, targetType, targetObject, childName);
           GlossaryAccess termAccess = GlossaryAccess.forRequest(metalake, authorizationEnabled);
 
           Map<String, String> requestedOrder = new LinkedHashMap<>();
@@ -944,7 +962,8 @@ public final class GlossaryManager {
             addKeys.removeAll(common);
             removeKeys.removeAll(common);
 
-            Set<Long> currentlyBound = BINDINGS.listTermIds(metalakeId, targetType, targetId);
+            Set<Long> currentlyBound =
+                BINDINGS.listTermIds(metalakeId, targetType, targetId, output);
             Set<Long> toAddIds = new TreeSet<>();
             for (String key : addKeys) {
               long id = lockedByKey.get(key).id();
@@ -976,10 +995,10 @@ public final class GlossaryManager {
                   after,
                   () -> {
                     if (isAdd) {
-                      BINDINGS.add(metalakeId, termId, targetType, targetId);
+                      BINDINGS.add(metalakeId, termId, targetType, targetId, output);
                     } else {
                       Preconditions.checkState(
-                          BINDINGS.remove(termId, targetType, targetId),
+                          BINDINGS.remove(termId, targetType, targetId, output),
                           "Failed to remove binding for locked glossary term %s",
                           termId);
                     }
@@ -989,7 +1008,7 @@ public final class GlossaryManager {
             }
           }
 
-          Set<Long> finalBoundIds = BINDINGS.listTermIds(metalakeId, targetType, targetId);
+          Set<Long> finalBoundIds = BINDINGS.listTermIds(metalakeId, targetType, targetId, output);
           if (finalBoundIds.isEmpty() || termAccess.lakeViewDenied()) {
             return new String[0];
           }
@@ -1010,32 +1029,25 @@ public final class GlossaryManager {
   <R> R readTargetTerms(
       String metalake,
       MetadataObject targetObject,
-      @Nullable String metricName,
+      @Nullable String childName,
       boolean children,
       boolean includeDomains,
       @Nullable GlossaryTerm.Status status,
       Function<BoundTerms, R> project) {
+    TargetType requestedType = requestedType(targetObject, childName);
     boolean model = targetObject.type() == MetadataObject.Type.SEMANTIC_MODEL;
     Preconditions.checkArgument(
-        metricName == null || (model && StringUtils.isNotBlank(metricName)),
-        "Expected a semantic model and a nonblank metric name");
-    Preconditions.checkArgument(
         !children
-            || (metricName == null && (model || targetObject.type() == MetadataObject.Type.TABLE)),
-        "Only tables and semantic models support children");
-    TargetType targetType =
-        metricName != null
-            ? TargetType.METRIC
-            : TargetType.fromMetadataObjectType(targetObject.type());
+            || (childName == null
+                && (model
+                    || targetObject.type() == MetadataObject.Type.TABLE
+                    || targetObject.type() == MetadataObject.Type.VIEW)),
+        "Only tables, views and semantic models support children");
     Preconditions.checkState(
         !SqlSessions.hasActiveSession(),
         "A snapshot read must start outside an active SQL session");
-    if (!GlossaryBindingAccess.forRequest(metalake, authorizationEnabled)
-        .canReadTarget(targetObject)) {
-      throw new ForbiddenException(
-          "Caller lacks read access to target %s", targetObject.fullName());
-    }
-    BindingEndpoint endpoint = prepareEndpoint(metalake, targetObject);
+    BindingEndpoint endpoint = prepareReadEndpoint(metalake, targetObject, requestedType);
+    TargetType targetType = bindingType(requestedType, endpoint);
     return SqlSessions.readSnapshot(
         () -> {
           NamespacedEntityId ids;
@@ -1055,10 +1067,8 @@ public final class GlossaryManager {
                 "Caller lacks read access to target %s", targetObject.fullName());
           }
           long metalakeId = ids.namespaceIds()[0];
-          long targetId =
-              metricName == null
-                  ? ids.entityId()
-                  : resolveTargetId(ids.entityId(), targetObject, targetType, metricName);
+          String output = viewColumnName(endpoint, targetType, targetObject, childName);
+          long targetId = resolveTargetId(ids.entityId(), targetObject, targetType, childName);
           GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
           if (access.lakeViewDenied()) {
             return project.apply(new BoundTerms(metalakeId, access, List.of(), Map.of()));
@@ -1069,6 +1079,7 @@ public final class GlossaryManager {
                   metalakeId,
                   targetType,
                   targetId,
+                  output,
                   children,
                   includeDomains,
                   status,
@@ -1082,13 +1093,23 @@ public final class GlossaryManager {
       long metalakeId,
       TargetType targetType,
       long targetId,
+      String output,
       boolean children,
       boolean includeDomains,
       @Nullable GlossaryTerm.Status status,
       GlossaryAccess access) {
     Set<Long> direct = new HashSet<>();
     Map<Long, Set<Long>> byChild = new HashMap<>();
-    if (children) {
+    Map<String, Set<Long>> viewOutputs = new TreeMap<>();
+    if (children && targetType == TargetType.VIEW) {
+      direct.addAll(BINDINGS.listTermIds(metalakeId, targetType, targetId));
+      for (GlossaryTermBindingPO row :
+          BINDINGS.listByTargets(metalakeId, TargetType.VIEW_COLUMN, List.of(targetId))) {
+        viewOutputs
+            .computeIfAbsent(row.getViewColumnName(), ignored -> new HashSet<>())
+            .add(row.getTermId());
+      }
+    } else if (children) {
       List<GlossaryTermBindingPO> rows =
           SessionUtils.getWithoutCommit(
               GlossaryTermBindingMapper.class,
@@ -1106,10 +1127,11 @@ public final class GlossaryManager {
         }
       }
     } else {
-      direct.addAll(BINDINGS.listTermIds(metalakeId, targetType, targetId));
+      direct.addAll(BINDINGS.listTermIds(metalakeId, targetType, targetId, output));
     }
     Set<Long> termIds = new HashSet<>(direct);
     byChild.values().forEach(termIds::addAll);
+    viewOutputs.values().forEach(termIds::addAll);
     Map<Long, GlossaryTermEntity> visible = new HashMap<>();
     for (GlossaryTermEntity term :
         terms.listTermsByIds(NamespaceUtil.ofGlossaryTerm(metalake), metalakeId, termIds)) {
@@ -1117,11 +1139,16 @@ public final class GlossaryManager {
         visible.put(term.id(), includeDomains ? visibleDomains(term, access) : term);
       }
     }
-    return new BoundTerms(
-        metalakeId,
-        access,
-        sortedVisibleTerms(direct, visible),
-        visibleChildTerms(targetType, byChild, visible));
+    Map<String, List<GlossaryTermEntity>> childTerms =
+        visibleChildTerms(targetType, byChild, visible);
+    viewOutputs.forEach(
+        (name, ids) -> {
+          List<GlossaryTermEntity> matches = sortedVisibleTerms(ids, visible);
+          if (!matches.isEmpty()) {
+            childTerms.put(name, matches);
+          }
+        });
+    return new BoundTerms(metalakeId, access, sortedVisibleTerms(direct, visible), childTerms);
   }
 
   private static Map<String, List<GlossaryTermEntity>> visibleChildTerms(
@@ -1173,6 +1200,7 @@ public final class GlossaryManager {
     }
     Set<TargetType> allowed = EnumSet.noneOf(TargetType.class);
     if (kind == null || kind == TermBinding.Kind.IMPLEMENTED_BY) {
+      allowed.add(TargetType.VIEW_COLUMN);
       for (MetadataObject.Type type : TermBinding.IMPLEMENTED_BY_TYPES) {
         allowed.add(TargetType.fromMetadataObjectType(type));
       }
@@ -1184,6 +1212,9 @@ public final class GlossaryManager {
       Set<TargetType> requested = EnumSet.noneOf(TargetType.class);
       for (MetadataObject.Type type : types) {
         requested.add(TargetType.fromMetadataObjectType(type));
+        if (type == MetadataObject.Type.COLUMN) {
+          requested.add(TargetType.VIEW_COLUMN);
+        }
         if (type == MetadataObject.Type.SEMANTIC_MODEL) {
           requested.add(TargetType.METRIC);
         }
@@ -1195,12 +1226,19 @@ public final class GlossaryManager {
 
   record ResolvedBinding(long termId, TermBinding binding) {}
 
+  // A view and all of its outputs share the same lookup and authorization identity.
+  private static TargetType resolutionType(TargetType type) {
+    return type == TargetType.VIEW_COLUMN ? TargetType.VIEW : type;
+  }
+
   static List<ResolvedBinding> resolveBindings(
       List<GlossaryTermBindingPO> rows, GlossaryBindingAccess objectAccess) {
-    Map<TargetType, List<Long>> idsByType = new EnumMap<>(TargetType.class);
+    Map<TargetType, Set<Long>> idsByType = new EnumMap<>(TargetType.class);
     for (GlossaryTermBindingPO row : rows) {
       idsByType
-          .computeIfAbsent(TargetType.valueOf(row.getTargetType()), ignored -> new ArrayList<>())
+          .computeIfAbsent(
+              resolutionType(TargetType.valueOf(row.getTargetType())),
+              ignored -> new LinkedHashSet<>())
           .add(row.getTargetId());
     }
 
@@ -1208,14 +1246,15 @@ public final class GlossaryManager {
     Map<Long, SemanticModelMetricPO> metricsById = new HashMap<>();
     Map<Long, MetadataObject> semanticModelsById = new HashMap<>();
 
-    for (Map.Entry<TargetType, List<Long>> entry : idsByType.entrySet()) {
+    for (Map.Entry<TargetType, Set<Long>> entry : idsByType.entrySet()) {
       TargetType type = entry.getKey();
       if (type == TargetType.METRIC) {
         Set<Long> modelIds = new LinkedHashSet<>();
         List<SemanticModelMetricPO> metrics =
             SessionUtils.getWithoutCommit(
                 SemanticModelMetricMapper.class,
-                mapper -> mapper.listSemanticModelMetricsByMetricIds(entry.getValue()));
+                mapper ->
+                    mapper.listSemanticModelMetricsByMetricIds(List.copyOf(entry.getValue())));
         for (SemanticModelMetricPO metric : metrics) {
           metricsById.put(metric.metricId(), metric);
           modelIds.add(metric.semanticModelId());
@@ -1229,7 +1268,7 @@ public final class GlossaryManager {
         objectsByType.put(
             type,
             MetadataObjectService.resolveMetadataObjects(
-                type.toMetadataObjectType(), entry.getValue()));
+                type.toMetadataObjectType(), List.copyOf(entry.getValue())));
       }
     }
 
@@ -1257,12 +1296,17 @@ public final class GlossaryManager {
                   row.getTermId(), TermBinding.usedBy(modelObj, metricPO.metricName())));
         }
       } else {
-        MetadataObject obj = objectsByType.getOrDefault(type, Map.of()).get(row.getTargetId());
+        MetadataObject obj =
+            objectsByType.getOrDefault(resolutionType(type), Map.of()).get(row.getTargetId());
         if (obj != null) {
           if (type != TargetType.COLUMN) {
             objectAccess.registerTarget(obj, row.getTargetId());
           }
-          result.add(new ResolvedBinding(row.getTermId(), TermBinding.implementedBy(obj)));
+          TermBinding binding =
+              type == TargetType.VIEW_COLUMN
+                  ? TermBinding.implementedByViewColumn(obj, row.getViewColumnName())
+                  : TermBinding.implementedBy(obj);
+          result.add(new ResolvedBinding(row.getTermId(), binding));
         }
       }
     }
@@ -1291,9 +1335,113 @@ public final class GlossaryManager {
         env::entityStore);
   }
 
+  private BindingEndpoint prepareReadEndpoint(
+      String metalake, MetadataObject object, TargetType requested) {
+    GlossaryBindingAccess access = GlossaryBindingAccess.forRequest(metalake, authorizationEnabled);
+    boolean canUseObject = access.canReadTarget(object);
+    if (object.type() == MetadataObject.Type.COLUMN) {
+      // COLUMN does not encode its parent type. Check access before loading a catalog,
+      // then enforce the selected parent again using its snapshot identity.
+      MetadataObject view = MetadataObjects.parse(object.parent(), MetadataObject.Type.VIEW);
+      if (canUseObject || access.canReadTarget(view)) {
+        BindingEndpoint endpoint = registeredColumnEndpoint(metalake, object, view, canUseObject);
+        if (endpoint != null) {
+          // If the table check failed, the view check already passed above.
+          if (endpoint.type() == EntityType.COLUMN || !canUseObject || access.canReadTarget(view)) {
+            return endpoint;
+          }
+          canUseObject = false;
+        }
+      }
+    }
+    if (!canUseObject) {
+      throw new ForbiddenException("Caller lacks read access to target %s", object.fullName());
+    }
+    // The column probe already ruled out a registered target.
+    return object.type() == MetadataObject.Type.COLUMN
+        ? importEndpoint(metalake, object, EntityType.COLUMN)
+        : prepareEndpoint(metalake, object, requested);
+  }
+
+  @Nullable
+  private static BindingEndpoint registeredColumnEndpoint(
+      String metalake, MetadataObject column, MetadataObject view, boolean canUseTable) {
+    RelationalEntityStoreIdResolver resolver = new RelationalEntityStoreIdResolver();
+    try {
+      NameIdentifier table;
+      if (canUseTable) {
+        // Resolve a registered table column in one pass. Its canonical parent already
+        // includes any physical table name mapping made by the catalog.
+        NameIdentifier ident = canonicalTarget(metalake, column);
+        try {
+          return new BindingEndpoint(
+              ident, EntityType.COLUMN, resolver.getEntityIds(ident, EntityType.COLUMN));
+        } catch (NoSuchEntityException missingColumn) {
+          table = NameIdentifier.of(ident.namespace().levels());
+        }
+      } else {
+        table = canonicalTarget(metalake, GlossaryBindingAccess.normalizeTarget(column));
+      }
+      // A registered table wins even when it lacks this column.
+      resolver.getEntityId(table, EntityType.TABLE);
+      return null;
+    } catch (NoSuchEntityException missingTable) {
+      NameIdentifier ident = canonicalTarget(metalake, view);
+      try {
+        return new BindingEndpoint(
+            ident, EntityType.VIEW, resolver.getEntityIds(ident, EntityType.VIEW));
+      } catch (NoSuchEntityException missingView) {
+        // Preserve cold registration for table columns only.
+        return null;
+      }
+    } catch (NotFoundException missing) {
+      throw missingTarget(column, missing);
+    }
+  }
+
+  private static TargetType requestedType(MetadataObject object, @Nullable String childName) {
+    Preconditions.checkArgument(object != null, "Bound object cannot be null");
+    if (childName == null) {
+      return TargetType.fromMetadataObjectType(object.type());
+    }
+    Preconditions.checkArgument(StringUtils.isNotBlank(childName), "Child name cannot be blank");
+    return switch (object.type()) {
+      case VIEW -> TargetType.VIEW_COLUMN;
+      case SEMANTIC_MODEL -> TargetType.METRIC;
+      default -> throw new IllegalArgumentException("Expected a view or semantic model");
+    };
+  }
+
+  private static TargetType bindingType(TargetType requested, BindingEndpoint endpoint) {
+    return requested == TargetType.COLUMN && endpoint.type() == EntityType.VIEW
+        ? TargetType.VIEW_COLUMN
+        : requested;
+  }
+
+  // Check the current output list only inside the read snapshot or after locking the view.
+  private static String viewColumnName(
+      BindingEndpoint endpoint,
+      TargetType type,
+      MetadataObject target,
+      @Nullable String childName) {
+    if (type != TargetType.VIEW_COLUMN) {
+      return "";
+    }
+    String output = childName == null ? target.name() : childName;
+    if (Arrays.stream(ViewMetaService.getInstance().getViewByIdentifier(endpoint.ident()).columns())
+        .noneMatch(column -> column.name().equals(output))) {
+      throw new NoSuchMetadataObjectException(
+          "View column %s does not exist in %s", output, endpoint.ident());
+    }
+    EntityFieldLimits.checkMaxLength(
+        output, EntityFieldLimits.MAX_COLUMN_NAME_LENGTH, "output column name", EntityType.VIEW);
+    return output;
+  }
+
   // A cold registration may import catalog metadata and take tree locks. Finish it before
   // opening a write transaction or read snapshot. Only the fenced identity can be written.
-  private static BindingEndpoint prepareEndpoint(String metalake, MetadataObject object) {
+  private static BindingEndpoint prepareEndpoint(
+      String metalake, MetadataObject object, TargetType requested) {
     RelationalEntityStoreIdResolver resolver = new RelationalEntityStoreIdResolver();
     EntityType type = MetadataObjectUtil.toEntityType(object);
     try {
@@ -1301,13 +1449,25 @@ public final class GlossaryManager {
       try {
         return new BindingEndpoint(ident, type, resolver.getEntityIds(ident, type));
       } catch (NoSuchEntityException missing) {
-        if (type == EntityType.CATALOG || type == EntityType.SEMANTIC_MODEL) {
+        if (type == EntityType.CATALOG
+            || type == EntityType.SEMANTIC_MODEL
+            || requested == TargetType.VIEW_COLUMN) {
           throw missing;
         }
-        MetadataObjectUtil.checkMetadataObject(metalake, object);
-        ident = canonicalTarget(metalake, object);
-        return new BindingEndpoint(ident, type, resolver.getEntityIds(ident, type));
       }
+    } catch (NotFoundException missing) {
+      throw missingTarget(object, missing);
+    }
+    return importEndpoint(metalake, object, type);
+  }
+
+  private static BindingEndpoint importEndpoint(
+      String metalake, MetadataObject object, EntityType type) {
+    try {
+      MetadataObjectUtil.checkMetadataObject(metalake, object);
+      NameIdentifier ident = canonicalTarget(metalake, object);
+      return new BindingEndpoint(
+          ident, type, new RelationalEntityStoreIdResolver().getEntityIds(ident, type));
     } catch (NotFoundException missing) {
       throw missingTarget(object, missing);
     }
