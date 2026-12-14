@@ -19,11 +19,13 @@
 in request paths, preventing path traversal and query injection attacks."""
 
 import asyncio
+import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 
+from mcp_server.client.plain.exception import GravitinoException
 from mcp_server.client.plain.plain_rest_client_catalog_operation import (
     PlainRESTClientCatalogOperation,
 )
@@ -590,17 +592,40 @@ class TestPolicyOperationUrlEncoding(unittest.TestCase):
             client.post.call_args.kwargs["json"],
         )
 
-    def test_disassociate_policy_from_tag_handles_no_content_response(self):
-        client = _make_mock_client({})
-        client.delete.return_value.status_code = 204
-        op = PlainRESTClientPolicyOperation(METALAKE, client)
-        result = asyncio.run(
-            op.disassociate_policy_from_tag(_PATH_TRAVERSAL, _QUERY_INJECTION)
-        )
-        url = _called_url(client.delete)
-        self.assertIn('"removed": true', result)
-        self.assertIn(_ENCODED_PATH_TRAVERSAL, url)
-        self.assertIn(_ENCODED_QUERY_INJECTION, url)
+    def test_disassociate_policy_from_tag_returns_confirmation(self):
+        for response in (
+            httpx.Response(200, json={"code": 0}),
+            httpx.Response(204),
+        ):
+            with self.subTest(status=response.status_code):
+                client = AsyncMock()
+                client.delete.return_value = response
+                op = PlainRESTClientPolicyOperation(METALAKE, client)
+                result = asyncio.run(
+                    op.disassociate_policy_from_tag(
+                        _PATH_TRAVERSAL, _QUERY_INJECTION
+                    )
+                )
+                self.assertEqual(
+                    {
+                        "policy": _QUERY_INJECTION,
+                        "tag": _PATH_TRAVERSAL,
+                        "removed": True,
+                    },
+                    json.loads(result),
+                )
+                url = _called_url(client.delete)
+                self.assertIn(_ENCODED_PATH_TRAVERSAL, url)
+                self.assertIn(_ENCODED_QUERY_INJECTION, url)
+
+    def test_disassociate_policy_from_tag_rejects_invalid_acknowledgements(self):
+        for body in ({"code": 1}, {"code": False}, {}, []):
+            with self.subTest(body=body):
+                client = AsyncMock()
+                client.delete.return_value = httpx.Response(200, json=body)
+                op = PlainRESTClientPolicyOperation(METALAKE, client)
+                with self.assertRaises(GravitinoException):
+                    asyncio.run(op.disassociate_policy_from_tag("tag", "policy"))
 
     def test_list_tags_for_policy_encodes_policy_name(self):
         client = _make_mock_client({"associations": [{"tag": {}}]})

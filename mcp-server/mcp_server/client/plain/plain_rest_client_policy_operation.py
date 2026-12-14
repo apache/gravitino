@@ -18,10 +18,12 @@
 import json
 
 from mcp_server.client import PolicyOperation
+from mcp_server.client.plain.exception import GravitinoException
 from mcp_server.client.plain.utils import (
     encode_path_segment,
     extract_content_from_response,
     extract_response,
+    response_content,
 )
 
 
@@ -75,11 +77,20 @@ class PlainRESTClientPolicyOperation(PolicyOperation):
             f"/tags/{encode_path_segment(tag_name)}"
             f"/policies/{encode_path_segment(policy_name)}"
         )
-        if response.status_code == 204:
-            return json.dumps(
-                {"policy": policy_name, "tag": tag_name, "removed": True}
-            )
-        return extract_response(response)
+        if response.status_code != 204:
+            payload = response_content(response)
+            code = payload.get("code") if isinstance(payload, dict) else None
+            if (
+                response.status_code != 200
+                or type(code) is not int
+                or code != 0
+            ):
+                raise GravitinoException(
+                    "Expected HTTP 200 with Gravitino code 0"
+                )
+        return json.dumps(
+            {"policy": policy_name, "tag": tag_name, "removed": True}
+        )
 
     async def list_tags_for_policy(self, policy_name: str) -> str:
         response = await self.rest_client.get(
