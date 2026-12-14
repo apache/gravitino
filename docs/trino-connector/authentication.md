@@ -102,6 +102,20 @@ user. The grant type is selected by its own property rather than by the shape of
 existing credentials keep their meaning and a client ID such as `password` is not reserved. The
 password is passed verbatim, so leading and trailing whitespace is significant.
 
+:::caution
+The `password` grant identifies one fixed user, not the person running the query. On a shared connector
+that sets `gravitino.client.oauth2.grantType=password`, every query is sent to Gravitino as
+`gravitino.client.oauth2.username` regardless of which Trino user submits it, so Gravitino-side
+per-user authorization and auditing do not reflect the actual submitter. To authorize each query as
+its own user, use [session credential forwarding](#session-credential-forwarding) with
+`gravitino.client.session.forwardUser=true` instead.
+:::
+
+The `password` grant only applies to the connector's Gravitino client. An Iceberg REST catalog
+derived from `gravitino.client.oauth2.*` is authenticated with the client credential only, so the
+connector fails at startup rather than letting that catalog run as the OAuth2 client. Set
+`gravitino.iceberg.rest-catalog.oauth2.credential` explicitly for such a catalog.
+
 ### Example: Connecting to OAuth-Protected Gravitino Server
 
 This example shows how to configure the Trino connector to connect to a Gravitino server protected by OAuth authentication.

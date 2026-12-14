@@ -79,8 +79,12 @@ For example, to submit a Spark job as the user `usera`, whose password is `pass:
 
 ```shell
 spark-sql \
+  --conf spark.plugins=org.apache.gravitino.spark.connector.plugin.GravitinoSparkPlugin \
+  --conf spark.sql.gravitino.uri=http://localhost:8090 \
+  --conf spark.sql.gravitino.metalake=my_metalake \
+  --conf spark.sql.gravitino.authType=oauth2 \
   --conf spark.sql.gravitino.oauth2.serverUri=http://localhost:8080 \
-  --conf spark.sql.gravitino.oauth2.tokenPath=/realms/gravitinorealm/protocol/openid-connect/token \
+  --conf spark.sql.gravitino.oauth2.tokenPath=realms/gravitinorealm/protocol/openid-connect/token \
   --conf spark.sql.gravitino.oauth2.credential=gravitino-client:client-secret \
   --conf spark.sql.gravitino.oauth2.grantType=password \
   --conf spark.sql.gravitino.oauth2.username=usera \
@@ -88,11 +92,20 @@ spark-sql \
   --conf spark.sql.gravitino.oauth2.scope=openid
 ```
 
+`spark.sql.gravitino.authType` defaults to `simple`, so it must be set to `oauth2` for the grant to
+be used at all. `tokenPath` is appended to `serverUri`, so it must not start with `/`.
+
 :::caution
 Passing a user password through `--conf` exposes it in the shell history, the process list, and the
 Spark UI and event logs. Prefer a configuration file that is readable only by the submitting user,
 or another secret management mechanism.
 :::
+
+The `password` grant only applies to the Gravitino client. Iceberg REST catalogs routed through
+Gravitino reuse the OAuth2 client credential, so with `spark.sql.gravitino.iceberg.reuseOAuth2`
+left at its default of `true` the job fails fast instead of running as the client identity. To use
+the `password` grant with Iceberg REST, set `spark.sql.gravitino.iceberg.reuseOAuth2=false` and
+configure `spark.sql.gravitino.iceberg.rest.*` explicitly.
 
 ## Kerberos Mode
 

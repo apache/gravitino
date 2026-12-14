@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.client.OAuth2GrantType;
 import org.apache.gravitino.trino.connector.security.GravitinoAuthProvider;
 
 /** Gravitino config. */
@@ -897,15 +898,19 @@ public class GravitinoConfig {
     Map<String, String> restCatalogConfig = new HashMap<>();
 
     String authType = config.get(GravitinoAuthProvider.AUTH_TYPE_KEY);
+    boolean reusesGravitinoCredential = false;
     if ("simple".equalsIgnoreCase(authType)) {
       restCatalogConfig.put(TRINO_ICEBERG_REST_CATALOG_PREFIX + "security", "NONE");
     } else if (OAUTH2.equalsIgnoreCase(authType)
         && OAUTH2.equalsIgnoreCase(config.getOrDefault(prefix + "security", OAUTH2))) {
       restCatalogConfig.put(TRINO_ICEBERG_REST_CATALOG_PREFIX + "security", OAUTH2);
+      String credential = config.get(GravitinoAuthProvider.OAUTH_CREDENTIAL_KEY);
+      reusesGravitinoCredential =
+          StringUtils.isNotBlank(credential) && !config.containsKey(prefix + "oauth2.credential");
       putIfNotBlank(
           restCatalogConfig,
           TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.credential",
-          config.get(GravitinoAuthProvider.OAUTH_CREDENTIAL_KEY));
+          credential);
       putIfNotBlank(
           restCatalogConfig,
           TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.scope",
@@ -929,6 +934,7 @@ public class GravitinoConfig {
                     entry.getValue()));
 
     validateRestCatalogAuthentication(restCatalogConfig);
+    validateRestCatalogGrantType(reusesGravitinoCredential);
     return restCatalogConfig;
   }
 
@@ -958,6 +964,38 @@ public class GravitinoConfig {
                 + "'gravitino.iceberg.rest-catalog.security=OAUTH2' and the matching oauth2.* "
                 + "properties.",
             authType));
+  }
+
+  /**
+   * Fails fast when the Iceberg REST OAuth2 credential is reused from {@code
+   * gravitino.client.oauth2.credential} while the Gravitino client uses the {@code password}
+   * grant. Trino's Iceberg REST client only implements {@code
+   * client_credentials}, so it would run every query as the OAuth2 client while Gravitino runs
+   * them as the configured user. Left unchecked, table reads and writes silently use a different
+   * identity from the metadata calls, or fail when the client cannot use {@code
+   * client_credentials}.
+   */
+  private void validateRestCatalogGrantType(boolean reusesGravitinoCredential) {
+    if (!reusesGravitinoCredential) {
+      return;
+    }
+    String grantType = config.get(GravitinoAuthProvider.OAUTH_GRANT_TYPE_KEY);
+    if (grantType == null || !OAuth2GrantType.PASSWORD.value().equalsIgnoreCase(grantType.trim())) {
+      return;
+    }
+    throw new TrinoException(
+        GravitinoErrorCode.GRAVITINO_MISSING_CONFIG,
+        String.format(
+            "Cannot derive Iceberg REST OAuth2 credentials from %s=%s: Trino's Iceberg REST "
+                + "client only supports the %s grant, so it would authenticate as the OAuth2 "
+                + "client instead of the configured user. Set "
+                + "'gravitino.iceberg.rest-catalog.oauth2.credential' explicitly with a client "
+                + "that can use %s, or use '%s' with per-query session tokens.",
+            GravitinoAuthProvider.OAUTH_GRANT_TYPE_KEY,
+            OAuth2GrantType.PASSWORD.value(),
+            OAuth2GrantType.CLIENT_CREDENTIALS.value(),
+            OAuth2GrantType.CLIENT_CREDENTIALS.value(),
+            "gravitino.iceberg.rest-catalog.security=OAUTH2_PASSTHROUGH"));
   }
 
   private static void putIfNotBlank(Map<String, String> target, String key, String value) {

@@ -539,6 +539,71 @@ public class TestGravitinoConfig {
         restCatalogConfig.get("iceberg.rest-catalog.oauth2.server-uri"));
   }
 
+  @Test
+  public void testIcebergRestRejectsDerivedPasswordGrant() {
+    GravitinoConfig config =
+        new GravitinoConfig(
+            ImmutableMap.<String, String>builder()
+                .put("gravitino.metalake", "user_001")
+                .put("gravitino.client.authType", "oauth2")
+                .put("gravitino.client.oauth2.serverUri", "https://oauth.example.com")
+                .put("gravitino.client.oauth2.path", "realms/gravitino/token")
+                .put("gravitino.client.oauth2.credential", "shared-client:shared-secret")
+                .put("gravitino.client.oauth2.scope", "openid")
+                .put("gravitino.client.oauth2.grantType", "password")
+                .put("gravitino.client.oauth2.username", "usera")
+                .put("gravitino.client.oauth2.password", "pass")
+                .build());
+
+    TrinoException e = assertThrows(TrinoException.class, config::getIcebergRestCatalogConfig);
+    assertEquals(GRAVITINO_MISSING_CONFIG.toErrorCode(), e.getErrorCode());
+    // The failure must name the reason, not report a missing credential.
+    assertTrue(e.getMessage().contains("gravitino.client.oauth2.grantType=password"));
+    assertTrue(e.getMessage().contains("client_credentials"));
+  }
+
+  @Test
+  public void testIcebergRestAllowsPasswordGrantWithExplicitRestCredential() {
+    GravitinoConfig config =
+        new GravitinoConfig(
+            ImmutableMap.<String, String>builder()
+                .put("gravitino.metalake", "user_001")
+                .put("gravitino.client.authType", "oauth2")
+                .put("gravitino.client.oauth2.serverUri", "https://oauth.example.com")
+                .put("gravitino.client.oauth2.path", "realms/gravitino/token")
+                .put("gravitino.client.oauth2.credential", "shared-client:shared-secret")
+                .put("gravitino.client.oauth2.scope", "openid")
+                .put("gravitino.client.oauth2.grantType", "password")
+                .put("gravitino.iceberg.rest-catalog.oauth2.credential", "irc-client:irc-secret")
+                .build());
+
+    Map<String, String> restCatalogConfig = config.getIcebergRestCatalogConfig();
+    assertEquals(
+        "irc-client:irc-secret", restCatalogConfig.get("iceberg.rest-catalog.oauth2.credential"));
+  }
+
+  @Test
+  public void testIcebergRestAllowsPasswordGrantWithPassthroughSecurity() {
+    GravitinoConfig config =
+        new GravitinoConfig(
+            ImmutableMap.<String, String>builder()
+                .put("gravitino.metalake", "user_001")
+                .put("gravitino.client.authType", "oauth2")
+                .put("gravitino.client.oauth2.serverUri", "https://oauth.example.com")
+                .put("gravitino.client.oauth2.path", "realms/gravitino/token")
+                .put("gravitino.client.oauth2.credential", "shared-client:shared-secret")
+                .put("gravitino.client.oauth2.scope", "openid")
+                .put("gravitino.client.oauth2.grantType", "password")
+                .put("gravitino.iceberg.rest-catalog.security", "OAUTH2_PASSTHROUGH")
+                .build());
+
+    Map<String, String> restCatalogConfig = config.getIcebergRestCatalogConfig();
+    assertEquals(
+        "OAUTH2_PASSTHROUGH", restCatalogConfig.get("iceberg.rest-catalog.security"));
+    // No derived client credential: the password-grant config must not leak into Iceberg REST.
+    assertFalse(restCatalogConfig.containsKey("iceberg.rest-catalog.oauth2.credential"));
+  }
+
   /** Verifies non-OAuth2 REST modes do not inherit Gravitino service credentials. */
   @Test
   public void testIcebergRestPassthroughDoesNotInheritServiceCredentials() {

@@ -87,6 +87,13 @@ The grant type is independent of the credential, so a client ID such as `passwor
 and existing credentials keep their meaning. The password is sent to the token endpoint verbatim,
 so leading and trailing whitespace is significant.
 
+The `password` grant only applies to the Gravitino client. For a catalog whose backend is
+`rest`, the Iceberg REST client reuses the OAuth2 client credential, which cannot carry a user
+identity, so the catalog fails at load time instead of running as the OAuth2 client. Set the
+Iceberg REST authentication explicitly on that catalog (for example `rest.auth.type=basic` with
+`rest.auth.basic.username`/`rest.auth.basic.password`, or `rest.auth.oauth2.token`) to use the
+`password` grant.
+
 :::caution
 The credential, and the user password when the `password` grant is used, are stored in the Flink
 configuration in plain text. Restrict the permissions of the configuration file and do not commit
