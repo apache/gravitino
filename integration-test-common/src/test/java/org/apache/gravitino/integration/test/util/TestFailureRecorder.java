@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.integration.test.util;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.launcher.TestExecutionListener;
 import org.junit.platform.launcher.TestIdentifier;
@@ -45,5 +46,10 @@ public class TestFailureRecorder implements TestExecutionListener {
     if (result.getStatus() == TestExecutionResult.Status.FAILED) {
       failed = true;
     }
+  }
+
+  @VisibleForTesting
+  static void setFailed(boolean value) {
+    failed = value;
   }
 }

@@ -1141,12 +1141,18 @@ public class ContainerSuite implements Closeable {
    * in a bad state, so it is removed and the next test task starts a new one.
    */
   public void closeAtEndOfTestTask() {
-    closeContainers(true);
+    closeContainers(!TestFailureRecorder.anyFailed());
   }
 
-  private void closeContainers(boolean keepSharedContainers) {
+  /**
+   * Closes the containers registered with the closer, and keeps or removes the shared ones.
+   *
+   * @param keepSharedContainers whether the shared containers keep running for the next test task
+   */
+  @VisibleForTesting
+  void closeContainers(boolean keepSharedContainers) {
     try {
-      closeSharedContainers(keepSharedContainers && !TestFailureRecorder.anyFailed());
+      closeSharedContainers(keepSharedContainers);
       closer.close();
       mySQLContainer = null;
       mySQLVersion5Container = null;
@@ -1169,6 +1175,21 @@ public class ContainerSuite implements Closeable {
     } catch (Exception e) {
       LOG.error("Failed to close ContainerEnvironment", e);
     }
+  }
+
+  /**
+   * Makes the given containers the shared Hive and Kerberos Hive containers, so tests can check how
+   * shared containers are closed without Docker.
+   *
+   * @param hive the shared Hive container, or null
+   * @param kerberosHive the shared Kerberos Hive container, or null
+   */
+  @VisibleForTesting
+  static void useSharedHiveContainers(HiveContainer hive, HiveContainer kerberosHive) {
+    hiveContainer = hive;
+    hiveContainerShared = hive != null;
+    kerberosHiveContainer = kerberosHive;
+    kerberosHiveContainerShared = kerberosHive != null;
   }
 
   // Shared containers are not registered with the closer, so they are kept or closed here.
