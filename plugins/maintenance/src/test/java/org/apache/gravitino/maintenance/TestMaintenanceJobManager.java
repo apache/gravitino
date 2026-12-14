@@ -18,9 +18,11 @@
  */
 package org.apache.gravitino.maintenance;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -34,6 +36,8 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.authorization.GravitinoAuthorizer;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.job.JobOperationDispatcher;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
@@ -98,10 +102,22 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
               return job;
             });
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, true, SUBMITTER);
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, allowAllAuthorizer());
     Map<String, String> conf = new HashMap<>();
     Assertions.assertSame(job, manager.runIcebergMaintenanceJob(METALAKE, conf));
     Assertions.assertEquals(SUBMITTER, principalDuringRun.get());
+  }
+
+  @Test
+  void submitterWithoutRunJobPrivilegeIsRejected() {
+    JobOperationDispatcher jobs = mock(JobOperationDispatcher.class);
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, denyAllAuthorizer());
+
+    Assertions.assertThrows(
+        ForbiddenException.class, () -> manager.runIcebergMaintenanceJob(METALAKE, Map.of()));
+    verify(jobs, never()).runJob(any(), any(), anyMap());
   }
 
   /**
@@ -129,7 +145,8 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
               return job;
             });
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, true, SUBMITTER);
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, allowAllAuthorizer());
     Optional<Long> bound =
         manager.submitAndBind(metalake, jobConfWithoutActionId(), List.of(claim));
 
@@ -182,13 +199,47 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
             eq(metalake), eq(MaintenanceJobTemplates.ICEBERG_MAINTENANCE_TEMPLATE), anyMap()))
         .thenThrow(new RuntimeException("submit failed"));
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, true, SUBMITTER);
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, allowAllAuthorizer());
     Optional<Long> bound =
         manager.submitAndBind(metalake, jobConfWithoutActionId(), List.of(claim));
 
     Assertions.assertEquals(Optional.empty(), bound);
     Assertions.assertNull(
         TableMaintenanceActionMetaService.getInstance().getById(claim.actionId()));
+  }
+
+  @TestTemplate
+  void submitAndBindReleasesClaimWhenRunJobPrivilegeDenied() throws IOException {
+    String metalake = "maint_job_submit_ml_denied";
+    OccupancyClaim claim = acquireClaim(metalake, "job-submit-policy-denied");
+
+    JobOperationDispatcher jobs = mock(JobOperationDispatcher.class);
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, denyAllAuthorizer());
+    Optional<Long> bound =
+        manager.submitAndBind(metalake, jobConfWithoutActionId(), List.of(claim));
+
+    Assertions.assertEquals(Optional.empty(), bound);
+    verify(jobs, never()).runJob(any(), any(), anyMap());
+    Assertions.assertNull(
+        TableMaintenanceActionMetaService.getInstance().getById(claim.actionId()));
+  }
+
+  private static GravitinoAuthorizer allowAllAuthorizer() {
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    when(authorizer.authorize(any(), any(), any(), any(), any())).thenReturn(true);
+    when(authorizer.isOwner(any(), any(), any(), any())).thenReturn(false);
+    when(authorizer.deny(any(), any(), any(), any(), any())).thenReturn(false);
+    return authorizer;
+  }
+
+  private static GravitinoAuthorizer denyAllAuthorizer() {
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    when(authorizer.authorize(any(), any(), any(), any(), any())).thenReturn(false);
+    when(authorizer.isOwner(any(), any(), any(), any())).thenReturn(false);
+    when(authorizer.deny(any(), any(), any(), any(), any())).thenReturn(false);
+    return authorizer;
   }
 
   private static Map<String, String> jobConfWithoutActionId() {

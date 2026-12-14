@@ -19,12 +19,18 @@
 package org.apache.gravitino.maintenance;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
+import org.apache.gravitino.Entity;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserPrincipal;
+import org.apache.gravitino.authorization.AuthorizationRequestContext;
+import org.apache.gravitino.authorization.GravitinoAuthorizer;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobOperationDispatcher;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
@@ -33,6 +39,9 @@ import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
 import org.apache.gravitino.meta.JobEntity;
+import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
+import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,13 +53,21 @@ import org.slf4j.LoggerFactory;
  * MaintenanceJobConfBuilder.applyActionIdsFromClaims(jobConf, claims)}, then {@code runJob} and
  * bind {@code job_id}. When authorization is enabled, {@code runJob} runs as the configured {@link
  * TableMaintenanceConfig#JOB_SUBMITTER} USER so {@link org.apache.gravitino.job.JobManager} sets a
- * stable job owner (including for GROUP-owned metalakes). If {@code runJob} succeeds but bind
+ * stable job owner (including for GROUP-owned metalakes). The same principal is checked against the
+ * REST {@code runJob} authorization expression before submit. If {@code runJob} succeeds but bind
  * fails, the orphaned Spark job is cancelled and unbound claims are released. Callers that fail
  * before {@code runJob} must release claims themselves.
  */
 public class MaintenanceJobManager {
 
   private static final Logger LOG = LoggerFactory.getLogger(MaintenanceJobManager.class);
+
+  /**
+   * Same expression as {@code JobOperations.runJob}. TMS submits in-process and must enforce it
+   * here because the REST authorization interceptor does not run on the dispatcher path.
+   */
+  static final String RUN_JOB_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || (METALAKE::RUN_JOB && (ANY_USE_JOB_TEMPLATE || JOB_TEMPLATE::OWNER))";
 
   private static final TableMaintenanceActionMetaService ACTION_SERVICE =
       TableMaintenanceActionMetaService.getInstance();
@@ -60,6 +77,8 @@ public class MaintenanceJobManager {
   private final JobOperationDispatcher jobOperationDispatcher;
   private final boolean authorizationEnabled;
   @Nullable private final String jobSubmitter;
+  /** Test override; production uses {@link GravitinoAuthorizerProvider}. */
+  @Nullable private final GravitinoAuthorizer authorizerOverride;
 
   /**
    * Returns the shared TMS job manager for the server process.
@@ -98,8 +117,27 @@ public class MaintenanceJobManager {
       JobOperationDispatcher jobOperationDispatcher,
       boolean authorizationEnabled,
       @Nullable String jobSubmitter) {
+    this(jobOperationDispatcher, authorizationEnabled, jobSubmitter, null);
+  }
+
+  /**
+   * Test constructor that injects a {@link GravitinoAuthorizer} instead of reading {@link
+   * GravitinoAuthorizerProvider}.
+   *
+   * @param jobOperationDispatcher job submit/cancel dispatcher
+   * @param authorizationEnabled whether authorization is enabled
+   * @param jobSubmitter configured submitter USER when authorization is enabled, else {@code null}
+   * @param authorizerOverride authorizer used when authorization is enabled; {@code null} uses the
+   *     provider
+   */
+  MaintenanceJobManager(
+      JobOperationDispatcher jobOperationDispatcher,
+      boolean authorizationEnabled,
+      @Nullable String jobSubmitter,
+      @Nullable GravitinoAuthorizer authorizerOverride) {
     this.jobOperationDispatcher = Preconditions.checkNotNull(jobOperationDispatcher);
     this.authorizationEnabled = authorizationEnabled;
+    this.authorizerOverride = authorizerOverride;
     if (authorizationEnabled) {
       Preconditions.checkArgument(
           jobSubmitter != null && !jobSubmitter.trim().isEmpty(),
@@ -162,20 +200,62 @@ public class MaintenanceJobManager {
    * Runs the Iceberg maintenance template.
    *
    * <p>When authorization is disabled, calls {@code runJob} on the current thread. When
-   * authorization is enabled, runs the same {@code runJob} under {@code doAs(jobSubmitter)} so
-   * {@link org.apache.gravitino.job.JobManager} records that USER as the job owner.
+   * authorization is enabled, runs under {@code doAs(jobSubmitter)}: first evaluates the same
+   * {@code runJob} authorization expression as the REST API, then submits so {@link
+   * org.apache.gravitino.job.JobManager} records that USER as the job owner.
    */
   JobEntity runIcebergMaintenanceJob(String metalake, Map<String, String> jobConf) {
     if (!authorizationEnabled) {
       return runJob(metalake, jobConf);
     }
     try {
-      return PrincipalUtils.doAs(new UserPrincipal(jobSubmitter), () -> runJob(metalake, jobConf));
+      return PrincipalUtils.doAs(
+          new UserPrincipal(jobSubmitter),
+          () -> {
+            requireRunJobPrivilege(metalake);
+            return runJob(metalake, jobConf);
+          });
     } catch (RuntimeException e) {
       throw e;
     } catch (Exception e) {
       throw new RuntimeException("Failed to submit TMS job as submitter " + jobSubmitter, e);
     }
+  }
+
+  /**
+   * Enforces the REST {@code runJob} privilege expression for the current principal.
+   *
+   * @param metalake metalake name
+   * @throws ForbiddenException when the submitter lacks {@code RUN_JOB} / {@code USE_JOB_TEMPLATE}
+   *     (or ownership alternatives in the expression)
+   */
+  void requireRunJobPrivilege(String metalake) {
+    String template = MaintenanceJobTemplates.ICEBERG_MAINTENANCE_TEMPLATE;
+    Map<Entity.EntityType, NameIdentifier> metadataContext =
+        ImmutableMap.of(
+            Entity.EntityType.METALAKE,
+            NameIdentifierUtil.ofMetalake(metalake),
+            Entity.EntityType.JOB_TEMPLATE,
+            NameIdentifierUtil.ofJobTemplate(metalake, template));
+    AuthorizationExpressionEvaluator evaluator =
+        new AuthorizationExpressionEvaluator(RUN_JOB_AUTHORIZATION_EXPRESSION, authorizer());
+    if (!evaluator.evaluate(metadataContext, new AuthorizationRequestContext())) {
+      throw new ForbiddenException(
+          "User '%s' is not authorized to perform operation 'runJob' on metadata '%s'",
+          jobSubmitter, metalake);
+    }
+  }
+
+  private GravitinoAuthorizer authorizer() {
+    if (authorizerOverride != null) {
+      return authorizerOverride;
+    }
+    GravitinoAuthorizer authorizer =
+        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer();
+    Preconditions.checkState(
+        authorizer != null,
+        "GravitinoAuthorizer is not initialized while authorization is enabled");
+    return authorizer;
   }
 
   private JobEntity runJob(String metalake, Map<String, String> jobConf) {
