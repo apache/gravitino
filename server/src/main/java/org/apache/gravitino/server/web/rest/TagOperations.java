@@ -51,6 +51,7 @@ import org.apache.gravitino.dto.requests.TagCreateRequest;
 import org.apache.gravitino.dto.requests.TagUpdateRequest;
 import org.apache.gravitino.dto.requests.TagUpdatesRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
+import org.apache.gravitino.dto.responses.BaseResponse;
 import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.MetadataObjectListResponse;
 import org.apache.gravitino.dto.responses.NameListResponse;
@@ -467,7 +468,7 @@ public class TagOperations {
           () -> {
             checkVisibleTag(metalake, tagName);
             tagDispatcher.removePolicyFromTag(metalake, tagName, policyName);
-            return Response.noContent().build();
+            return Utils.ok(new BaseResponse());
           });
     } catch (Exception e) {
       return ExceptionHandlers.handleTagException(OperationType.REMOVE, tagName, metalake, e);

@@ -567,11 +567,9 @@ class TestPolicyClientAPI(unittest.TestCase):
     def test_gravitino_remove_policy_from_tag(self, *mock_method) -> None:
         client = self._client()
 
-        # The server answers a successful removal with HTTP 204 and no body;
-        # run through the real HTTPClient so the empty body is exercised.
         with patch(
             "gravitino.utils.http_client.build_opener",
-            return_value=self._opener_returning(204, b""),
+            return_value=self._opener_returning(200, b'{"code":0}'),
         ) as mock_build_opener:
             self.assertIsNone(client.remove_policy_from_tag("tagA", "policyA"))
             request = mock_build_opener.return_value.open.call_args.args[0]

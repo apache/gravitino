@@ -55,6 +55,7 @@ import org.apache.gravitino.dto.requests.TagCreateRequest;
 import org.apache.gravitino.dto.requests.TagUpdateRequest;
 import org.apache.gravitino.dto.requests.TagUpdatesRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
+import org.apache.gravitino.dto.responses.BaseResponse;
 import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.ErrorConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
@@ -317,7 +318,8 @@ public class TestTagOperations extends BaseOperationsTest {
             .request(MediaType.APPLICATION_JSON_TYPE)
             .accept("application/vnd.gravitino.v1+json")
             .delete();
-    Assertions.assertEquals(Response.Status.NO_CONTENT.getStatusCode(), removeResponse.getStatus());
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), removeResponse.getStatus());
+    Assertions.assertEquals(0, removeResponse.readEntity(BaseResponse.class).getCode());
     Mockito.verify(tagManager).removePolicyFromTag(metalake, tagName, policyName);
   }
 
