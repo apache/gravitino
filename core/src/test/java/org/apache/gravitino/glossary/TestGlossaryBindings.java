@@ -724,6 +724,27 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testColdColumnReadProbesEachParentOnceBeforeImport() throws Exception {
+    NameIdentifier ident = NameIdentifier.of(schNs, "external");
+    MetadataObject column =
+        MetadataObjects.of(List.of(CAT, SCH, "external", "id"), MetadataObject.Type.COLUMN);
+    CatalogManager catalogs = env.catalogManager();
+    Mockito.when(env.internalTableDispatcher().loadTable(ident))
+        .thenAnswer(
+            inv -> {
+              assertFalse(SqlSessions.hasActiveSession());
+              // One capability check per parent and one physical table name lookup.
+              Mockito.verify(catalogs, Mockito.times(3))
+                  .doWithCatalog(Mockito.any(), Mockito.any());
+              insertTable("external", List.of(col("id", 0)));
+              return null;
+            });
+    Mockito.clearInvocations(catalogs);
+    assertTrue(openManager.listObjectTerms(LAKE, column, null).isEmpty());
+    Mockito.verify(env.internalTableDispatcher()).loadTable(ident);
+  }
+
+  @TestTemplate
   void testReplayedTableColumnWriteCannotChangeReplacementView() throws Exception {
     ViewMetaService.getInstance().deleteView(NameIdentifier.of(schNs, VIEW));
     insertTable(VIEW, List.of(col("label", 0)));

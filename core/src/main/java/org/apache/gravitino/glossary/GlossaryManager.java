@@ -1228,7 +1228,10 @@ public final class GlossaryManager {
     if (!canUseObject) {
       throw new ForbiddenException("Caller lacks read access to target %s", object.fullName());
     }
-    return prepareEndpoint(metalake, object, requested);
+    // The column probe already ruled out a registered target.
+    return object.type() == MetadataObject.Type.COLUMN
+        ? importEndpoint(metalake, object, EntityType.COLUMN)
+        : prepareEndpoint(metalake, object, requested);
   }
 
   @Nullable
@@ -1322,10 +1325,20 @@ public final class GlossaryManager {
             || requested == TargetType.VIEW_COLUMN) {
           throw missing;
         }
-        MetadataObjectUtil.checkMetadataObject(metalake, object);
-        ident = canonicalTarget(metalake, object);
-        return new BindingEndpoint(ident, type, resolver.getEntityIds(ident, type));
       }
+    } catch (NotFoundException missing) {
+      throw missingTarget(object, missing);
+    }
+    return importEndpoint(metalake, object, type);
+  }
+
+  private static BindingEndpoint importEndpoint(
+      String metalake, MetadataObject object, EntityType type) {
+    try {
+      MetadataObjectUtil.checkMetadataObject(metalake, object);
+      NameIdentifier ident = canonicalTarget(metalake, object);
+      return new BindingEndpoint(
+          ident, type, new RelationalEntityStoreIdResolver().getEntityIds(ident, type));
     } catch (NotFoundException missing) {
       throw missingTarget(object, missing);
     }
