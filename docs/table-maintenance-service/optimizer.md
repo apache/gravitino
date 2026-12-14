@@ -118,7 +118,7 @@ plus Iceberg REST on object storage), also set:
    Without credentials that match the server, `submit-strategy-jobs` and update-stats callbacks
    fail with unauthorized / “credentials did not support”.
 
-2. **REST `warehouse_location`** — for Iceberg REST catalogs this must be the **Gravitino catalog name** (for example `catalog_iceberg_s3`), not an `s3://...` URI. An object-store URI yields `NoSuchWarehouse`. Leave it empty only for local filesystem demos.
+2. **REST `warehouse_location`** — for Iceberg REST catalogs this must be the **Gravitino catalog name** (for example `catalog_iceberg_s3`), not an `s3://...` URI. An object-store URI yields `NoSuchWarehouse`. Leave it empty only for local filesystem demos. For in-process TMS, set it in policy `jobOptions` next to `catalog_type` / `catalog_uri`.
 
 3. **Object-store data plane** — Spark must reach table storage through Iceberg REST. On object
    storage that usually means enabling Iceberg vended credentials

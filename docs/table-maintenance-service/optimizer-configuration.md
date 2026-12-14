@@ -487,7 +487,9 @@ The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`
 ```
 
 Optional TMS peer fields on content (`timeTrigger`, `commitTrigger`, `minIntervalMs`, `jobOptions`,
-`updaterOptions`) are shared with other maintenance policy types. A policy may set at most one of
+`updaterOptions`) are shared with other maintenance policy types. For Iceberg REST, put
+`catalog_type`, `catalog_uri`, and `warehouse_location` in `jobOptions` (`warehouse_location` is
+the Gravitino catalog name, not an object-store URI). A policy may set at most one of
 `timeTrigger` or `commitTrigger=true`. `minIntervalMs` is allowed only with `commitTrigger=true`.
 Orphan cleanup is timeTrigger-only (`commitTrigger=true` and therefore `minIntervalMs` are
 rejected). See [Iceberg compaction policy](../iceberg-compaction-policy.md),
