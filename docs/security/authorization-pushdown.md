@@ -37,6 +37,8 @@ Spark reaches these catalogs through the Kyuubi authorization plugin. That plugi
 | `authorization.ranger.password`                       | Ranger admin login password, or the path to the keytab file                                                    | (none)                            |
 | `authorization.ranger.service.create-if-absent`       | Creates the Ranger service when it does not already exist                                                      | `false`                           |
 
+When Gravitino creates a service, Ranger's default policies remain in effect alongside grants pushed by Gravitino. For example, Ranger 2.8's Hive defaults grant the `public` group permission to create tables in the `default` database. To control the initial grants, create the service in Ranger with the desired policies before configuring the catalog and leave `authorization.ranger.service.create-if-absent` set to `false`.
+
 The remaining properties apply only when `create-if-absent` is `true`, since they describe the service Gravitino creates.
 
 | Property Name                                         | Description                                                              | Default Value                     |

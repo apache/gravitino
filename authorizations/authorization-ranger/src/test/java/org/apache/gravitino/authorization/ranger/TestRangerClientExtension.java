@@ -52,7 +52,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 /** Exercises {@link RangerClientExtension} over HTTP against a stub Ranger Admin. */
 public class TestRangerClientExtension {
@@ -229,10 +228,15 @@ public class TestRangerClientExtension {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {400, 409})
-  void testConcurrentServiceCreation(int status) {
-    stubServiceCreation(
-        status, status == 400 ? DUPLICATE : "Conflict", 200, "hive-service", "hive");
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "409 | Conflict",
+        "400 | " + DUPLICATE,
+        "400 | Validation failure: error code[1007], reason[Duplicate service name: name=[hive-service]], field[name]"
+      })
+  void testConcurrentServiceCreation(int status, String message) {
+    stubServiceCreation(status, message, 200, "hive-service", "hive");
 
     initializeHivePlugin();
 
@@ -263,23 +267,23 @@ public class TestRangerClientExtension {
   }
 
   @Test
-  void testServiceCreatorRemovesDefaultPolicies() {
-    String policyList = SERVICE_PATH + "/hive-service/policy";
-    String policy = "/service/public/v2/api/policy/11";
+  void testServiceCreationPreservesPolicies() throws Exception {
     server.createContext(
         SERVICE_PATH, exchange -> respond(exchange, 200, "{\"name\":\"hive-service\"}"));
-    server.createContext(policyList, exchange -> respond(exchange, 200, "[{\"id\":11}]"));
-    server.createContext(policy, exchange -> respond(exchange, 204, null));
+    // The service already has a Ranger default and a grant from another initializer by the
+    // time the creator receives the successful response.
+    server.createContext(
+        SERVICE_PATH + "/hive-service/policy",
+        exchange ->
+            respond(
+                exchange,
+                200,
+                "[{\"id\":11,\"name\":\"default\"},{\"id\":12,\"name\":\"grant\"}]"));
 
     initializeHivePlugin();
 
-    Assertions.assertEquals(
-        List.of(
-            "GET " + SERVICE_LOOKUP,
-            "POST " + SERVICE_PATH,
-            "GET " + policyList,
-            "DELETE " + policy),
-        requests);
+    Assertions.assertEquals(List.of("GET " + SERVICE_LOOKUP, "POST " + SERVICE_PATH), requests);
+    Assertions.assertEquals(2, client.getPoliciesInService("hive-service").size());
   }
 
   private void stubServiceCreation(

@@ -179,8 +179,10 @@ public class RangerITEnv {
             rangerAuthHDFSPlugin.ownerMappingRule(),
             rangerAuthHDFSPlugin.policyResourceDefinesRule());
 
-    if (!initRangerService) {
-      synchronized (RangerITEnv.class) {
+    synchronized (RangerITEnv.class) {
+      if (!initRangerService) {
+        // These isolated test services start with only the grants installed by the fixture.
+        cleanup();
         if (allowAnyoneAccessHDFS) {
           allowAnyoneAccessHDFS();
         }

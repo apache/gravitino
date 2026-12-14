@@ -839,6 +839,8 @@ public abstract class RangerAuthorizationPlugin
     rangerService.setName(serviceName);
     rangerService.setConfigs(getServiceConfigs(config));
     try {
+      // Keep Ranger's initial policies. Once the service is visible, another initializer can
+      // already have added a grant to it.
       rangerClient.createService(rangerService);
     } catch (RangerServiceException e) {
       if (isServiceNameConflict(e)) {
@@ -856,26 +858,16 @@ public abstract class RangerAuthorizationPlugin
       throw new AuthorizationPluginException(
           e, "Failed to create Ranger service %s, exception: %s", serviceName, e.getMessage());
     }
-
-    // Only the creator removes the default policies installed by Ranger Admin.
-    try {
-      for (RangerPolicy policy : rangerClient.getPoliciesInService(serviceName)) {
-        rangerClient.deletePolicy(policy.getId());
-      }
-    } catch (RangerServiceException e) {
-      throw new AuthorizationPluginException(
-          e, "Failed to remove default policies for Ranger service %s", serviceName);
-    }
   }
 
   private static boolean isServiceNameConflict(RangerServiceException e) {
-    // MySQL-backed Ranger Admin can report a service-name collision as HTTP 400.
+    // Ranger Admin can reject the duplicate during validation (1007) or at the database insert.
     String message = e.getMessage();
     return ClientResponse.Status.CONFLICT.equals(e.getStatus())
         || (ClientResponse.Status.BAD_REQUEST.equals(e.getStatus())
             && message != null
-            && message.contains("Duplicate entry")
-            && message.contains("X_service_name'"));
+            && (message.contains("error code[1007]")
+                || (message.contains("Duplicate entry") && message.contains("X_service_name'"))));
   }
 
   /**
