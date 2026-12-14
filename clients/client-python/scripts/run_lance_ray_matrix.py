@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -247,61 +248,138 @@ def run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=False, **kwargs)
 
 
-def python_minor_version(python: str) -> tuple[int, int] | None:
-    """Return ``(major, minor)`` for a Python executable, or ``None`` if unusable."""
+_PYTHON_PROBE_TIMEOUT_SECONDS = 30
+_PYTHON_PROBE_KEYS = frozenset(
+    {
+        "major",
+        "minor",
+        "micro",
+        "base_prefix",
+        "base_exec_prefix",
+        "abiflags",
+        "implementation",
+    }
+)
+_PYTHON_PROBE_CODE = (
+    "import json, os, sys; "
+    "base_prefix = os.path.realpath(sys.base_prefix) if sys.base_prefix else ''; "
+    "base_exec_prefix = ("
+    "os.path.realpath(sys.base_exec_prefix) if sys.base_exec_prefix else ''"
+    "); "
+    "payload = {"
+    "'major': sys.version_info[0], "
+    "'minor': sys.version_info[1], "
+    "'micro': sys.version_info[2], "
+    "'base_prefix': base_prefix, "
+    "'base_exec_prefix': base_exec_prefix, "
+    "'abiflags': getattr(sys, 'abiflags', ''), "
+    "'implementation': sys.implementation.name"
+    "}; "
+    "sys.stdout.buffer.write("
+    "(json.dumps(payload, ensure_ascii=True) + '\\n').encode('ascii')"
+    "); "
+    "sys.stdout.buffer.flush()"
+)
+
+
+@dataclass(frozen=True)
+class PythonIdentity:
+    """Version and base-installation identity for a Python interpreter."""
+
+    major: int
+    minor: int
+    micro: int
+    base_prefix: str
+    base_exec_prefix: str
+    abiflags: str
+    implementation: str
+
+    def describe(self) -> str:
+        details = [self.base_prefix]
+        if self.base_exec_prefix != self.base_prefix:
+            details.append(f"exec_prefix={self.base_exec_prefix}")
+        if self.implementation != "cpython":
+            details.append(self.implementation)
+        if self.abiflags:
+            details.append(f"abiflags={self.abiflags}")
+        return f"Python {self.major}.{self.minor}.{self.micro} ({', '.join(details)})"
+
+
+def _is_non_negative_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_valid_str(
+    value: object, *, allow_empty: bool = False, require_abs_path: bool = False
+) -> bool:
+    return (
+        isinstance(value, str)
+        and (allow_empty or bool(value))
+        and "\x00" not in value
+        and (not require_abs_path or os.path.isabs(value))
+    )
+
+
+def probe_python(python: str) -> PythonIdentity | None:
+    """Return version and installation identity for a Python executable, or ``None``."""
     try:
         result = subprocess.run(
-            [
-                python,
-                "-c",
-                (
-                    "import sys; "
-                    "sys.stdout.buffer.write("
-                    "f'{sys.version_info[0]}.{sys.version_info[1]}\\n'.encode('ascii')"
-                    "); "
-                    "sys.stdout.buffer.flush()"
-                ),
-            ],
+            [python, "-c", _PYTHON_PROBE_CODE],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
+            timeout=_PYTHON_PROBE_TIMEOUT_SECONDS,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
         return None
     try:
-        stdout = result.stdout.decode("ascii").strip()
-    except UnicodeDecodeError:
+        stdout = result.stdout.decode("ascii")
+        data = json.loads(stdout)
+    except (UnicodeDecodeError, ValueError):
         return None
-    parts = stdout.split(".")
-    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+    if not isinstance(data, dict) or set(data.keys()) != _PYTHON_PROBE_KEYS:
         return None
-    try:
-        return int(parts[0]), int(parts[1])
-    except ValueError:
+    if not (
+        _is_non_negative_int(data["major"])
+        and _is_non_negative_int(data["minor"])
+        and _is_non_negative_int(data["micro"])
+        and _is_valid_str(data["base_prefix"], require_abs_path=True)
+        and _is_valid_str(data["base_exec_prefix"], require_abs_path=True)
+        and _is_valid_str(data["abiflags"], allow_empty=True)
+        and _is_valid_str(data["implementation"])
+    ):
         return None
+    return PythonIdentity(
+        major=data["major"],
+        minor=data["minor"],
+        micro=data["micro"],
+        base_prefix=data["base_prefix"],
+        base_exec_prefix=data["base_exec_prefix"],
+        abiflags=data["abiflags"],
+        implementation=data["implementation"],
+    )
 
 
 def ensure_venv(python: str, venv_dir: Path) -> Path:
-    """Create the venv if missing or built with a different Python minor version."""
-    expected_version = python_minor_version(python)
-    if expected_version is None:
+    """Create the venv if missing or built with a different Python installation."""
+    expected_identity = probe_python(python)
+    if expected_identity is None:
         raise RuntimeError(f"Bootstrap Python interpreter is not runnable: {python}")
 
     venv_python = venv_dir / "bin" / "python"
     if venv_python.exists():
-        existing_version = python_minor_version(str(venv_python))
-        if existing_version == expected_version:
+        existing_identity = probe_python(str(venv_python))
+        if existing_identity == expected_identity:
             return venv_python
         existing_desc = (
-            f"{existing_version[0]}.{existing_version[1]}"
-            if existing_version is not None
-            else "unknown"
+            existing_identity.describe() if existing_identity is not None else "unknown"
         )
         print(
-            f"[matrix] recreating {venv_dir}: existing venv Python "
-            f"{existing_desc} does not match bootstrap Python "
-            f"{expected_version[0]}.{expected_version[1]}"
+            f"[matrix] recreating {venv_dir}: existing venv "
+            f"{existing_desc} does not match bootstrap "
+            f"{expected_identity.describe()}"
         )
         shutil.rmtree(venv_dir)
     elif venv_dir.exists():
@@ -517,16 +595,16 @@ def main() -> int:
         )
         return 2
 
-    bootstrap_version = python_minor_version(args.python)
-    if bootstrap_version is None:
+    bootstrap_identity = probe_python(args.python)
+    if bootstrap_identity is None:
         print(
             f"Bootstrap Python interpreter is not runnable: {args.python}",
             file=sys.stderr,
         )
         return 2
     print(
-        f"[matrix] bootstrap python: {args.python} "
-        f"(Python {bootstrap_version[0]}.{bootstrap_version[1]})"
+        f"[matrix] bootstrap python: {args.python} -> "
+        f"{bootstrap_identity.describe()}"
     )
 
     conf_path = gravitino_home / LANCE_REST_CONF

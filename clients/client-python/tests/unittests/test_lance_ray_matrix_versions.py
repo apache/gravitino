@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
 import os
 import subprocess
 import sys
@@ -26,8 +27,11 @@ from unittest.mock import patch
 from scripts import run_lance_ray_matrix as matrix
 from scripts.run_lance_ray_matrix import (
     DEFAULT_VERSIONS,
+    PythonIdentity,
     ensure_venv,
+    install_deps,
     parse_version_specs,
+    probe_python,
     venv_dir_for_version,
 )
 
@@ -100,8 +104,8 @@ class TestLanceRayMatrixVersions(unittest.TestCase):
         )
 
     def test_unsafe_version_path_components_are_rejected(self):
-        # Expected behavior from PR 15672 review: reject any version that is
-        # not a single safe path component before constructing cache paths.
+        # Reject any version that is not a single safe path component before
+        # constructing cache paths.
         bad_versions = (
             "0.5.0/../../unrelated",
             "0.5.0/sub",
@@ -144,23 +148,60 @@ class TestLanceRayMatrixVersions(unittest.TestCase):
             self.assertIn("=", entry, f"{entry} carries no lance-namespace pin")
 
 
+def _sh_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def _write_python_wrapper(
+    target: Path,
+    *,
+    major: int = 3,
+    minor: int = 12,
+    micro: int = 8,
+    base_prefix: str = "/usr",
+    base_exec_prefix: str | None = None,
+    abiflags: str = "",
+    implementation: str = "cpython",
+) -> Path:
+    exec_prefix = base_prefix if base_exec_prefix is None else base_exec_prefix
+    runner_code = (
+        "import sys; "
+        f"sys.version_info = ({major}, {minor}, {micro}); "
+        f"sys.base_prefix = {base_prefix!r}; "
+        f"sys.base_exec_prefix = {exec_prefix!r}; "
+        f"sys.abiflags = {abiflags!r}; "
+        f"sys.implementation.name = {implementation!r}; "
+        "exec(sys.argv[1], {})"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = "-c" ] || exit 2\n'
+        f"exec {_sh_single_quote(sys.executable)} -c "
+        f'{_sh_single_quote(runner_code)} "$2"\n',
+        encoding="utf-8",
+    )
+    target.chmod(0o755)
+    return target
+
+
 class TestLanceRayMatrixVenv(unittest.TestCase):
     """Covers bootstrap Python probing and stale venv invalidation."""
 
     def test_recreates_cached_venv_when_python_version_differs(self):
-        # Regression for issue 15656: on ubuntu-26.04 default python3 is 3.14,
-        # while lance-ray 0.3.0/0.4.2/0.5.0 require >=3.10,<3.14. Switching to
-        # another bootstrap Python must discard a cached venv from a different
-        # Python minor version and its deps sentinel.
+        # Switching to a bootstrap Python with a different minor version must
+        # discard the cached venv and its dependency sentinel before recreating.
         other_minor = 14 if sys.version_info[:2] != (3, 14) else 12
         with tempfile.TemporaryDirectory() as tmp:
             venv_dir = Path(tmp) / ".venv-0.5.0"
             venv_python = venv_dir / "bin" / "python"
-            venv_python.parent.mkdir(parents=True)
-            venv_python.write_text(
-                f"#!/bin/sh\necho 3.{other_minor}\n", encoding="utf-8"
+            _write_python_wrapper(
+                venv_python,
+                major=3,
+                minor=other_minor,
+                micro=0,
+                base_prefix="/usr",
             )
-            venv_python.chmod(0o755)
             sentinel = venv_dir / ".deps-installed-deadbeef"
             sentinel.touch()
 
@@ -177,23 +218,187 @@ class TestLanceRayMatrixVenv(unittest.TestCase):
                 [sys.executable, "-m", "venv", str(venv_dir)]
             )
 
-    def test_reuses_cached_venv_when_python_version_matches(self):
-        # Expected behavior: identical (major, minor) preserves cached venvs
-        # across repeated matrix runs without invoking `python -m venv`.
+    def test_recreates_cached_venv_when_installation_differs_with_same_minor_version(
+        self,
+    ):
+        # Switching between two Python installations that report the same minor
+        # version (such as system Python 3.12 and Miniforge Python 3.12) must
+        # discard the old venv and its dependency sentinel, rebuild under the
+        # new bootstrap, reinstall dependencies, and reuse on subsequent runs.
         with tempfile.TemporaryDirectory() as tmp:
-            venv_dir = Path(tmp) / ".venv-0.5.0"
+            root = Path(tmp)
+            (root / "system-prefix").mkdir()
+            (root / "miniforge-prefix").mkdir()
+            system_python = _write_python_wrapper(
+                root / "system" / "bin" / "python3.12",
+                major=3,
+                minor=12,
+                micro=8,
+                base_prefix=str(root / "system-prefix"),
+            )
+            miniforge_python = _write_python_wrapper(
+                root / "miniforge" / "envs" / "python-3.12" / "bin" / "python",
+                major=3,
+                minor=12,
+                micro=8,
+                base_prefix=str(root / "miniforge-prefix"),
+            )
+
+            venv_dir = root / ".venv-0.5.0"
             venv_python = venv_dir / "bin" / "python"
             venv_python.parent.mkdir(parents=True)
-            venv_python.symlink_to(sys.executable)
+            venv_python.symlink_to(system_python)
+            sentinel = matrix._deps_sentinel(  # pylint: disable=protected-access
+                venv_dir, "0.5.0", "ray==2.59.0", "lance-namespace==0.11.1"
+            )
+            sentinel.touch()
+
+            # Repeated run with the same installation reuses both venv and sentinel.
+            with patch.object(matrix, "run") as mock_run:
+                reused = ensure_venv(str(system_python), venv_dir)
+                install_deps(
+                    reused, venv_dir, "0.5.0", "ray==2.59.0", "lance-namespace==0.11.1"
+                )
+            self.assertEqual(venv_python, reused)
+            self.assertTrue(sentinel.exists())
+            mock_run.assert_not_called()
+
+            # Switching to Miniforge Python 3.12 wipes the system-backed venv
+            # and sentinel, recreates the venv, and reinstalls dependencies.
+            def fake_run(cmd, **_kwargs):
+                if cmd[1:3] == ["-m", "venv"]:
+                    self.assertFalse(venv_dir.exists())
+                    venv_python.parent.mkdir(parents=True)
+                    venv_python.symlink_to(miniforge_python)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.object(matrix, "run", side_effect=fake_run) as mock_run:
+                rebuilt = ensure_venv(str(miniforge_python), venv_dir)
+                self.assertFalse(sentinel.exists())
+                install_deps(
+                    rebuilt, venv_dir, "0.5.0", "ray==2.59.0", "lance-namespace==0.11.1"
+                )
+
+            self.assertEqual(venv_python, rebuilt)
+            self.assertEqual(
+                probe_python(str(miniforge_python)),
+                probe_python(str(venv_python)),
+            )
+            self.assertEqual(
+                [str(miniforge_python), "-m", "venv", str(venv_dir)],
+                mock_run.call_args_list[0].args[0],
+            )
+            self.assertEqual(4, mock_run.call_count)
+            self.assertTrue(sentinel.exists())
+
+            # Next run with Miniforge Python 3.12 reuses the rebuilt cache.
+            with patch.object(matrix, "run") as mock_run:
+                reused = ensure_venv(str(miniforge_python), venv_dir)
+                install_deps(
+                    reused, venv_dir, "0.5.0", "ray==2.59.0", "lance-namespace==0.11.1"
+                )
+            self.assertEqual(venv_python, reused)
+            self.assertTrue(sentinel.exists())
+            mock_run.assert_not_called()
+
+    def test_recreates_cached_venv_when_same_prefix_identity_fields_differ(self):
+        # Even within the same minor version and base_prefix, changes to
+        # base_exec_prefix, micro version, abiflags, or implementation must
+        # invalidate the cached venv.
+        cases = (
+            ("different_base_exec_prefix", {"base_exec_prefix": "alt"}),
+            ("different_micro_version", {"micro": 3}),
+            ("different_abiflags", {"abiflags": "d"}),
+            ("different_implementation", {"implementation": "pypy"}),
+        )
+        for label, overrides in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "prefix").mkdir()
+                (root / "exec-prefix-alt").mkdir()
+                cached_python = _write_python_wrapper(
+                    root / "cached" / "python",
+                    major=3,
+                    minor=12,
+                    micro=8,
+                    base_prefix=str(root / "prefix"),
+                    base_exec_prefix=str(root / "prefix"),
+                    abiflags="",
+                    implementation="cpython",
+                )
+                next_python = _write_python_wrapper(
+                    root / "next" / "python",
+                    major=3,
+                    minor=12,
+                    micro=overrides.get("micro", 8),
+                    base_prefix=str(root / "prefix"),
+                    base_exec_prefix=str(
+                        root / "exec-prefix-alt"
+                        if overrides.get("base_exec_prefix") == "alt"
+                        else root / "prefix"
+                    ),
+                    abiflags=overrides.get("abiflags", ""),
+                    implementation=overrides.get("implementation", "cpython"),
+                )
+                venv_dir = root / ".venv-0.5.0"
+                venv_python = venv_dir / "bin" / "python"
+                venv_python.parent.mkdir(parents=True)
+                venv_python.symlink_to(cached_python)
+                sentinel = venv_dir / ".deps-installed-deadbeef"
+                sentinel.touch()
+
+                with patch.object(
+                    matrix,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0),
+                ) as mock_run:
+                    result = ensure_venv(str(next_python), venv_dir)
+
+                self.assertEqual(venv_python, result)
+                self.assertFalse(sentinel.exists())
+                mock_run.assert_called_once_with(
+                    [str(next_python), "-m", "venv", str(venv_dir)]
+                )
+
+    def test_reuses_cached_venv_for_same_installation_and_symlink_aliases(self):
+        # A real venv created from the bootstrap installation must be reused
+        # across direct paths, symlinked interpreter aliases, and a venv
+        # interpreter backed by the same base installation.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            venv_dir = root / ".venv-0.5.0"
+            subprocess.run(
+                [sys.executable, "-m", "venv", "--without-pip", str(venv_dir)],
+                check=True,
+                capture_output=True,
+            )
+            venv_python = venv_dir / "bin" / "python"
             sentinel = venv_dir / ".deps-installed-deadbeef"
             sentinel.touch()
 
-            with patch.object(matrix, "run") as mock_run:
-                result = ensure_venv(sys.executable, venv_dir)
+            alias_python = root / "alias-bin" / "python"
+            alias_python.parent.mkdir()
+            alias_python.symlink_to(sys.executable)
 
-            self.assertEqual(venv_python, result)
-            self.assertTrue(sentinel.exists())
-            mock_run.assert_not_called()
+            other_venv_dir = root / "caller-venv"
+            subprocess.run(
+                [sys.executable, "-m", "venv", "--without-pip", str(other_venv_dir)],
+                check=True,
+                capture_output=True,
+            )
+            other_venv_python = other_venv_dir / "bin" / "python"
+
+            for bootstrap in (
+                sys.executable,
+                str(alias_python),
+                str(other_venv_python),
+            ):
+                with self.subTest(bootstrap=bootstrap):
+                    with patch.object(matrix, "run") as mock_run:
+                        result = ensure_venv(bootstrap, venv_dir)
+                    self.assertEqual(venv_python, result)
+                    self.assertTrue(sentinel.exists())
+                    mock_run.assert_not_called()
 
     def test_recreates_venv_when_existing_dir_has_broken_python_symlink(self):
         # Expected behavior: a partial venv or broken symlink (exists() == False
@@ -221,36 +426,96 @@ class TestLanceRayMatrixVenv(unittest.TestCase):
             )
 
     def test_recreates_cached_venv_when_existing_python_is_unusable(self):
-        # Expected behavior from issue 15656 and PR 15672 review: an existing
-        # venv binary that exits nonzero (even after printing a matching
-        # version) or emits malformed, non-ASCII, or undecodable output must be
-        # treated as unknown and recreated rather than raising.
-        matching = f"{sys.version_info[0]}.{sys.version_info[1]}"
+        # A cached venv binary that cannot execute, exits nonzero, emits legacy
+        # or malformed JSON, has invalid field types, or writes non-ASCII or
+        # undecodable stdout must be treated as unusable and recreated.
+        expected = probe_python(sys.executable)
+        self.assertIsNotNone(expected)
+        valid_payload = json.dumps(
+            {
+                "major": expected.major,
+                "minor": expected.minor,
+                "micro": expected.micro,
+                "base_prefix": expected.base_prefix,
+                "base_exec_prefix": expected.base_exec_prefix,
+                "abiflags": expected.abiflags,
+                "implementation": expected.implementation,
+            },
+            ensure_ascii=True,
+        )
+        base_payload = {
+            "major": 3,
+            "minor": 12,
+            "micro": 8,
+            "base_prefix": "/usr",
+            "base_exec_prefix": "/usr",
+            "abiflags": "",
+            "implementation": "cpython",
+        }
+
+        def json_script(**overrides: object) -> str:
+            payload = json.dumps({**base_payload, **overrides}, ensure_ascii=True)
+            return f"#!/bin/sh\nprintf '%s\\n' {_sh_single_quote(payload)}\n"
+
         cases = (
             (
                 "nonzero_exit_with_matching_stdout",
-                f"#!/bin/sh\necho {matching}\nexit 1\n",
+                f"#!/bin/sh\nprintf '%s\\n' {_sh_single_quote(valid_payload)}\nexit 1\n",
+                0o755,
             ),
-            ("malformed_stdout", "#!/bin/sh\necho not-a-version\n"),
-            ("non_ascii_digits", "#!/bin/sh\nprintf '٣.١٢\\n'\n"),
-            ("invalid_utf8_stdout", "#!/bin/sh\nprintf '\\377\\376\\n'\n"),
+            (
+                "non_executable_python",
+                f"#!/bin/sh\nprintf '%s\\n' {_sh_single_quote(valid_payload)}\n",
+                0o644,
+            ),
+            ("empty_executable", "", 0o755),
+            ("silent_exit_zero", "#!/bin/sh\nexit 0\n", 0o755),
+            (
+                "legacy_minor_version_stdout",
+                f"#!/bin/sh\necho {expected.major}.{expected.minor}\n",
+                0o755,
+            ),
+            ("malformed_stdout", "#!/bin/sh\necho not-a-version\n", 0o755),
+            (
+                "trailing_garbage_after_json",
+                f"#!/bin/sh\nprintf '%s\\nextra\\n' {_sh_single_quote(valid_payload)}\n",
+                0o755,
+            ),
+            (
+                "json_missing_keys",
+                '#!/bin/sh\nprintf \'{"major": 3, "minor": 12}\\n\'\n',
+                0o755,
+            ),
+            ("json_extra_keys", json_script(extra=1), 0o755),
+            ("json_bool_version", json_script(major=True), 0o755),
+            ("json_negative_version", json_script(minor=-1), 0o755),
+            ("json_empty_base_prefix", json_script(base_prefix=""), 0o755),
+            (
+                "json_relative_base_prefix",
+                json_script(base_prefix="relative/python"),
+                0o755,
+            ),
+            ("json_nul_in_prefix", json_script(base_prefix="/usr\x00bad"), 0o755),
+            ("non_ascii_digits", "#!/bin/sh\nprintf '٣.١٢\\n'\n", 0o755),
+            ("invalid_utf8_stdout", "#!/bin/sh\nprintf '\\377\\376\\n'\n", 0o755),
             (
                 "invalid_utf8_stderr_nonzero_exit",
                 "#!/bin/sh\nprintf '\\377\\376\\n' >&2\nexit 1\n",
+                0o755,
             ),
         )
-        for label, script in cases:
+        for label, script, mode in cases:
             with self.subTest(case=label):
                 with tempfile.TemporaryDirectory() as tmp:
                     venv_dir = Path(tmp) / ".venv-0.5.0"
                     venv_python = venv_dir / "bin" / "python"
                     venv_python.parent.mkdir(parents=True)
                     venv_python.write_text(script, encoding="utf-8")
-                    venv_python.chmod(0o755)
+                    venv_python.chmod(mode)
                     sentinel = venv_dir / ".deps-installed-deadbeef"
                     sentinel.touch()
 
-                    self.assertIsNone(matrix.python_minor_version(str(venv_python)))
+                    self.assertIsNone(probe_python(str(venv_python)))
                     with patch.object(
                         matrix,
                         "run",
@@ -275,9 +540,9 @@ class TestLanceRayMatrixVenv(unittest.TestCase):
             mock_run.assert_not_called()
 
     def test_unsafe_version_does_not_delete_unrelated_directory(self):
-        # Regression for PR 15672 review: when an earlier row's venv already
-        # exists, a version with path separators can resolve outside matrix_dir
-        # and recursively delete an unrelated directory before pip validates it.
+        # When an earlier row's venv already exists, a version containing path
+        # separators must be rejected before cache paths are built so unrelated
+        # directories survive intact.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             matrix_dir = root / "matrix"
@@ -321,8 +586,8 @@ class TestLanceRayMatrixVenv(unittest.TestCase):
                     mock_run.assert_not_called()
 
     def test_venv_dir_for_version_rejects_symlink_escape(self):
-        # Expected behavior from PR 15672 review: cached venv resolution must
-        # refuse a symlinked venv path pointing outside matrix_dir.
+        # Cached venv resolution must refuse a symlinked venv path pointing
+        # outside matrix_dir.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             matrix_dir = root / "matrix"
@@ -335,35 +600,82 @@ class TestLanceRayMatrixVenv(unittest.TestCase):
                 venv_dir_for_version(matrix_dir, "0.5.0")
             self.assertTrue(unrelated_dir.exists())
 
-    def test_python_minor_version_ignores_undecodable_stderr_on_success(self):
-        # Expected behavior from PR 15672 review: capturing raw bytes avoids
-        # decoding failures on stderr when the probe succeeds with ASCII stdout.
-        matching = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    def test_probe_python_ignores_undecodable_stderr_on_success(self):
+        # Capturing raw bytes avoids decoding failures on stderr when the probe
+        # succeeds with valid ASCII JSON on stdout.
+        expected = probe_python(sys.executable)
+        self.assertIsNotNone(expected)
         with tempfile.TemporaryDirectory() as tmp:
             wrapper = Path(tmp) / "python"
             wrapper.write_text(
-                f"#!/bin/sh\nprintf '\\377\\376\\n' >&2\necho {matching}\n",
+                "#!/bin/sh\n"
+                "printf '\\377\\376\\n' >&2\n"
+                f'exec {_sh_single_quote(sys.executable)} "$@"\n',
                 encoding="utf-8",
             )
             wrapper.chmod(0o755)
 
-            self.assertEqual(
-                (sys.version_info[0], sys.version_info[1]),
-                matrix.python_minor_version(str(wrapper)),
-            )
+            self.assertEqual(expected, probe_python(str(wrapper)))
 
-    def test_python_minor_version_ignores_pythonioencoding_override(self):
-        # Regression for PR 15672 review: setting PYTHONIOENCODING to a BOM or
-        # non-ASCII text encoding (such as utf-8-sig or utf-16) must not alter
-        # the ASCII version bytes emitted by the probe.
-        expected = (sys.version_info[0], sys.version_info[1])
+    def test_probe_python_ignores_pythonioencoding_override(self):
+        # Setting PYTHONIOENCODING to a BOM or non-ASCII text encoding must not
+        # alter the raw ASCII JSON bytes emitted by the probe.
+        expected = PythonIdentity(
+            major=sys.version_info[0],
+            minor=sys.version_info[1],
+            micro=sys.version_info[2],
+            base_prefix=os.path.realpath(sys.base_prefix),
+            base_exec_prefix=os.path.realpath(sys.base_exec_prefix),
+            abiflags=getattr(sys, "abiflags", ""),
+            implementation=sys.implementation.name,
+        )
         for encoding in ("utf-8-sig", "utf-16"):
             with self.subTest(encoding=encoding):
                 with patch.dict(os.environ, {"PYTHONIOENCODING": encoding}):
-                    self.assertEqual(
-                        expected,
-                        matrix.python_minor_version(sys.executable),
-                    )
+                    self.assertEqual(expected, probe_python(sys.executable))
+
+    def test_probe_python_reports_distinct_identity_fields_and_non_ascii_paths(self):
+        # Executing the real probe code reports distinct canonicalized
+        # base_prefix and base_exec_prefix (including symlinked non-ASCII
+        # paths), non-empty abiflags, and non-cpython implementation names even
+        # under a non-ASCII PYTHONIOENCODING override.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unicode_prefix = root / "测试-miniforge" / "envs" / "python-3.12"
+            unicode_exec_prefix = root / "测试-exec" / "lib64"
+            unicode_prefix.mkdir(parents=True)
+            unicode_exec_prefix.mkdir(parents=True)
+            symlink_prefix = root / "prefix-link"
+            symlink_exec_prefix = root / "exec-prefix-link"
+            symlink_prefix.symlink_to(unicode_prefix)
+            symlink_exec_prefix.symlink_to(unicode_exec_prefix)
+
+            wrapper = _write_python_wrapper(
+                root / "python",
+                major=3,
+                minor=12,
+                micro=9,
+                base_prefix=str(symlink_prefix),
+                base_exec_prefix=str(symlink_exec_prefix),
+                abiflags="dt",
+                implementation="pypy",
+            )
+
+            with patch.dict(os.environ, {"PYTHONIOENCODING": "utf-16"}):
+                identity = probe_python(str(wrapper))
+
+            self.assertEqual(
+                PythonIdentity(
+                    major=3,
+                    minor=12,
+                    micro=9,
+                    base_prefix=os.path.realpath(str(unicode_prefix)),
+                    base_exec_prefix=os.path.realpath(str(unicode_exec_prefix)),
+                    abiflags="dt",
+                    implementation="pypy",
+                ),
+                identity,
+            )
 
 
 if __name__ == "__main__":
