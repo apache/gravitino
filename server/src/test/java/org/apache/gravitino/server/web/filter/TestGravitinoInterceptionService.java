@@ -42,6 +42,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -98,6 +99,7 @@ import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.NoSuchViewException;
 import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.lineage.source.rest.LineageOperations;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.event.server.AuthorizationDenialFailureEvent;
 import org.apache.gravitino.meta.AuditInfo;
@@ -148,6 +150,7 @@ import org.apache.gravitino.server.web.rest.SemanticModelOperations;
 import org.apache.gravitino.server.web.rest.TableOperations;
 import org.apache.gravitino.server.web.rest.TagOperations;
 import org.apache.gravitino.server.web.rest.TermOperations;
+import org.apache.gravitino.server.web.rest.VersionOperations;
 import org.apache.gravitino.server.web.rest.ViewOperations;
 import org.apache.gravitino.tag.TagDispatcher;
 import org.apache.gravitino.tag.TagValue;
@@ -163,6 +166,8 @@ import org.apache.logging.log4j.core.config.AbstractConfiguration;
 import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.layout.PatternLayout;
 import org.glassfish.hk2.api.Descriptor;
+import org.glassfish.hk2.utilities.BuilderHelper;
+import org.glassfish.jersey.server.ResourceConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -177,6 +182,37 @@ import org.mockito.MockedStatic;
 
 /** Test for {@link GravitinoInterceptionService}. */
 public class TestGravitinoInterceptionService {
+
+  @Test
+  void testAnnotatedResourceMethodsAreIntercepted() {
+    GravitinoInterceptionService service = new GravitinoInterceptionService();
+    Set<Class<?>> resources =
+        new ResourceConfig()
+            .packages(
+                CatalogOperations.class.getPackageName(), LineageOperations.class.getPackageName())
+            .getClasses();
+    Assertions.assertTrue(resources.contains(CatalogOperations.class));
+    Assertions.assertTrue(resources.contains(LineageOperations.class));
+    for (Class<?> resource : resources) {
+      for (Method method : resource.getMethods()) {
+        if (method.isAnnotationPresent(AuthorizationExpression.class)) {
+          Assertions.assertTrue(
+              service
+                  .getDescriptorFilter()
+                  .matches(BuilderHelper.createDescriptorFromClass(resource)),
+              resource::getName);
+          assertEquals(1, service.getMethodInterceptors(method).size(), method::toString);
+        }
+      }
+    }
+  }
+
+  @Test
+  void testPublicVersionEndpointHasNoAuthorizationInterceptor() throws NoSuchMethodException {
+    Method method = VersionOperations.class.getMethod("getVersion");
+    Assertions.assertTrue(
+        new GravitinoInterceptionService().getMethodInterceptors(method).isEmpty());
+  }
 
   /**
    * Models an existing custom provider that returns stored credentials without a capability marker.

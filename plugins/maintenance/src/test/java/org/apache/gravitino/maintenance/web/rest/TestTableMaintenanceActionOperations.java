@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.maintenance.web.rest;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -25,14 +26,23 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.lang.reflect.Field;
+import javax.inject.Singleton;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.core.Response;
+import org.apache.gravitino.GravitinoEnv;
+import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.maintenance.MaintenanceMetricsManager;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionFinishRequest;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionMetricsRequest;
+import org.apache.gravitino.server.web.filter.GravitinoInterceptionService;
+import org.glassfish.hk2.api.InterceptionService;
+import org.glassfish.hk2.api.ServiceLocator;
+import org.glassfish.hk2.utilities.ServiceLocatorUtilities;
+import org.glassfish.hk2.utilities.binding.AbstractBinder;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +65,41 @@ class TestTableMaintenanceActionOperations {
     Field httpRequest = TableMaintenanceActionOperations.class.getDeclaredField("httpRequest");
     httpRequest.setAccessible(true);
     httpRequest.set(ops, mock(HttpServletRequest.class));
+  }
+
+  @Test
+  void testInterceptedMaintenanceActionRejectsUnauthorizedUser() {
+    ServiceLocator locator =
+        ServiceLocatorUtilities.bind(
+            TestTableMaintenanceActionOperations.class.getName(),
+            new AbstractBinder() {
+              @Override
+              protected void configure() {
+                bind(GravitinoInterceptionService.class)
+                    .to(InterceptionService.class)
+                    .in(Singleton.class);
+                bind(metricsManager).to(MaintenanceMetricsManager.class);
+                bindAsContract(TableMaintenanceActionOperations.class);
+              }
+            });
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    GravitinoAuthorizer previousAuthorizer = env.gravitinoAuthorizer();
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    try {
+      env.setGravitinoAuthorizer(authorizer);
+      TableMaintenanceActionOperations resource =
+          locator.getService(TableMaintenanceActionOperations.class);
+      try (Response response =
+          resource.finishAction(
+              METALAKE, ACTION_ID, new MaintenanceActionFinishRequest(TABLE_ID, POLICY_ID))) {
+        Assertions.assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      }
+      verify(authorizer).isMetalakeUser(eq(METALAKE), any());
+      verifyNoInteractions(metricsManager);
+    } finally {
+      env.setGravitinoAuthorizer(previousAuthorizer);
+      locator.shutdown();
+    }
   }
 
   @Test
