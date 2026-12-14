@@ -100,8 +100,26 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   public static final long DEFAULT_DELETE_FILE_NUMBER_WEIGHT = 100L;
   /** Default max partition number for compaction. */
   public static final long DEFAULT_MAX_PARTITION_NUM = 50L;
-  /** Default rewrite options for Iceberg rewrite data files. */
-  public static final Map<String, String> DEFAULT_REWRITE_OPTIONS = ImmutableMap.of();
+  /**
+   * Iceberg {@code rewrite_data_files} option that selects data files with enough matching delete
+   * files to rewrite.
+   */
+  public static final String DELETE_FILE_THRESHOLD_OPTION = "delete-file-threshold";
+  /**
+   * Default {@value DELETE_FILE_THRESHOLD_OPTION}. Rewrite any data file that has at least one
+   * matching delete file so delete-based triggers actually clear deletes.
+   */
+  public static final String DEFAULT_DELETE_FILE_THRESHOLD = "1";
+  /**
+   * Default rewrite options for Iceberg rewrite data files.
+   *
+   * <p>{@value DELETE_FILE_THRESHOLD_OPTION} defaults to {@value DEFAULT_DELETE_FILE_THRESHOLD}.
+   * Leaving it unset would fall through to Iceberg's procedure default, which often leaves most
+   * delete files in place when deletes are sparse per data file, so the same tables keep
+   * re-triggering compaction.
+   */
+  public static final Map<String, String> DEFAULT_REWRITE_OPTIONS =
+      ImmutableMap.of(DELETE_FILE_THRESHOLD_OPTION, DEFAULT_DELETE_FILE_THRESHOLD);
   /** Iceberg rewrite strategy value for binpack. */
   public static final String REWRITE_STRATEGY_BINPACK = "binpack";
   /** Iceberg rewrite strategy value for sort. */
@@ -227,10 +245,28 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     // Null → "" for binpack (Iceberg leaves sort_order unset). When rewriteStrategy is
     // "sort", validate() requires a non-blank sortOrder — do not treat "" as valid for sort.
     this.sortOrder = sortOrder == null ? DEFAULT_SORT_ORDER : sortOrder.trim();
-    this.rewriteOptions =
-        rewriteOptions == null
-            ? DEFAULT_REWRITE_OPTIONS
-            : Collections.unmodifiableMap(new LinkedHashMap<>(rewriteOptions));
+    this.rewriteOptions = normalizeRewriteOptions(rewriteOptions);
+  }
+
+  /**
+   * Merges caller rewrite options with built-in defaults.
+   *
+   * <p>Caller entries win. {@value DELETE_FILE_THRESHOLD_OPTION} is filled with {@value
+   * DEFAULT_DELETE_FILE_THRESHOLD} when absent (including empty maps from persisted policies) so
+   * job submission always passes an explicit threshold instead of Iceberg's procedure default.
+   *
+   * @param rewriteOptions caller options, or null to start from {@link #DEFAULT_REWRITE_OPTIONS}
+   * @return unmodifiable merged options
+   */
+  public static Map<String, String> normalizeRewriteOptions(Map<String, String> rewriteOptions) {
+    LinkedHashMap<String, String> options = new LinkedHashMap<>();
+    if (rewriteOptions == null) {
+      options.putAll(DEFAULT_REWRITE_OPTIONS);
+    } else {
+      options.putAll(rewriteOptions);
+    }
+    options.putIfAbsent(DELETE_FILE_THRESHOLD_OPTION, DEFAULT_DELETE_FILE_THRESHOLD);
+    return Collections.unmodifiableMap(options);
   }
 
   /**

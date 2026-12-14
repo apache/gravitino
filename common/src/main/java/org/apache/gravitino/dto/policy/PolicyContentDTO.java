@@ -407,9 +407,7 @@ public interface PolicyContentDTO extends PolicyContent {
      * @return rewrite options map
      */
     public Map<String, String> rewriteOptions() {
-      return rewriteOptions == null
-          ? IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS
-          : Collections.unmodifiableMap(new LinkedHashMap<>(rewriteOptions));
+      return IcebergDataCompactionContent.normalizeRewriteOptions(rewriteOptions);
     }
 
     @Override
