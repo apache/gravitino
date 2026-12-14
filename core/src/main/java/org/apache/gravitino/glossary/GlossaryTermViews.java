@@ -157,46 +157,53 @@ public final class GlossaryTermViews {
   }
 
   /**
-   * Atomically changes bindings on an object or an exact metric name and returns its visible direct
-   * term names. A missing target or term and an unauthorized write fail the entire change.
+   * Atomically changes bindings on an object, view output or metric and returns its visible direct
+   * term names. Pass a VIEW and its exact child name for a view output. COLUMN writes target table
+   * columns only. A missing target or term and an unauthorized write fail the entire change.
    */
   public String[] associateTerms(
       String metalake,
       MetadataObject object,
-      @Nullable String metric,
+      @Nullable String childName,
       @Nullable String[] add,
       @Nullable String[] remove) {
-    return metric == null
-        ? manager.associateTerms(metalake, object, add, remove)
-        : manager.associateMetricTerms(metalake, object, metric, add, remove);
+    if (childName == null) {
+      return manager.associateTerms(metalake, object, add, remove);
+    }
+    return object.type() == MetadataObject.Type.VIEW
+        ? manager.associateViewColumnTerms(metalake, object, childName, add, remove)
+        : manager.associateMetricTerms(metalake, object, childName, add, remove);
   }
 
   /** Lists visible direct term names without projecting owners, domains, relations or children. */
   public String[] listTargetTermNames(
       String metalake,
       MetadataObject object,
-      @Nullable String metric,
+      @Nullable String childName,
       @Nullable GlossaryTerm.Status status) {
     return manager.readTargetTerms(
         metalake,
         object,
-        metric,
+        childName,
         false,
         false,
         status,
         bound -> bound.direct().stream().map(GlossaryTermEntity::name).toArray(String[]::new));
   }
 
-  /** Returns the visible direct definitions for an object or metric in a single read snapshot. */
+  /**
+   * Returns the visible direct definitions for an object, view output or metric in a single read
+   * snapshot.
+   */
   public TermDTO[] listDirectTargetTerms(
       String metalake,
       MetadataObject object,
-      @Nullable String metric,
+      @Nullable String childName,
       @Nullable GlossaryTerm.Status status) {
     return manager.readTargetTerms(
         metalake,
         object,
-        metric,
+        childName,
         false,
         true,
         status,
@@ -205,8 +212,8 @@ public final class GlossaryTermViews {
   }
 
   /**
-   * Returns visible direct terms and the matching children of a table or semantic model. Target
-   * authorization, status and nested domain visibility are evaluated within the binding read
+   * Returns visible direct terms and the matching children of a table, view or semantic model.
+   * Target authorization, status and nested domain visibility are evaluated within the binding read
    * snapshot.
    *
    * @throws IllegalArgumentException when the target does not support the requested expansion
