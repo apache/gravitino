@@ -839,8 +839,6 @@ public abstract class RangerAuthorizationPlugin
     rangerService.setName(serviceName);
     rangerService.setConfigs(getServiceConfigs(config));
     try {
-      // Keep Ranger's initial policies. Once the service is visible, another initializer can
-      // already have added a grant to it.
       rangerClient.createService(rangerService);
     } catch (RangerServiceException e) {
       if (isServiceNameConflict(e)) {
@@ -857,6 +855,17 @@ public abstract class RangerAuthorizationPlugin
       }
       throw new AuthorizationPluginException(
           e, "Failed to create Ranger service %s, exception: %s", serviceName, e.getMessage());
+    }
+
+    // Preserve the existing policy cleanup for a newly created service. A caller that
+    // reuses the service has no ownership of its policies.
+    try {
+      for (RangerPolicy policy : rangerClient.getPoliciesInService(serviceName)) {
+        rangerClient.deletePolicy(policy.getId());
+      }
+    } catch (RangerServiceException e) {
+      throw new AuthorizationPluginException(
+          e, "Failed to remove default policies for Ranger service %s", serviceName);
     }
   }
 

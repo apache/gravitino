@@ -267,23 +267,45 @@ public class TestRangerClientExtension {
   }
 
   @Test
-  void testServiceCreationPreservesPolicies() throws Exception {
+  void testServiceCreatorRemovesDefaultPolicies() throws Exception {
+    String policyList = SERVICE_PATH + "/hive-service/policy";
+    String policyPath = "/service/public/v2/api/policy/11";
+    List<RangerPolicy> policies = new CopyOnWriteArrayList<>();
+    RangerPolicy defaultPolicy = new RangerPolicy();
+    defaultPolicy.setId(11L);
+    RangerPolicy.RangerPolicyItem grant = new RangerPolicy.RangerPolicyItem();
+    grant.setGroups(List.of("public"));
+    grant.setAccesses(List.of(new RangerPolicy.RangerPolicyItemAccess("create")));
+    defaultPolicy.setPolicyItems(List.of(grant));
     server.createContext(
-        SERVICE_PATH, exchange -> respond(exchange, 200, "{\"name\":\"hive-service\"}"));
-    // The service already has a Ranger default and a grant from another initializer by the
-    // time the creator receives the successful response.
+        SERVICE_PATH,
+        exchange -> {
+          policies.add(defaultPolicy);
+          respond(exchange, 200, "{\"name\":\"hive-service\"}");
+        });
     server.createContext(
-        SERVICE_PATH + "/hive-service/policy",
-        exchange ->
-            respond(
-                exchange,
-                200,
-                "[{\"id\":11,\"name\":\"default\"},{\"id\":12,\"name\":\"grant\"}]"));
+        policyList, exchange -> respond(exchange, 200, MAPPER.writeValueAsString(policies)));
+    server.createContext(
+        policyPath,
+        exchange -> {
+          if ("DELETE".equals(exchange.getRequestMethod())) {
+            policies.remove(defaultPolicy);
+            respond(exchange, 204, null);
+          } else {
+            respond(exchange, 405, null);
+          }
+        });
 
     initializeHivePlugin();
 
-    Assertions.assertEquals(List.of("GET " + SERVICE_LOOKUP, "POST " + SERVICE_PATH), requests);
-    Assertions.assertEquals(2, client.getPoliciesInService("hive-service").size());
+    Assertions.assertEquals(
+        List.of(
+            "GET " + SERVICE_LOOKUP,
+            "POST " + SERVICE_PATH,
+            "GET " + policyList,
+            "DELETE " + policyPath),
+        requests);
+    Assertions.assertTrue(client.getPoliciesInService("hive-service").isEmpty());
   }
 
   private void stubServiceCreation(
