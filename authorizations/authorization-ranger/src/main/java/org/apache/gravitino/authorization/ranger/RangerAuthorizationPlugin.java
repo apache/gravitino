@@ -821,31 +821,61 @@ public abstract class RangerAuthorizationPlugin
   private void createRangerServiceIfNecessary(Map<String, String> config, String serviceName) {
     try {
       rangerClient.getService(serviceName);
+      return;
     } catch (RangerServiceException rse) {
-      if (Boolean.parseBoolean(
+      if (!Boolean.parseBoolean(
               config.get(RangerAuthorizationProperties.RANGER_SERVICE_CREATE_IF_ABSENT))
-          && ClientResponse.Status.NOT_FOUND.equals(rse.getStatus())) {
-        try {
-          RangerService rangerService = new RangerService();
-          rangerService.setType(getServiceType());
-          rangerService.setName(serviceName);
-          rangerService.setConfigs(getServiceConfigs(config));
-          rangerClient.createService(rangerService);
-          // We should remove some default policies, they will cause users to get more policies
-          // than they should do.
-          List<RangerPolicy> policies = rangerClient.getPoliciesInService(serviceName);
-          for (RangerPolicy policy : policies) {
-            rangerClient.deletePolicy(policy.getId());
-          }
-        } catch (RangerServiceException crse) {
-          throw new AuthorizationPluginException(
-              "Failed to create Ranger service %s, exception: %s", serviceName, crse.getMessage());
-        }
-      } else {
+          || !ClientResponse.Status.NOT_FOUND.equals(rse.getStatus())) {
         throw new AuthorizationPluginException(
-            "Failed to get Ranger service name %s, exception: %s", serviceName, rse.getMessage());
+            rse,
+            "Failed to get Ranger service name %s, exception: %s",
+            serviceName,
+            rse.getMessage());
       }
     }
+
+    RangerService rangerService = new RangerService();
+    rangerService.setType(getServiceType());
+    rangerService.setName(serviceName);
+    rangerService.setConfigs(getServiceConfigs(config));
+    try {
+      rangerClient.createService(rangerService);
+    } catch (RangerServiceException e) {
+      if (isServiceNameConflict(e)) {
+        try {
+          RangerService existing = rangerClient.getService(serviceName);
+          if (existing != null
+              && serviceName.equals(existing.getName())
+              && getServiceType().equals(existing.getType())) {
+            return;
+          }
+        } catch (RangerServiceException lookupFailure) {
+          e.addSuppressed(lookupFailure);
+        }
+      }
+      throw new AuthorizationPluginException(
+          e, "Failed to create Ranger service %s, exception: %s", serviceName, e.getMessage());
+    }
+
+    // Only the creator removes the default policies installed by Ranger Admin.
+    try {
+      for (RangerPolicy policy : rangerClient.getPoliciesInService(serviceName)) {
+        rangerClient.deletePolicy(policy.getId());
+      }
+    } catch (RangerServiceException e) {
+      throw new AuthorizationPluginException(
+          e, "Failed to remove default policies for Ranger service %s", serviceName);
+    }
+  }
+
+  private static boolean isServiceNameConflict(RangerServiceException e) {
+    // MySQL-backed Ranger Admin can report a service-name collision as HTTP 400.
+    String message = e.getMessage();
+    return ClientResponse.Status.CONFLICT.equals(e.getStatus())
+        || (ClientResponse.Status.BAD_REQUEST.equals(e.getStatus())
+            && message != null
+            && message.contains("Duplicate entry")
+            && message.contains("X_service_name'"));
   }
 
   /**
