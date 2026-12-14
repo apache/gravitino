@@ -95,7 +95,13 @@ public final class OssieDocumentConverter {
           "name", "from", "to", "from_columns", "to_columns", "ai_context", "custom_extensions");
   private static final Set<String> METRIC_PROPERTIES =
       ImmutableSet.of(
-          "name", "expression", "description", "datatype", "ai_context", "custom_extensions");
+          "name",
+          "expression",
+          "description",
+          "datatype",
+          "ai_context",
+          "custom_extensions",
+          "glossary_terms");
   private static final Set<String> EXPRESSION_PROPERTIES = ImmutableSet.of("dialects");
   private static final Set<String> DIALECT_EXPRESSION_PROPERTIES =
       ImmutableSet.of("dialect", "expression");
@@ -450,6 +456,7 @@ public final class OssieDocumentConverter {
     validateObject(metric, path, METRIC_PROPERTIES);
     return Metric.builder()
         .withName(readText(metric, "name", path))
+        .withGlossaryTerms(readStringArray(metric, "glossary_terms", path))
         .withExpression(readExpression(metric.get("expression"), path + ".expression"))
         .withDescription(readText(metric, "description", path))
         .withDatatype(readDataType(metric, path))
@@ -679,6 +686,7 @@ public final class OssieDocumentConverter {
   private static ObjectNode writeMetric(Metric metric) {
     ObjectNode node = JSON_MAPPER.createObjectNode();
     node.put("name", metric.name());
+    putOptional(node, "glossary_terms", metric.glossaryTerms());
     node.set("expression", writeExpression(metric.expression()));
     putOptional(node, "description", metric.description());
     putOptional(
