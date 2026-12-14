@@ -23,9 +23,11 @@ import javax.annotation.Nullable;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.annotation.Evolving;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.IllegalSemanticModelException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.SemanticModelAlreadyExistsException;
 
 /** The public catalog API for managing Semantic Models in a schema. */
@@ -142,6 +144,11 @@ public interface SemanticModelCatalog {
    * @throws NoSuchSchemaException If the schema does not exist.
    * @throws SemanticModelAlreadyExistsException If the Semantic Model already exists.
    * @throws IllegalSemanticModelException If the Semantic Model definition is invalid.
+   * @throws NoSuchTermException If a selected metric term is missing or hidden.
+   * @throws ForbiddenException If permissions or publication policy prevent the binding change.
+   * @throws IllegalArgumentException If metric term names are invalid or duplicate after
+   *     normalization, or a model administrator without term edit access changes a binding to an
+   *     unapproved term.
    */
   SemanticModel createSemanticModel(
       NameIdentifier ident,
@@ -174,6 +181,11 @@ public interface SemanticModelCatalog {
    * @throws SemanticModelAlreadyExistsException If a model with the document's name already exists.
    * @throws IllegalSemanticModelException If the document or Semantic Model definition is invalid.
    * @throws UnsupportedOperationException If Ossie import is not supported.
+   * @throws NoSuchTermException If a selected metric term is missing or hidden.
+   * @throws ForbiddenException If permissions or publication policy prevent the binding change.
+   * @throws IllegalArgumentException If metric term names are invalid or duplicate after
+   *     normalization, or a model administrator without term edit access changes a binding to an
+   *     unapproved term.
    */
   default SemanticModel importOssieDocument(Namespace namespace, OssieDocument document)
       throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
@@ -238,6 +250,11 @@ public interface SemanticModelCatalog {
    * @throws SemanticModelAlreadyExistsException If a rename conflicts with an existing Semantic
    *     Model.
    * @throws IllegalSemanticModelException If a change or the resulting Semantic Model is invalid.
+   * @throws NoSuchTermException If a selected metric term is missing or hidden.
+   * @throws ForbiddenException If permissions or publication policy prevent the binding change.
+   * @throws IllegalArgumentException If metric term names are invalid or duplicate after
+   *     normalization, or a model administrator without term edit access changes a binding to an
+   *     unapproved term.
    */
   SemanticModel alterSemanticModel(NameIdentifier ident, SemanticModelChange... changes)
       throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
@@ -250,6 +267,11 @@ public interface SemanticModelCatalog {
    * @param expectedRevision The positive revision number from which the changes were prepared.
    * @param changes The changes to apply.
    * @return The resulting snapshot.
+   * @throws NoSuchTermException If a selected metric term is missing or hidden.
+   * @throws ForbiddenException If permissions or publication policy prevent the binding change.
+   * @throws IllegalArgumentException If metric term names are invalid or duplicate after
+   *     normalization, or a model administrator without term edit access changes a binding to an
+   *     unapproved term.
    */
   default SemanticModel alterSemanticModel(
       NameIdentifier ident, int expectedRevision, SemanticModelChange... changes) {
