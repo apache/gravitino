@@ -693,7 +693,12 @@ class TestGlossaryBindings extends TestJDBCBackend {
         MetadataObjects.of(List.of(CAT, SCH, VIEW, "label"), MetadataObject.Type.COLUMN);
     String[] terms = {"Label"};
     openManager.createTerm(LAKE, TermSpec.builder("Label").build());
-    openManager.associateTerms(LAKE, output, terms, null);
+    openManager.associateViewColumnTerms(
+        LAKE,
+        MetadataObjects.parse(output.parent(), MetadataObject.Type.VIEW),
+        "label",
+        terms,
+        null);
     ViewMetaService.getInstance()
         .updateView(
             NameIdentifier.of(schNs, VIEW), (ViewEntity old) -> viewWithOutputs(old.id(), "id"));
@@ -719,6 +724,40 @@ class TestGlossaryBindings extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testReplayedTableColumnWriteCannotChangeReplacementView() throws Exception {
+    ViewMetaService.getInstance().deleteView(NameIdentifier.of(schNs, VIEW));
+    insertTable(VIEW, List.of(col("label", 0)));
+    MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
+    MetadataObject column =
+        MetadataObjects.of(view.fullName(), "label", MetadataObject.Type.COLUMN);
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    String[] add = {"Added"};
+    String[] remove = {"Removed"};
+    openManager.createTerm(LAKE, TermSpec.builder("Added").build());
+    openManager.createTerm(LAKE, TermSpec.builder("Removed").build());
+    assertArrayEquals(remove, views.associateTerms(LAKE, column, null, remove, null));
+    assertArrayEquals(add, views.associateTerms(LAKE, column, null, add, remove));
+
+    TableMetaService.getInstance().deleteTable(NameIdentifier.of(schNs, VIEW));
+    backend.insert(viewWithOutputs("label"), false);
+    assertArrayEquals(remove, views.associateTerms(LAKE, view, "label", remove, null));
+    long addedVersion = openManager.getTerm(LAKE, "Added").version();
+    long removedVersion = openManager.getTerm(LAKE, "Removed").version();
+
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> views.associateTerms(LAKE, column, null, add, remove));
+    assertArrayEquals(remove, views.listTargetTermNames(LAKE, view, "label", null));
+    assertArrayEquals(remove, views.listTargetTermNames(LAKE, column, null, null));
+    assertTrue(openManager.listTermBindings(LAKE, "Added", null, null, null).isEmpty());
+    assertEquals(
+        List.of(TermBinding.implementedByViewColumn(view, "label")),
+        openManager.listTermBindings(LAKE, "Removed", null, null, null));
+    assertEquals(addedVersion, openManager.getTerm(LAKE, "Added").version());
+    assertEquals(removedVersion, openManager.getTerm(LAKE, "Removed").version());
+  }
+
+  @TestTemplate
   void testViewOutputSurvivesTableCollision() throws Exception {
     MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
     MetadataObject column =
@@ -726,7 +765,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
     GlossaryTermViews views = new GlossaryTermViews(openManager);
     String[] terms = {"Label"};
     openManager.createTerm(LAKE, TermSpec.builder("Label").build());
-    openManager.associateTerms(LAKE, column, terms, null);
+    views.associateTerms(LAKE, view, "label", terms, null);
     insertTable(VIEW, List.of(col("label", 0)));
     assertArrayEquals(new String[0], views.listTargetTermNames(LAKE, column, null, null));
     assertArrayEquals(terms, views.listTargetTermNames(LAKE, view, "label", null));
@@ -814,21 +853,18 @@ class TestGlossaryBindings extends TestJDBCBackend {
     openManager.createTerm(LAKE, TermSpec.builder("Label").build());
     MetadataObject output =
         MetadataObjects.of(List.of(CAT, SCH, VIEW, longer), MetadataObject.Type.COLUMN);
+    MetadataObject view = MetadataObjects.parse(output.parent(), MetadataObject.Type.VIEW);
     IllegalArgumentException failure =
         assertThrows(
             IllegalArgumentException.class,
-            () -> openManager.associateTerms(LAKE, output, terms, null));
+            () -> openManager.associateViewColumnTerms(LAKE, view, longer, terms, null));
     assertTrue(failure.getMessage().contains("300"));
     assertThrows(
         IllegalArgumentException.class, () -> openManager.listObjectTerms(LAKE, output, null));
     assertTrue(openManager.listTermBindings(LAKE, "Label", null, null, null).isEmpty());
-    MetadataObject valid =
-        MetadataObjects.of(List.of(CAT, SCH, VIEW, max), MetadataObject.Type.COLUMN);
-    assertArrayEquals(terms, openManager.associateTerms(LAKE, valid, terms, null));
+    assertArrayEquals(terms, openManager.associateViewColumnTerms(LAKE, view, max, terms, null));
     assertEquals(
-        List.of(
-            TermBinding.implementedByViewColumn(
-                MetadataObjects.parse(valid.parent(), MetadataObject.Type.VIEW), max)),
+        List.of(TermBinding.implementedByViewColumn(view, max)),
         openManager.listTermBindings(LAKE, "Label", null, null, null));
   }
 
@@ -839,8 +875,10 @@ class TestGlossaryBindings extends TestJDBCBackend {
     MetadataObject label = MetadataObjects.of(view.fullName(), "label", MetadataObject.Type.COLUMN);
     String[] terms = {"ActiveUser"};
     openManager.createTerm(LAKE, TermSpec.builder("ActiveUser").build());
-    for (MetadataObject target : List.of(view, id, label)) {
-      assertArrayEquals(terms, openManager.associateTerms(LAKE, target, terms, null));
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    assertArrayEquals(terms, views.associateTerms(LAKE, view, null, terms, null));
+    for (String name : List.of("id", "label")) {
+      assertArrayEquals(terms, views.associateTerms(LAKE, view, name, terms, null));
     }
     assertEquals(
         Set.of(
@@ -853,22 +891,21 @@ class TestGlossaryBindings extends TestJDBCBackend {
                 TermBinding.Kind.IMPLEMENTED_BY,
                 Set.of(MetadataObject.Type.COLUMN),
                 null)));
-    GlossaryTermViews views = new GlossaryTermViews(openManager);
     assertEquals(
         List.of("id", "label"),
         views.listTargetTermsWithChildren(LAKE, view, null).getChildren().stream()
             .map(child -> child.getName())
             .toList());
-    assertArrayEquals(new String[0], openManager.associateTerms(LAKE, id, null, terms));
+    assertArrayEquals(new String[0], views.associateTerms(LAKE, view, "id", null, terms));
     assertArrayEquals(terms, views.listTargetTermNames(LAKE, view, null, null));
     assertArrayEquals(terms, views.listTargetTermNames(LAKE, label, null, null));
-    openManager.associateTerms(LAKE, id, terms, null);
+    views.associateTerms(LAKE, view, "id", terms, null);
     long version = openManager.getTerm(LAKE, "ActiveUser").version();
     backend.insert(viewWithOutputs("label"), true);
     assertEquals(version + 1, openManager.getTerm(LAKE, "ActiveUser").version());
     assertThrows(
         NoSuchMetadataObjectException.class,
-        () -> openManager.associateTerms(LAKE, id, terms, null));
+        () -> views.associateTerms(LAKE, view, "id", terms, null));
     backend.insert(viewWithOutputs("label", "id"), true);
     assertTrue(openManager.listObjectTerms(LAKE, id, null).isEmpty());
     assertEquals(1, openManager.listObjectTerms(LAKE, label, null).size());
@@ -2021,7 +2058,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
     MetadataObject output =
         MetadataObjects.of(viewObj.fullName(), "id", MetadataObject.Type.COLUMN);
     assertThrows(
-        ForbiddenException.class,
+        NoSuchMetadataObjectException.class,
         () ->
             as(
                 "tableAdmin",
@@ -2045,7 +2082,9 @@ class TestGlossaryBindings extends TestJDBCBackend {
         new String[] {"AuthApproved"},
         as(
             "viewOwnerUser",
-            () -> manager.associateTerms(LAKE, output, new String[] {"AuthApproved"}, null)));
+            () ->
+                viewTerms.associateTerms(
+                    LAKE, viewObj, "id", new String[] {"AuthApproved"}, null)));
     assertEquals(1, as("assetReader", () -> manager.listObjectTerms(LAKE, output, null)).size());
     assertThrows(
         ForbiddenException.class,

@@ -356,8 +356,10 @@ A view output binding includes the parent view and exact output name.
 ```
 
 Use `object.fullName` and `viewColumn` in the view output URL above, even if a table has
-the same name. The shorter `$api/objects/column/dw.s.active_orders.amount/terms` form
-accepts simple column names and always prefers a registered table, even if it lacks that column.
+the same name. GET on `$api/objects/column/dw.s.active_orders.amount/terms` accepts simple
+column names and prefers a registered table, even if it lacks that column. POST on that URL
+targets table columns only. If a view replaces the table, retrying a table column write cannot
+change the view's bindings. Always use `column-terms?viewColumn=...` to write view outputs.
 
 Gravitino retires bindings when it persists a view version that removes or renames an
 output. Reusing the old name after that does not restore its bindings. External changes

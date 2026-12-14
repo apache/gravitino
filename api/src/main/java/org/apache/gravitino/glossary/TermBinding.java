@@ -81,8 +81,8 @@ public final class TermBinding {
   /**
    * Creates a binding to an object that implements the term.
    *
-   * @param object The object, of a type in {@link #IMPLEMENTED_BY_TYPES}. For {@code COLUMN}, the
-   *     server resolves the containing table or view.
+   * @param object The object, of a type in {@link #IMPLEMENTED_BY_TYPES}. Use {@code COLUMN} for a
+   *     table column and {@link #implementedByViewColumn} for a view output.
    * @return The binding.
    * @throws IllegalArgumentException If the object is null or of another type.
    */

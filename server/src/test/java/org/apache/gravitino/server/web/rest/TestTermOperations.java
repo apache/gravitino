@@ -876,6 +876,20 @@ public class TestTermOperations extends BaseOperationsTest {
   }
 
   @Test
+  void testMissingTableColumnWriteReturnsNotFound() {
+    MetadataObject column = MetadataObjects.parse("dw.sales.v.label", MetadataObject.Type.COLUMN);
+    when(dispatcher.associateTerms(
+            "test", column, null, new String[] {"Added"}, new String[] {"Removed"}))
+        .thenThrow(new NoSuchMetadataObjectException("missing table column"));
+    try (Response response =
+        target("/metalakes/test/objects/column/dw.sales.v.label/terms")
+            .request()
+            .post(Entity.json("{\"termsToAdd\":[\"Added\"],\"termsToRemove\":[\"Removed\"]}"))) {
+      assertError(response, 404, "NoSuchMetadataObjectException");
+    }
+  }
+
+  @Test
   void testDottedViewColumnTerms() throws Exception {
     MetadataObject view = MetadataObjects.parse("dw.sales.v", MetadataObject.Type.VIEW);
     String path = "/metalakes/test/objects/view/dw.sales.v/column-terms";

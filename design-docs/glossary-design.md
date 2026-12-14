@@ -380,8 +380,9 @@ verify bindings afterwards.
 
 For a registered view, resolve `/objects/view/{fullName}/column-terms?viewColumn={name}`
 against the current output list. A separate query parameter preserves dots and slashes in names.
-The view is the authorization and locking scope. On the generic `COLUMN` route, a registered table
-takes precedence when both parents share a name. A view output has no independent ID. Store `VIEW_COLUMN` with the
+The view is the authorization and locking scope. On the generic `COLUMN` route, GET prefers
+a registered table when both parents share a name. POST always targets a table column so
+a retry cannot modify a replacement view. A view output has no independent ID. Store `VIEW_COLUMN` with the
 view ID and exact output name. Include it in the `COLUMN` filter and return the parent view
 and a separate `viewColumn` field in bindings and previews. Retire bindings for
 missing names when updating or replacing a view. Dropping a view retires its direct and

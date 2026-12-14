@@ -493,7 +493,8 @@ paths:
         required: true
         description: >-
           Accepts CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL and SEMANTIC_MODEL, ignoring case.
-          COLUMN prefers a registered table. Use the view column endpoint for explicit view outputs.
+          For COLUMN, GET prefers a registered table and POST targets table columns only.
+          Use the view column endpoint to add or remove terms on view outputs.
           Use children=true to include metric terms and the named metric endpoint to change them.
         schema:
           type: string

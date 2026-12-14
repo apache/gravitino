@@ -586,7 +586,8 @@ public final class GlossaryManager {
   }
 
   /**
-   * Binds and unbinds glossary terms on an Implemented-by metadata object atomically.
+   * Binds and unbinds glossary terms on an Implemented-by metadata object atomically. A COLUMN
+   * write always targets a table column. View outputs require an explicit view and name.
    *
    * <p>Locks the live endpoint chain first, then all requested term rows in ascending ID order.
    * Each term is authorized independently using the term-editor path (any status) or the
@@ -737,7 +738,7 @@ public final class GlossaryManager {
   private String[] associateTargetTerms(
       String metalake,
       MetadataObject targetObject,
-      TargetType requestedType,
+      TargetType targetType,
       @Nullable String childName,
       @Nullable String[] termsToAdd,
       @Nullable String[] termsToRemove) {
@@ -745,8 +746,14 @@ public final class GlossaryManager {
         !SqlSessions.hasActiveSession(), "Binding writes must own their transaction");
     List<String> addNames = normalizeTermNames(termsToAdd);
     List<String> removeNames = normalizeTermNames(termsToRemove);
-    BindingEndpoint endpoint = prepareBindingEndpoint(metalake, targetObject, requestedType, true);
-    TargetType targetType = bindingType(requestedType, endpoint);
+    GlossaryBindingAccess preflight =
+        GlossaryBindingAccess.forRequest(metalake, authorizationEnabled);
+    if (!preflight.canReadTarget(targetObject) && !preflight.canAdminTarget(targetObject)) {
+      throw new ForbiddenException(
+          "Caller lacks permission to modify bindings on %s", targetObject.fullName());
+    }
+    // Keep the requested type on retries, even if a view has replaced a table of the same name.
+    BindingEndpoint endpoint = prepareEndpoint(metalake, targetObject, targetType);
     return SessionUtils.doWithCommitAndFetchResult(
         GlossaryTermBindingMapper.class,
         ignoredMapper -> {
@@ -910,7 +917,7 @@ public final class GlossaryManager {
     Preconditions.checkState(
         !SqlSessions.hasActiveSession(),
         "A snapshot read must start outside an active SQL session");
-    BindingEndpoint endpoint = prepareBindingEndpoint(metalake, targetObject, requestedType, false);
+    BindingEndpoint endpoint = prepareReadEndpoint(metalake, targetObject, requestedType);
     TargetType targetType = bindingType(requestedType, endpoint);
     return SqlSessions.readSnapshot(
         () -> {
@@ -1199,21 +1206,19 @@ public final class GlossaryManager {
         env::entityStore);
   }
 
-  private BindingEndpoint prepareBindingEndpoint(
-      String metalake, MetadataObject object, TargetType requested, boolean write) {
+  private BindingEndpoint prepareReadEndpoint(
+      String metalake, MetadataObject object, TargetType requested) {
     GlossaryBindingAccess access = GlossaryBindingAccess.forRequest(metalake, authorizationEnabled);
-    Predicate<MetadataObject> allowed =
-        target -> access.canReadTarget(target) || (write && access.canAdminTarget(target));
-    boolean canUseObject = allowed.test(object);
+    boolean canUseObject = access.canReadTarget(object);
     if (object.type() == MetadataObject.Type.COLUMN) {
       // COLUMN does not encode its parent type. Check access before loading a catalog,
-      // then enforce the selected parent again using its locked or snapshot identity.
+      // then enforce the selected parent again using its snapshot identity.
       MetadataObject view = MetadataObjects.parse(object.parent(), MetadataObject.Type.VIEW);
-      if (canUseObject || allowed.test(view)) {
+      if (canUseObject || access.canReadTarget(view)) {
         BindingEndpoint endpoint = registeredColumnEndpoint(metalake, object, view, canUseObject);
         if (endpoint != null) {
           // If the table check failed, the view check already passed above.
-          if (endpoint.type() == EntityType.COLUMN || !canUseObject || allowed.test(view)) {
+          if (endpoint.type() == EntityType.COLUMN || !canUseObject || access.canReadTarget(view)) {
             return endpoint;
           }
           canUseObject = false;
@@ -1221,11 +1226,7 @@ public final class GlossaryManager {
       }
     }
     if (!canUseObject) {
-      throw new ForbiddenException(
-          write
-              ? "Caller lacks permission to modify bindings on %s"
-              : "Caller lacks read access to target %s",
-          object.fullName());
+      throw new ForbiddenException("Caller lacks read access to target %s", object.fullName());
     }
     return prepareEndpoint(metalake, object, requested);
   }

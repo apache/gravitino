@@ -158,7 +158,8 @@ public final class GlossaryTermViews {
 
   /**
    * Atomically changes bindings on an object, view output or metric and returns its visible direct
-   * term names. A missing target or term and an unauthorized write fail the entire change.
+   * term names. Pass a VIEW and its exact child name for a view output. COLUMN writes target table
+   * columns only. A missing target or term and an unauthorized write fail the entire change.
    */
   public String[] associateTerms(
       String metalake,
