@@ -19,15 +19,17 @@
 package org.apache.gravitino.flink.connector.catalog;
 
 import com.google.common.base.Preconditions;
-import com.google.common.base.Strings;
-import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.security.PrivilegedAction;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
@@ -46,31 +48,31 @@ import org.slf4j.LoggerFactory;
 public class GravitinoCatalogManager {
 
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogManager.class);
-  /**
-   * Guards the writes of the static field {@link #gravitinoCatalogManager} and {@link #holders}.
-   */
+  private static final String MULTIPLE_MANAGERS =
+      "Multiple GravitinoCatalogManagers are registered. A catalog created outside a Gravitino "
+          + "catalog store cannot choose one of them.";
+  /** Guards {@link #MANAGERS} and the hold counts of the registered managers. */
   private static final Object LOCK = new Object();
 
-  private static volatile GravitinoCatalogManager gravitinoCatalogManager;
+  /** The registered managers, one for each configuration, Hadoop identity, and Kerberos login. */
+  private static final Map<ManagerKey, GravitinoCatalogManager> MANAGERS = new HashMap<>();
 
   private volatile boolean isClosed = false;
   private final GravitinoMetalake metalake;
   private final GravitinoAdminClient gravitinoClient;
 
-  private final ConfigurationBinding configurationBinding;
-  @Nullable private final UserGroupInformation kerberosUser;
+  private final ManagerKey key;
   /**
-   * The number of {@link #create} calls that got this manager and whose {@link #close} has not
-   * released it. Read and written with {@link #LOCK} held.
+   * The number of holds on this manager that have not been released. Read and written with {@link
+   * #LOCK} held.
    */
   private int holders;
 
-  private GravitinoCatalogManager(
-      ConfigurationBinding configurationBinding, @Nullable UserGroupInformation kerberosUser) {
-    this.configurationBinding = configurationBinding;
-    this.kerberosUser = kerberosUser;
-    String gravitinoUri = configurationBinding.uri;
-    Map<String, String> gravitinoClientConfig = configurationBinding.clientConfig;
+  private GravitinoCatalogManager(ManagerKey key) {
+    this.key = key;
+    ConfigurationBinding configurationBinding = key.binding;
+    String gravitinoUri = configurationBinding.settings.uri();
+    Map<String, String> gravitinoClientConfig = configurationBinding.settings.clientConfig();
     Map<String, String> requestHeaders = extractRequestHeaders(gravitinoClientConfig);
     Map<String, String> clientConfig = withoutRequestHeaders(gravitinoClientConfig);
 
@@ -102,7 +104,7 @@ public class GravitinoCatalogManager {
                 gravitinoUri,
                 clientConfig,
                 requestHeaders,
-                Preconditions.checkNotNull(kerberosUser));
+                Preconditions.checkNotNull(key.kerberosUser));
       } else {
         this.gravitinoClient =
             buildSimpleClient(
@@ -111,7 +113,7 @@ public class GravitinoCatalogManager {
     }
 
     try {
-      this.metalake = gravitinoClient.loadMetalake(configurationBinding.metalake);
+      this.metalake = gravitinoClient.loadMetalake(configurationBinding.settings.metalake());
     } catch (RuntimeException | Error failure) {
       gravitinoClient.close();
       throw failure;
@@ -122,10 +124,12 @@ public class GravitinoCatalogManager {
    * Create GravitinoCatalogManager with Gravitino server uri, metalake name and client properties
    * map.
    *
-   * <p>One manager is registered in a JVM for one configuration, and every call of this method with
-   * that configuration takes one hold on it. Simple and Kerberos authentication also require the
-   * same Hadoop identity. Kerberos clients also require the same login context. See {@link
-   * #close()}.
+   * <p>Every call takes one hold on the manager registered for its configuration, building one if
+   * none is registered, and must release it with one {@link #close()} call. Simple and Kerberos
+   * authentication also select the manager by the Hadoop identity of the caller, and Kerberos
+   * authentication by its login context. Calls that differ in any of these get different managers.
+   * Internal callers use {@link CatalogManagerHold#acquire} instead, which returns a hold that can
+   * only be released once.
    *
    * @param gravitinoUri Gravitino server uri
    * @param metalakeName Metalake name
@@ -134,62 +138,22 @@ public class GravitinoCatalogManager {
    */
   public static GravitinoCatalogManager create(
       String gravitinoUri, String metalakeName, Map<String, String> gravitinoClientConfig) {
-    Preconditions.checkArgument(
-        !Strings.isNullOrEmpty(gravitinoUri), "Gravitino uri cannot be null or empty");
-    Preconditions.checkArgument(
-        !Strings.isNullOrEmpty(metalakeName), "MetalakeName cannot be null or empty");
-    Preconditions.checkNotNull(gravitinoClientConfig, "GravitinoClientConfig cannot be null");
-    Map<String, String> clientConfig = ImmutableMap.copyOf(gravitinoClientConfig);
-    UserGroupInformation hadoopUser =
-        clientConfig.get(GravitinoCatalogStoreFactoryOptions.AUTH_TYPE) == null ? getUgi() : null;
-    UserGroupInformation kerberosUser =
-        hadoopUser != null && UserGroupInformation.isSecurityEnabled() ? hadoopUser : null;
-    if (kerberosUser != null
-        && kerberosUser.getAuthenticationMethod() != AuthenticationMethod.KERBEROS) {
-      throw new IllegalStateException(
-          String.format(
-              "Flink security is enabled, but current user authentication method is %s rather than KERBEROS",
-              kerberosUser.getAuthenticationMethod()));
-    }
-    ConfigurationBinding requested =
-        new ConfigurationBinding(
-            gravitinoUri,
-            metalakeName,
-            clientConfig,
-            hadoopUser == null ? null : hadoopUser.getUserName(),
-            kerberosUser != null);
-    synchronized (LOCK) {
-      if (gravitinoCatalogManager != null) {
-        return gravitinoCatalogManager.hold(requested, kerberosUser);
-      }
-    }
-    // No manager is registered. This one is built without the lock, so that the requests of the
-    // constructor do not hold up create() and close() of other threads. Another thread may
-    // register a manager meanwhile.
-    GravitinoCatalogManager built = new GravitinoCatalogManager(requested, kerberosUser);
-    synchronized (LOCK) {
-      if (gravitinoCatalogManager == null) {
-        built.holders = 1;
-        gravitinoCatalogManager = built;
-        return built;
-      }
-      try {
-        return gravitinoCatalogManager.hold(requested, kerberosUser);
-      } finally {
-        // Nobody uses the client of the manager that was built here.
-        built.gravitinoClient.close();
-      }
-    }
+    return acquire(CatalogManagerSettings.of(gravitinoUri, metalakeName, gravitinoClientConfig));
   }
 
   /**
-   * Get GravitinoCatalogManager instance.
+   * Get the only registered GravitinoCatalogManager instance.
    *
    * @return GravitinoCatalogManager
+   * @throws IllegalStateException if no manager or more than one manager is registered
    */
   public static GravitinoCatalogManager get() {
-    GravitinoCatalogManager manager = gravitinoCatalogManager;
-    Preconditions.checkState(manager != null, "GravitinoCatalogManager has not created yet");
+    GravitinoCatalogManager manager;
+    synchronized (LOCK) {
+      Preconditions.checkState(!MANAGERS.isEmpty(), "GravitinoCatalogManager has not created yet");
+      Preconditions.checkState(MANAGERS.size() == 1, MULTIPLE_MANAGERS);
+      manager = MANAGERS.values().iterator().next();
+    }
     Preconditions.checkState(!manager.isClosed, "GravitinoCatalogManager is already closed");
     return manager;
   }
@@ -197,15 +161,15 @@ public class GravitinoCatalogManager {
   /**
    * Close GravitinoCatalogManager.
    *
-   * <p>Each call releases the hold that one {@link #create} call took on the manager. The Gravitino
-   * client is closed with the last hold, and from then on the manager can not be used any more. A
-   * call on a manager whose client is closed does nothing.
+   * <p>Each call releases one hold that {@link #create} took on the manager. The Gravitino client
+   * is closed with the last hold, and from then on the manager can not be used any more. A call on
+   * a manager whose client is closed does nothing.
    */
   public void close() {
     synchronized (LOCK) {
       // A manager is unregistered only when its last hold was released. A call on such a manager
-      // has nothing left to release, whichever manager is registered now.
-      if (gravitinoCatalogManager != this) {
+      // has nothing left to release, even if another manager is registered for the same key.
+      if (MANAGERS.get(key) != this) {
         return;
       }
       if (holders > 1) {
@@ -213,8 +177,11 @@ public class GravitinoCatalogManager {
         return;
       }
       isClosed = true;
-      gravitinoClient.close();
-      gravitinoCatalogManager = null;
+      try {
+        gravitinoClient.close();
+      } finally {
+        MANAGERS.remove(key);
+      }
     }
   }
 
@@ -226,7 +193,7 @@ public class GravitinoCatalogManager {
    * @return A copy of the Gravitino client config
    */
   public Map<String, String> getGravitinoClientConfig() {
-    return Maps.newHashMap(configurationBinding.clientConfig);
+    return Maps.newHashMap(key.binding.settings.clientConfig());
   }
 
   /**
@@ -298,51 +265,158 @@ public class GravitinoCatalogManager {
 
   @Override
   public String toString() {
-    return "GravitinoCatalogManager{metalakeName='" + configurationBinding.metalake + "'}";
+    return "GravitinoCatalogManager{metalakeName='" + key.binding.settings.metalake() + "'}";
   }
 
+  /**
+   * Takes one hold on the manager for the settings and the caller's Hadoop identity, building and
+   * registering one if none is registered.
+   *
+   * @param settings the Gravitino settings
+   * @return the manager, on which the caller holds one hold
+   */
+  static GravitinoCatalogManager acquire(CatalogManagerSettings settings) {
+    ManagerKey requested = keyOf(settings);
+    synchronized (LOCK) {
+      GravitinoCatalogManager registered = MANAGERS.get(requested);
+      if (registered != null) {
+        registered.holders++;
+        return registered;
+      }
+    }
+    // The client is built without the lock, so that its requests do not hold up the acquisitions
+    // and releases of other threads. Another thread may register a manager for the key meanwhile.
+    GravitinoCatalogManager built = new GravitinoCatalogManager(requested);
+    GravitinoCatalogManager registered;
+    synchronized (LOCK) {
+      registered = MANAGERS.get(requested);
+      if (registered == null) {
+        built.holders = 1;
+        MANAGERS.put(requested, built);
+        return built;
+      }
+      registered.holders++;
+    }
+    built.gravitinoClient.close();
+    return registered;
+  }
+
+  /**
+   * Takes a hold for a catalog on the registered manager that serves it.
+   *
+   * @param owner the catalog
+   * @param required whether the catalog needs a manager now
+   * @param storeSettings the settings of the catalog store of the session that created the catalog,
+   *     or null if it was created outside a Gravitino catalog store
+   * @param previousBinding the configuration the catalog was bound to before it was closed
+   * @return the hold, or null if no manager serves the catalog and it is not required
+   * @throws IllegalStateException if a manager is required and none or several serve the catalog
+   */
   @Nullable
   static CatalogManagerHold retainRegistered(
-      Object owner, boolean required, @Nullable ConfigurationBinding previousBinding) {
+      Object owner,
+      boolean required,
+      @Nullable CatalogManagerSettings storeSettings,
+      @Nullable ConfigurationBinding previousBinding) {
     GravitinoCatalogManager manager;
     synchronized (LOCK) {
-      manager = required || previousBinding != null ? get() : gravitinoCatalogManager;
-      if (manager == null || manager.isClosed) {
+      if (previousBinding != null) {
+        manager = findRegistered(previousBinding::equals, () -> keyOf(previousBinding.settings));
+        Preconditions.checkState(
+            manager != null,
+            "No GravitinoCatalogManager is registered for the Gravitino configuration of the "
+                + "catalog. Create a new catalog for the current configuration.");
+      } else if (storeSettings != null) {
+        manager =
+            findRegistered(
+                binding -> binding.settings.equals(storeSettings), () -> keyOf(storeSettings));
+        Preconditions.checkState(
+            manager != null || !required,
+            "No GravitinoCatalogManager is registered for the Gravitino catalog store of the "
+                + "catalog.");
+      } else {
+        manager = required ? get() : soleRegisteredOrNull();
+      }
+      if (manager == null) {
         return null;
       }
-      Preconditions.checkState(
-          previousBinding == null || previousBinding.matches(manager.configurationBinding),
-          "The catalog is bound to a different Gravitino configuration. "
-              + "Create a new catalog for the current configuration.");
       manager.holders++;
     }
     return CatalogManagerHold.track(owner, manager);
   }
 
+  /**
+   * Returns the registered manager that serves a catalog that holds none.
+   *
+   * @param storeSettings the settings of the catalog store of the session that created the catalog
+   * @return the manager
+   * @throws IllegalStateException if none or several managers serve the catalog
+   */
+  static GravitinoCatalogManager registeredFor(CatalogManagerSettings storeSettings) {
+    synchronized (LOCK) {
+      GravitinoCatalogManager manager =
+          findRegistered(
+              binding -> binding.settings.equals(storeSettings), () -> keyOf(storeSettings));
+      Preconditions.checkState(
+          manager != null,
+          "No GravitinoCatalogManager is registered for the Gravitino catalog store of the "
+              + "catalog.");
+      return manager;
+    }
+  }
+
   ConfigurationBinding configurationBinding() {
-    return configurationBinding;
+    return key.binding;
   }
 
   /**
-   * Takes one hold on this manager for a {@link #create} call with the given configuration. Must be
-   * called with {@link #LOCK} held and this manager registered.
-   *
-   * @param requested the configuration and identity used by the caller
-   * @param requestedKerberosUser the caller's Kerberos login, when applicable
-   * @return this manager
-   * @throws IllegalStateException if the configuration is not the one of this manager
+   * Returns the registered manager whose configuration matches. If several match, which happens
+   * when they differ only in the Hadoop identity, returns the one of the caller's identity. Must be
+   * called with {@link #LOCK} held.
    */
-  private GravitinoCatalogManager hold(
-      ConfigurationBinding requested, @Nullable UserGroupInformation requestedKerberosUser) {
-    // UGI equality compares the JAAS subjects. A live client uses the subject it was built with.
+  @Nullable
+  private static GravitinoCatalogManager findRegistered(
+      Predicate<ConfigurationBinding> matches, Supplier<ManagerKey> callerKey) {
+    List<GravitinoCatalogManager> candidates =
+        MANAGERS.values().stream()
+            .filter(manager -> matches.test(manager.key.binding))
+            .collect(Collectors.toList());
+    if (candidates.size() <= 1) {
+      return candidates.isEmpty() ? null : candidates.get(0);
+    }
+    GravitinoCatalogManager manager = MANAGERS.get(callerKey.get());
     Preconditions.checkState(
-        configurationBinding.matches(requested)
-            && Objects.equals(kerberosUser, requestedKerberosUser),
-        "Creating GravitinoCatalogManager with different configuration is not supported. "
-            + "The Gravitino URI, metalake name, client configuration, and Hadoop authentication "
-            + "must match the current manager.");
-    holders++;
-    return this;
+        manager != null && candidates.contains(manager),
+        "Several GravitinoCatalogManagers match the Gravitino configuration of the catalog, and "
+            + "none of them uses the Hadoop identity of the caller.");
+    return manager;
+  }
+
+  /** Must be called with {@link #LOCK} held. */
+  @Nullable
+  private static GravitinoCatalogManager soleRegisteredOrNull() {
+    Preconditions.checkState(MANAGERS.size() <= 1, MULTIPLE_MANAGERS);
+    return MANAGERS.isEmpty() ? null : MANAGERS.values().iterator().next();
+  }
+
+  private static ManagerKey keyOf(CatalogManagerSettings settings) {
+    UserGroupInformation hadoopUser =
+        settings.clientConfig().get(GravitinoCatalogStoreFactoryOptions.AUTH_TYPE) == null
+            ? getUgi()
+            : null;
+    UserGroupInformation kerberosUser =
+        hadoopUser != null && UserGroupInformation.isSecurityEnabled() ? hadoopUser : null;
+    if (kerberosUser != null
+        && kerberosUser.getAuthenticationMethod() != AuthenticationMethod.KERBEROS) {
+      throw new IllegalStateException(
+          String.format(
+              "Flink security is enabled, but current user authentication method is %s rather than KERBEROS",
+              kerberosUser.getAuthenticationMethod()));
+    }
+    ConfigurationBinding binding =
+        new ConfigurationBinding(
+            settings, hadoopUser == null ? null : hadoopUser.getUserName(), kerberosUser != null);
+    return new ManagerKey(binding, kerberosUser);
   }
 
   private static GravitinoAdminClient buildBasicClient(
@@ -473,33 +547,67 @@ public class GravitinoCatalogManager {
     }
   }
 
-  /** Identifies a manager configuration without retaining its client. */
+  /** Identifies a manager configuration without retaining its client or Kerberos login. */
   static final class ConfigurationBinding {
-    private final String uri;
-    private final String metalake;
-    private final Map<String, String> clientConfig;
+    private final CatalogManagerSettings settings;
     @Nullable private final String hadoopUserName;
     private final boolean kerberos;
 
     private ConfigurationBinding(
-        String uri,
-        String metalake,
-        Map<String, String> clientConfig,
-        @Nullable String hadoopUserName,
-        boolean kerberos) {
-      this.uri = uri;
-      this.metalake = metalake;
-      this.clientConfig = clientConfig;
+        CatalogManagerSettings settings, @Nullable String hadoopUserName, boolean kerberos) {
+      this.settings = settings;
       this.hadoopUserName = hadoopUserName;
       this.kerberos = kerberos;
     }
 
-    private boolean matches(ConfigurationBinding other) {
-      return uri.equals(other.uri)
-          && metalake.equals(other.metalake)
-          && clientConfig.equals(other.clientConfig)
-          && Objects.equals(hadoopUserName, other.hadoopUserName)
-          && kerberos == other.kerberos;
+    @Override
+    public boolean equals(Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (!(o instanceof ConfigurationBinding)) {
+        return false;
+      }
+      ConfigurationBinding that = (ConfigurationBinding) o;
+      return settings.equals(that.settings)
+          && Objects.equals(hadoopUserName, that.hadoopUserName)
+          && kerberos == that.kerberos;
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(settings, hadoopUserName, kerberos);
+    }
+  }
+
+  /**
+   * Registry key of a manager: its configuration and, for Kerberos, the login it was built with.
+   */
+  private static final class ManagerKey {
+    private final ConfigurationBinding binding;
+    // UGI equality compares the JAAS subjects. A live client uses the subject it was built with.
+    @Nullable private final UserGroupInformation kerberosUser;
+
+    private ManagerKey(ConfigurationBinding binding, @Nullable UserGroupInformation kerberosUser) {
+      this.binding = binding;
+      this.kerberosUser = kerberosUser;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (!(o instanceof ManagerKey)) {
+        return false;
+      }
+      ManagerKey that = (ManagerKey) o;
+      return binding.equals(that.binding) && Objects.equals(kerberosUser, that.kerberosUser);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(binding, kerberosUser);
     }
   }
 }

@@ -35,7 +35,9 @@ import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.DefaultPartitionConverter;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
+import org.apache.gravitino.flink.connector.catalog.BaseCatalog;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.apache.gravitino.flink.connector.utils.FactoryUtils;
 import org.apache.gravitino.flink.connector.utils.PropertyUtils;
 import org.apache.hadoop.hive.conf.HiveConf;
@@ -65,14 +67,16 @@ public abstract class GravitinoHiveCatalogFactory implements BaseCatalogFactory 
     PropertyUtils.getHadoopAndHiveProperties(context.getOptions()).forEach(hiveConf::set);
     SchemaAndTablePropertiesConverter tablePropertiesConverter =
         new HiveSchemaAndTablePropertiesConverter(hiveConf);
-    return newCatalog(
-        context.getName(),
-        helper.getOptions().get(HiveCatalogFactoryOptions.DEFAULT_DATABASE),
-        context.getOptions(),
-        tablePropertiesConverter,
-        partitionConverter(),
-        hiveConf,
-        helper.getOptions().get(HiveCatalogFactoryOptions.HIVE_VERSION));
+    return BaseCatalog.withStoreSettings(
+        newCatalog(
+            context.getName(),
+            helper.getOptions().get(HiveCatalogFactoryOptions.DEFAULT_DATABASE),
+            context.getOptions(),
+            tablePropertiesConverter,
+            partitionConverter(),
+            hiveConf,
+            helper.getOptions().get(HiveCatalogFactoryOptions.HIVE_VERSION)),
+        CatalogManagerSettings.fromCatalogContext(context));
   }
 
   // GravitinoHiveCatalog is abstract (its inner-catalog construction differs per Flink version);

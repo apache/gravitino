@@ -23,6 +23,7 @@ import com.google.common.collect.Maps;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
+import javax.annotation.Nullable;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.table.catalog.Catalog;
 import org.apache.flink.table.catalog.CommonCatalogOptions;
@@ -31,7 +32,9 @@ import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.DefaultPartitionConverter;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
+import org.apache.gravitino.flink.connector.catalog.BaseCatalog;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
 import org.apache.gravitino.flink.connector.utils.FactoryUtils;
 import org.apache.iceberg.rest.auth.AuthProperties;
@@ -42,13 +45,16 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
   public Catalog createCatalog(Context context) {
     final FactoryUtil.CatalogFactoryHelper helper =
         FactoryUtils.createCatalogFactoryHelper(this, context);
-    return newCatalog(
-        context.getName(),
-        helper.getOptions().get(GravitinoIcebergCatalogFactoryOptions.DEFAULT_DATABASE),
-        schemaAndTablePropertiesConverter(),
-        partitionConverter(),
-        context.getOptions(),
-        toIcebergCatalogOptions(context.getOptions()));
+    CatalogManagerSettings storeSettings = CatalogManagerSettings.fromCatalogContext(context);
+    return BaseCatalog.withStoreSettings(
+        newCatalog(
+            context.getName(),
+            helper.getOptions().get(GravitinoIcebergCatalogFactoryOptions.DEFAULT_DATABASE),
+            schemaAndTablePropertiesConverter(),
+            partitionConverter(),
+            context.getOptions(),
+            toIcebergCatalogOptions(context.getOptions(), storeSettings)),
+        storeSettings);
   }
 
   // GravitinoIcebergCatalog is abstract (its inner-catalog construction differs per Flink
@@ -113,6 +119,12 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
 
   @VisibleForTesting
   Map<String, String> toIcebergCatalogOptions(Map<String, String> catalogOptions) {
+    return toIcebergCatalogOptions(catalogOptions, null);
+  }
+
+  @VisibleForTesting
+  Map<String, String> toIcebergCatalogOptions(
+      Map<String, String> catalogOptions, @Nullable CatalogManagerSettings storeSettings) {
     Map<String, String> icebergCatalogOptions = Maps.newHashMap(catalogOptions);
     String catalogBackend =
         catalogOptions.get(IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND);
@@ -125,7 +137,7 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
     // catalogType (not catalogBackend, which is unreliable as explained above) must be used for
     // every backend check from here on, or it silently no-ops on the USE CATALOG path -- this was
     // the root cause of #11601 (REST auth never propagated when loading a persisted catalog).
-    propagateRestAuthIfNeeded(icebergCatalogOptions, catalogType);
+    propagateRestAuthIfNeeded(icebergCatalogOptions, catalogType, storeSettings);
     translateJdbcBackendToCatalogImpl(icebergCatalogOptions, catalogType);
     // The outer Flink factory is `gravitino-iceberg`, but the nested Iceberg factory still expects
     // `catalog-type=iceberg` when building the native Iceberg catalog instance.
@@ -153,12 +165,17 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
   // server's auth proxy, so the Gravitino client's authentication must be propagated to the REST
   // client, unless the user has already configured REST auth explicitly.
   private static void propagateRestAuthIfNeeded(
-      Map<String, String> icebergCatalogOptions, String catalogType) {
+      Map<String, String> icebergCatalogOptions,
+      String catalogType,
+      @Nullable CatalogManagerSettings storeSettings) {
     if (IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST.equalsIgnoreCase(catalogType)
         && !icebergCatalogOptions.containsKey(AuthProperties.AUTH_TYPE)) {
+      Map<String, String> clientConfig =
+          storeSettings != null
+              ? storeSettings.clientConfig()
+              : GravitinoCatalogManager.get().getGravitinoClientConfig();
       icebergCatalogOptions.putAll(
-          IcebergPropertiesConverter.INSTANCE.toRestAuthProperties(
-              GravitinoCatalogManager.get().getGravitinoClientConfig()));
+          IcebergPropertiesConverter.INSTANCE.toRestAuthProperties(clientConfig));
     }
   }
 

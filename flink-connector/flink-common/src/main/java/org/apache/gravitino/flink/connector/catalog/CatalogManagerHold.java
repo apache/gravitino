@@ -50,13 +50,25 @@ public final class CatalogManagerHold extends FinalizablePhantomReference<Object
   }
 
   /**
+   * Acquires a hold on the manager for the settings and the caller's Hadoop identity, building the
+   * manager if none is registered for them.
+   *
+   * @param owner object that needs the manager while reachable
+   * @param settings the Gravitino settings
+   * @return the hold, released by its first close or when the owner is collected
+   */
+  public static CatalogManagerHold acquire(Object owner, CatalogManagerSettings settings) {
+    return track(owner, GravitinoCatalogManager.acquire(settings));
+  }
+
+  /**
    * Tracks a hold already acquired on the manager. Releases the hold if registration fails.
    *
    * @param owner object that needs the manager while reachable
    * @param manager manager on which the caller already acquired a hold
    * @return the hold that the caller can close explicitly
    */
-  public static CatalogManagerHold track(Object owner, GravitinoCatalogManager manager) {
+  static CatalogManagerHold track(Object owner, GravitinoCatalogManager manager) {
     try {
       return register(owner, manager);
     } catch (RuntimeException | Error failure) {
@@ -98,7 +110,12 @@ public final class CatalogManagerHold extends FinalizablePhantomReference<Object
     close();
   }
 
-  GravitinoCatalogManager manager() {
+  /**
+   * Returns the manager that this hold keeps open.
+   *
+   * @return the manager
+   */
+  public GravitinoCatalogManager manager() {
     return manager;
   }
 

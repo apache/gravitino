@@ -117,6 +117,7 @@ public abstract class BaseCatalog extends AbstractCatalog {
   private final PartitionConverter partitionConverter;
   private final Map<String, String> catalogOptions;
 
+  @Nullable private volatile CatalogManagerSettings storeSettings;
   @Nullable private volatile CatalogManagerHold managerHold;
   @Nullable private GravitinoCatalogManager.ConfigurationBinding managerBinding;
   private boolean opened;
@@ -133,6 +134,23 @@ public abstract class BaseCatalog extends AbstractCatalog {
     this.schemaAndTablePropertiesConverter = schemaAndTablePropertiesConverter;
     this.partitionConverter = partitionConverter;
     this.catalogOptions = catalogOptions;
+  }
+
+  /**
+   * Makes a catalog created by a factory use the catalog manager of the Gravitino catalog store of
+   * the creating session, instead of the only registered manager.
+   *
+   * @param catalog the catalog that the factory created
+   * @param storeSettings the settings of the session's Gravitino catalog store, or null if the
+   *     session does not use one
+   * @param <T> the type of the catalog
+   * @return the catalog
+   */
+  public static <T> T withStoreSettings(T catalog, @Nullable CatalogManagerSettings storeSettings) {
+    if (catalog instanceof BaseCatalog) {
+      ((BaseCatalog) catalog).storeSettings = storeSettings;
+    }
+    return catalog;
   }
 
   protected abstract AbstractCatalog realCatalog();
@@ -1415,14 +1433,20 @@ public abstract class BaseCatalog extends AbstractCatalog {
         hold = bindManager(true);
         managerHold = hold;
       }
-      return hold == null ? GravitinoCatalogManager.get() : hold.manager();
+      if (hold != null) {
+        return hold.manager();
+      }
+      CatalogManagerSettings settings = storeSettings;
+      return settings == null
+          ? GravitinoCatalogManager.get()
+          : GravitinoCatalogManager.registeredFor(settings);
     }
   }
 
   @Nullable
   private CatalogManagerHold bindManager(boolean required) {
     CatalogManagerHold hold =
-        GravitinoCatalogManager.retainRegistered(this, required, managerBinding);
+        GravitinoCatalogManager.retainRegistered(this, required, storeSettings, managerBinding);
     if (hold != null) {
       managerBinding = hold.manager().configurationBinding();
     }

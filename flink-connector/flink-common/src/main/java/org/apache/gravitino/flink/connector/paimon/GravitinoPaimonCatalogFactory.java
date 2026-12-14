@@ -28,7 +28,9 @@ import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.DefaultPartitionConverter;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
+import org.apache.gravitino.flink.connector.catalog.BaseCatalog;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.apache.gravitino.flink.connector.utils.FactoryUtils;
 
 /**
@@ -43,8 +45,10 @@ public abstract class GravitinoPaimonCatalogFactory implements BaseCatalogFactor
         FactoryUtils.createCatalogFactoryHelper(this, context);
     String defaultDatabase =
         helper.getOptions().get(GravitinoPaimonCatalogFactoryOptions.DEFAULT_DATABASE);
-    return newCatalog(
-        context, defaultDatabase, schemaAndTablePropertiesConverter(), partitionConverter());
+    return BaseCatalog.withStoreSettings(
+        newCatalog(
+            context, defaultDatabase, schemaAndTablePropertiesConverter(), partitionConverter()),
+        CatalogManagerSettings.fromCatalogContext(context));
   }
 
   // GravitinoPaimonCatalog is abstract (its inner-catalog construction differs per Flink

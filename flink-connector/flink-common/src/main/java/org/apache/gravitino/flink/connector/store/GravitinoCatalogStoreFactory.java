@@ -34,10 +34,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
-import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ReadableConfig;
@@ -47,9 +44,7 @@ import org.apache.flink.table.catalog.exceptions.CatalogException;
 import org.apache.flink.table.catalog.listener.CatalogModificationListenerFactory;
 import org.apache.flink.table.factories.CatalogStoreFactory;
 import org.apache.flink.table.factories.FactoryUtil;
-import org.apache.gravitino.client.GravitinoClientConfiguration;
-import org.apache.gravitino.flink.connector.catalog.CatalogManagerHold;
-import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,7 +52,6 @@ import org.slf4j.LoggerFactory;
 public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogStoreFactory.class);
 
-  @Nullable private CatalogManagerHold managerHold;
   private boolean enableSessionCatalogSupport;
   private GravitinoCatalogStore gravitinoCatalogStore;
   private GenericInMemoryCatalogStore memoryCatalogStore;
@@ -76,13 +70,7 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
 
     ReadableConfig options = factoryHelper.getOptions();
 
-    String gravitinoUri = options.get(GRAVITINO_URI);
-    String gravitinoName = options.get(GRAVITINO_METALAKE);
-    Preconditions.checkArgument(
-        gravitinoUri != null && gravitinoName != null,
-        "Both %s and %s must be set",
-        GRAVITINO_URI.key(),
-        GRAVITINO_METALAKE.key());
+    CatalogManagerSettings settings = CatalogManagerSettings.fromStoreOptions(options);
 
     boolean sessionCatalogSupport = options.get(GRAVITINO_ENABLE_SESSION_CATALOG_SUPPORT);
     // Validate before creating the Gravitino client so that a misconfiguration does not leave an
@@ -105,14 +93,8 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
           context.getClassLoader(), CatalogModificationListenerFactory.class, identifier);
     }
 
-    GravitinoCatalogManager catalogManager =
-        GravitinoCatalogManager.create(gravitinoUri, gravitinoName, extractClientConfig(options));
     this.enableSessionCatalogSupport = sessionCatalogSupport;
-    GravitinoCatalogStore store = new GravitinoCatalogStore(catalogManager);
-    // Flink can discard a factory after open() without calling close(). Keep the hold while the
-    // store is reachable and release it if the store is abandoned.
-    this.managerHold = CatalogManagerHold.track(store, catalogManager);
-    this.gravitinoCatalogStore = store;
+    this.gravitinoCatalogStore = new GravitinoCatalogStore(settings);
     if (enableSessionCatalogSupport) {
       this.memoryCatalogStore = new GenericInMemoryCatalogStore();
       this.memoryCatalogStore.open();
@@ -137,10 +119,8 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
 
   @Override
   public synchronized void close() throws CatalogException {
-    CatalogManagerHold hold = managerHold;
-    if (hold != null) {
-      managerHold = null;
-      hold.close();
+    if (gravitinoCatalogStore != null) {
+      gravitinoCatalogStore.releaseManager();
     }
     if (memoryCatalogStore != null) {
       memoryCatalogStore.close();
@@ -216,16 +196,5 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
       builder.add(catalogName.trim());
     }
     return builder.build();
-  }
-
-  @VisibleForTesting
-  static Map<String, String> extractClientConfig(ReadableConfig options) {
-    return options.get(GRAVITINO_CLIENT_CONFIG).entrySet().stream()
-        .collect(
-            Collectors.toMap(
-                entry ->
-                    GravitinoClientConfiguration.GRAVITINO_CLIENT_CONFIG_PREFIX + entry.getKey(),
-                Map.Entry::getValue,
-                (oldVal, newVal) -> newVal));
   }
 }

@@ -25,6 +25,8 @@ import org.apache.flink.table.catalog.Catalog;
 import org.apache.flink.table.catalog.CommonCatalogOptions;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
+import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.iceberg.rest.auth.AuthProperties;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -157,5 +159,31 @@ class TestGravitinoIcebergCatalogFactory {
             IllegalStateException.class, () -> factory.toIcebergCatalogOptions(options));
     String msg = exception.getMessage();
     Assertions.assertTrue(msg != null && msg.contains("GravitinoCatalogManager"));
+  }
+
+  @Test
+  void testRestAuthComesFromTheSessionStoreSettings() {
+    Map<String, String> options =
+        ImmutableMap.of(
+            IcebergPropertiesConstants.ICEBERG_CATALOG_TYPE,
+            IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST,
+            IcebergPropertiesConstants.ICEBERG_CATALOG_URI,
+            "http://localhost:9001/iceberg/");
+    CatalogManagerSettings storeSettings =
+        CatalogManagerSettings.of(
+            "http://127.0.0.1:8090",
+            "flink",
+            ImmutableMap.of(
+                GravitinoCatalogStoreFactoryOptions.AUTH_TYPE,
+                GravitinoCatalogStoreFactoryOptions.BASIC,
+                GravitinoCatalogStoreFactoryOptions.BASIC_USERNAME,
+                "alice",
+                GravitinoCatalogStoreFactoryOptions.BASIC_PASSWORD,
+                "a-password"));
+
+    // No manager is registered: the client configuration comes from the session's store.
+    Map<String, String> result = factory.toIcebergCatalogOptions(options, storeSettings);
+
+    Assertions.assertEquals(AuthProperties.AUTH_TYPE_BASIC, result.get(AuthProperties.AUTH_TYPE));
   }
 }

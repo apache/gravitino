@@ -28,7 +28,9 @@ import org.apache.flink.table.factories.FactoryUtil;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 import org.apache.gravitino.flink.connector.UnsupportPartitionConverter;
+import org.apache.gravitino.flink.connector.catalog.BaseCatalog;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.apache.gravitino.flink.connector.utils.FactoryUtils;
 
 /**
@@ -48,8 +50,10 @@ public abstract class GravitinoJdbcCatalogFactory implements BaseCatalogFactory 
         FactoryUtils.createCatalogFactoryHelper(this, context);
     String defaultDatabase =
         helper.getOptions().get(GravitinoJdbcCatalogFactoryOptions.DEFAULT_DATABASE);
-    return newCatalog(
-        context, defaultDatabase, schemaAndTablePropertiesConverter(), partitionConverter());
+    return BaseCatalog.withStoreSettings(
+        newCatalog(
+            context, defaultDatabase, schemaAndTablePropertiesConverter(), partitionConverter()),
+        CatalogManagerSettings.fromCatalogContext(context));
   }
 
   // GravitinoJdbcCatalog is abstract (its inner-catalog construction differs per Flink version);

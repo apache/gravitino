@@ -173,4 +173,21 @@ public abstract class GravitinoCatalogManagerIT extends BaseIT {
       closeSession(first);
     }
   }
+
+  @Test
+  public void testSessionsOnDifferentMetalakesOpenConcurrently() throws Exception {
+    String otherMetalake = "flink_concurrent";
+    client.createMetalake(otherMetalake, "", Collections.emptyMap());
+    SessionHandle first = openSession();
+    try {
+      GravitinoCatalogManager manager = GravitinoCatalogManager.get();
+      closeSession(
+          openSession(
+              Collections.singletonMap(
+                  "table.catalog-store.gravitino.gravitino.metalake", otherMetalake)));
+      Assertions.assertSame(manager, GravitinoCatalogManager.get());
+    } finally {
+      closeSession(first);
+    }
+  }
 }

@@ -28,6 +28,7 @@ import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.function.Predicate;
+import javax.annotation.Nullable;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.catalog.AbstractCatalogStore;
 import org.apache.flink.table.catalog.CatalogDescriptor;
@@ -40,6 +41,7 @@ import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
 import org.apache.gravitino.flink.connector.catalog.CatalogManagerHold;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
 import org.apache.gravitino.flink.connector.utils.PropertyUtils;
 import org.slf4j.Logger;
@@ -50,9 +52,27 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogStore.class);
 
   private final GravitinoCatalogManager gravitinoCatalogManager;
+  @Nullable private final CatalogManagerHold managerHold;
 
   public GravitinoCatalogStore(GravitinoCatalogManager catalogManager) {
     this.gravitinoCatalogManager = catalogManager;
+    this.managerHold = null;
+  }
+
+  /**
+   * Creates a store that holds the manager for the settings while the store is reachable, until
+   * {@link #releaseManager()} is called. Flink can discard a store without closing its factory.
+   */
+  GravitinoCatalogStore(CatalogManagerSettings settings) {
+    this.managerHold = CatalogManagerHold.acquire(this, settings);
+    this.gravitinoCatalogManager = managerHold.manager();
+  }
+
+  /** Releases the manager hold that this store acquired, if any. Later calls do nothing. */
+  void releaseManager() {
+    if (managerHold != null) {
+      managerHold.close();
+    }
   }
 
   @Override
