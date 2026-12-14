@@ -180,11 +180,14 @@ paths:
       tags:
         - glossary
       summary: Alter a glossary term
-      description: Applies all edits in order in one transaction. A matching no-op
+      description: Applies all edits in order in one transaction. An accepted no-op
         preserves the revision. The response identifies the exact returned business revision.
         To continue a pending rename, address a published term by its live name and a term
         awaiting first publication by its current candidate name.
-        A stale expectedRevision returns 409. Clearing a
+        A draft token continues the draft and a live token starts a separate proposal.
+        A stale expectedRevision or a direct edit to a submitted candidate returns 409,
+        including a no-op. A reviewer can return a current submission to draft for editing.
+        Clearing a
         definition or source reference requires an explicit null. With authorization enabled,
         editing requires effective VIEW_DEFINITION and either MANAGE_DEFINITIONS or
         current ownership with CREATE_DEFINITION. Move a term by removing its old domain and adding its new domain in one update.
