@@ -47,7 +47,7 @@ public final class OntologyReferences {
 
   private final Map<String, Concept> concepts = new LinkedHashMap<>();
 
-  private OntologyReferences(OntologyDefinition definition) {
+  private OntologyReferences(OntologyDefinition definition, boolean checkSupertypes) {
     JsonNode root = MAPPER.valueToTree(definition.fields());
     visit(
         root.path("ontology"),
@@ -60,7 +60,7 @@ public final class OntologyReferences {
                 "%s.concept: duplicate or built-in concept '%s'", path, name);
           }
         });
-    concepts.values().forEach(this::validateDeclaration);
+    concepts.values().forEach(concept -> validateDeclaration(concept, checkSupertypes));
     validateInheritance();
     concepts.forEach(
         (name, concept) ->
@@ -89,7 +89,19 @@ public final class OntologyReferences {
    * @return The index for validating one or more mappings.
    */
   public static OntologyReferences of(OntologyDefinition definition) {
-    return new OntologyReferences(definition);
+    return new OntologyReferences(definition, true);
+  }
+
+  /**
+   * Validates a replacement mapping against the stored ontology. An older ontology may have
+   * incompatible supertypes. Its mappings must be repairable before those edges can be removed.
+   *
+   * @param stored The ontology currently referenced by the mapping.
+   * @param replacement The structurally validated replacement mapping.
+   */
+  public static void validateMappingReplacement(
+      OntologyDefinition stored, OntologyMappingDefinition replacement) {
+    new OntologyReferences(stored, false).validateMapping(replacement);
   }
 
   /**
@@ -116,14 +128,24 @@ public final class OntologyReferences {
         });
   }
 
-  private void validateDeclaration(Concept concept) {
+  private void validateDeclaration(Concept concept, boolean checkSupertypes) {
     String conceptName = concept.node.path("concept").asText();
+    boolean valueType = isValueType(conceptName);
+    if (checkSupertypes && valueType && concept.node.path("extends").isEmpty()) {
+      throw new IllegalOntologyException(
+          "%s.extends: value type '%s' must extend a value type", concept.path, conceptName);
+    }
     visit(
         concept.node.path("extends"),
         concept.path + ".extends",
         (item, path) -> {
           String parent = item.asText();
           requireOntologyConcept(parent, path);
+          if (checkSupertypes && isValueType(parent) != valueType) {
+            throw new IllegalOntologyException(
+                "%s: '%s' and its parent '%s' must both be entity types or both be value types",
+                path, conceptName, parent);
+          }
           concept.parents.add(parent);
         });
     visit(
