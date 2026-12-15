@@ -59,7 +59,7 @@ class GenericModel(
     SupportsDomains,
     SupportsPolicies,
     SupportsSecrets,
-):
+):  # pylint: disable=too-many-ancestors
     _model_dto: ModelDTO
     """The model DTO object."""
 

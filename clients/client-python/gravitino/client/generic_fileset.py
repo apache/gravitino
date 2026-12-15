@@ -66,7 +66,7 @@ class GenericFileset(
     SupportsTerms,
     SupportsDomains,
     SupportsPolicies,
-):  # pylint: disable=too-many-ancestors
+):  # pylint: disable=too-many-ancestors,too-many-instance-attributes
     _fileset: FilesetDTO
     """The fileset data transfer object"""
 

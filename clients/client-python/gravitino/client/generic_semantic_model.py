@@ -60,7 +60,7 @@ class GenericSemanticModel(
     SupportsMetricTerms,
     SupportsDomains,
     SupportsPolicies,
-):  # pylint: disable=too-many-instance-attributes
+):  # pylint: disable=too-many-ancestors,too-many-instance-attributes
     """An immutable client-side Semantic Model returned by the Gravitino REST API."""
 
     def __init__(

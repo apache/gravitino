@@ -77,7 +77,7 @@ class TermPublicationDTO:
     """Publication metadata on the wire. termId arrives as a JSON string."""
 
     _term_id: int = field(
-        metadata=config(field_name="termId", decoder=lambda value: int(value))
+        metadata=config(field_name="termId", decoder=int)
     )
     _revision_id: int = field(metadata=config(field_name="revisionId"))
     _state: TermPublication.State = field(metadata=config(field_name="state"))

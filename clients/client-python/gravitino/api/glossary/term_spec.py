@@ -35,7 +35,7 @@ def _names(values: Sequence[str], field_name: str) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
-class TermSpec:
+class TermSpec:  # pylint: disable=too-many-instance-attributes
     """The definition of a glossary term to create. Only the name is required.
 
     Omitted collections and properties start empty. When status is omitted, the

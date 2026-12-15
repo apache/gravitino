@@ -29,7 +29,7 @@ from gravitino.utils.precondition import Precondition
 
 @dataclass_json
 @dataclass
-class TermCreateRequest(RESTRequest):
+class TermCreateRequest(RESTRequest):  # pylint: disable=too-many-instance-attributes
     """Create a glossary term and its initial relationships atomically."""
 
     _name: str = field(metadata=config(field_name="name"))
