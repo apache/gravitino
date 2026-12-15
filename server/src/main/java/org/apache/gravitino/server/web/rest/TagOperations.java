@@ -426,7 +426,9 @@ public class TagOperations {
           httpRequest,
           () -> {
             checkVisibleTag(metalake, tagName);
-            Preconditions.checkArgument(request != null, "Request body cannot be null");
+            if (request == null) {
+              throw new IllegalArgumentException("Request body cannot be null");
+            }
             request.validate();
             PolicyAssociationSelector selector = request.selector();
             tagDispatcher.addPolicyForTag(metalake, tagName, policyName, selector);

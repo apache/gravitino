@@ -161,6 +161,7 @@ public class TestTagOperations extends BaseOperationsTest {
           operations.deleteTag(metalake, name),
           operations.listMetadataObjectsForTag(metalake, name, null),
           operations.listPoliciesForTag(metalake, name, false),
+          operations.addPolicyForTag(metalake, name, "policy", null),
           operations.addPolicyForTag(metalake, name, "policy", new PolicyTagAddRequest()),
           operations.addPolicyForTag(
               metalake,
@@ -322,11 +323,12 @@ public class TestTagOperations extends BaseOperationsTest {
   }
 
   @Test
-  void testAddPolicyForTagWithoutRequestBody() {
+  void testAddPolicyForTagWithNullRequest() {
     try (Response response =
         target(tagPath(metalake) + "/tag1/policies/policy1")
-            .request("application/vnd.gravitino.v1+json")
-            .post(Entity.json(""))) {
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .post(Entity.entity(new byte[0], MediaType.APPLICATION_JSON_TYPE))) {
       assertNullRequestBodyRejected(response);
     }
     Mockito.verifyNoInteractions(tagManager);
