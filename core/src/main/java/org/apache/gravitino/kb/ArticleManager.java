@@ -59,8 +59,10 @@ import org.apache.gravitino.listener.api.event.article.ArticleMutationEvent;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper;
+import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.po.KnowledgeBaseArticlePO;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
+import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ArticleIdentityAndStatus;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ExpectedRevision;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.NameConflictException;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.ScopedArticle;
@@ -211,7 +213,7 @@ public final class ArticleManager {
                     long lake = terms.lake();
                     ArticleTerms.Plan resolved = termPlan.get();
                     articles.lockTermTargets(lake, resolved.targets());
-                    checkedTerms = terms.check(lake, resolved);
+                    checkedTerms = terms.check(lake, resolved, bindings);
                   }
                   Set<Long> initial = domains.check(plan.get(), Set.of(), true);
                   return edits
@@ -489,6 +491,67 @@ public final class ArticleManager {
         page -> page.terms().size());
   }
 
+  /** A page of live Term names for editing an Article's bindings. */
+  public record TermNamePage(List<String> names, boolean hasMore) {}
+
+  /** Lists bound Term names for a caller authorized to edit the Article. */
+  public TermNamePage listTermNamesForEdit(String metalake, String name, int limit, int offset) {
+    return list(
+        OperationType.LIST_ARTICLE_TERMS,
+        requested(metalake, name),
+        () -> {
+          ArticleTerms.checkPage(limit, offset);
+          return editorBindingPage(
+              metalake,
+              name,
+              current -> {
+                var rows =
+                    SessionUtils.getWithoutCommit(
+                        KnowledgeBaseArticleMapper.class,
+                        mapper ->
+                            mapper.boundTerms(
+                                current.metalakeId(),
+                                current.articleId(),
+                                null,
+                                limit + 1,
+                                offset));
+                return new TermNamePage(
+                    rows.stream().limit(limit).map(GlossaryTermPO::getName).toList(),
+                    rows.size() > limit);
+              });
+        },
+        page -> page.names().size());
+  }
+
+  /** Lists identifiers of all live bound assets for an Article editor. */
+  public AssetBindingPage listAssetIdentifiersForEdit(
+      String metalake, String name, int limit, int offset) {
+    return list(
+        OperationType.LIST_ARTICLE_ASSETS,
+        requested(metalake, name),
+        () -> {
+          ArticleTerms.checkPage(limit, offset);
+          return editorBindingPage(
+              metalake,
+              name,
+              current ->
+                  new ArticleAssets(metalake, authorizationEnabled)
+                      .identifiersForEdit(
+                          current.metalakeId(), current.articleId(), limit, offset));
+        },
+        page -> page.objects().size());
+  }
+
+  private <T> T editorBindingPage(
+      String metalake, String name, Function<ArticleIdentityAndStatus, T> page) {
+    NameIdentifier ident = ident(metalake, name);
+    return readArticle(
+        ident,
+        () -> articles.getIdentityAndStatus(ident),
+        (access, current) -> access.requireEdit(ident, current.articleId(), current.status()),
+        page);
+  }
+
   /** Lists the requested window of live, readable assets in stable binding order. */
   public AssetBindingPage listAssetBindings(String metalake, String name, int limit, int offset) {
     return list(
@@ -637,12 +700,15 @@ public final class ArticleManager {
             ident,
             plan == null ? (authorizationEnabled ? Set.of() : null) : plan.named().keySet(),
             termPlan == null ? Set.of() : termPlan.targets(),
-            lake -> assetPlan == null ? Set.of() : assets.lock(lake, assetPlan),
+            lake -> assetPlan == null ? Set.of() : assets.lockTargets(assetPlan),
             state -> {
               KnowledgeBaseArticleEntity before = state.article();
               requireEdit(metalake, before);
               if (originalId != null && !originalId.equals(before.id())) {
                 throw new ArticleRevisionConflictException("Article %s was replaced", ident);
+              }
+              if (assetPlan != null) {
+                assets.checkEdits(state.metalakeId(), assetPlan, before.bindings());
               }
               Set<Long> desired =
                   plan == null
@@ -651,7 +717,7 @@ public final class ArticleManager {
               var checkedTerms =
                   termPlan == null
                       ? List.<ArticleTerms.CheckedEdit>of()
-                      : terms.check(state.metalakeId(), termPlan);
+                      : terms.check(state.metalakeId(), termPlan, before.bindings());
               if (expectedRevision != null
                   && !decode(expectedRevision)
                       .equals(
@@ -714,7 +780,8 @@ public final class ArticleManager {
             ident,
             article ->
                 !authorizationEnabled
-                    || ArticleAccess.forRequest(metalake).authorizeMutation(article),
+                    || ArticleAccess.forRequest(metalake)
+                        .authorizeMutation(article.id(), article.status()),
             hook)
         .isPresent();
   }
@@ -834,7 +901,8 @@ public final class ArticleManager {
 
   private void requireEdit(String metalake, KnowledgeBaseArticleEntity article) {
     if (authorizationEnabled) {
-      ArticleAccess.forRequest(metalake).requireEdit(article);
+      ArticleAccess.forRequest(metalake)
+          .requireEdit(article.nameIdentifier(), article.id(), article.status());
     }
   }
 

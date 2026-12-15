@@ -346,19 +346,20 @@ checks and response ETags.
 Each association connects one policy to one tag and stores a selector. The selector determines
 whether that association contributes the policy to an object's lookup result.
 
-| Selector     | When it matches                                                        |
-| ------------ | ---------------------------------------------------------------------- |
-| `ALL_VALUES` | The effective tag is present, including an assignment without a value. |
-| `TAG_VALUE`  | One of the effective tag assignment values equals the specified value. |
+| Selector     | When it matches                                                             |
+| ------------ | --------------------------------------------------------------------------- |
+| `ALL_VALUES` | The effective tag is present, including an assignment without a value.      |
+| `TAG_VALUE`  | One of the effective tag assignment values equals the specified value.      |
+| `TAG_VALUES` | Any effective assignment value equals any listed value (case-sensitive OR). |
 
 A policy may be associated with multiple tags. Association listings show those direct relations
 and their selectors, even if no object currently matches them. An object policy lookup returns each
 matching policy once.
 
-When adding a `TAG_VALUE` association, Gravitino validates its value against the tag's constraint
-in the same storage transaction as the association write. `NO_VALUE` tags reject `TAG_VALUE`;
-`ALLOWED_VALUES` tags accept only an exact, case-sensitive match. Invalid values
-return HTTP 400. `ALL_VALUES` is valid for every constraint.
+When adding a `TAG_VALUE` or `TAG_VALUES` association, Gravitino validates every value against the
+tag's constraint in the same storage transaction as the association write. `NO_VALUE` tags reject
+both named selector types; `ALLOWED_VALUES` tags accept only an exact, case-sensitive match.
+Invalid values return HTTP 400. `ALL_VALUES` is valid for every constraint.
 
 Tag value constraints are fixed at creation; the tag alteration API does not change them. This
 validation applies when creating associations and does not rewrite existing associations.

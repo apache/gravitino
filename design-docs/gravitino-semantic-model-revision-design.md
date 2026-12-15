@@ -364,7 +364,8 @@ relations follow identity and content follows the active revision:
   Metric-level relations are the exception: publishing a revision that removes a metric retires its
   identity and the relations attached to it, as an alter does under the default policy. The
   affected metrics are the names in active but not in the revision being published, so an entry
-  point can show them before publishing.
+  point can show them before publishing. For a retained metric, an explicit glossary term list
+  replaces live bindings on activation. An empty list clears them and omission preserves them.
 
 ### Guarding new read paths
 
@@ -731,7 +732,9 @@ A deferred policy needs a way to publish. `SemanticModelDispatcher` gains an int
   so an entry point maps them to `409` and `404` through the existing exception handlers.
 - It runs through the event dispatcher, emitting `PublishSemanticModelRevisionPreEvent`,
   `PublishSemanticModelRevisionEvent`, and `PublishSemanticModelRevisionFailureEvent`.
-- Authorization is the caller's responsibility; the operation records the principal it is given.
+- The caller verifies model modification rights and runs publication under the same authenticated
+  subject whose name it passes for auditing. A deferred worker must propagate that subject.
+  Glossary authorization and binding audits use the subject on the publishing thread.
 
 Gravitino itself has no caller of this method, because the default policy never leaves a draft. A
 deployment that registers a deferred policy also provides the entry point, such as a server-side
@@ -740,7 +743,10 @@ REST resource, that authorizes the request and calls this method.
 ### Contract for deferred deployments
 
 - Consumers never read drafts, and a model with `active_version = 0` is invisible to them.
-- A publication changes only the active revision and the published snapshot's publication columns.
+- Publication updates the active revision, records publication metadata and reconciles metric
+  identities and glossary bindings in one transaction. A missing or hidden selected term, denied
+  change or binding failure rolls back the publication. Repeating an already completed publication
+  does not reapply the saved term lists.
 - Drafts are readable only through explicit revision reads by callers with modify authorization.
 - A caller publishing a revision it inspected passes the revision number from the response it read,
   so it publishes exactly that snapshot or gets `409`.

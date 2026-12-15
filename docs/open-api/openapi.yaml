@@ -81,6 +81,9 @@ paths:
   /metalakes/{metalake}/objects/{type}/{fullName}/terms:
     $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1objects~1%7Btype%7D~1%7BfullName%7D~1terms"
 
+  /metalakes/{metalake}/objects/view/{fullName}/column-terms:
+    $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1objects~1view~1%7BfullName%7D~1column-terms"
+
   /metalakes/{metalake}/objects/semantic_model/{fullName}/metrics/{metric}/terms:
     $ref: "./terms.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1objects~1semantic_model~1%7BfullName%7D~1metrics~1%7Bmetric%7D~1terms"
 
@@ -113,8 +116,14 @@ paths:
   /metalakes/{metalake}/kb-articles/{article}/terms:
     $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1terms"
 
+  /metalakes/{metalake}/kb-articles/{article}/terms/names:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1terms~1names"
+
   /metalakes/{metalake}/kb-articles/{article}/objects:
     $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1objects"
+
+  /metalakes/{metalake}/kb-articles/{article}/objects/identifiers:
+    $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1objects~1identifiers"
 
   /metalakes/{metalake}/kb-articles/{article}/domains/{domain}:
     $ref: "./kb-articles.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1kb-articles~1%7Barticle%7D~1domains~1%7Bdomain%7D"

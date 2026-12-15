@@ -77,6 +77,7 @@ import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.apache.gravitino.rest.RESTUtils;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
@@ -160,6 +161,7 @@ public class TestTagOperations extends BaseOperationsTest {
           operations.deleteTag(metalake, name),
           operations.listMetadataObjectsForTag(metalake, name, null),
           operations.listPoliciesForTag(metalake, name, false),
+          operations.addPolicyForTag(metalake, name, "policy", null),
           operations.addPolicyForTag(metalake, name, "policy", new PolicyTagAddRequest()),
           operations.addPolicyForTag(
               metalake,
@@ -321,6 +323,18 @@ public class TestTagOperations extends BaseOperationsTest {
   }
 
   @Test
+  void testAddPolicyForTagWithNullRequest() {
+    try (Response response =
+        target(tagPath(metalake) + "/tag1/policies/policy1")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .post(Entity.entity(new byte[0], MediaType.APPLICATION_JSON_TYPE))) {
+      assertNullRequestBodyRejected(response);
+    }
+    Mockito.verifyNoInteractions(tagManager);
+  }
+
+  @Test
   public void testAddPolicyForTagAlreadyAssociated() {
     String tagName = "tag1";
     String policyName = "policy1";
@@ -394,6 +408,42 @@ public class TestTagOperations extends BaseOperationsTest {
       Assertions.assertEquals(selector, association.getSelector().toSelector());
     }
     Mockito.verify(tagManager).addPolicyForTag(metalake, "tag1", "policy1", selector);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"[2025]", "[true]", "[null]", "[{}]", "\"east\""})
+  void testAddPolicyForTagRejectsNonStringJsonValues(String values) {
+    String json = "{\"selector\":{\"type\":\"TAG_VALUES\",\"values\":" + values + "}}";
+    try (Response response =
+        target(tagPath(metalake) + "/tag1/policies/policy1")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .post(Entity.entity(json, MediaType.APPLICATION_JSON_TYPE))) {
+      Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    }
+    Mockito.verify(tagManager, Mockito.never())
+        .addPolicyForTag(
+            Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any());
+  }
+
+  @Test
+  void testAddPolicyForTagNamedValues() {
+    PolicyAssociationSelector selector = TagValuesSelector.of("finance", "risk");
+    try (Response response = addPolicyForTag(selector)) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      PolicyTagAssociationResponse association =
+          response.readEntity(PolicyTagAssociationResponse.class);
+      association.validate();
+      Assertions.assertEquals(selector, association.getSelector().toSelector());
+    }
+    Mockito.verify(tagManager).addPolicyForTag(metalake, "tag1", "policy1", selector);
+    for (String value : new String[] {"finance ", "x".repeat(257)}) {
+      try (Response response = addPolicyForTag(TagValuesSelector.of("risk", value))) {
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      }
+      Mockito.verify(tagManager, Mockito.never())
+          .addPolicyForTag(metalake, "tag1", "policy1", TagValuesSelector.of("risk", value));
+    }
   }
 
   @Test
