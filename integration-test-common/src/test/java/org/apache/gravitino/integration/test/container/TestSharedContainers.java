@@ -76,8 +76,10 @@ public class TestSharedContainers {
     // Hive 2 is the default version, so the SerDe settings alone are the shared settings.
     Assertions.assertTrue(ContainerSuite.usesSharedHiveContainer(true, serdeOnly));
 
+    // Naming the default Hive version is the same as asking for the defaults.
+    Assertions.assertTrue(ContainerSuite.usesSharedHiveContainer(true, hive2));
+
     // Other settings get a container of their own.
-    Assertions.assertFalse(ContainerSuite.usesSharedHiveContainer(true, hive2));
     Assertions.assertFalse(
         ContainerSuite.usesSharedHiveContainer(
             true, ImmutableMap.of(HiveContainer.HIVE_RUNTIME_VERSION, HiveContainer.HIVE3)));

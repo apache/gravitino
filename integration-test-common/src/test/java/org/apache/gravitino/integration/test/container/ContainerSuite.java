@@ -1069,9 +1069,9 @@ public class ContainerSuite implements Closeable {
 
   /**
    * Returns whether a Hive container request gets the Hive container shared between test tasks. A
-   * class that asks for the defaults gets it, and so does a class that asks for its settings: both
-   * are started with {@link #SHARED_HIVE_ENV} in the same order, so Testcontainers finds the shared
-   * container.
+   * class that asks for the defaults gets it, also when it names the default Hive version
+   * explicitly, and so does a class that asks for its settings: both are started with {@link
+   * #SHARED_HIVE_ENV} in the same order, so Testcontainers finds the shared container.
    *
    * @param sharing whether containers are shared between test tasks
    * @param env the settings the class asks for
@@ -1079,15 +1079,17 @@ public class ContainerSuite implements Closeable {
    */
   @VisibleForTesting
   static boolean usesSharedHiveContainer(boolean sharing, Map<String, String> env) {
-    return sharing && (env.isEmpty() || hasSameHiveSettings(env, SHARED_HIVE_ENV));
+    return sharing
+        && (hasSameHiveSettings(env, ImmutableMap.of())
+            || hasSameHiveSettings(env, SHARED_HIVE_ENV));
   }
 
   /**
    * Starts a container. A shared one is kept for later test tasks instead of being registered with
    * the closer, and is removed if it fails to start, so later test tasks start a new one.
    */
-  private static HiveContainer startMaybeShared(
-      HiveContainer container, boolean shared, String slot) {
+  @VisibleForTesting
+  static HiveContainer startMaybeShared(HiveContainer container, boolean shared, String slot) {
     if (shared) {
       container.shareWithLaterTestTasks(slot, SharedContainers.scope(System.getenv()));
     } else {
@@ -1097,7 +1099,12 @@ public class ContainerSuite implements Closeable {
       container.start();
     } catch (RuntimeException e) {
       if (shared) {
-        container.close();
+        try {
+          container.close();
+        } catch (RuntimeException closeFailure) {
+          // Keep the startup failure as the cause.
+          e.addSuppressed(closeFailure);
+        }
       }
       throw e;
     }
@@ -1165,30 +1172,39 @@ public class ContainerSuite implements Closeable {
    */
   @VisibleForTesting
   void closeContainers(boolean keepSharedContainers) {
-    try {
-      closeSharedContainers(keepSharedContainers);
-      closer.close();
-      mySQLContainer = null;
-      mySQLVersion5Container = null;
-      hiveContainer = null;
-      hiveContainerEnv = ImmutableMap.of();
-      hiveContainerShared = false;
-      hiveContainerWithS3 = null;
-      hiveContainerWithS3Env = ImmutableMap.of();
-      hiveRangerContainer = null;
-      trinoContainer = null;
-      trinoITContainers = null;
-      rangerContainer = null;
-      kafkaContainer = null;
-      dorisContainer = null;
-      dorisContainerMap.clear();
-      kerberosHiveContainer = null;
-      kerberosHiveContainerShared = false;
-      sqlBaseHiveContainer = null;
-      pgContainerMap.clear();
-    } catch (Exception e) {
-      LOG.error("Failed to close ContainerEnvironment", e);
+    synchronized (ContainerSuite.class) {
+      try {
+        closeSharedContainers(keepSharedContainers);
+        closer.close();
+      } catch (Exception e) {
+        LOG.error("Failed to close ContainerEnvironment", e);
+      } finally {
+        // Clear the fields even if closing failed, so a second close does not touch the same
+        // containers again.
+        clearContainerFields();
+      }
     }
+  }
+
+  private static void clearContainerFields() {
+    mySQLContainer = null;
+    mySQLVersion5Container = null;
+    hiveContainer = null;
+    hiveContainerEnv = ImmutableMap.of();
+    hiveContainerShared = false;
+    hiveContainerWithS3 = null;
+    hiveContainerWithS3Env = ImmutableMap.of();
+    hiveRangerContainer = null;
+    trinoContainer = null;
+    trinoITContainers = null;
+    rangerContainer = null;
+    kafkaContainer = null;
+    dorisContainer = null;
+    dorisContainerMap.clear();
+    kerberosHiveContainer = null;
+    kerberosHiveContainerShared = false;
+    sqlBaseHiveContainer = null;
+    pgContainerMap.clear();
   }
 
   /**
@@ -1206,13 +1222,22 @@ public class ContainerSuite implements Closeable {
     kerberosHiveContainerShared = kerberosHive != null;
   }
 
-  // Shared containers are not registered with the closer, so they are kept or closed here.
+  // Shared containers are not registered with the closer, so they are kept or closed here. A
+  // failure with one container is logged and does not stop the others from being handled.
   private static void closeSharedContainers(boolean keep) {
     if (hiveContainer != null && hiveContainerShared) {
-      closeOrKeep(hiveContainer, keep);
+      closeOrKeepQuietly(hiveContainer, keep);
     }
     if (kerberosHiveContainer != null && kerberosHiveContainerShared) {
-      closeOrKeep(kerberosHiveContainer, keep);
+      closeOrKeepQuietly(kerberosHiveContainer, keep);
+    }
+  }
+
+  private static void closeOrKeepQuietly(HiveContainer container, boolean keep) {
+    try {
+      closeOrKeep(container, keep);
+    } catch (RuntimeException e) {
+      LOG.error("Failed to close or keep the shared container {}", container.getHostName(), e);
     }
   }
 

@@ -19,6 +19,7 @@
 package org.apache.gravitino.integration.test.container;
 
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -138,6 +139,42 @@ class TestSharedContainerLifecycle {
 
     verify(notShared).close();
     verify(hive, never()).close();
+  }
+
+  @Test
+  void testFailureWithOneSharedContainerDoesNotStopTheOthers() {
+    HiveContainer notShared = mock(HiveContainer.class, Answers.RETURNS_DEEP_STUBS);
+    ContainerSuite.closer.register(notShared);
+    ContainerSuite.useSharedHiveContainers(hive, kerberosHive);
+    doThrow(new IllegalStateException("expected")).when(hive).close();
+
+    suite.closeContainers(false);
+
+    verify(kerberosHive).close();
+    verify(notShared).close();
+    Assertions.assertNull(suite.getHiveContainer());
+    Assertions.assertNull(suite.getKerberosHiveContainer());
+
+    // The fields are cleared, so a second close does not touch the containers again.
+    suite.closeContainers(false);
+    verify(hive).close();
+  }
+
+  @Test
+  void testStartupFailureIsKeptWhenRemovingTheContainerFails() {
+    HiveContainer failing = mock(HiveContainer.class, Answers.RETURNS_DEEP_STUBS);
+    IllegalStateException startupFailure = new IllegalStateException("startup");
+    IllegalStateException closeFailure = new IllegalStateException("close");
+    doThrow(startupFailure).when(failing).start();
+    doThrow(closeFailure).when(failing).close();
+
+    IllegalStateException thrown =
+        Assertions.assertThrows(
+            IllegalStateException.class,
+            () -> ContainerSuite.startMaybeShared(failing, true, SharedContainers.HIVE_SLOT));
+
+    Assertions.assertSame(startupFailure, thrown);
+    Assertions.assertArrayEquals(new Throwable[] {closeFailure}, thrown.getSuppressed());
   }
 
   // Runs the class through a launcher, which loads TestFailureRecorder like a Gradle test task, and
