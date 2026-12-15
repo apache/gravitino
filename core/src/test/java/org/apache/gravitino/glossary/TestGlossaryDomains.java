@@ -560,6 +560,9 @@ class TestGlossaryDomains extends TestJDBCBackend {
     assertThrows(
         ForbiddenException.class,
         () -> as("financeViewer", () -> gated.rejectCandidate(LAKE, term.id(), version)));
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("financeViewer", () -> gated.returnCandidateToDraft(LAKE, term.id(), version)));
     TermPublication rejected =
         as("financeSteward", () -> gated.rejectCandidate(LAKE, term.id(), version));
     assertEquals(TermPublication.State.REJECTED, rejected.state());
@@ -630,7 +633,8 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     LAKE,
                     original.name(),
                     TermChange.removeDomain("Retail"),
-                    TermChange.addDomain("Operations")));
+                    TermChange.addDomain("Operations"),
+                    TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
     try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
       assertThrows(
           NoSuchTermException.class,
@@ -734,7 +738,11 @@ class TestGlossaryDomains extends TestJDBCBackend {
             assertFalse(failure.getMessage().contains("Sales"));
           }
           GlossaryTermEntity proposed =
-              gated.alterTerm(LAKE, term.name(), TermChange.updateDefinition("revised"));
+              gated.alterTerm(
+                  LAKE,
+                  term.name(),
+                  TermChange.updateDefinition("revised"),
+                  TermChange.setStatus(GlossaryTerm.Status.DRAFT));
           assertThrows(
               ForbiddenException.class,
               () ->
@@ -2128,7 +2136,11 @@ class TestGlossaryDomains extends TestJDBCBackend {
             "lakeOwner",
             () ->
                 gated.createTerm(
-                    LAKE, TermSpec.builder("removeDomain").withDomains("Sales").build()));
+                    LAKE,
+                    TermSpec.builder("removeDomain")
+                        .withDomains("Sales")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
+                        .build()));
     env.internalDomainDispatcher().alterDomain(LAKE, "Sales", DomainChange.rename("Revenue"));
     GlossaryManager salesOnly =
         gated.withTermVisibility(term -> Arrays.asList(term.domains()).contains("Sales"));
@@ -2327,6 +2339,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     TermSpec.builder("term")
                         .withDomains("Retail")
                         .withDefinition("original")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
                         .build()));
     long version = candidate.publication().revisionId();
     GlossaryManager filtered =
@@ -2345,7 +2358,8 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     LAKE,
                     "term",
                     snapshot.revisionToken(),
-                    TermChange.updateDefinition("original")));
+                    TermChange.updateDefinition("original"),
+                    TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
     assertEquals(snapshot.revisionToken(), unchanged.revisionToken());
     assertArrayEquals(snapshot.domains(), unchanged.domains());
 
@@ -2374,7 +2388,9 @@ class TestGlossaryDomains extends TestJDBCBackend {
             "writer",
             () ->
                 published.createTerm(LAKE, TermSpec.builder("term").withDomains("Retail").build()));
-    TermChange[] propose = {TermChange.updateDefinition("proposal")};
+    TermChange[] propose = {
+      TermChange.updateDefinition("proposal"), TermChange.setStatus(GlossaryTerm.Status.DRAFT)
+    };
     TermChange[] noChange = {TermChange.updateDefinition(null)};
     TermDTO candidate =
         as("writer", () -> gated.alterTerm(LAKE, "term", live.getRevisionToken(), propose));
@@ -2657,6 +2673,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     TermSpec.builder("Pending")
                         .withDomains("Retail")
                         .withDefinition("original")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
                         .build()));
     GravitinoAuthorizer observed =
         Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));

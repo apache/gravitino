@@ -97,6 +97,7 @@ def _complete_definition() -> SemanticModelDefinition:
         description="Total revenue across all orders",
         datatype=DataType.DECIMAL,
         ai_context=AIContext.of("Certified revenue metric"),
+        glossary_terms=["Revenue", "Sales"],
         custom_extensions=[CustomExtension("acme", "{}")],
     )
     return SemanticModelDefinition(
@@ -186,6 +187,9 @@ class TestSemanticModelDefinitionDTO(unittest.TestCase):
 
         self.assertEqual("Decimal", serialized["datasets"][0]["fields"][0]["datatype"])
         self.assertEqual("Decimal", serialized["metrics"][0]["datatype"])
+        self.assertEqual(
+            ["Revenue", "Sales"], serialized["metrics"][0]["glossaryTerms"]
+        )
 
     def test_relationship_uses_ossie_field_names(self):
         definition = _complete_definition()
