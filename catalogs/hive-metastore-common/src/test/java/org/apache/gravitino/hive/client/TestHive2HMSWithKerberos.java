@@ -29,11 +29,13 @@ import org.apache.gravitino.integration.test.container.HiveContainer;
 import org.apache.hadoop.security.authentication.util.KerberosName;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestInstance;
 
 /** Kerberos-enabled Hive2 HMS tests. */
 @Tag("gravitino-docker-test")
+@Order(Order.DEFAULT + 4)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class TestHive2HMSWithKerberos extends TestHive2HMS {
 

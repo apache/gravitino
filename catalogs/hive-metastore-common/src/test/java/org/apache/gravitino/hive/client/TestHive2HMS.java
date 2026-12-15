@@ -54,13 +54,18 @@ import org.apache.hadoop.hive.metastore.TableType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 // This class is used for testing against Hive 2.x Metastore instances using Docker containers.
+// The Hive classes run after the module's other classes (see build.gradle.kts), grouped by the
+// container they use, so ContainerSuite reuses a running Hive container instead of starting one
+// per class. CloseContainerExtension closes the containers when the test task ends.
 @Tag("gravitino-docker-test")
+@Order(Order.DEFAULT + 1)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @ExtendWith({PrintFuncNameExtension.class, CloseContainerExtension.class})
 public class TestHive2HMS {
@@ -93,7 +98,6 @@ public class TestHive2HMS {
 
   @AfterAll
   public void stopHiveContainer() throws Exception {
-    containerSuite.close();
     if (hiveClient != null) {
       hiveClient.close();
       hiveClient = null;
