@@ -496,7 +496,7 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
       } catch (Exception e) {
         LOG.warn(
             "Table {} was already {}, but location provider '{}' failed to unprovision its "
-                + "location '{}'. The storage may be leaked and needs to be reclaimed manually.",
+                + "location '{}'. The storage may be leaked until the provider reconciles it.",
             ident,
             purge ? "purged" : "dropped",
             provider.name(),
@@ -671,7 +671,7 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
     } catch (Exception e) {
       LOG.warn(
           "Schema {} (id {}) was already dropped, but location provider '{}' failed to unprovision "
-              + "its location '{}'. The storage may be leaked and needs to be reclaimed manually.",
+              + "its location '{}'. The storage may be leaked until the provider reconciles it.",
           context.schemaIdentifier(),
           context.schemaId(),
           provider.name(),
