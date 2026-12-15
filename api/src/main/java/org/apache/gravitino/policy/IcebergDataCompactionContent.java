@@ -249,23 +249,19 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   }
 
   /**
-   * Merges caller rewrite options with built-in defaults.
+   * Fills missing rewrite options from {@link #DEFAULT_REWRITE_OPTIONS}.
    *
-   * <p>Caller entries win. {@value DELETE_FILE_THRESHOLD_OPTION} is filled with {@value
-   * DEFAULT_DELETE_FILE_THRESHOLD} when absent (including empty maps from persisted policies) so
-   * job submission always passes an explicit threshold instead of Iceberg's procedure default.
+   * <p>Caller entries win. Defaults (today only {@value DELETE_FILE_THRESHOLD_OPTION}) are applied
+   * with {@code putIfAbsent} so persisted policies that omit them still submit an explicit value
+   * instead of falling through to Iceberg's procedure default.
    *
-   * @param rewriteOptions caller options, or null to start from {@link #DEFAULT_REWRITE_OPTIONS}
-   * @return unmodifiable merged options
+   * @param rewriteOptions caller options, or null/empty for defaults only
+   * @return unmodifiable options with defaults filled in
    */
   public static Map<String, String> normalizeRewriteOptions(Map<String, String> rewriteOptions) {
-    LinkedHashMap<String, String> options = new LinkedHashMap<>();
-    if (rewriteOptions == null) {
-      options.putAll(DEFAULT_REWRITE_OPTIONS);
-    } else {
-      options.putAll(rewriteOptions);
-    }
-    options.putIfAbsent(DELETE_FILE_THRESHOLD_OPTION, DEFAULT_DELETE_FILE_THRESHOLD);
+    LinkedHashMap<String, String> options =
+        rewriteOptions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(rewriteOptions);
+    DEFAULT_REWRITE_OPTIONS.forEach(options::putIfAbsent);
     return Collections.unmodifiableMap(options);
   }
 
