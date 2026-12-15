@@ -57,16 +57,21 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -203,15 +208,11 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           .scheduler(Scheduler.systemScheduler())
           .build();
 
-  // Orders the resolutions of login settings by when they finished reading the config.resources
-  // files.
-  private final AtomicLong loginSettingsReads = new AtomicLong();
-
-  // Keeps the latest publication order across eviction while lookups of the same configuration
-  // are still resolving. Entries are removed once their last lookup finishes.
+  // Concurrent misses for the same configuration share one in-flight resolution. Entries are
+  // removed when the resolution finishes, fails, or loses its last waiter.
   @VisibleForTesting
-  final ConcurrentMap<Map<String, String>, PendingHdfsLoginResolutions>
-      pendingHdfsLoginResolutions = new ConcurrentHashMap<>();
+  final ConcurrentMap<Map<String, String>, InFlightHdfsLogin> inFlightHdfsLoginResolutions =
+      new ConcurrentHashMap<>();
 
   @VisibleForTesting
   final ThreadPoolExecutor fileSystemExecutor =
@@ -316,29 +317,54 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   }
 
   /**
-   * The login settings of a configuration, the Hadoop configuration they were resolved from, which
-   * a file system logs in with, null for settings found in the cache, and the order in which their
-   * resolution finished reading the config.resources files.
+   * The login settings of a configuration and the Hadoop configuration they were resolved from,
+   * which a file system logs in with, or null for settings found in the cache.
    */
   static class HdfsLogin {
     @Nullable final Configuration configuration;
     final Map<String, String> settings;
     // The settings serialized once, to build the authority of a cache key on every lookup.
     final String encodedSettings;
-    final long readOrder;
 
-    HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings, long readOrder) {
+    HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings) {
       this.configuration = configuration;
       this.settings = settings;
       this.encodedSettings = HDFSFileSystemProxy.encodeLoginSettings(settings);
-      this.readOrder = readOrder;
     }
   }
 
-  private static final class PendingHdfsLoginResolutions {
-    // Both fields are accessed only inside pendingHdfsLoginResolutions computations.
-    private int lookups = 1;
-    private long latestCachedReadOrder;
+  static final class InFlightHdfsLogin {
+    final CompletableFuture<HdfsLogin> result = new CompletableFuture<>();
+    final FutureTask<Void> task;
+    // Updated only inside inFlightHdfsLoginResolutions computations for this key.
+    @VisibleForTesting final AtomicInteger waiters = new AtomicInteger(1);
+    // Only the first caller reuses the resolved Hadoop Configuration directly; other concurrent
+    // callers get an in-memory copy so they do not share one mutable Configuration.
+    private final AtomicBoolean claimed = new AtomicBoolean();
+
+    InFlightHdfsLogin(
+        Map<String, String> conf,
+        ConcurrentMap<Map<String, String>, InFlightHdfsLogin> inFlightMap,
+        Consumer<InFlightHdfsLogin> resolver) {
+      this.task =
+          new FutureTask<Void>(() -> resolver.accept(this), null) {
+            @Override
+            protected void done() {
+              if (isCancelled()) {
+                inFlightMap.computeIfPresent(
+                    conf, (key, current) -> current == InFlightHdfsLogin.this ? null : current);
+                result.completeExceptionally(new CancellationException());
+              }
+            }
+          };
+    }
+
+    HdfsLogin claim(HdfsLogin login) {
+      if (claimed.compareAndSet(false, true) || login.configuration == null) {
+        return login;
+      }
+      return new HdfsLogin(new Configuration(login.configuration), login.settings);
+    }
   }
 
   public FilesetCatalogOperations() {
@@ -1674,7 +1700,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
   // Reading the config.resources files may hang, so on a miss the settings are resolved on a pool
   // within the connection timeout, outside the cache, whose loads hold a lock that lookups of other
-  // configurations may wait on.
+  // configurations may wait on. Concurrent misses for the same configuration share one in-flight
+  // resolution.
   private HdfsLogin hdfsLoginSettings(Path path, Map<String, String> conf) {
     // A hit uses the caller's map as it is. A miss resolves a copy, which it keeps as the cache
     // key.
@@ -1682,77 +1709,158 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     if (cached != null) {
       return cached;
     }
-    Map<String, String> keptConf = Collections.unmodifiableMap(new HashMap<>(conf));
     int timeoutSeconds = connectionTimeoutSeconds(conf);
-    pendingHdfsLoginResolutions.compute(
-        keptConf,
-        (key, pending) -> {
-          if (pending == null) {
-            return new PendingHdfsLoginResolutions();
-          }
-          pending.lookups++;
-          return pending;
-        });
-    HdfsLogin login = null;
+    if (timeoutSeconds <= 0) {
+      // Waiting would time out at once, and the task could start with nobody to take its result.
+      throw loginSettingsTimeout(path, timeoutSeconds, new TimeoutException());
+    }
+    Map<String, String> keptConf = Collections.unmodifiableMap(new HashMap<>(conf));
+    AtomicReference<HdfsLogin> hit = new AtomicReference<>();
+    AtomicBoolean owner = new AtomicBoolean();
+    InFlightHdfsLogin inFlight =
+        inFlightHdfsLoginResolutions.compute(
+            keptConf,
+            (key, current) -> {
+              if (current != null) {
+                current.waiters.incrementAndGet();
+                return current;
+              }
+              HdfsLogin existing = hdfsLoginSettingsCache.getIfPresent(key);
+              if (existing != null) {
+                hit.set(existing);
+                return null;
+              }
+              owner.set(true);
+              return new InFlightHdfsLogin(
+                  key,
+                  inFlightHdfsLoginResolutions,
+                  resolution -> runHdfsLoginResolution(key, resolution));
+            });
+    if (hit.get() != null) {
+      return hit.get();
+    }
+    if (owner.get()) {
+      try {
+        loginSettingsExecutor.execute(inFlight.task);
+      } catch (Throwable t) {
+        inFlightHdfsLoginResolutions.computeIfPresent(
+            keptConf, (key, current) -> current == inFlight ? null : current);
+        inFlight.result.completeExceptionally(t);
+        if (t instanceof RejectedExecutionException) {
+          throw loginSettingsRejected(path, (RejectedExecutionException) t);
+        }
+        throw t;
+      }
+    }
+    boolean completedNormally = false;
     try {
-      login =
-          executeFileSystemTask(
-              loginSettingsExecutor, () -> resolveHdfsLogin(keptConf), timeoutSeconds);
-      return login;
-    } catch (RejectedExecutionException e) {
-      throw new GravitinoRuntimeException(
-          e,
-          loginSettingsExecutor.isShutdown()
-              ? "Failed to resolve the login settings for path: %s, the fileset catalog is closed"
-              : "Failed to start resolving the login settings for path: %s, the queue is full",
-          path);
+      HdfsLogin login = inFlight.result.get(timeoutSeconds, TimeUnit.SECONDS);
+      completedNormally = true;
+      return inFlight.claim(login);
     } catch (TimeoutException e) {
-      LOG.warn(
-          "Timeout when resolving the login settings for path: {} within {} seconds",
-          path,
-          timeoutSeconds,
-          e);
-      throw new GravitinoRuntimeException(
-          e,
-          "Failed to resolve the login settings for path: %s within %s seconds, please check the "
-              + "config.resources files or increase the file system connection timeout time by "
-              + "setting catalog property: %s",
-          path,
-          timeoutSeconds,
-          FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
+      throw loginSettingsTimeout(path, timeoutSeconds, e);
     } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
       throw ExceptionMessages.wrap(
           "Interrupted when resolving the login settings for path: " + path, e);
+    } catch (CancellationException e) {
+      // close() dropped the task before it started.
+      throw loginSettingsRejected(
+          path, new RejectedExecutionException("The fileset catalog is closed", e));
     } catch (ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof CancellationException) {
+        cause = new RejectedExecutionException("The fileset catalog is closed", cause);
+      }
+      if (cause instanceof RejectedExecutionException) {
+        throw loginSettingsRejected(path, (RejectedExecutionException) cause);
+      }
       throw new GravitinoRuntimeException(
-          e.getCause(), "Failed to resolve the login settings for path: %s", path);
+          cause, "Failed to resolve the login settings for path: %s", path);
     } finally {
-      finishHdfsLoginResolution(keptConf, login);
+      if (!completedNormally) {
+        leaveInFlightHdfsLoginResolution(keptConf, inFlight);
+      }
     }
   }
 
-  private void finishHdfsLoginResolution(Map<String, String> conf, @Nullable HdfsLogin login) {
-    pendingHdfsLoginResolutions.computeIfPresent(
-        conf,
-        (key, pending) -> {
-          if (login != null && login.readOrder > pending.latestCachedReadOrder) {
-            HdfsLogin latest =
-                hdfsLoginSettingsCache
-                    .asMap()
-                    .merge(
-                        key,
-                        new HdfsLogin(null, login.settings, login.readOrder),
-                        (current, resolved) ->
-                            current.readOrder > resolved.readOrder ? current : resolved);
-            pending.latestCachedReadOrder = latest.readOrder;
-            if (loginSettingsExecutor.isShutdown()) {
-              // close() may have cleared the cache before this lookup cached its settings.
-              hdfsLoginSettingsCache.invalidate(key);
+  private void runHdfsLoginResolution(Map<String, String> conf, InFlightHdfsLogin inFlight) {
+    try {
+      HdfsLogin login = resolveHdfsLogin(conf);
+      // Publish only while this resolution is still the active in-flight one. A timed-out or
+      // abandoned resolution was already removed from the map and must not overwrite newer
+      // settings (or repopulate an evicted or expired entry).
+      inFlightHdfsLoginResolutions.computeIfPresent(
+          conf,
+          (key, current) -> {
+            if (current != inFlight) {
+              return current;
             }
+            if (!loginSettingsExecutor.isShutdown()) {
+              hdfsLoginSettingsCache.put(key, new HdfsLogin(null, login.settings));
+              if (loginSettingsExecutor.isShutdown()) {
+                // close() may have cleared the cache before this resolution cached its settings.
+                hdfsLoginSettingsCache.invalidate(key);
+              }
+            }
+            return null;
+          });
+      inFlight.result.complete(login);
+    } catch (Throwable t) {
+      inFlightHdfsLoginResolutions.computeIfPresent(
+          conf, (key, current) -> current == inFlight ? null : current);
+      inFlight.result.completeExceptionally(t);
+    }
+  }
+
+  private void leaveInFlightHdfsLoginResolution(
+      Map<String, String> conf, InFlightHdfsLogin inFlight) {
+    AtomicBoolean cancel = new AtomicBoolean();
+    inFlightHdfsLoginResolutions.computeIfPresent(
+        conf,
+        (key, current) -> {
+          if (current != inFlight) {
+            return current;
           }
-          pending.lookups--;
-          return pending.lookups == 0 ? null : pending;
+          if (current.waiters.decrementAndGet() > 0) {
+            return current;
+          }
+          cancel.set(true);
+          return null;
         });
+    if (cancel.get()) {
+      // The last waiter left, so cancel the task and remove it from the queue if it has not
+      // started. Removing the entry above already prevents a task that started from publishing
+      // stale settings after it finishes.
+      inFlight.task.cancel(true);
+      loginSettingsExecutor.remove(inFlight.task);
+    }
+  }
+
+  private GravitinoRuntimeException loginSettingsRejected(Path path, RejectedExecutionException e) {
+    return new GravitinoRuntimeException(
+        e,
+        loginSettingsExecutor.isShutdown()
+            ? "Failed to resolve the login settings for path: %s, the fileset catalog is closed"
+            : "Failed to start resolving the login settings for path: %s, the queue is full",
+        path);
+  }
+
+  private GravitinoRuntimeException loginSettingsTimeout(
+      Path path, int timeoutSeconds, TimeoutException e) {
+    LOG.warn(
+        "Timeout when resolving the login settings for path: {} within {} seconds",
+        path,
+        timeoutSeconds,
+        e);
+    return new GravitinoRuntimeException(
+        e,
+        "Failed to resolve the login settings for path: %s within %s seconds, please check the "
+            + "config.resources files or increase the file system connection timeout time by "
+            + "setting catalog property: %s",
+        path,
+        timeoutSeconds,
+        FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
   }
 
   // Builds the Hadoop configuration from the config.resources files, and resolves its login
@@ -1760,15 +1868,18 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   // path.
   @VisibleForTesting
   HdfsLogin resolveHdfsLogin(Map<String, String> conf) {
-    Configuration hadoopConf = HDFSFileSystemProxy.hadoopConfiguration(conf);
-    // Taken once the files are read: building the configuration reads them.
-    long readOrder = loginSettingsReads.incrementAndGet();
+    Configuration hadoopConf = loadHdfsConfiguration(conf);
     Map<String, String> settings =
         new HashMap<>(HDFSFileSystemProxy.loginSettings(conf, hadoopConf));
     // Other settings in these files, such as HA name services, may decide which cluster is reached.
     // The same settings given as properties are not in the key, as before.
     settings.put(CONFIG_RESOURCES, conf.getOrDefault(CONFIG_RESOURCES, ""));
-    return new HdfsLogin(hadoopConf, Collections.unmodifiableMap(settings), readOrder);
+    return new HdfsLogin(hadoopConf, Collections.unmodifiableMap(settings));
+  }
+
+  @VisibleForTesting
+  Configuration loadHdfsConfiguration(Map<String, String> conf) {
+    return HDFSFileSystemProxy.hadoopConfiguration(conf);
   }
 
   private String buildGVFSFilePath(
