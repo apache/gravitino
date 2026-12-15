@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.integration.test.util;
 
+import com.google.common.annotations.VisibleForTesting;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
@@ -62,17 +63,36 @@ public class GravitinoITUtils {
       CommandExecutor.executeCommandLocalHost(
           gravitinoStartShell + " start", false, ProcessData.TypesOfData.OUTPUT);
     }
-    // wait for server to start.
-    sleep(3000, false);
+    // Callers wait for the server with a readiness probe, so no fixed sleep is needed here.
   }
 
   public static void stopGravitinoServer() {
-    CommandExecutor.executeCommandLocalHost(
-        System.getenv("GRAVITINO_HOME") + "/bin/gravitino.sh stop",
-        false,
-        ProcessData.TypesOfData.OUTPUT);
-    // wait for server to stop.
-    sleep(1000, false);
+    stopGravitinoServer(System.getenv("GRAVITINO_HOME"));
+  }
+
+  /**
+   * Stops the Gravitino server of a distribution with its stop script. The script returns once the
+   * server process has exited, so no fixed sleep is needed here.
+   *
+   * @param gravitinoHome the distribution directory
+   * @throws IllegalStateException if the stop script fails, for example because the server is still
+   *     running
+   */
+  @VisibleForTesting
+  static void stopGravitinoServer(String gravitinoHome) {
+    ProcessData process =
+        (ProcessData)
+            CommandExecutor.executeCommandLocalHost(
+                gravitinoHome + "/bin/gravitino.sh stop",
+                false,
+                ProcessData.TypesOfData.PROCESS_DATA_OBJECT);
+    int exitCode = process.getExitCodeValue();
+    if (exitCode != CommandExecutor.NORMAL_EXIT) {
+      throw new IllegalStateException(
+          String.format(
+              "Failed to stop the Gravitino server, exit code %d: %s %s",
+              exitCode, process.getOutPutStream(false), process.getErrorStream()));
+    }
   }
 
   public static void sleep(long millis, boolean logOutput) {

@@ -485,6 +485,10 @@ class TestGlossaryRelations extends TestJDBCBackend {
     assertTrue(observed.dropTerm(LAKE, "Part and successor"));
     assertEquals(expected, losses);
 
+    create("Part and successor");
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    assertNull(views.getTerm(LAKE, "Predecessor", null).getReplacedBy());
+
     for (var entry : expected.entrySet()) {
       GlossaryTermEntity survivor = get(entry.getKey());
       assertEquals(3, survivor.version());
@@ -503,6 +507,54 @@ class TestGlossaryRelations extends TestJDBCBackend {
         assertTrue(edges.neighbors(lake, survivor.id(), kind, false).isEmpty());
       }
     }
+  }
+
+  @TestTemplate
+  void testDeprecationAndReplacementShareOneRevision() throws Exception {
+    createAndInsertMakeLake(LAKE);
+    create("Old", "Next");
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            edit(
+                "Old",
+                TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+                TermChange.setReplacement("Old")));
+    assertEquals(GlossaryTerm.Status.APPROVED, get("Old").status());
+    assertEquals(1, get("Old").version());
+
+    edit(
+        "Old",
+        TermChange.setReplacement("Next"),
+        TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    assertEquals(2, get("Old").version());
+    assertEquals("Next", views.getTerm(LAKE, "Old", null).getReplacedBy());
+    edit(
+        "Old",
+        TermChange.setStatus(GlossaryTerm.Status.DRAFT),
+        TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    assertEquals(2, get("Old").version());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            edit(
+                "Old",
+                TermChange.setReplacement("Next"),
+                TermChange.setStatus(GlossaryTerm.Status.APPROVED)));
+    assertEquals(2, get("Old").version());
+    // Leaving DEPRECATED clears the outgoing replacement even when the successor is hidden.
+    GlossaryTermEntity redrafted =
+        manager
+            .withTermVisibility(t -> !t.name().equals("Next"))
+            .alterTerm(LAKE, "Old", TermChange.setStatus(GlossaryTerm.Status.DRAFT));
+    assertEquals(3, redrafted.version());
+    assertEquals(GlossaryTerm.Status.DRAFT, redrafted.status());
+    assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
+    assertEquals("Next", views.getTermRevision(LAKE, "Old", 2).getReplacedBy());
+    assertNull(views.getTermRevision(LAKE, "Old", 3).getReplacedBy());
+    edit("Old", TermChange.setStatus(GlossaryTerm.Status.DEPRECATED));
+    assertNull(views.getTerm(LAKE, "Old", null).getReplacedBy());
   }
 
   /** Covers T5.8. */

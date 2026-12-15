@@ -104,6 +104,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
@@ -673,14 +674,178 @@ public class TestDomainManager {
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> domainManager.attachDomain(METALAKE, Domain.GENERAL, "Finance"));
-    domainManager.unpublishDomain(METALAKE, Domain.GENERAL);
+    assertGeneralRule(
+        "cannot be deleted", () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
+
+    // General cannot be unpublished.
+    IllegalArgumentException unpublish =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> domainManager.unpublishDomain(METALAKE, Domain.GENERAL));
+    Assertions.assertTrue(
+        unpublish.getMessage().contains("cannot be unpublished"), unpublish.getMessage());
+    Assertions.assertEquals(
+        Domain.Status.PUBLISHED, domainManager.getDomain(METALAKE, Domain.GENERAL).status());
+    // Publishing it again changes nothing.
+    Assertions.assertEquals(
+        Domain.Status.PUBLISHED, domainManager.publishDomain(METALAKE, Domain.GENERAL).status());
+
+    // General has no sub-domains: none can be created under it or attached to it.
+    IllegalArgumentException create =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                domainManager.createSubdomain(
+                    METALAKE, Domain.GENERAL, "Desk", null, null, TagValue.noValue("Desk"), true));
+    Assertions.assertTrue(
+        create.getMessage().contains("built-in General domain"), create.getMessage());
+    Assertions.assertThrows(
+        NoSuchDomainException.class, () -> domainManager.getDomain(METALAKE, "Desk"));
+    IllegalArgumentException attach =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> domainManager.attachDomain(METALAKE, "Finance", Domain.GENERAL));
+    Assertions.assertTrue(
+        attach.getMessage().contains("built-in General domain"), attach.getMessage());
+    Assertions.assertFalse(domainManager.getDomain(METALAKE, "Finance").parent().isPresent());
+    Assertions.assertEquals(0, domainManager.listSubdomains(METALAKE, Domain.GENERAL).length);
+
+    // Its comment and properties can still be changed.
+    DomainEntity altered =
+        domainManager.alterDomain(
+            METALAKE,
+            Domain.GENERAL,
+            DomainChange.updateComment("Shared definitions"),
+            DomainChange.setProperty("k", "v"));
+    Assertions.assertEquals("Shared definitions", altered.comment());
+    Assertions.assertEquals(ImmutableMap.of("k", "v"), altered.properties());
+  }
+
+  @Test
+  public void testDraftGeneralFromEarlierReleaseCanBePublishedOnce() throws IOException {
+    // Gravitino 2.0.0 allowed unpublishing General; write that state directly to the store.
+    DomainEntity legacy =
+        entityStore
+            .domainOperations()
+            .updateDomainStatusAndGet(
+                NameIdentifierUtil.ofDomain(METALAKE, Domain.GENERAL),
+                Domain.Status.DRAFT,
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build(),
+                state -> {});
     try {
+      Assertions.assertEquals(
+          Domain.Status.DRAFT, domainManager.getDomain(METALAKE, Domain.GENERAL).status());
+      // Unpublishing or deleting it is rejected even while it is a draft.
       Assertions.assertThrows(
           IllegalArgumentException.class,
-          () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
+          () -> domainManager.unpublishDomain(METALAKE, Domain.GENERAL));
+      assertGeneralRule(
+          "cannot be deleted", () -> domainManager.deleteDomain(METALAKE, Domain.GENERAL));
+      DomainEntity draft = domainManager.getDomain(METALAKE, Domain.GENERAL);
+      Assertions.assertEquals(legacy.id(), draft.id());
+      Assertions.assertEquals(Domain.Status.DRAFT, draft.status());
+
+      // An administrator can publish it again, and then cannot unpublish it.
+      Assertions.assertEquals(
+          Domain.Status.PUBLISHED, domainManager.publishDomain(METALAKE, Domain.GENERAL).status());
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> domainManager.unpublishDomain(METALAKE, Domain.GENERAL));
+      Assertions.assertEquals(
+          Domain.Status.PUBLISHED, domainManager.getDomain(METALAKE, Domain.GENERAL).status());
     } finally {
+      // Later tests expect a published General.
       domainManager.publishDomain(METALAKE, Domain.GENERAL);
     }
+  }
+
+  @Test
+  public void testSubdomainOfGeneralFromEarlierReleaseCanBeMovedOut() throws IOException {
+    domainManager.createDomain(METALAKE, "Finance", null, null, TagValue.noValue("Finance"), true);
+    domainManager.createDomain(METALAKE, "Desk", null, null, TagValue.noValue("Desk"), true);
+    // Gravitino 2.0.0 allowed sub-domains under General; write that state directly to the store.
+    entityStore
+        .domainOperations()
+        .setDomainParentAndGet(
+            NameIdentifierUtil.ofDomain(METALAKE, "Desk"),
+            NameIdentifierUtil.ofDomain(METALAKE, Domain.GENERAL),
+            AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build(),
+            state -> {});
+
+    // The existing sub-domain stays, but no domain can be attached or created under General.
+    Assertions.assertArrayEquals(
+        new String[] {"Desk"}, domainManager.listSubdomains(METALAKE, Domain.GENERAL));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> domainManager.attachDomain(METALAKE, "Desk", Domain.GENERAL));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> domainManager.attachDomain(METALAKE, "Finance", Domain.GENERAL));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            domainManager.createSubdomain(
+                METALAKE, Domain.GENERAL, "Desk2", null, null, TagValue.noValue("Desk2"), true));
+
+    // It can be moved to another parent or detached.
+    Assertions.assertEquals(
+        "Finance", domainManager.attachDomain(METALAKE, "Desk", "Finance").parent().get());
+    Assertions.assertEquals(0, domainManager.listSubdomains(METALAKE, Domain.GENERAL).length);
+    Assertions.assertFalse(domainManager.detachDomain(METALAKE, "Desk").parent().isPresent());
+  }
+
+  @Test
+  public void testGeneralRulesOnLockedState() {
+    DomainEntity general = domain(Domain.GENERAL, null, Domain.Status.PUBLISHED);
+    assertGeneralRule(
+        "cannot be deleted",
+        () ->
+            DomainManager.checkDelete(
+                new LockedDomainState(general, null, Collections.emptyList())));
+    assertGeneralRule(
+        "cannot be deleted",
+        () ->
+            DomainManager.checkDelete(
+                new LockedDomainState(
+                    domain(Domain.GENERAL, null, Domain.Status.DRAFT),
+                    null,
+                    Collections.emptyList())));
+    DomainEntity finance = domain("Finance", null, Domain.Status.DRAFT);
+    DomainEntity trading = domain("Trading", "Finance", Domain.Status.DRAFT);
+
+    assertGeneralRule(
+        "cannot be unpublished",
+        () ->
+            DomainManager.checkUnpublish(
+                new LockedDomainState(general, null, Collections.emptyList())));
+    assertGeneralRule(
+        "which has no sub-domains",
+        () ->
+            DomainManager.checkNewDomain(
+                new LockedDomainState(
+                    domain("Desk", Domain.GENERAL, Domain.Status.DRAFT),
+                    general,
+                    Collections.emptyList())));
+    // A top-level domain, or a move from another parent, is checked the same way.
+    assertGeneralRule(
+        "which has no sub-domains",
+        () ->
+            DomainManager.checkAttach(
+                new LockedDomainState(finance, general, Collections.emptyList())));
+    assertGeneralRule(
+        "which has no sub-domains",
+        () ->
+            DomainManager.checkAttach(
+                new LockedDomainState(trading, general, Collections.emptyList())));
+    // Attaching to General fails even when General is already the stored parent.
+    assertGeneralRule(
+        "which has no sub-domains",
+        () ->
+            DomainManager.checkAttach(
+                new LockedDomainState(
+                    domain("Desk", Domain.GENERAL, Domain.Status.DRAFT),
+                    general,
+                    Collections.emptyList())));
   }
 
   @Test
@@ -1236,6 +1401,12 @@ public class TestDomainManager {
         () ->
             MetadataObjectUtil.checkMetadataObject(
                 METALAKE, MetadataObjects.of(null, "missing", MetadataObject.Type.DOMAIN)));
+  }
+
+  private static void assertGeneralRule(String message, Executable check) {
+    IllegalArgumentException e = Assertions.assertThrows(IllegalArgumentException.class, check);
+    Assertions.assertTrue(e.getMessage().contains("built-in General domain"), e.getMessage());
+    Assertions.assertTrue(e.getMessage().contains(message), e.getMessage());
   }
 
   private static DomainEntity domain(String name, String parent, Domain.Status status) {
