@@ -23,6 +23,7 @@ import com.google.common.base.Preconditions;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import org.apache.gravitino.Catalog;
 import org.apache.gravitino.catalog.glue.GlueConstants;
 import org.apache.gravitino.credential.AwsSecretKeyCredential;
 import org.apache.gravitino.credential.Credential;
@@ -86,6 +87,10 @@ public class GravitinoGlueCatalog extends BaseCatalog {
    * Iceberg catalog. The Hive rules of {@link SparkHiveTypeConverter} apply to the other tables.
    */
   private static final SparkTypeConverter ICEBERG_TYPE_CONVERTER = new SparkTypeConverter();
+  private static final SparkTransformConverter HIVE_TRANSFORM_CONVERTER =
+      new SparkTransformConverter(false);
+  private static final SparkTransformConverter ICEBERG_TRANSFORM_CONVERTER =
+      new SparkTransformConverter(true);
 
   // Lazily initialized Iceberg GlueCatalog for Iceberg tables
   volatile SparkCatalog icebergGlueCatalog;
@@ -221,7 +226,7 @@ public class GravitinoGlueCatalog extends BaseCatalog {
           (SparkTable) sparkTable,
           getOrCreateIcebergGlueCatalog(),
           propertiesConverter,
-          sparkTransformConverter,
+          ICEBERG_TRANSFORM_CONVERTER,
           ICEBERG_TYPE_CONVERTER);
     }
 
@@ -244,14 +249,34 @@ public class GravitinoGlueCatalog extends BaseCatalog {
   /**
    * {@inheritDoc} Returns the converter for Hive-format tables: a Spark bucket transform becomes
    * bucketing (a hash distribution), which Hive stores, rather than a partition, which the server
-   * rejects for them. Every other transform is a partition as usual. It is also the catalog-wide
-   * transform converter for every Gravitino-to-Spark translation, including that of the table
-   * createTable returns; only the Spark-to-Gravitino translation of a CREATE TABLE's transforms
-   * picks a transform converter per table format.
+   * rejects for them. Iceberg-format tables use {@link #ICEBERG_TRANSFORM_CONVERTER} instead, both
+   * during table creation and in {@link #createSparkTable}.
    */
   @Override
   protected SparkTransformConverter getSparkTransformConverter() {
-    return new SparkTransformConverter(false);
+    return HIVE_TRANSFORM_CONVERTER;
+  }
+
+  /**
+   * {@inheritDoc} When a table does not specify {@code table-format}, refreshes the Glue catalog
+   * metadata once to resolve the current {@code default-table-format} (defaulting to {@code HIVE}
+   * when absent) and includes the resolved {@code table-format} in the returned properties so
+   * column conversion, transform conversion, and the server create request all use the same format.
+   *
+   * @param gravitinoTableProperties the Gravitino properties converted from the Spark create request
+   * @return the Gravitino properties with {@code table-format} resolved when inherited
+   */
+  @Override
+  protected Map<String, String> resolveTablePropertiesForCreate(
+      Map<String, String> gravitinoTableProperties) {
+    if (gravitinoTableProperties != null
+        && gravitinoTableProperties.containsKey(GlueConstants.TABLE_FORMAT)) {
+      return gravitinoTableProperties;
+    }
+    Map<String, String> resolved =
+        gravitinoTableProperties == null ? new HashMap<>() : new HashMap<>(gravitinoTableProperties);
+    resolved.put(GlueConstants.TABLE_FORMAT, resolveCurrentDefaultTableFormat());
+    return resolved;
   }
 
   /**
@@ -270,8 +295,8 @@ public class GravitinoGlueCatalog extends BaseCatalog {
   protected SparkTransformConverter getSparkTransformConverter(
       Map<String, String> gravitinoTableProperties) {
     return isIcebergFormat(gravitinoTableProperties)
-        ? new SparkTransformConverter(true)
-        : getSparkTransformConverter();
+        ? ICEBERG_TRANSFORM_CONVERTER
+        : HIVE_TRANSFORM_CONVERTER;
   }
 
   /** {@inheritDoc} Returns the Hive-compatible type converter used for Glue tables. */
@@ -291,6 +316,26 @@ public class GravitinoGlueCatalog extends BaseCatalog {
         : super.getSparkTypeConverter(gravitinoTableProperties);
   }
 
+  private String resolveCurrentDefaultTableFormat() {
+    Catalog currentCatalog = refreshGravitinoCatalog();
+    Map<String, String> currentProperties =
+        currentCatalog == null ? null : currentCatalog.properties();
+    String defaultFormat =
+        currentProperties == null
+            ? null
+            : currentProperties.get(GlueConstants.DEFAULT_TABLE_FORMAT);
+    if (defaultFormat == null) {
+      return GlueConstants.TABLE_FORMAT_HIVE;
+    }
+    if (GlueConstants.TABLE_FORMAT_ICEBERG.equalsIgnoreCase(defaultFormat)) {
+      return GlueConstants.TABLE_FORMAT_ICEBERG;
+    }
+    if (GlueConstants.TABLE_FORMAT_HIVE.equalsIgnoreCase(defaultFormat)) {
+      return GlueConstants.TABLE_FORMAT_HIVE;
+    }
+    return defaultFormat;
+  }
+
   /**
    * Returns whether a table about to be created is in Iceberg format: its own {@code table-format}
    * decides, and a table created without one follows the catalog's {@code default-table-format}.
@@ -299,12 +344,14 @@ public class GravitinoGlueCatalog extends BaseCatalog {
    * @return true if the table is in Iceberg format
    */
   private boolean isIcebergFormat(Map<String, String> gravitinoTableProperties) {
+    String defaultFormat =
+        catalogProperties == null
+            ? null
+            : catalogProperties.get(GlueConstants.DEFAULT_TABLE_FORMAT);
     String tableFormat =
-        gravitinoTableProperties.getOrDefault(
-            GlueConstants.TABLE_FORMAT,
-            catalogProperties == null
-                ? null
-                : catalogProperties.get(GlueConstants.DEFAULT_TABLE_FORMAT));
+        gravitinoTableProperties == null
+            ? defaultFormat
+            : gravitinoTableProperties.getOrDefault(GlueConstants.TABLE_FORMAT, defaultFormat);
     return GlueConstants.TABLE_FORMAT_ICEBERG.equalsIgnoreCase(tableFormat);
   }
 
