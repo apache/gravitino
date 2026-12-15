@@ -560,6 +560,9 @@ public class TestGravitinoConfig {
     // The failure must name the reason, not report a missing credential.
     assertTrue(e.getMessage().contains("gravitino.client.oauth2.grantType=password"));
     assertTrue(e.getMessage().contains("client_credentials"));
+    // OAUTH2_PASSTHROUGH is not a security value the native Iceberg connector accepts, so the
+    // shared error must not send Trino 478 users to it.
+    assertFalse(e.getMessage().contains("OAUTH2_PASSTHROUGH"));
   }
 
   @Test
@@ -580,6 +583,29 @@ public class TestGravitinoConfig {
     Map<String, String> restCatalogConfig = config.getIcebergRestCatalogConfig();
     assertEquals(
         "irc-client:irc-secret", restCatalogConfig.get("iceberg.rest-catalog.oauth2.credential"));
+  }
+
+  @Test
+  public void testIcebergRestAllowsPasswordGrantWithExplicitRestToken() {
+    GravitinoConfig config =
+        new GravitinoConfig(
+            ImmutableMap.<String, String>builder()
+                .put("gravitino.metalake", "user_001")
+                .put("gravitino.client.authType", "oauth2")
+                .put("gravitino.client.oauth2.serverUri", "https://oauth.example.com")
+                .put("gravitino.client.oauth2.path", "realms/gravitino/token")
+                .put("gravitino.client.oauth2.credential", "shared-client:shared-secret")
+                .put("gravitino.client.oauth2.scope", "openid")
+                .put("gravitino.client.oauth2.grantType", "password")
+                .put("gravitino.iceberg.rest-catalog.oauth2.token", "irc-bearer-token")
+                .build());
+
+    Map<String, String> restCatalogConfig = config.getIcebergRestCatalogConfig();
+    assertEquals("irc-bearer-token", restCatalogConfig.get("iceberg.rest-catalog.oauth2.token"));
+    // The explicitly configured token decides the authentication; nothing is derived from
+    // Gravitino.
+    assertFalse(restCatalogConfig.containsKey("iceberg.rest-catalog.oauth2.credential"));
+    assertFalse(restCatalogConfig.containsKey("iceberg.rest-catalog.oauth2.server-uri"));
   }
 
   @Test

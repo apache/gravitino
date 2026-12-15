@@ -114,7 +114,8 @@ its own user, use [session credential forwarding](#session-credential-forwarding
 The `password` grant only applies to the connector's Gravitino client. An Iceberg REST catalog
 derived from `gravitino.client.oauth2.*` is authenticated with the client credential only, so the
 connector fails at startup rather than letting that catalog run as the OAuth2 client. Set
-`gravitino.iceberg.rest-catalog.oauth2.credential` explicitly for such a catalog.
+`gravitino.iceberg.rest-catalog.oauth2.credential`, or a bearer token with
+`gravitino.iceberg.rest-catalog.oauth2.token`, explicitly for such a catalog.
 
 ### Example: Connecting to OAuth-Protected Gravitino Server
 

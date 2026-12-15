@@ -904,22 +904,30 @@ public class GravitinoConfig {
     } else if (OAUTH2.equalsIgnoreCase(authType)
         && OAUTH2.equalsIgnoreCase(config.getOrDefault(prefix + "security", OAUTH2))) {
       restCatalogConfig.put(TRINO_ICEBERG_REST_CATALOG_PREFIX + "security", OAUTH2);
+      // A bearer token configured for the REST catalog is a complete authentication by itself, so
+      // nothing is derived from the Gravitino client, which may use a different grant entirely.
+      // An explicit REST credential, by contrast, only overrides the client part.
+      boolean hasExplicitRestToken = StringUtils.isNotBlank(config.get(prefix + "oauth2.token"));
       String credential = config.get(GravitinoAuthProvider.OAUTH_CREDENTIAL_KEY);
       reusesGravitinoCredential =
-          StringUtils.isNotBlank(credential) && !config.containsKey(prefix + "oauth2.credential");
-      putIfNotBlank(
-          restCatalogConfig, TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.credential", credential);
-      putIfNotBlank(
-          restCatalogConfig,
-          TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.scope",
-          config.get(GravitinoAuthProvider.OAUTH_SCOPE_KEY));
+          StringUtils.isNotBlank(credential)
+              && !hasExplicitRestToken
+              && !config.containsKey(prefix + "oauth2.credential");
+      if (!hasExplicitRestToken) {
+        putIfNotBlank(
+            restCatalogConfig, TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.credential", credential);
+        putIfNotBlank(
+            restCatalogConfig,
+            TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.scope",
+            config.get(GravitinoAuthProvider.OAUTH_SCOPE_KEY));
 
-      String serverUri = config.get(GravitinoAuthProvider.OAUTH_SERVER_URI_KEY);
-      String path = config.get(GravitinoAuthProvider.OAUTH_PATH_KEY);
-      if (StringUtils.isNotBlank(serverUri) && StringUtils.isNotBlank(path)) {
-        restCatalogConfig.put(
-            TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.server-uri",
-            StringUtils.removeEnd(serverUri, "/") + "/" + StringUtils.removeStart(path, "/"));
+        String serverUri = config.get(GravitinoAuthProvider.OAUTH_SERVER_URI_KEY);
+        String path = config.get(GravitinoAuthProvider.OAUTH_PATH_KEY);
+        if (StringUtils.isNotBlank(serverUri) && StringUtils.isNotBlank(path)) {
+          restCatalogConfig.put(
+              TRINO_ICEBERG_REST_CATALOG_PREFIX + "oauth2.server-uri",
+              StringUtils.removeEnd(serverUri, "/") + "/" + StringUtils.removeStart(path, "/"));
+        }
       }
     }
 
@@ -987,12 +995,12 @@ public class GravitinoConfig {
                 + "client only supports the %s grant, so it would authenticate as the OAuth2 "
                 + "client instead of the configured user. Set "
                 + "'gravitino.iceberg.rest-catalog.oauth2.credential' explicitly with a client "
-                + "that can use %s, or use '%s' with per-query session tokens.",
+                + "that can use %s, and to authorize each query as its own user use "
+                + "gravitino.client.session.forwardUser=true instead.",
             GravitinoAuthProvider.OAUTH_GRANT_TYPE_KEY,
             OAuth2GrantType.PASSWORD.value(),
             OAuth2GrantType.CLIENT_CREDENTIALS.value(),
-            OAuth2GrantType.CLIENT_CREDENTIALS.value(),
-            "gravitino.iceberg.rest-catalog.security=OAUTH2_PASSTHROUGH"));
+            OAuth2GrantType.CLIENT_CREDENTIALS.value()));
   }
 
   private static void putIfNotBlank(Map<String, String> target, String key, String value) {

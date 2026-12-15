@@ -20,6 +20,7 @@ package org.apache.gravitino.flink.connector.catalog;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.security.PrivilegedAction;
@@ -44,6 +45,16 @@ public class GravitinoCatalogManager {
 
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogManager.class);
   private static GravitinoCatalogManager gravitinoCatalogManager;
+
+  // Values of these keys are secrets: a client secret, or the resource owner's password for the
+  // password grant. They must never reach an exception message or a log line.
+  private static final Set<String> SECRET_CONFIG_KEYS =
+      ImmutableSet.of(
+          GravitinoCatalogStoreFactoryOptions.BASIC_PASSWORD,
+          GravitinoCatalogStoreFactoryOptions.OAUTH2_CREDENTIAL,
+          GravitinoCatalogStoreFactoryOptions.OAUTH2_PASSWORD);
+
+  private static final String REDACTED = "*****";
 
   private volatile boolean isClosed = false;
   private final GravitinoMetalake metalake;
@@ -126,7 +137,10 @@ public class GravitinoCatalogManager {
               "Creating GravitinoCatalogManager with different configuration is not supported. "
                   + "Current singleton %s. "
                   + "Creating with gravitinoUri=%s, metalakeName=%s, gravitinoClientConfig=%s",
-              gravitinoCatalogManager, gravitinoUri, metalakeName, gravitinoClientConfig));
+              gravitinoCatalogManager,
+              gravitinoUri,
+              metalakeName,
+              redactSecrets(gravitinoClientConfig)));
     }
     return gravitinoCatalogManager;
   }
@@ -245,8 +259,21 @@ public class GravitinoCatalogManager {
         + metalakeName
         + '\''
         + ", gravitinoClientConfig="
-        + gravitinoClientConfig
+        + redactSecrets(gravitinoClientConfig)
         + '}';
+  }
+
+  // Keeps the keys so mismatched configurations can still be told apart, but never the secrets.
+  private static Map<String, String> redactSecrets(Map<String, String> config) {
+    if (config == null) {
+      return null;
+    }
+    return config.entrySet().stream()
+        .collect(
+            Collectors.toMap(
+                Map.Entry::getKey,
+                entry ->
+                    SECRET_CONFIG_KEYS.contains(entry.getKey()) ? REDACTED : entry.getValue()));
   }
 
   /**

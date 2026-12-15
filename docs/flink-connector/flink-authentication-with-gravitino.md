@@ -89,10 +89,17 @@ so leading and trailing whitespace is significant.
 
 The `password` grant only applies to the Gravitino client. For a catalog whose backend is
 `rest`, the Iceberg REST client reuses the OAuth2 client credential, which cannot carry a user
-identity, so the catalog fails at load time instead of running as the OAuth2 client. Set the
-Iceberg REST authentication explicitly on that catalog (for example `rest.auth.type=basic` with
-`rest.auth.basic.username`/`rest.auth.basic.password`, or `rest.auth.oauth2.token`) to use the
-`password` grant.
+identity, so the catalog fails at load time instead of running as the OAuth2 client. To use the
+`password` grant, configure the Iceberg REST authentication explicitly on that catalog. The
+inheritance is skipped only when `rest.auth.type` is set, so set it together with the credential
+or token, for example:
+
+```properties
+rest.auth.type=oauth2
+rest.auth.oauth2.token=<bearer-token-for-the-iceberg-rest-server>
+```
+
+or `rest.auth.type=basic` with `rest.auth.basic.username` and `rest.auth.basic.password`.
 
 :::caution
 The credential, and the user password when the `password` grant is used, are stored in the Flink
