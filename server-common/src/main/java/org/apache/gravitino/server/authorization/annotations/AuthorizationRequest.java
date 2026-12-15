@@ -31,6 +31,11 @@ public @interface AuthorizationRequest {
   enum RequestType {
     COMMON,
     ASSOCIATE_TAG,
+    BIND_TAG_POLICY,
+    UNBIND_TAG_POLICY,
+    ALTER_POLICY,
+    /** Creates a policy with type-specific authorization. */
+    CREATE_POLICY,
     RUN_JOB,
     LINEAGE,
     LOAD_TABLE,
@@ -39,6 +44,8 @@ public @interface AuthorizationRequest {
     CREATE_SCHEMA,
     TEST_CATALOG_CONNECTION,
     /** Retrieves credentials with provider-specific authorization. */
-    GET_CREDENTIALS
+    GET_CREDENTIALS,
+    /** Alters a Semantic Model, also authorizing the target schema of a cross-schema move. */
+    ALTER_SEMANTIC_MODEL
   }
 }

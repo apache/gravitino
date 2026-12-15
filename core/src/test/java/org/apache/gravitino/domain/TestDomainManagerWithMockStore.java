@@ -76,6 +76,15 @@ public class TestDomainManagerWithMockStore {
   private SupportsDomainOperations domainOperations;
   private DomainDispatcher domainManager;
 
+  @Test
+  void testListDefinitionMembersOnStoreWithoutListingSupport() {
+    var store = Mockito.mock(SupportsDomainOperations.class, Mockito.CALLS_REAL_METHODS);
+    Mockito.when(entityStore.domainOperations()).thenReturn(store);
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> domainManager.listDefinitionMembers(METALAKE, "Finance", 20, 0, domain -> {}));
+  }
+
   @BeforeEach
   public void setUp() throws IOException {
     entityStore = Mockito.mock(EntityStore.class);

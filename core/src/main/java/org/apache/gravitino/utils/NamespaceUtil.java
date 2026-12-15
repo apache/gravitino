@@ -30,6 +30,11 @@ public class NamespaceUtil {
 
   private NamespaceUtil() {}
 
+  /** Returns the internal namespace for a metalake's glossary terms. */
+  public static Namespace ofGlossaryTerm(String metalake) {
+    return Namespace.of(metalake, Entity.SYSTEM_CATALOG_RESERVED_NAME, "glossary_term");
+  }
+
   /**
    * Create a namespace for metalake.
    *
@@ -240,6 +245,16 @@ public class NamespaceUtil {
    */
   public static Namespace ofDomain(String metalake) {
     return Namespace.of(metalake, Entity.SYSTEM_CATALOG_RESERVED_NAME, Entity.DOMAIN_SCHEMA_NAME);
+  }
+
+  /**
+   * Creates the namespace for a metalake's ontologies.
+   *
+   * @param metalake The metalake name.
+   * @return The ontology namespace.
+   */
+  public static Namespace ofOntology(String metalake) {
+    return Namespace.of(metalake, Entity.SYSTEM_CATALOG_RESERVED_NAME, Entity.ONTOLOGY_SCHEMA_NAME);
   }
 
   /**

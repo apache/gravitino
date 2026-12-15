@@ -25,6 +25,7 @@ import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.meta.EntityIdResolver;
 import org.apache.gravitino.meta.NamespacedEntityId;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 
 public class CachedEntityIdResolver implements EntityIdResolver {
@@ -56,6 +57,9 @@ public class CachedEntityIdResolver implements EntityIdResolver {
 
   @Override
   public NamespacedEntityId getEntityIds(NameIdentifier nameIdentifier, Entity.EntityType type) {
+    if (SqlSessions.hasActiveSession()) {
+      return underlyingResolver.getEntityIds(nameIdentifier, type);
+    }
     // All-or-nothing: never stitch a cached leaf id with parents from another resolution. Gate +
     // getIfPresent stay under the key lock (matching RelationalEntityStore#get); JDBC stays
     // outside.
@@ -65,6 +69,9 @@ public class CachedEntityIdResolver implements EntityIdResolver {
 
   @Override
   public Long getEntityId(NameIdentifier nameIdentifier, Entity.EntityType type) {
+    if (SqlSessions.hasActiveSession()) {
+      return underlyingResolver.getEntityId(nameIdentifier, type);
+    }
     // Same all-or-nothing gate as getEntityIds: an ancestor pending/publishing blocks the leaf
     // cache hit so the two entry points stay consistent.
     return tryCachedEntityIds(nameIdentifier, type)

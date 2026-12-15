@@ -37,8 +37,8 @@ is linked to the columns, tables and metrics behind it. An agent can look up a w
 find the approved term, and follow its links to the data.
 
 The glossary is built in two steps. **Step 1** is this design: terms, relations, bindings, status,
-privileges on the metalake, APIs and agent lookup. **Step 2** adds review of changes, version
-history and grants on domains. Implementation Steps lists what each step contains.
+privileges on the metalake, APIs, agent lookup and business version history. **Step 2** adds the review workflow,
+version comparisons and grants on domains. Implementation Steps lists what each step contains.
 
 ## Goals
 
@@ -49,13 +49,12 @@ history and grants on domains. Implementation Steps lists what each step contain
 2. **Hierarchy**: a term can have several broader (parent) terms, in any domain. Narrower (child)
    terms come from the other side. `RELATED` links two terms both ways. The server rejects cycles.
 3. **Bindings**: a term can be linked to catalogs, schemas, tables, views, columns, filesets,
-   topics and models (where the data is), and to semantic-model metrics (what is computed from it).
-   Column bindings in Step 1 support table columns only; views themselves can be bound. A term
+   topics, models and semantic models. Individual metrics use terms independently of the model.
+   Tables and views have independent object and column bindings. A term
    lists its objects, and an object lists its terms. A binding never gives access to data.
-4. **Domains**: a term belongs to zero or more domains. A domain is optional when a term is
-   created. In Step 1, domains group and filter terms. Read and content-edit access still depend
-   on metalake definition privileges and term ownership. Domain administrators control membership.
-5. **Status**: `DRAFT`, `APPROVED` or `DEPRECATED`. New terms are `APPROVED`. Anyone who can edit a
+4. **Domains**: each term belongs to one governing domain. Omitting it at creation selects General. Domains group and filter terms. Definition privileges on a domain apply to its terms.
+5. **OSS default status policy**: terms can be `DRAFT`, `APPROVED` or `DEPRECATED`. New terms are
+   `APPROVED`. Anyone who can edit a
    term can set its status, in the create or update call. There are no transition rules. Glossary
    queries for agents return only readable `APPROVED` terms. Step 1 has no approval decision;
    `APPROVED` means available for agent use.
@@ -64,16 +63,14 @@ history and grants on domains. Implementation Steps lists what each step contain
    editing and deleting any term, without an approval role in Step 1. Drafts are visible only to
    their owner with CREATE and to MANAGE. Deny wins over allow. REST and MCP use the same rules.
 7. **Revisions**: every content change increases the revision number of the term, and is audited.
-   There are no content snapshots and no history API in Step 1.
+   Business versions separately identify immutable snapshots of published and proposed content.
 8. **APIs**: REST, Java and Python clients, read-only MCP tools, events and audit. A normal term
-   view or question lookup needs one or two REST calls. Larger binding lists use bounded pages,
-   and an agent can continue reading them without treating an incomplete list as complete.
+   view or question lookup needs one or two REST calls.
 
 ## Non-Goals
 
-1. **Approval workflow, version history and grants on domains**: these come in Step 2 (see
-   Implementation Steps). In Step 1, edits take effect at once. Step 2 plugs in through
-   `TermChangeHandler` (see Status and versions).
+1. **Approval workflow and grants on domains** come in Step 2. Step 1 supplies snapshot
+   storage and a server publication policy. The OSS default applies writes immediately.
 2. **CSV import/export in Step 1, external connectors and SKOS export**: Step 1 provides APIs
    and a source reference for future importers. CSV is retained as Step 2 task S2.6, not dropped
    from the feature plan. External connectors and SKOS export remain later work.
@@ -96,7 +93,7 @@ also lists design requirements assigned to Step 2, including CSV import/export. 
 | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | Terms, explicit domain membership, hierarchy, asset/metric bindings, REST, clients and exact MCP lookup | Covered by this document and T1–T19; membership uses selected Option A       | Step 2 extends the same identities and live store                   |
 | Definition grants on domains                                                                            | Metalake grants only                                                         | S2.3: domain grants and inherited authorization                     |
-| Version snapshots and history                                                                           | Revision and audit only; no snapshots                                        | S2.2: approved snapshots, history and diffs                         |
+| Version snapshots and history                                                                           | Published and candidate snapshots; history by stable term ID                 | S2.2: version comparisons                                           |
 | Independent review and no self-approval                                                                 | No review; default APPROVED and immediate edits                              | S2.1: proposed changes, reviewer authorization and no self-approval |
 | CSV import/export                                                                                       | No CSV endpoint or format; APIs and source references are prerequisites only | S2.6: a separate CSV design and implementation task                 |
 
@@ -127,7 +124,7 @@ CSV remains planned, with its scope tracked in S2.6.
    Then the agent loads the table or the semantic model with the existing tools. The full flow is
    in Agent integration.
 6. Later the term is replaced. The owner or the admin can set it to `DEPRECATED`, and agents stop
-   seeing it. The admin can delete it in any status; deprecation is optional before deletion.
+   seeing it. Under publish-on-save, the admin can delete the term in any status.
 
 ## Design
 
@@ -137,22 +134,65 @@ CSV remains planned, with its scope tracked in S2.6.
 GlossaryTerm { id, name, definition, synonyms[], status: DRAFT | APPROVED | DEPRECATED,
                links[{label, url}], sourceRef?, properties, currentVersion, audit_info }
                // tags: the existing tag relation tables
-TermRelation { fromTermId, toTermId, type: BROADER | RELATED, audit_info }
-TermDomain   { termId, domainId, audit_info }                // Option A in Domain membership
-TermBinding  { termId, targetId, targetType, audit_info }
-TermVersion  { termId, version, state, snapshot, audit_info }   // Step 2 only; schema defined then
+TermRelation { fromTermId, toTermId, type: BROADER | RELATED | CONTAINS | REPLACED_BY, audit_info }
+TermDomain   { metalakeId, termId, domainId, deletedAt }     // Option A in Domain membership
+TermBinding  { termId, targetId, targetType, viewColumnName, deletedAt }
+TermVersion  { termId, version, state, snapshot, audit_info }   // Step 1 business version
 ```
 
 | Table                   | Unique key                                                                     | Other index                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `glossary_term_meta`    | `(metalake_id, name_key, deleted_at)`, `(metalake_id, source_ref, deleted_at)` |                                                                                |
+| `glossary_term_meta`    | `(metalake_id, name_key)`, `(metalake_id, source_ref)` for live rows only      |                                                                                |
 | `glossary_term_synonym` | `(term_id, synonym_key, deleted_at)`                                           | `(metalake_id, synonym_key, deleted_at)`                                       |
 | `glossary_term_rel`     | `(from_term_id, to_term_id, rel_type, deleted_at)`                             | `(to_term_id, rel_type)`                                                       |
 | `domain_member_rel`     | `(member_type, member_id, domain_id, deleted_at)`                              | `(domain_id, deleted_at, member_type, member_id)`, `(metalake_id, deleted_at)` |
-| `glossary_term_binding` | `(term_id, target_type, target_id, deleted_at)`                                | `(target_type, target_id)`                                                     |
+| `glossary_term_binding` | `(term_id, target_type, target_id, view_column_name, deleted_at)`              | `(target_type, target_id)`                                                     |
 
 - The tables are added to the H2, MySQL and PostgreSQL schemas and to the `upgrade-1.3.0-to-2.0.0`
   scripts.
+- **Live definition uniqueness**: only rows with `deleted_at = 0` reserve a name or source
+  reference. PostgreSQL uses partial unique indexes. H2 and MySQL add a generated `live_row`
+  discriminator (`1` for live rows, `NULL` for deleted rows) to the unique keys. Keep the actual
+  deletion timestamp for GC; distinct deleted generations may share that timestamp without
+  colliding. MySQL indexes the binary source-reference key described below.
+- **Relation storage boundary (T3)**: `BROADER` points from child to parent, and `RELATED`
+  endpoints are stored in ascending ID order. The storage service rejects self-links and missing or
+  cross-metalake endpoints, and makes duplicate additions and absent removals no-ops. Cycle/depth
+  and overlap checks, authorization, and surviving-term revision/audit updates remain manager work
+  in T4/T5. Reads return live endpoint IDs without authorization or status filtering. Each batch
+  of up to 500 frontier IDs uses one statement snapshot. A stable walk requires a hierarchy-lock
+  transaction. Manager reads must filter each frontier before expanding it.
+- **Directional relations (#15264)**: `CONTAINS` points from a whole to a part. Each term can
+  contain several parts and belong to several wholes, in any live status. `REPLACED_BY` points
+  from a deprecated term to one approved successor at assignment time. Assignment uses the
+  published definition of each endpoint. A proposed status change takes effect on approval.
+  Several deprecated terms can share a successor. When the predecessor leaves DEPRECATED, the
+  same transaction retires its outgoing edge and records the new revision. Earlier revisions
+  retain the successor ID. Deprecating the successor preserves its incoming edges, so it can
+  designate its own successor while remaining reachable from its predecessors.
+  Live reads omit outgoing replacements retained by earlier builds on non-deprecated terms.
+  A later deprecation starts with no successor unless the caller assigns one.
+  Each type rejects self-links and cycles within its own graph. Both are direct links independent
+  of the broader hierarchy. Only `RELATED` canonicalizes the endpoint order.
+- **Identity and visibility**: both endpoints must belong to the same metalake. Forward and
+  reverse lookup (`CONTAINED_BY`, `REPLACES`) check the visibility and optional status of both
+  ends. Renaming either term preserves its links. Dropping either end retires the live edge;
+  reusing its name creates a new identity. A replacement leaves every asset and metric binding
+  on its original term. A binding change requires a separate authorized operation.
+- **Extension contract**: the source version freezes outgoing `contains` and `replacedBy` IDs.
+  Snapshots written before these fields existed have no such links. History projects visible
+  endpoint names; inverse links are derived from live rows. The relation store and manager
+  support typed reads in both directions. Extensions that edit these edges must check edit access,
+  lock the source and endpoints under the hierarchy mutex, and advance the source revision and
+  business version in the same transaction. Term updates support `addContains`, `removeContains`,
+  `setReplacement` and `clearReplacement`. The relations endpoint lists direct neighbors in
+  either direction. The hierarchy endpoint traverses broader or narrower links transitively.
+- **Relation cleanup**: term deletion retires touching edges under the hierarchy mutex, and metalake
+  deletion retires its edges and removes its mutex row under the exclusive parent fence. Relation
+  deletion timestamps advance beyond retained timestamps in that metalake, avoiding primary-key
+  collisions when an edge is removed and re-added within a millisecond. The glossary garbage
+  collector counts expired relation generations and definitions toward the batch limit. It also
+  purges the synonyms of each collected definition in the same transaction.
 - **Normalized key**: `key(s)` trims `s`, turns each run of spaces into one space, and lower-cases
   it (`Locale.ROOT`). Names, synonyms and lookups all use `key()`, so they compare the same way.
 - **Names** are unique in a metalake by `name_key = key(name)`. So `Churn` and `churn` are the same
@@ -178,9 +218,12 @@ TermVersion  { termId, version, state, snapshot, audit_info }   // Step 2 only; 
   synonyms. A definition has at most 16,384 UTF-8 bytes. A non-null `sourceRef` has at most 128
   Unicode code points. Reject over-limit values with 400 before writing; never truncate them.
   Apply the same bounds to create, alter and future imports. Store `source_ref` as nullable
-  `VARCHAR(128)` with exact, case-sensitive comparison. Under utf8mb4 its maximum key payload
-  is 512 bytes; with two BIGINT key columns the composite payload is 528 bytes, avoiding a
-  prefix index or a dependency on the 3072-byte MySQL index limit.
+  `VARCHAR(128)` on MySQL/PostgreSQL and `VARCHAR(256)` on H2 to accommodate UTF-16 storage,
+  while Java enforces the 128-code-point bound. Comparison is exact and case-sensitive, including
+  trailing spaces. MySQL uses a generated `VARBINARY(512)` source-reference key because its 5.7
+  string collation pads spaces. With the metalake BIGINT and nullable live-row INT, the explicit
+  composite key payload is at most 524 bytes, avoiding a prefix index or a dependency on the
+  3072-byte MySQL index limit.
 - `MetadataObject.Type.GLOSSARY_TERM` is added for owners, tags, events and audit. Privileges
   **cannot be granted on a single term**: the role APIs reject them.
 - Terms, relations and bindings are not cached. Owner-based glossary authorization resolves the
@@ -214,7 +257,7 @@ TermVersion  { termId, version, state, snapshot, audit_info }   // Step 2 only; 
   X → A, B → Y and X `RELATED` Y make A → B invalid. Walking only upward from B misses X.
   Both walks and the pair check run under the hierarchy lock, with visited IDs deduplicated
   across each walk. An alter validates its complete proposed relation graph before committing.
-- **No recursive SQL**: the walk runs in code, with one batched query per level. The backend still
+- **No recursive SQL**: the walk runs in code, with queries of up to 500 frontier IDs per level. The backend still
   supports MySQL 5.7, which has no `WITH RECURSIVE`.
 - A hierarchy read returns all ancestors or all descendants of a term. There are no cycles, so the
   walk always ends.
@@ -238,10 +281,10 @@ any depth. That is why this design needs the cycle check and the hierarchy lock.
 
 ### Domain membership
 
-A term belongs to zero or more domains. In Step 1 the definition privileges are granted on the
-metalake only, so a domain groups and filters terms but does not change who can see or manage them.
-In Step 2, domains also become the scope of grants (see Implementation Steps). Then membership
-decides who manages a term. **Decision: Option A, explicit relations**, decided in
+Every term and KB article belongs to one governing domain. Omitting the domain selects General. A grant on the
+governing domain or its current parent applies to the term. Asset and metric bindings can show
+where a term is used without granting definition privileges to other domains.
+**Decision: Option A, explicit relations**, decided in
 [review](https://github.com/apache/gravitino/pull/14239#discussion_r4512415347).
 Step 1 and Step 2 use this single membership source.
 Backing tags (Option B) are retained under [Alternatives Considered](#alternatives-considered),
@@ -253,15 +296,15 @@ not as an implementation prerequisite.
   `domain_id`, `member_type` and `member_id`, plus common store metadata. Each row references a
   real Domain and a member in the same metalake. Glossary uses `GLOSSARY_TERM` and the stable
   term ID. Term reads, writes and cleanup match both member type and ID.
-- The term API changes memberships through `domains` on create, `addDomain`, `removeDomain`
-  and the Domain detach endpoint. All changes go through `TermChangeHandler`.
-- Creating a term with Domains or changing membership in an alter requires the usual term
-  create or edit authority and effective `MANAGE_DOMAIN` on each changed Domain. In Step 2,
-  adding a membership also requires `CREATE_DEFINITION` on the destination Domain.
-- In Step 1, a Domain administrator with effective `MANAGE_DOMAIN` may explicitly detach a
-  named Term without term edit permission. The operation changes only the named membership.
-  An effective detach advances the term revision once and records the actor. A missing
-  membership is a no-op. In Step 2, the review workflow applies before any detach takes effect.
+- Creation accepts zero or one domain. An editor can move a term by sending `removeDomain` and
+  `addDomain` in one alter. The server validates the final membership under the term and domain
+  locks. An immediate move or a draft move requires `CREATE_DEFINITION` on the destination.
+  Clearing the final domain moves the definition to General.
+- An editor can propose moving an approved term under a review policy. The destination's holder
+  of `MANAGE_DEFINITIONS` can inspect the submitted candidate and decide it. The live term and
+  published history continue using their existing governing domain until approval.
+- Earlier versions supported multiple stored memberships. Existing reads and content edits
+  preserve those memberships. An editor selects their replacement explicitly in one change.
 - **Terms of a domain** (`GET /terms?domain=`) use the same scope as the Domain design: terms in
   the domain, and terms in its subdomains that the caller can see.
 - **Domains in a response**: every `TermDTO.domains` contains only domains the caller can see
@@ -278,9 +321,10 @@ not as an implementation prerequisite.
   names or counts. With effective `MANAGE_DOMAIN`, the administrator can use the shared
   `GET /domains/{domain}/definition-members` list to find direct members. The list includes
   hidden drafts and returns only `type` and the current `name` per live member. Term content
-  reads use the Glossary definition permissions. An absent Term or membership gets the same
-  success response as an effective detach. In Step 2, proposed detachments must be approved
-  before the Domain can be dropped.
+  reads and membership changes use Glossary definition permissions. A term editor can move the
+  term to an authorized destination. Clearing it under immediate publication or for a draft
+  requires creation authority on General. For an approved term under review, the source editor
+  can propose clearing it and a General steward must approve the move.
 - **Descriptive tags** on terms use the existing tag APIs and `APPLY_TAG`. A tag on a term never
   changes its domains, even when the tag backs a domain.
 
@@ -289,7 +333,7 @@ not as an implementation prerequisite.
 1. **In Step 2, the domain decides who can read and manage a term.** For an asset, being in a domain
    gives nobody any permission. That is why the Domain design lets anyone with `APPLY_TAG` add an
    asset. It is also why the Domain design does not allow access grants on domains. Terms are the
-   opposite case: in Step 2, the grants on a term's domains decide who can see, edit and approve
+   opposite case: in Step 2, the grants on a term's governing domain decide who can see, edit and approve
    it. With Option B, adding a tag would change these permissions.
 2. **Tag permissions go to other people.** In the Domain design, admins give `APPLY_TAG` on a
    domain's tag to the owners of the tables in that domain. With Option B in Step 2, any of these
@@ -309,21 +353,20 @@ not as an implementation prerequisite.
    Option B makes terms taggable, adds a member type, and adds term-only rules to the shared tag
    code.
 
-The cost: the terms of a domain are listed by `GET /terms?domain=`, not by
-`GET /domains/{domain}/objects`. Both use the same rules: a term can be in several domains, and a
-domain includes its subdomains.
+The term list accepts a domain filter and includes its visible subdomains. The domain's object
+list uses the backing tag to identify assets.
 
 ### Bindings
 
 A binding links a term to the data behind it. A term page shows two kinds of bindings. An object
 page shows the terms linked to the object.
 
-| Kind               | Meaning                                        | Targets                                                                     | Example                                                                                        |
-| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| **Implemented by** | The object stores or computes the term         | `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`, `MODEL` | `Customer` is implemented by table `sales.public.customers` and column `customers.customer_id` |
-| **Used by**        | A semantic-model metric is built from the term | `METRIC`, identified by its existing `metric_id`                            | metric `net_revenue` uses `Net revenue` and `Order`                                            |
+| Kind               | Meaning                                        | Targets                                                                                       | Example                                                                                        |
+| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **Implemented by** | The object stores or computes the term         | `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`, `MODEL`, `SEMANTIC_MODEL` | `Customer` is implemented by table `sales.public.customers` and column `customers.customer_id` |
+| **Used by**        | A semantic-model metric is built from the term | `METRIC`, identified by its existing `metric_id`                                              | metric `net_revenue` uses `Net revenue` and `Order`                                            |
 
-**Column scope in Step 1**: `COLUMN` means a table column. Resolve its identity as
+**Column scope**. A `COLUMN` belongs to a table or a registered view. Resolve a table column as
 `catalog.schema.table.column`, using the table and column IDs, and authorize through that table.
 The endpoint fence is metalake -> catalog -> schema -> table, followed by the existing column
 identity check. Table alteration fences column changes and cleans up removed-column bindings;
@@ -333,24 +376,32 @@ rename into drop/add and lose the column ID and its bindings, as with column tag
 by [#14279](https://github.com/apache/gravitino/issues/14279); binding endpoint fences alone do
 not solve it. Step 1 inherits this limitation rather than adding a separate column-identity
 protocol. Until that fix is available, avoid concurrent loads/alters during column rename and
-verify bindings afterwards. A COLUMN lookup whose parent resolves only as a view returns 404;
-do not reinterpret a view as a table. View-column bindings are outside Step 1. Binding a view
-itself remains supported, but `children=true` on a view returns 400.
+verify bindings afterwards.
 
-Both kinds are stored in `glossary_term_binding`, using the target's own stable ID:
+For a registered view, resolve `/objects/view/{fullName}/column-terms?viewColumn={name}`
+against the current output list. A separate query parameter preserves dots and slashes in names.
+The view is the authorization and locking scope. On the generic `COLUMN` route, GET prefers
+a registered table when both parents share a name. POST always targets a table column so
+a retry cannot modify a replacement view. A view output has no independent ID. Store `VIEW_COLUMN` with the
+view ID and exact output name. Include it in the `COLUMN` filter and return the parent view
+and a separate `viewColumn` field in bindings and previews. Retire bindings for
+missing names when updating or replacing a view. Dropping a view retires its direct and
+output bindings together. Reusing a dropped name does not restore its bindings.
 
-- `target_type` identifies one of the eight Implemented by asset types, or `METRIC` for Used by.
+Both kinds are stored in `glossary_term_binding` using the following keys.
+
+- `target_type` identifies the asset type for Implemented by, or `METRIC` for Used by.
   This is a binding-specific type; it does not add `METRIC` to `MetadataObject.Type`.
-- `target_id` is the asset's ID, the stable column ID for `COLUMN` (not a version-row ID), or the
+- `target_id` is the asset's ID, the stable column ID for `COLUMN`, the view ID for `VIEW_COLUMN`, or the
   existing `semantic_model_metric_meta.metric_id` for `METRIC`. It is never the containing
   semantic-model ID for a metric binding. The containing table or semantic model is resolved
   from the target identity for authorization, endpoint locking and cleanup.
-- All columns of `(term_id, target_type, target_id, deleted_at)` are `NOT NULL`, with
+- All columns of `(term_id, target_type, target_id, view_column_name, deleted_at)` are `NOT NULL`, with
   `deleted_at = 0` for a live row. This key prevents duplicate bindings on H2, MySQL and PostgreSQL
-  without nullable fields, empty-string markers or metric names in the key.
+  with `view_column_name` empty for all targets except `VIEW_COLUMN`.
 - REST and client inputs still identify a metric by semantic model and exact metric name. The
   server resolves that input to a live metric ID before binding. Responses resolve the ID back
-  to its current model/name; the existing `TermBindingDTO` and MCP argument shapes are unchanged.
+  to its current model and name. The metric binding response and MCP arguments are unchanged.
 
 A binding is direct only: binding a table does not bind its columns. `glossary_term_rel` stores
 term-to-term relations; `glossary_term_binding` stores term-to-asset and term-to-metric bindings.
@@ -358,11 +409,12 @@ term-to-term relations; `glossary_term_binding` stores term-to-asset and term-to
 - There is no semantic view type in Gravitino. A semantic view from another system (for example
   Snowflake) is stored as a semantic model, so its metrics use Used by.
 
-**One write endpoint, two ways to be allowed**
+**Binding write permissions**
 
-Bindings are written on the object, the same as tags and policies:
-`POST /objects/{type}/{fullName}/terms`, or `POST /objects/semantic_model/{fullName}/metrics/{metric}/terms`
-for a metric. Two kinds of people know about a binding:
+Write object bindings with `POST /objects/{type}/{fullName}/terms`. For a view output, use
+`POST /objects/view/{fullName}/column-terms?viewColumn={name}`. For a metric, use
+`POST /objects/semantic_model/{fullName}/metrics/{metric}/terms`.
+Two kinds of people know about a binding:
 
 - the object admin knows what the object means;
 - the term owner knows which data implements the term.
@@ -375,9 +427,9 @@ Both can write bindings. The server checks each term in the request separately:
 | Term editor  | Edit privilege on the term, and read access to the object        | Any status, so a draft can get its bindings early |
 
 - **Admin privilege on an object**:
-  - tables and columns: the existing `MODIFY_TABLE_AUTHORIZATION_EXPRESSION` (owner of the table or
+  - tables and their columns use the existing `MODIFY_TABLE_AUTHORIZATION_EXPRESSION` (owner of the table or
     of a parent, or `MODIFY_TABLE` with `USE_CATALOG` and `USE_SCHEMA`);
-  - views: the existing `VIEW_OWNER_AUTHORIZATION_EXPRESSION` (owner of the view or of a parent);
+  - views and their outputs use the existing `VIEW_OWNER_AUTHORIZATION_EXPRESSION` (owner of the view or of a parent);
   - metrics: `MODIFY_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION`;
   - other types have no modify privilege, so the caller must own the object or one of its parents
     (metalake, catalog, schema).
@@ -399,24 +451,24 @@ Both can write bindings. The server checks each term in the request separately:
 
 - `GET /terms/{term}/objects?kind=IMPLEMENTED_BY|USED_BY&types=` lists the bindings of a term. It
   first checks read access to the root term, then returns only objects and metrics the caller
-  can access (`filterMetadataObject`). A table column requires read access to its table. A metric
+  can access (`filterMetadataObject`). A column requires read access to its table or view. A metric
   requires read access to its semantic model.
 - `GET /objects/{type}/{fullName}/terms` and `GET /objects/semantic_model/{fullName}/metrics/{metric}/terms`
   first authorize reading the target using its ordinary metadata-read expression, then list only
-  terms the caller can see. For COLUMN, authorize its table; for a metric, authorize its semantic
+  terms the caller can see. For COLUMN, authorize its table or view; for a metric, authorize its semantic
   model and verify the metric exists. Glossary VIEW or MANAGE never replaces target access.
   Insufficient target read access returns 403, and a missing target returns 404, with no terms,
   child names or counts in the error. Check target access before enumerating children or reading
   their bindings. Reuse `LOAD_TABLE_AUTHORIZATION_EXPRESSION` for tables and table columns,
-  `LOAD_VIEW_AUTHORIZATION_EXPRESSION` for views, `LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION`
+  `LOAD_VIEW_AUTHORIZATION_EXPRESSION` for views and their outputs, `LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION`
   for models' metrics, and the existing load expression for each other supported type.
-- `?children=true` on a table or semantic model also returns the terms of each table column or
+- `?children=true` on a table, view or semantic model also returns the terms of each column or
   metric that has readable terms. A schema tab or a metric table then loads in one call, not one
-  call per column. On the server it is one query on `glossary_term_binding`, by the table and its
-  column IDs. For a semantic model, resolve its live metric IDs in a batch and query bindings
-  with `target_type = METRIC` and those IDs; do not query one metric at a time. Other types,
-  including VIEW, reject `children=true` with 400. Views still support listing their own terms
-  with no children.
+  call per column. For a table the server issues one query on `glossary_term_binding`, by the table and its
+  column IDs. For a semantic model, one query selects both `SEMANTIC_MODEL` rows for
+  the model's ID and `METRIC` rows for the IDs of its live metrics. Visible direct model terms
+  appear in `terms` even when no metric has a visible term and `children` is empty.
+  Views group visible output terms by name. Other types reject `children=true` with 400.
 
 **Cleanup**
 
@@ -467,7 +519,7 @@ pending-content rules are specified separately below.
 | `APPROVED` (default) | `VIEW_DEFINITION`; MCP also requires this privilege              | `MANAGE_DEFINITIONS` |
 | `DEPRECATED`         | `VIEW_DEFINITION`; not MCP                                       | `MANAGE_DEFINITIONS` |
 
-- **Status is an ordinary field in Step 1.** It is set in the create request (default `APPROVED`) or with
+- **Under the default publication policy**, status is an ordinary field. It is set in the create request (default `APPROVED`) or with
   `setStatus` in the update request. Anyone who can edit the term can set it: the owner with
   `CREATE_DEFINITION`, or `MANAGE_DEFINITIONS`. There are no transition rules and no separate
   status endpoint.
@@ -479,8 +531,9 @@ pending-content rules are specified separately below.
   reviewer in Step 1. Step 2 introduces review separately.
 - **Delete** requires `MANAGE_DEFINITIONS` in every status, including `APPROVED`. Being the owner
   with CREATE never permits deletion, even after changing a term back to `DRAFT`. Deprecation
-  before deletion is optional. MANAGE is an administration privilege in Step 1, not an approval
-  privilege.
+  before deletion is optional under publish-on-save. Under a deferred policy, a manager may delete a
+  live draft, a deprecated definition, or a private create awaiting first publication. An approved
+  live definition must be deprecated before deletion, even if it has a pending edit.
 - **Why three states**: each term is used on its own. `DRAFT` keeps a term out of approved-only
   glossary queries while it is written. Bindings and people keep using a term after it is
   replaced, so `DEPRECATED` keeps it readable, which a delete cannot do. In Step 2, `APPROVED` also records that a reviewer
@@ -497,9 +550,7 @@ pending-content rules are specified separately below.
   of direct members, including hidden draft Terms, to callers with `MANAGE_DOMAIN`. Reading the
   Term itself still requires the usual Glossary permissions.
   Lookup-work errors expose a coarse cost limit being reached, but return no exact candidate or
-  hidden counts. Binding-page continuation also reveals that a scan may have more work, not that
-  another authorized binding exists. This is not a claim that errors, cursors or timing reveal
-  nothing about query complexity.
+  hidden counts.
 - **Revision**: each change to the name, definition, synonyms, links, properties, relations,
   domains, bindings or status increases `current_version` by one, in the same transaction.
   Responses return it as `version`, so a client can see that a term changed after it read it.
@@ -514,7 +565,7 @@ pending-content rules are specified separately below.
   Documentation-link order is preserved. A mixed alter with effective changes increments
   once; repeated add/remove operations and setting a field to its current value increment zero.
 - **Cleanup revisions**: deleting a term, object, column or metric also increments each surviving
-  term that loses a broader relation, a `RELATED` relation or a binding. Each affected term gets
+  term that loses an outgoing relationship, a symmetric peer or a binding. Each affected term gets
   exactly one increment per cleanup transaction, regardless of the number of removed rows, and
   an audit record of the losses with its resulting revision. A change to a derived `narrower`
   list alone does not increment the parent, just as adding or removing a broader relation only
@@ -522,29 +573,49 @@ pending-content rules are specified separately below.
   changes no revisions; failed cleanup commits neither losses nor revision increments. These
   are required cleanup effects, applied with the endpoint deletion rather than left pending for
   review in Step 2.
-- **No snapshots in Step 1**: the audit log holds the change record. There is no history API.
-  Do not create `glossary_term_version_info` in Step 1. Step 2 designs its snapshot format and
-  creates it through that release's upgrade scripts. A revision is not an approved version.
-- **Workflow hook**: `GlossaryManager` sends every change to a `TermChangeHandler`: content, status,
-  relations, domains, and both binding paths. The default handler applies the change at once. In
-  Step 2, a review handler keeps the proposed change apart from the live tables until it is
-  approved.
-- **Step 2 publication**: new terms default to `DRAFT`; a create request specifying another
-  initial status is rejected. A create request or ordinary update,
-  including `setStatus(APPROVED)`, cannot publish a term without review. This applies to CREATE,
-  MANAGE and the metalake owner; publication requires an explicit approval decision on a
-  submitted proposal by another principal. A request that tries to publish directly is rejected,
-  rather than silently treated as approved. No initial-status setting may bypass this rule.
+- **Business versions** are numbered within a stable term ID. Each snapshot freezes the name,
+  definition, synonyms, links, source reference, properties, intended status, audit, domain
+  memberships and direct relationship IDs. Incoming directional links are derived. Ownership, tags and
+  asset/metric bindings follow the term ID across versions. The concurrency revision guards
+  the live row. Multiple proposals against one revision receive distinct business versions.
+- **Writes** return the exact version, its lifecycle and the current published and candidate
+  version IDs. The OSS policy publishes in one request. With an approval policy, omitting
+  status submits the proposed content. Explicit DRAFT saves a draft, and explicit APPROVED
+  fails even for a manager. The legacy status field shows DRAFT on pending results. Clients
+  requiring effective content should read the published term after a write or inspect the
+  publication result. Ordinary reads, search and traversal only see materialized definitions.
+- **Decisions** target the stable ID and exact submitted version. Further proposals against the
+  live term supersede the previous candidate. A conditional edit with the current draft token
+  continues from that draft. A submitted candidate is frozen for review. An authorized reviewer
+  can return a current submission to draft, retaining its proposed definition and allocating a new
+  revision ID. If a peer changed a symmetric relationship, returning the submission fails with a
+  conflict and the reviewer can still reject it. The author can propose against the current term.
+  Until a proposed rename is published, edits to an already published term use its live name.
+  Unpublished ownership follows the registered creator ID. Publication checks the base published
+  content revision, referenced identities and reviewer read access to every added or removed
+  relationship endpoint under lock. It updates the definition, relationships and published pointer
+  in one transaction. Binding-only changes advance the live concurrency revision and leave the
+  candidate valid. Approval records the live version in the published snapshot so its revision token
+  matches the live term at publication. Rejection keeps the previous published version. Existing
+  definitions acquire a baseline snapshot on first history access or mutation. Baseline audit
+  information describes the original creation. The extension supplies reviewer authorization.
+- The server discovers a single `TermPublicationPolicy` using `ServiceLoader`. With no provider
+  it publishes on save. Multiple providers fail startup. Approval actions are server extension points.
+- With approval enabled, an approved definition must go through deprecation before a manager
+  can drop it. The boolean drop API can delete drafts and deprecated definitions directly.
 - **Step 2 live and pending content**: an edit to an approved term creates proposed content;
   its existing approved version and bindings remain live for ordinary readers and agents until
   approval. Pending content is visible only to the current owner with effective CREATE, or to
   an authorized MANAGE reviewer. Being a former owner or the submitter does not independently
   grant continued read access. Proposal status is separate from the
   live term's status. Rejection leaves the approved version unchanged; approval replaces it.
-- Dropping a term soft-deletes its synonyms, relations, domain links and bindings in the same
-  transaction; Step 2 also cleans up its version rows once that storage exists. Dropping a
-  metalake soft-deletes all its glossary rows in
-  `MetalakeMetaService#deleteMetalake`, next to the tag cleanup.
+- Dropping a live term soft-deletes its synonyms, relations, domain links and bindings in the same
+  transaction. Collection also removes the deleted term’s version rows. Until then, each
+  effective edit retains a full snapshot, including under immediate publication. Dropping an
+  unpublished create removes its version rows and name reservation in the same transaction. A rejected
+  term that was never published has no live row for collection. Its history and version head
+  remain until metalake deletion. `MetalakeMetaService#deleteMetalake` removes the metalake’s
+  glossary version rows and soft-deletes its definitions and relationships alongside tag cleanup.
 
 ### Access control
 
@@ -593,16 +664,16 @@ In Step 1, the three privileges are granted on the metalake:
   deleting requires effective MANAGE. A deny on MANAGE removes the all-term path, but leaves
   effective CREATE usable on own terms. The metalake owner always passes these privilege checks;
   Step 2 workflow conditions still apply.
-- **Domain management**: the Domain definition member list and Step 1 detach use only the
-  Domain management check. Both require effective `MANAGE_DOMAIN` on the requested Domain.
+- **Domain management**: the Domain definition member list checks Domain management authority.
+  Term editors use the glossary API to change a term's governing domain.
 - **Bindings** are written on the object, by the object admin (`APPROVED` terms only) or by the
   term editor. See Bindings.
 - **Owner** (a user or a group), set through `/owners/glossary_term/{term}`. When a group owns a
   term, all its members count as the owner. Transfers retain the existing owner API's current-owner
   or metalake-owner checks. MANAGE_DEFINITIONS and MANAGE_GRANTS do not replace that check.
   For glossary terms, resolve ownership from the store rather than shared owner/name caches.
-- **Create** needs `CREATE_DEFINITION` on the metalake, and `MANAGE_DOMAIN` on each Domain in the
-  request. The creator becomes the owner.
+- **Create** needs effective `CREATE_DEFINITION` at the selected domain including General when
+  the caller omits a domain. The creator becomes the owner.
 - **Implementation**: add shared glossary authorization checks for effective VIEW, CREATE and
   MANAGE on the metalake, and for reading, editing and deleting a term using the rules above.
   REST endpoints and request-body checks use these same checks. Do not use
@@ -627,9 +698,10 @@ and rejection. MANAGE does not become an approval-only privilege.
   mean all terms in the caller's effective authorized scope. A domain grant does not confer
   metalake-wide rights; S2.3 defines domain inheritance and deny handling. Glossary MANAGE still
   grants neither access to bound assets nor permission to administer role grants.
-- **No workflow bypass**: ordinary edits, binding changes and requested deletion follow the
-  Step 2 review workflow, even when submitted by MANAGE. Required cleanup after endpoint deletion
-  remains the exception described in Cleanup revisions. Ownership, domain ownership and metalake
+- **No workflow bypass**: ordinary edits and binding changes follow the Step 2 review workflow,
+  even when submitted by MANAGE. Deleting a live approved term requires reviewed deprecation
+  first. A manager can then delete it directly, and can also delete a draft directly. Required
+  cleanup after endpoint deletion follows the rules in Cleanup revisions. Ownership, domain ownership and metalake
   ownership do not waive the workflow or the no-self-approval rule.
 - **No self-approval**: the approval endpoint checks effective MANAGE for the proposal's scope
   and rejects approval by the authenticated principal that submitted it. Owner/group membership
@@ -655,18 +727,21 @@ always in this order:
    chain of the bound object when binding;
 2. the per-metalake hierarchy lock, if needed;
 3. term rows, in ID order (exclusive);
-4. domain rows (shared).
+4. domain rows, in ID order (shared).
 
-Each row is locked only once, in its final mode. Do not process updates one by one and acquire a
+Creating or altering a term locks its current member domains and the domains named in the request. This keeps
+the domain names used for authorization, the change handler and the returned term stable through
+commit, including when an existing member is being renamed.
+
+Acquire each row in its final lock mode. A nested store operation can reacquire an existing lock
+in the same mode. Do not process updates one by one and acquire a
 hierarchy lock after a term lock. Once locked, reread and validate the current state, apply all
 updates in one transaction, and hold the locks until commit or rollback. If a reread shows that
 the plan needs an earlier lock or an additional term row that would break ID order, roll back
 and rebuild the plan before writing.
 
-In Step 1, Term creation with Domains, `addDomain`, `removeDomain` and explicit detach all
-recheck `MANAGE_DOMAIN` in the write transaction for each affected Domain after locking it.
-Use each Domain's current parent relationship to evaluate inherited privileges, as in existing
-Domain mutations. Apply changes only after all checks pass and hold the locks through commit.
+A term update resolves the final destination while holding the relevant domain locks. Recheck
+the source edit permission and use the destination's current parent for inherited privileges.
 
 | Operation                                           | Locks                                                                                                                 | Conflict it prevents                                    |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
@@ -680,7 +755,8 @@ Domain mutations. Apply changes only after all checks pass and hold the locks th
 
 For an alter that combines rows of this table, use the union of locks in the global order. For
 example, rename plus `addBroader` plus `addDomain` takes the metalake fence, hierarchy lock, the
-edited and referenced terms in ID order, then the added domain rows. Create with relations locks
+edited and referenced terms in ID order, then current and requested domain rows in ID order.
+Create with relations locks
 the existing referenced terms before inserting the new term and its relations. Relation cleanup
 finds the affected surviving terms after taking the hierarchy lock; binding cleanup finds them
 after taking the endpoint deletion or alteration locks, which must exclude concurrent binding
@@ -724,12 +800,14 @@ All paths are under `/api/metalakes/{metalake}`. They follow the Tag, Policy and
 | Get                    | `GET /terms/{term}?status=`                                                      | -> `TermResponse`                                                        |
 | Alter                  | `PUT /terms/{term}`                                                              | `TermUpdatesRequest` -> `TermResponse`                                   |
 | Drop                   | `DELETE /terms/{term}`                                                           | -> `DropResponse`                                                        |
-| Detach from a Domain   | `DELETE /terms/{term}/domains/{domain}`                                          | No body -> `200` with `code: 0`                                          |
 | List Domain members    | `GET /domains/{domain}/definition-members`                                       | `limit`, `offset` -> `members`, `hasMore`                                |
 | Hierarchy              | `GET /terms/{term}/hierarchy?direction=BROADER\|NARROWER&status=`                | -> `TermTreeResponse`                                                    |
-| Bindings of a term     | `GET /terms/{term}/objects?kind=&types=&status=&pageSize=&pageToken=`            | -> `TermBindingListResponse`                                             |
+| Direct relations       | `GET /terms/{term}/relations?direction=&status=`                                 | -> `TermListResponse`                                                    |
+| Bindings of a term     | `GET /terms/{term}/objects?kind=&types=&status=`                                 | -> `TermBindingListResponse`                                             |
 | Terms of an object     | `GET /objects/{type}/{fullName}/terms?details=&children=&status=`                | -> `NameListResponse` / `ObjectTermsResponse`                            |
 | Bind / unbind          | `POST /objects/{type}/{fullName}/terms`                                          | `TermsAssociateRequest{termsToAdd, termsToRemove}` -> `NameListResponse` |
+| Terms of a view output | `GET /objects/view/{fullName}/column-terms?viewColumn={name}&details=&status=`   | -> `NameListResponse` / `TermListResponse`                               |
+| Bind / unbind output   | `POST /objects/view/{fullName}/column-terms?viewColumn={name}`                   | `TermsAssociateRequest` -> `NameListResponse`                            |
 | Terms of a metric      | `GET /objects/semantic_model/{fullName}/metrics/{metric}/terms?details=&status=` | -> `NameListResponse` / `TermListResponse`                               |
 | Bind / unbind a metric | `POST /objects/semantic_model/{fullName}/metrics/{metric}/terms`                 | `TermsAssociateRequest` -> `NameListResponse`                            |
 | Owner                  | existing `/owners/glossary_term/{term}`                                          |                                                                          |
@@ -742,9 +820,8 @@ On a Domain page, clients can use `/domains/{domain}/objects?types=TABLE` to sho
 tables and `/domains/{domain}/definition-members` in the administrator's membership view to
 find direct Term and Article members to detach.
 
-For the Domain definition member list and Step 1 detach, resolve the Domain and check
-`MANAGE_DOMAIN` before looking up members. A successful detach, missing Term or absent
-membership all return HTTP `200` with `{"code":0}`.
+The Domain definition member list checks Domain management authority before looking up members.
+Use the ordinary term update to move or clear a glossary term's governing domain.
 
 The Domain definition member list uses `limit=20` and `offset=0` by default, with limits
 from 1 to 1,000 and nonnegative offsets. Resolve live names from `domain_member_rel` by member
@@ -755,22 +832,23 @@ TermCreateRequest     { name, definition, synonyms, status?, domains, broader, r
                         sourceRef, properties }
 TermUpdatesRequest    { expectedRevision?, updates: [rename, updateDefinition, setStatus, addSynonym, removeSynonym,
                         addDomain, removeDomain, addBroader, removeBroader, addRelated,
-                        removeRelated, updateLinks, setSourceRef, setProperty, removeProperty] }
+                        removeRelated, addContains, removeContains, setReplacement, clearReplacement,
+                        updateLinks, setSourceRef, setProperty, removeProperty] }
 TermDTO               { name, definition, synonyms, status, domains, broader, narrower, related,
-                        links, owner, sourceRef, properties, version, revisionToken, audit,
-                        matchedBy?: [{word, field: NAME | SYNONYM}],
+                        contains?, replacedBy?, links, owner, sourceRef, properties, version,
+                        revisionToken, audit, matchedBy?: [{word, field: NAME | SYNONYM}],
                         bindings?: [TermBindingDTO], bindingsTruncated? }
-TermBindingListResponse { bindings: [TermBindingDTO], nextPageToken? }
-TermBindingDTO        { kind: IMPLEMENTED_BY | USED_BY, object: MetadataObjectDTO, metric? }
+TermBindingListResponse { bindings: [TermBindingDTO] }
+TermBindingDTO        { kind: implemented_by | used_by, object: MetadataObjectDTO, metric?, viewColumn? }
 ObjectTermsResponse   { terms: [TermDTO], children: [{ name, terms: [TermDTO] }] }
 TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
 ```
 
 - **Status filtering on reads**: `status` is optional on the term collection, get, hierarchy,
-  term-binding and reverse object/metric GET endpoints. With no filter, return any term the
-  caller is allowed to read. With a filter, apply both
-  authorization and that status to all terms: roots, list items, `broader`, `narrower`, `related`,
-  hierarchy nodes and terms inside object/metric responses. A named root that is hidden, missing
+  direct relations, term-binding and reverse object/metric GET endpoints. With no filter, return
+  any term the caller is allowed to read. With a filter, apply both authorization and that status
+  to roots, list items, `broader`, `narrower`, `related`, `contains`, `replacedBy`, hierarchy nodes
+  and terms inside object/metric responses. A named root that is hidden, missing
   or in another status returns 404, including on `/terms/{term}/objects`, even though that
   response contains only bindings. A list omits nonmatching terms; a hierarchy stops at each
   nonmatching or hidden node and does not traverse through it. An invalid status returns 400.
@@ -806,40 +884,26 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
 - **Alter** applies all updates in one transaction and increases the revision once only if the
   effective state changes. `narrower` is
   computed and cannot be set. `version` is the current revision. `updateLinks` replaces the whole
-  link list. `status` defaults to `APPROVED` on create.
-- **Terms of an object**: `children=true` works on `table` and `semantic_model` after target-read
-  authorization. It adds one entry to `children` for each table column or metric with terms
-  passing the authorization and optional status filter. A semantic model itself has no terms;
-  only its metrics do. A view supports its own terms, without `children=true`.
-- **Binding pages**: `GET /terms/{term}/objects` accepts `pageSize` (default 100, range 1–100)
-  and an optional `pageToken`. Each page examines at most 1,000 candidates after `kind`/`types`
-  filtering, returning at most `pageSize` authorized bindings. Use keyset order on
-  `(target_type, target_id)`, fetching bounded batches. Advance past examined hidden candidates,
-  so a page can have no bindings and still have `nextPageToken`. Omit that token only when the
-  scan is exhausted; a nonempty token means continue scanning, not that more visible bindings
-  exist. Thus even 1,001 bindings of the same kind/type remain readable without an unbounded call.
-  Recheck root status, term visibility and target access on every page; a cursor grants no access.
-  The opaque, tamper-resistant cursor binds the metalake/term identity, revision, `kind`/`types`/
-  `status` filters and scan position without exposing hidden target IDs or counts. Invalid
-  cursors or changed filters return 400; a changed term identity/revision returns 409
-  `TermVersionConflictException` after root authorization. Restart explicitly from the first page
-  after a conflict; do not merge revisions.
-  Each page uses the read snapshot described above. Target/credential changes can affect later
-  pages, so paging does not freeze authorization. UI, clients and MCP expose the continuation;
-  none silently drains all pages in a single unbounded call or labels a page as a complete list.
+  link list. On create, omitting `status` delegates publication to the server policy.
+- **Terms of an object**: `children=true` works on `table`, `view` and `semantic_model` after target-read
+  authorization. It adds one entry to `children` for each column or metric with terms
+  passing the authorization and optional status filter. A semantic model can have direct terms as well as terms on individual metrics.
+- **Binding list**: `GET /terms/{term}/objects` returns all matching bindings visible to the
+  caller in one response. Check root visibility, status and target access in the same read
+  snapshot. An empty list means no visible bindings matched.
 - **Bind / unbind** use the same request format as tag association. The response is the object's
   terms after the change.
 - **Errors**:
   - 404: `NoSuchTermException` (missing, hidden, or a named root excluded by the status filter),
     `NoSuchMetadataObjectException`;
   - 409: `TermAlreadyExistsException` (same name or same source reference), `NonEmptyDomainException`,
-    `TermVersionConflictException` (an authorized conditional edit or binding cursor refers to
+    `TermVersionConflictException` (an authorized conditional edit refers to
     a different term identity/revision);
   - 400: a cycle, a term as its own parent, binding an unsupported object type, a synonym equal to
     another term's name, an object admin binding a visible non-`APPROVED` term without the
     term-editor path, invalid `status`, `children=true` on an unsupported type, or more than 20
-    `match` values, invalid links, exceeded input bounds, invalid page sizes/cursors or changed
-    cursor filters; `LookupTooBroadException` for the explicit lookup-work limits;
+    `match` values, invalid links, or exceeded input bounds. Lookup work limits return
+    `LookupTooBroadException`;
   - 403: `ForbiddenException`.
 - **Concurrency**: `expectedRevision` is an optional opaque token on `PUT /terms/{term}`,
   copied from the last read's `revisionToken`. Keep numeric `version` for display; it alone is
@@ -849,7 +913,7 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
   any update or no-op detection. A mismatch returns 409 `TermVersionConflictException` with no
   changes, increment or success event; malformed tokens return 400. A hidden or missing root
   still returns 404 before any token comparison or disclosure. Clients reload, reconcile and
-  explicitly resubmit rather than blindly retrying a stale replacement list. A matching no-op
+  explicitly resubmit rather than blindly retrying a stale replacement list. An accepted no-op
   succeeds without changing either version or token. Java/Python clients expose conditional-alter
   overloads; unsupported implementations fail before writes rather than ignoring the condition.
   Tokens are concurrency guards, not credentials. Step 2 proposals likewise record their base
@@ -858,47 +922,51 @@ TermsAssociateRequest { termsToAdd: [name], termsToRemove: [name] }
   Python clients preserve the two new typed errors; MCP reports a lookup-work failure as a tool
   error, never as `unmatched` or an empty binding list. No client automatically retries the same
   expensive or conflicting request. Core/REST/client tasks add the exception mappings and tests.
-- **Paging scope**: term-binding reads use the bounded pages above because arbitrary binding
-  fanout must remain retrievable. Other list APIs retain the existing unpaged convention;
-  broader list/hierarchy paging is outside Step 1. Inline lookup expansion retains its separate
-  all-or-error work budget; a lookup error is not a binding-page continuation.
+- Revision history uses `GET /terms/{term}/revisions?limit=&beforeRevisionId=` and
+  `GET /terms/{term}/revisions/{revision}`. A current name resolves to one stable identity, including
+  a reserved name before first publication. Pages contain up to 100 visible business revision IDs
+  in descending order. Supply the last ID as the next exclusive cursor. A hidden revision and a
+  missing revision both return 404. Owner, bindings and incoming edges are outside the snapshot.
+- Pagination for glossary lists is deferred to a shared Gravitino list API design. Inline
+  binding previews in term lookup retain their separate size and work limits.
 - **Encoding**: a term name can contain `/`. In `{term}` it must be URL-encoded as `%2F`, the same
   as domain and tag names.
 - **Clients** (Java, Python):
   - `GlossaryOperations` on `GravitinoMetalake`: `listTerms`, `listTermsInfo`, `getTerm`,
     `createTerm`, `alterTerm` (also sets the status), its optional-expected-revision-token overload,
-    `dropTerm`, `detachTermDomain`, and `matchTerms(words, domain)` with an optional
+    `dropTerm`, and `matchTerms(words, domain)` with an optional
     `includeBindings` variant.
     Lookup returns approved terms with bindings by default; callers can request definitions
     without binding expansion. It is also usable by agents that do not use MCP.
-  - On a `Term`: `broader()`, `narrower()`, `listBindings(kind, pageSize, pageToken)` returning
-    a `TermBindingPage` containing bindings and continuation. A first-page convenience overload
-    must return the same page type, not a plain list that silently discards the continuation.
+  - On a `Term`: `broader()`, `narrower()`, and `listBindings(kind)` for all visible bindings.
   - `SupportsTerms` (`listTerms()`, `associateTerms(add, remove)`) on catalogs, schemas, tables,
-    views, table columns, filesets, topics and models. Tables also have `listColumnTerms()`;
-    views do not support column-term operations in Step 1.
-    `SemanticModel` has `listMetricTerms` and `associateMetricTerms`.
+    views, columns, filesets, topics, models and semantic models. Tables and views support
+    `listColumnTerms()`.
+    `SemanticModel.supportsMetricTerms()` exposes metric-level operations. For direct model
+    bindings, Java applications use the object terms REST endpoint until
+    [Java client glossary support](https://github.com/apache/gravitino/issues/15549) is implemented.
 
 ### Web UI support
 
 The table shows the REST calls behind each part of the glossary page, and of the other pages that
 show terms. A term comes with its name, domains, status, version, owner, relations and links. So
-the term page does not need a call per field. Binding sections load bounded pages. Edit forms
-send the last read's `revisionToken` as `expectedRevision`; on conflict they reload and ask the
-user to reconcile instead of silently overwriting another edit.
+the term page does not need a call per field. Each binding section loads its matching visible
+objects in one request. Edit forms send the last read's `revisionToken` as `expectedRevision`.
+On conflict they reload and ask the user to reconcile the edit.
 
 | Page                         | Part                                                                            | Calls                                                                                                     |
 | ---------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Glossary                     | Term tree (domain › subdomain › term, narrower terms nested, No visible domain) | `GET /terms?details=true` and `GET /domains?details=true`; the tree is built from `domains` and `broader` |
 | Glossary                     | Search terms                                                                    | `GET /terms?nameContains=`                                                                                |
 | Glossary, term               | Header, Definition, Details, Related terms                                      | `GET /terms/{term}`; the source label is the `sourceRef` system, or "Gravitino" if empty                  |
-| Glossary, term               | Implemented by, Used by                                                         | `GET /terms/{term}/objects?kind=IMPLEMENTED_BY`, `?kind=USED_BY`; follow page tokens                      |
+| Glossary, term               | Implemented by, Used by                                                         | `GET /terms/{term}/objects?kind=IMPLEMENTED_BY`, `?kind=USED_BY`                                          |
 | Glossary, term               | Set status (immediate in Step 1; no approval decision)                          | `PUT /terms/{term}` with `setStatus`                                                                      |
-| Glossary, term               | Delete term (counts only authorized relations and asset links)                  | `DELETE /terms/{term}`; binding counts require all pages, with no count shown while incomplete            |
+| Glossary, term               | Delete term (counts only authorized relations and asset links)                  | `DELETE /terms/{term}`; count bindings visible to the caller                                              |
 | Glossary, Add or Edit term   | Name, Definition, Synonyms, Domain, Broader, Related, Documentation             | `POST /terms` or `PUT /terms/{term}` with the changed fields; pickers use `/domains` and `/terms`         |
 | Glossary, Add term           | Owner other than the creator                                                    | `POST /terms`, then `PUT /owners/glossary_term/{term}` (allowed, because the creator is the owner)        |
 | Explore, table               | Terms N, Update terms drawer, column chips and the term filter                  | `GET /objects/table/{fullName}/terms?details=true&children=true`; `POST .../terms` per change             |
-| Explore, view                | Terms N, Update terms drawer and the term filter; no view-column chips          | `GET /objects/view/{fullName}/terms?details=true`; `POST .../terms` per change                            |
+| Explore, view                | Terms N, Update terms drawer, column chips and the term filter                  | `GET /objects/view/{fullName}/terms?details=true&children=true`; `POST .../terms` per change              |
+| Explore, view output         | Update terms for one exact output name                                          | `POST /objects/view/{fullName}/column-terms?viewColumn={name}`                                            |
 | Explore, Update terms drawer | Term picker (approved, grouped by domain)                                       | `GET /terms?details=true&status=APPROVED&nameContains=`                                                   |
 | Semantic model               | Glossary terms of each metric                                                   | `GET /objects/semantic_model/{fullName}/terms?details=true&children=true`                                 |
 | Metric editor                | Terms (approved only)                                                           | the picker call above; `POST /objects/semantic_model/{fullName}/metrics/{metric}/terms`                   |
@@ -1057,14 +1125,10 @@ User question
 - The binding fields are the same arguments that `get_table_metadata_details` and
   `load_semantic_model` take. The agent can make the next call directly, with no parsing and no
   extra lookup.
-- If `bindings_truncated` is true, call `list_metadata_by_term`, which accepts optional
-  `kind`, `types`, `page_size` and `page_token` and returns `bindings` and `next_page_token`.
-  Continue with the same filters until the token is absent. An empty page with a token is not
-  an empty complete result. The tool returns one page per call; it does not drain an arbitrary
-  number of pages. If the agent stops early, it reports an incomplete list. A revision conflict
-  requires an explicit restart, without combining pages from different term revisions.
+- If `bindings_truncated` is true, call `list_metadata_by_term` with optional `kind` and
+  `types` filters to retrieve all matching visible bindings.
 - A lookup-work error is not a successful partial result or an unmatched word. The agent may
-  retry with `include_bindings=false` to identify terms, then use the paged binding read, optionally
+  retry with `include_bindings=false` to identify terms, then list all bindings, optionally
   filtering kind/types. With bindings disabled, omitted fields mean not requested, not that the
   term has no bindings. This reduces binding work but still enforces the overall lookup budget;
   if term/relation projection alone exceeds it, report the tool error and ask for a narrower
@@ -1083,14 +1147,14 @@ User question
 4. A binding shows where a meaning is stored. It never gives access. Reading the data still needs
    the normal privileges.
 
-| Tool                      | REST calls                                                                                                                | Use                                                              |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `resolve_business_term`   | `GET /terms?match=&status=APPROVED&details=true&bindings={include_bindings}`                                              | Map the words of a question to terms and their data              |
-| `get_term`                | `GET /terms/{term}?status=APPROVED`                                                                                       | Definition, synonyms, authorized domains and approved relations  |
-| `list_terms`              | `GET /terms?details=true&status=APPROVED` (+ `domain`, `name_contains`)                                                   | Browse the terms of a domain                                     |
-| `get_term_hierarchy`      | `GET /terms/{term}/hierarchy?status=APPROVED`                                                                             | Find approved wider or narrower terms                            |
-| `list_metadata_by_term`   | `GET /terms/{term}/objects?status=APPROVED&kind=&types=&pageSize=&pageToken=`                                             | One bounded page of authorized bindings, with continuation       |
-| `list_terms_for_metadata` | `GET /objects/{type}/{fullName}/terms?details=true&status=APPROVED`; add `children=true` only for table or semantic model | Explain an authorized object, its table columns or model metrics |
+| Tool                      | REST calls                                                                                                                    | Use                                                              |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `resolve_business_term`   | `GET /terms?match=&status=APPROVED&details=true&bindings={include_bindings}`                                                  | Map the words of a question to terms and their data              |
+| `get_term`                | `GET /terms/{term}?status=APPROVED`                                                                                           | Definition, synonyms, authorized domains and approved relations  |
+| `list_terms`              | `GET /terms?details=true&status=APPROVED` (+ `domain`, `name_contains`)                                                       | Browse the terms of a domain                                     |
+| `get_term_hierarchy`      | `GET /terms/{term}/hierarchy?status=APPROVED`                                                                                 | Find approved wider or narrower terms                            |
+| `list_metadata_by_term`   | `GET /terms/{term}/objects?status=APPROVED&kind=&types=`                                                                      | All matching authorized bindings                                 |
+| `list_terms_for_metadata` | `GET /objects/{type}/{fullName}/terms?details=true&status=APPROVED`; add `children=true` for tables, views or semantic models | Explain an authorized object, its columns or model metrics       |
 
 Every tool passes `status=APPROVED` to the server. The server applies the read contract in REST
 API to the root and every nested term, including name-only relations. A direct draft or deprecated
@@ -1155,7 +1219,7 @@ tag. The second case cannot be blocked without changing how tags work.
 - **DataHub**: a glossary term has a definition, owners and a source reference. Terms are grouped
   in nested term groups. They have typed relations (Inherits From, Contains), and are attached to
   datasets and columns. In this design, term groups become domains and parent terms. Contains
-  becomes `RELATED`, and Inherits From becomes `BROADER`.
+  maps to the directional `CONTAINS` relationship, and Inherits From maps to `BROADER`.
 - **Unity Catalog**: a page defines a term inside a domain. It has draft and published states, and
   related assets. Access comes from the domain; nobody grants access on a single page. This design
   never grants on a single term either. Grants are on the metalake in Step 1, and also on domains
@@ -1172,7 +1236,7 @@ tag. The second case cannot be blocked without changing how tags work.
    built-in role for all users. Should we add one (for example `PUBLIC`) with `VIEW_DEFINITION` on
    the metalake, or should admins grant it?
 4. **Two-step governance (decided)**: Step 1 defaults to APPROVED with immediate changes and no
-   review. Step 2 defaults to DRAFT and adds approval/rejection to MANAGE's existing administration
+   review. With approval enabled, normal creates submit candidates. Step 2 adds approval/rejection to MANAGE's existing administration
    rights, with no self-approval or direct-publication bypass. Combining administration and review
    is a deliberate simplification of the PRD's independent modify and approve privileges.
 
@@ -1232,8 +1296,8 @@ For one metalake, it reads the glossary tables directly and checks the live rows
    `from_term_id < to_term_id`.
 6. Every binding has non-NULL `term_id`, `target_type` and `target_id`, and resolves to a live
    target of that type. `METRIC` uses the metric's own ID, not the containing model's ID. No two
-   live bindings have the same `(term_id, target_type, target_id)`.
-7. `glossary_hierarchy_lock` has at most one row for the metalake. Step 1 creates no version table.
+   live bindings have the same `(term_id, target_type, target_id, view_column_name)`.
+7. `glossary_hierarchy_lock` has at most one row for the metalake. Version pointers and immutable content are stored per stable term ID.
 
 Integration tests cannot read the tables. They use the REST form of the helper. It reads all terms
 and their hierarchies as the metalake owner, and checks rules 2, 4 and 5.
@@ -1243,9 +1307,8 @@ and their hierarchies as the metalake owner, and checks rules 2, 4 and 5.
 The design does not say these things. The tests use the answers below. If a reviewer wants a
 different answer, change it here first.
 
-1. **Order of checks**: the Domain definition member list and Step 1 detach check Domain
-   management before resolving the member. For ordinary Term operations, if the caller cannot
-   see the term, 404. If the caller can see it but has no privilege for the action, 403. For
+1. **Order of checks**: the Domain definition member list checks Domain management. Removing a
+   Term membership uses the ordinary Term alter API. If the caller cannot see the term, 404. If the caller can see it but has no privilege for the action, 403. For
    example, CREATE dropping its own term gets 403 in every
    status, while MANAGE can delete it in every status. If the caller has the privilege but the
    change breaks a rule, 400 or 409. Binding uses the two-path checks in Bindings: a hidden draft
@@ -1279,8 +1342,7 @@ different answer, change it here first.
     it. Users cannot configure the limit.
 11. **Read status filters** apply to roots and nested terms, and stop hierarchy traversal at a
     nonmatching node. A named nonmatching root returns 404, including on the bindings endpoint.
-12. **Column scope** is table columns only. Views have their own term bindings, but no column
-    operations or `children=true` in Step 1.
+12. **Column scope** includes table and view columns. Check access on the parent.
 
 ### Where tests go and how to run them
 
@@ -1335,8 +1397,7 @@ also need `-PskipDockerTests=false` and a running Docker.
 - T2.12 Garbage collection removes soft-deleted glossary rows after the retention time.
 - T2.13 `TestSQLScripts`: the 2.0.0 schema and the result of the `upgrade-1.3.0-to-2.0.0` scripts
   have the same glossary tables, columns and keys. Running the MySQL upgrade script twice works.
-- T2.14 Fresh and upgraded Step 1 schemas contain no `glossary_term_version_info`; ordinary
-  create/read/alter/drop and GC do not query that future table. **(guard)**
+- T2.14 Fresh and upgraded Step 1 schemas provide identical glossary version storage.
 
 **T3. Relation storage**
 
@@ -1345,7 +1406,7 @@ also need `-PskipDockerTests=false` and a running Docker.
 - T3.2 `RELATED` from A to B and from B to A is one row, with `from_term_id < to_term_id`. Adding
   the second one is a duplicate.
 - T3.3 Diamond: A → B, A → C, B → D, C → D. Walking up from A returns B, C and D, each once.
-- T3.4 The walk sends one query per level. For a chain of 5 levels, it sends 5 queries. (Count the
+- T3.4 The walk sends one query per batch of up to 500 IDs per level. For a chain of 5 levels, it sends 5 queries. (Count the
   calls on the mapper.) **(guard: a version with one query per term fails this test.)**
 - T3.5 The first use of the hierarchy lock inserts its row. A second use does not insert another
   row. Two threads using it for the first time at the same time both succeed.
@@ -1452,6 +1513,12 @@ also need `-PskipDockerTests=false` and a running Docker.
 
 **T6. Authorization**
 
+When wiring glossary terms into the shared authorizer, test owner reads on the writing node and
+a second node across create, rename, drop and same-name recreation with a different creator.
+Glossary ownership decisions read the current term ID and owner from the store on each request.
+If another shared-authorizer consumer caches these mappings, invalidate them after the outer
+transaction commits. A rolled-back create or drop must preserve the last committed result.
+
 The users for these cases:
 
 | User       | Privileges on the metalake                                              |
@@ -1519,7 +1586,7 @@ The users for these cases:
 
 **T7. Domain membership**
 
-- T7.1 Create with two Domains the caller can manage. Get returns both.
+- T7.1 Creating with two Domains returns 400. Creating with a single authorized Domain returns that Domain.
 - T7.2 Use a `PUBLISHED` Domain. The caller has Term create or edit permission and only
   `USE_DOMAIN` on the target Domain. Verify that creating a Term with this Domain returns
   `403` and creates no Term. Verify that an alter combining `updateDefinition` and `addDomain`
@@ -1529,7 +1596,7 @@ The users for these cases:
 - T7.4 An authorized caller drops a `PUBLISHED` Domain with a Term member and no subdomains.
   Verify `400` with an instruction to unpublish first. Unpublish the Domain and verify the
   same drop now fails with `409 NonEmptyDomainException`. After a Term editor with
-  `MANAGE_DOMAIN` uses `removeDomain`, the drop works if no other live member remains.
+  `CREATE_DEFINITION` on General clears the term’s governing domain, the drop works if no other live member remains.
   When testing shared membership with another member type, verify its row survives Term removal
   and still blocks the drop. **(guard)**
 - T7.5 Race: one thread adds a Term to a `DRAFT` Domain with no subdomains while another drops
@@ -1540,7 +1607,7 @@ The users for these cases:
 - T7.7 Extend T5.16 with `addDomain` in the mixed alter and domains in the create. Domain rows
   are locked only after all term rows, and a rejected request leaves membership, content,
   relations and revisions unchanged.
-- T7.8 A readable term belongs to Sales and a domain the caller cannot see. Only Sales appears
+- T7.8 A readable legacy term belongs to Sales and a domain the caller cannot see. Only Sales appears
   in its returned domains, using the shared domain-filtering check. With both domains hidden,
   the term stays readable and its domain list is empty. Returned data contains no hidden-domain
   name, ID or count; stored membership stays intact, and reads do not change the revision.
@@ -1549,17 +1616,10 @@ The users for these cases:
   with a hidden draft Term. The error returns no Term name or count. Use the same caller to
   obtain the draft's type and name from the Domain member list and verify a direct Term read
   returns `404`.
-  Detach the Term explicitly. Verify `200` with `{"code":0}` on success, retry and for an absent Term.
-  Verify the draft, other memberships and bindings remain intact, the revision advances once,
-  and the now-empty Domain can be dropped.
-  The same caller cannot use the ordinary alter to edit or add membership. **(guard)**
-- T7.10 Use published Domains Finance, Risk and Trading, with Trading initially under Finance.
-  Give a Term editor `MANAGE_DOMAIN` on Finance only. Run the race for an explicit detach
-  from Trading and, with a fresh fixture, for a mixed alter that updates a Term's definition
-  and adds it to Trading. In each case, pause the write after its initial management check.
-  Move Trading under Risk in another session and commit before the write obtains the Domain
-  lock. Verify `403` and confirm that the definition, membership and Term revision are
-  unchanged. **(guard)**
+  Clear the domain as the term editor with destination authority. Verify the term, its bindings,
+  and the next revision before deleting the empty domain.
+- T7.10 Move a destination subdomain during a term update. Verify that the locked check uses
+  current parent grants and that a rejected move leaves the definition and revision unchanged.
 
 **T8. REST**
 
@@ -1593,7 +1653,8 @@ The users for these cases:
 
 **T11. Bindings**
 
-- T11.1 Bind and unbind a term on each of the 8 object types and on a metric.
+- T11.1 Bind and unbind a term on each supported object type, including a semantic model, and on
+  a metric.
 - T11.2 Binding a tag, a role or a term fails with 400. Binding a missing object or metric fails
   with 404.
 - T11.3 An object admin with VIEW but without term edit access binds an `APPROVED` term: it
@@ -1620,7 +1681,7 @@ The users for these cases:
   when several metrics bound to it are removed in one alter. Unaffected terms keep their revisions.
 - T11.11 Race: one thread binds a term to a table while another drops the table. No live binding
   to the dropped table is left.
-- T11.12 At the storage layer, insert the same live `(term_id, target_type, target_id)` twice:
+- T11.12 At the storage layer, insert the same live `(term_id, target_type, target_id, view_column_name)` twice:
   the unique key rejects the second insert. Repeat for TABLE, COLUMN and METRIC, using each
   target's own ID. Different metric IDs on the same model work. A NULL in any key column fails,
   and a soft-deleted binding does not block a new live binding to a still-live target. Run on
@@ -1638,10 +1699,8 @@ The users for these cases:
   the semantic-model ID and name, the retired metric ID and name, the triggering alter operation
   and its new revision. Removing multiple metrics in one alter groups the losses per term. A
   failed alter leaves no successful cleanup entry.
-- T11.16 Bind a term to a view itself: it works. A COLUMN request under a view-only parent name
-  returns 404 and writes nothing. A table-column request resolves table and column IDs and
-  authorizes and locks the table chain. Verify its rename/drop behavior through T11.8 and
-  T11.9; do not resolve a view as a table or create a view-column binding. **(guard)**
+- T11.16 Bind a term to a view and two outputs. Unbind one output and verify the others.
+  Check authorization on the view, missing output handling and cleanup on replacement and drop.
 - T11.17 Bind metrics with long names, including two names sharing a long prefix, through their
   model/name API inputs. Stored bindings use their distinct metric IDs; responses return the
   correct model/name without truncation. Content edits and a semantic-model rename preserve
@@ -1658,15 +1717,14 @@ The users for these cases:
 **T12. Binding reads**
 
 - T12.1 `GET /terms/{term}/objects` leaves out objects the caller cannot access. For a metric, the
-  caller needs access to the semantic model; for a column, access to its table. A hidden root
+  caller needs access to the semantic model; for a column, access to its table or view. A hidden root
   term returns 404 before any bindings are returned.
 - T12.2 `GET /objects/.../terms` requires target read access and leaves out terms the caller
   cannot see. The metric endpoint checks semantic-model read access and metric existence.
 - T12.3 `children=true` on a table with 3 columns, where 2 have terms, returns 2 entries in
   `children`. Repeat for a semantic model with 3 metrics, where 2 have terms. Each case sends
   one query to `glossary_term_binding`; metric IDs are resolved in a batch, not per metric.
-- T12.4 `children=true` on a type other than table or semantic model, including VIEW, fails
-  with 400. A view's own terms can still be listed without children.
+- T12.4 `children=true` on a type other than table, view or semantic model fails with 400.
 - T12.5 A glossary viewer guesses a restricted table or model name. Reverse reads, including
   `children=true` and the metric endpoint, return 403 with no terms, child names or counts.
   Assert that child enumeration and binding queries are not called before target authorization.
@@ -1683,12 +1741,9 @@ The users for these cases:
 - T12.8 Exercise T7.8 through reverse object and metric reads, including table-column and
   metric children. Each nested term filters its domains, independently of target and term
   visibility; readable terms remain in the result when all their domains are hidden.
-- T12.9 Retrieve 1,001 authorized TABLE / IMPLEMENTED_BY bindings through bounded pages with
-  no duplicates or omissions. Put more than 1,000 hidden candidates before a visible one: an
-  empty first page has a continuation and later pages find the visible binding. Assert candidate
-  and visible page limits, exact boundaries and exhaustion. Cover invalid page sizes, tampered
-  cursors, changed filters, root status/visibility changes, revision conflicts and same-name root
-  replacement; no cursor bypasses authorization or mixes term identities/revisions. **(guard)**
+- T12.9 Retrieve 1,001 authorized TABLE / IMPLEMENTED_BY bindings in one request. Assert no
+  duplicates or omissions. With more than 1,000 hidden bindings before a visible metric,
+  return only that metric. Cover kind, target type and root status filters. **(guard)**
 
 **T13. Lookup**
 
@@ -1720,9 +1775,14 @@ The users for these cases:
   budget; neither errors nor logs returned to clients expose hidden/scanned counts or object
   identities. The same error type/message is used regardless of the triggering term. **(guard)**
 - T13.14 Repeat with `bindings=false`: matched definitions remain available without binding
-  expansion and the optional binding fields are absent. Then retrieve bindings using T12.9's
-  bounded pages. Separately exhaust the overall budget with term/relation projection alone:
-  disabling bindings still returns the typed work-limit error, never a false complete result.
+  expansion and the optional binding fields are absent. Retrieve all visible bindings as in T12.9.
+  Separately exhaust the overall budget with term/relation projection alone. Disabling bindings
+  still returns the typed work-limit error.
+- T13.15 List terms without a domain in a metalake with many unrelated terms and a draft hidden
+  from the caller. Exercise both an unfiltered names-only list and a selective `nameContains`
+  and `status` query. Assert the visible results and inspect storage reads. The names-only path
+  reads only the fields needed for names and visibility. The details path applies the filters
+  before loading full definitions for the matching roots. [#15119](https://github.com/apache/gravitino/issues/15119)
 
 **T14 and T15. Clients**
 
@@ -1730,11 +1790,9 @@ The users for these cases:
   reads the response.
 - T14.2 / T15.2 Each REST error turns into the matching client exception.
 - T14.3 / T15.3 `matchTerms` / `match_terms` returns only `APPROVED` terms, with their bindings.
-- T14.4 / T15.4 View bindings use the view itself, without column operations or `children=true`.
-  Table-column operations use the table parent; `listColumnTerms` is exposed for tables only.
+- T14.4 / T15.4 Verify `listColumnTerms` for tables and views using `children=true`.
 - T14.5 / T15.5 Preserve the revision token and conditional-alter parameter end to end. Binding
-  methods return one page with continuation, including empty pages with a token; convenience
-  methods neither discard it nor automatically drain every page.
+  reads return all matching visible bindings in one call.
 
 **T16. MCP tools**
 
@@ -1760,14 +1818,11 @@ The users for these cases:
   do not share authorization state. All successful modes still enforce APPROVED-only.
 - T16.8 Capture REST requests for all glossary tools: each term read passes `status=APPROVED`,
   including root-bindings and hierarchy calls. An error never triggers an unfiltered retry.
-  `list_terms_for_metadata` uses `children=true` for tables and semantic models, and lists a
-  view's own terms without it. **(guard)**
+  `list_terms_for_metadata` uses `children=true` for tables, views and semantic models. **(guard)**
 - T16.9 A lookup-work error is a tool error, not unmatched words or an empty binding list. Retry
   explicitly with `include_bindings=false`, retaining identity, domain and APPROVED filtering;
-  assert no binding expansion and absent binding fields. Pass kind/types and continuation to
-  paged metadata reads. Empty pages with continuation are not reported as no bindings; stopping
-  early reports incompleteness. A revision conflict is surfaced without automatic restart or
-  merging old/new pages. The tool performs one bounded page per call. **(guard)**
+  assert no binding expansion and absent binding fields. Pass kind/types to the binding list and return
+  all matching visible targets. **(guard)**
 - T16.10 With batched words, one REST batch succeeds and another fails its budget. The tool must
   not present the first batch as a complete successful lookup or classify unprocessed words as
   unmatched. Return the typed tool error; a later definition-only request is a new operation.
@@ -1798,8 +1853,8 @@ The users for these cases:
 
 **T19. User documentation**
 
-- T19.1 Every request and response example in `docs/glossary.md` comes from a run of the
-  integration tests, not from hand writing.
+- T19.1 The request and response examples in `docs/manage-glossary-terms-in-gravitino.md` come
+  from running the integration tests.
 - T19.2 `./gradlew :docs:build` passes.
 
 ### Critical user journeys
@@ -1878,8 +1933,7 @@ parallel once the tasks they depend on are merged.
       `GlossaryOperations` on the metalake, the relation and binding types, `GLOSSARY_TERM` in
       `MetadataObject.Type`, the three definition privileges (metalake only), and the exceptions,
       including `TermVersionConflictException` and `LookupTooBroadException`. Expose optional
-      identity-and-revision-token conditional alter, paged binding results and definition-only
-      lookup without silently ignoring conditions or dropping continuation.
+      identity-and-revision-token conditional alter, full binding lists and definition-only lookup.
       Depends on: none.
 - [ ] **T2. Add term entity and storage** (`core/`). `EntityType.GLOSSARY_TERM`,
       `GlossaryTermEntity`, and the tables `glossary_term_meta` and `glossary_term_synonym`
@@ -1907,8 +1961,8 @@ parallel once the tasks they depend on are merged.
       terms inside relation lists. No Step 1 approval capability. Depends on: T4.
 - [ ] **T7. Add domain membership** (`core/`, `scripts/`, `server/`). Introduce the shared `domain_member_rel`
       schema and mapper as a standalone storage change for reuse by Article T2. Add and remove
-      term memberships on create and alter with the Domain management check. Support explicit
-      detach by the Domain administrator. Provide the shared Domain member list and Term
+      term memberships on create and alter with the destination definition privilege check. Support explicit
+      moves by term editors. Provide the shared Domain member list and Term
       name resolution for reuse by Article. Check all live member types on Domain drop.
       Shared domain filtering on term results and mixed relation/domain lock-order tests.
       Depends on: T4, T5, T6, prerequisites.
@@ -1928,8 +1982,8 @@ parallel once the tasks they depend on are merged.
 ### Group D: Bindings and lookup
 
 - [ ] **T11. Add term bindings** (`core/`). `glossary_term_binding` storage; bind and unbind on all
-      supported objects and on metrics, with both privilege paths; COLUMN means table columns
-      only, with table identity, authorization and fencing; binding-specific target types and
+      supported objects and on metrics, with both privilege paths. COLUMN covers tables and views
+      with parent authorization and fencing. Use binding-specific target types and
       target IDs, reusing existing metric IDs; non-NULL unique keys and storage-level duplicate
       tests on all backends; cleanup on object drop, column drop and
       metric removal, with surviving-term revisions and audit details for metric rename and
@@ -1938,10 +1992,9 @@ parallel once the tasks they depend on are merged.
       and #14279 limitation above; unconditional concurrent-rename preservation requires that
       platform fix, not a second glossary protocol. Depends on: T6, T10.
 - [ ] **T12. Add binding REST APIs and reads** (`server/`). Bind and unbind endpoints; objects of a
-      term with bounded cursor pages and root status guards in a consistent read snapshot;
-      cursor identity/revision/filter validation; target authorization for
-      terms of an object or metric; nested domain and status filtering; `children=true` for
-      tables and semantic models only; OpenAPI. Depends on: T8, T11.
+      term filtered by kind, type, root status and visibility in a consistent read snapshot;
+      target authorization for terms of an object or metric; nested domain and status filtering;
+      `children=true` for tables, views and semantic models only; OpenAPI. Depends on: T8, T11.
 - [ ] **T13. Add term lookup filters** (`core/`, `server/`). `domain`, `status`, `nameContains`
       and `match` on the list endpoint, `matchedBy` in the result, and `bindings=true` with the limit
       and truncation flag computed after authorization. Depends on: T12.
@@ -1953,7 +2006,7 @@ parallel once the tasks they depend on are merged.
 - [ ] **T16. Add Glossary MCP tools** (`mcp-server/`), with the agent rules in the tool
       descriptions, APPROVED filtering through every REST read, transport-specific effective
       identity and fallback behavior, and tests for nested filtering, direct unapproved roots,
-      unmatched and ambiguous words, bounded binding pages and continuation. Depends on: T15.
+      unmatched and ambiguous words, and complete visible binding lists. Depends on: T15.
 
 ### Group F: Release checks
 
@@ -1961,7 +2014,7 @@ parallel once the tasks they depend on are merged.
       user journeys, on H2, MySQL and PostgreSQL (Docker). Depends on: T14, T16.
 - [ ] **T18. Add a hierarchy performance test** and set the final depth limit from it. Depends on:
       T5.
-- [ ] **T19. Add Glossary user documentation** (`docs/`), including binding-page continuation,
+- [ ] **T19. Add Glossary user documentation** (`docs/`), including binding filters,
       external DDL cleanup/recovery limits and the inherited concurrent-column-rename limitation.
       Depends on: T14, T15.
 
@@ -1976,14 +2029,12 @@ are not issue numbers, and no follow-up issues have been created by this documen
 - [ ] **S2.1. Review and no self-approval**: proposed-change storage, the review handler for
       `TermChangeHandler`, explicit submit/approve/reject APIs, scoped MANAGE reviewer
       authorization and rejection of self-approval, including content, status, relations,
-      membership, both binding paths and requested deletion. Ordinary MANAGE writes cannot
+      membership, both binding paths and deprecation before deleting an approved term. Ordinary MANAGE writes cannot
       bypass review; its own submissions need another authorized MANAGE reviewer.
-- [ ] **S2.2. Version snapshots and history**: design the snapshot format and add
-      `glossary_term_version_info` in the Step 2 upgrade, plus history/diff APIs and atomic commit
-      with the approved live change. Step 1 creates no placeholder version table.
+- [ ] **S2.2. Version comparisons**: expose diffs between Step 1 snapshots.
 - [ ] **S2.3. Domain grants**: grants on domains, inherited by subdomains, with deny handling
       and revalidation when membership changes.
-- [ ] **S2.4. Creation defaults and upgrade behavior**: default new terms to DRAFT and reject
+- [ ] **S2.4. Creation defaults and upgrade behavior**: submit ordinary creates, save explicit drafts and reject
       direct publication through create/update, including for MANAGE. No initial-status setting
       bypasses review. Preserve existing term IDs and statuses when enabling Step 2; an existing
       Step 1 APPROVED term is not relabeled as human-reviewed or given a fabricated decision.
@@ -1994,6 +2045,10 @@ are not issue numbers, and no follow-up issues have been created by this documen
       permission-filtered exports, repeat-import identity using `sourceRef`, batch failure
       semantics, and imports through the same review and no-self-approval checks as other
       writes. This remains planned work, outside Step 1; public APIs alone do not deliver CSV.
+- [ ] **S2.7. Version history retention**. Define how long to retain older snapshots of active
+      terms and rejected terms that were never published. Collect expired snapshots in bounded
+      batches and remove the version head when a never-published term's history expires. Protect
+      the current published and candidate versions and document which versions callers can retrieve.
 
 **Step 2 acceptance requirements** (implemented with S2.1, S2.2, S2.3 and S2.4, not Step 1):
 
@@ -2006,21 +2061,21 @@ are not issue numbers, and no follow-up issues have been created by this documen
   Repeat the self-approval and direct-publication rejection as the metalake owner.
 - Submit a content or binding change to an approved term. Ordinary reads and MCP continue to
   return the previous approved state, never pending content. Rejection preserves that state;
-  approval exposes the new state. A requested deletion remains pending until approval.
+  approval exposes the new state. Approval of deprecation makes the live definition eligible for deletion.
 - Enabling Step 2 preserves existing IDs/statuses and records no invented reviewer decisions;
-  newly created terms default to DRAFT, regardless of the caller's management privileges.
+  normal creates return SUBMITTED candidates with legacy status DRAFT, including for managers.
 - An existing client omitting status gets a successful create response with `status=DRAFT`
   after the upgrade. It must not interpret object creation as publication. Verify the response
   shape remains stable; no extra compatibility parameter or automatic APPROVED setting is used.
 
 ## Implementation Steps
 
-The glossary is built in two steps. Step 1 is this design. Step 2 adds review, history and grants
+The glossary is built in two steps. Step 1 is this design. Step 2 adds reviewer workflows, version comparisons and grants
 on domains on top of it. Both steps preserve existing term IDs, relations, bindings and statuses.
-Step 2 adds its own proposal/version storage through upgrade scripts.
+Workflow-specific tables can reference the Step 1 term and business version IDs.
 
 **Creation default after upgrade**: Step 1 creates APPROVED terms by default; Step 2 creates
-DRAFT terms by default and publishes only after review. This is the intended behavior change
+SUBMITTED candidates by default and publishes only after review. This is the intended behavior change
 when introducing approval, not a reason to keep automatic publication enabled. Existing terms
 retain their statuses, and subsequent changes use the review workflow. Creation responses
 continue to report the actual status: a successful create does not mean the object is published.
@@ -2032,13 +2087,13 @@ publication. Public request/response shapes remain reusable; write behavior inte
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | Term model           | Terms with definitions, synonyms, owner, links, properties and source reference                                           | Same terms                                                                               |
 | Relations            | Several broader terms, related terms, cycle check, cleanup                                                                | Relation changes are reviewed                                                            |
-| Domain membership    | Explicit relations (Option A); zero or more domains, optional on create; filters and cleanup                              | Same membership source; changes are reviewed and domains become the scope of grants      |
+| Domain membership    | Explicit relations (Option A); one optional governing domain; filters and cleanup                                         | Same membership source; changes are reviewed and domains become the scope of grants      |
 | Tags                 | Ordinary tags on terms through the existing tag APIs                                                                      | Same                                                                                     |
-| Bindings             | Catalogs, schemas, tables, views, table columns, filesets, topics, models and metrics; both privilege paths               | Binding changes are reviewed, on both paths                                              |
+| Bindings             | Catalogs, schemas, tables, views, columns, filesets, topics, models, semantic models and metrics; both grant paths        | Binding changes are reviewed, on both paths                                              |
 | Privileges           | Metalake grants; CREATE maintains own terms; MANAGE reads, edits and deletes any term; private drafts, deny and filtering | MANAGE retains scoped administration and adds approval/rejection; grants also on domains |
-| Status               | Default `APPROVED`, immediately readable with VIEW; ordinary status edits; no approval decision                           | Default `DRAFT`; explicit approval required, including for MANAGE submissions            |
+| Status               | Default `APPROVED`, immediately readable with VIEW; ordinary status edits; no approval decision                           | Submitted by default; explicit approval required, including for MANAGE submissions       |
 | Changes              | Take effect at once; `TermChangeHandler` is the write hook                                                                | Always reviewed; proposed changes are kept apart; nobody approves their own change       |
-| Versions and history | Revision number and audit only                                                                                            | A snapshot of each approved change, readable history and diffs                           |
+| Versions and history | Business versions, history, concurrency revision and audit                                                                | Reviewer decisions and version comparisons                                               |
 | APIs and clients     | REST, Java and Python clients, OpenAPI                                                                                    | Proposal, decision and history APIs                                                      |
 | CSV import/export    | Not delivered; APIs and source references support future importers                                                        | Planned as S2.6, with permissions and review                                             |
 | Agent lookup         | Exact match on names and synonyms; approved terms only; ambiguous and unmatched words                                     | Same lookup on the current approved state while proposed changes await review            |
@@ -2047,10 +2102,8 @@ publication. Public request/response shapes remain reusable; write behavior inte
 
 ### Storage for Step 2
 
-- Step 2 defines and creates `glossary_term_version_info`; its upgrade includes the selected
-  snapshot schema. The table is absent from Step 1. Snapshot identity is per term and approved
-  version; format and indexes are specified with S2.2 rather than frozen in an unused table now.
-- Step 2 keeps term IDs, relation keys and existing data. It adds storage for proposed changes.
+- Step 2 reuses the stable term ID, business version and published/candidate pointers introduced
+  in Step 1. Workflow-specific tasks, reviewer decisions and comments can reference an exact version.
 - The write hook covers content, status, relations, membership and both binding paths. So Step 2
   can review every change.
 - On approval, Step 2 checks effective MANAGE in scope, rejects the submitting principal, checks

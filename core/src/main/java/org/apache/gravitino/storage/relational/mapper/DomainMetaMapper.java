@@ -27,6 +27,7 @@ import org.apache.ibatis.annotations.Options.FlushCachePolicy;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.SelectProvider;
+import org.apache.ibatis.annotations.Update;
 import org.apache.ibatis.annotations.UpdateProvider;
 
 /**
@@ -36,6 +37,10 @@ import org.apache.ibatis.annotations.UpdateProvider;
  * committed state even when an enclosing transaction previously read the same row or edge.
  */
 public interface DomainMetaMapper {
+
+  /** Marks a newly provisioned domain as this metalake's built-in General domain. */
+  @Update("UPDATE domain_meta SET is_general = TRUE WHERE domain_id = #{id} AND deleted_at = 0")
+  int markGeneral(@Param("id") long id);
 
   /** The name of the domain table. */
   String DOMAIN_TABLE_NAME = "domain_meta";

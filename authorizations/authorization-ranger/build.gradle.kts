@@ -134,6 +134,8 @@ dependencies {
   testImplementation(libs.hadoop3.hdfs.client)
   testImplementation("org.apache.iceberg:iceberg-spark-runtime-${sparkMajorVersion}_$scalaVersion:$icebergVersion")
   testImplementation("org.apache.paimon:paimon-spark-$sparkMajorVersion:$paimonVersion")
+
+  "sharedLibGroup"(project(":catalogs:hadoop3-client-libs"))
 }
 
 tasks {

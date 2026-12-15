@@ -29,6 +29,8 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.gravitino.Catalog;
@@ -46,7 +48,6 @@ import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
 import org.apache.gravitino.exceptions.SemanticModelAlreadyExistsException;
 import org.apache.gravitino.meta.SemanticModelDatasetListing;
 import org.apache.gravitino.secret.SecretManager;
-import org.apache.gravitino.semantic.OssieDocument;
 import org.apache.gravitino.semantic.OssieDocumentConverter;
 import org.apache.gravitino.semantic.OssieFormat;
 import org.apache.gravitino.semantic.SemanticModel;
@@ -54,6 +55,8 @@ import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelPropertiesMetadata;
+import org.apache.gravitino.semantic.SemanticModelRevision;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.MetadataObjectUtil;
@@ -173,6 +176,30 @@ public class SemanticModelOperationDispatcher extends OperationDispatcher
   }
 
   @Override
+  public SemanticModel loadSemanticModelRevision(
+      NameIdentifier ident,
+      SemanticModelRevisionSelector selector,
+      Consumer<SemanticModelRevision> checkVisibility) {
+    checkModelParent(ident);
+    SemanticModel model = managedOperations.loadSemanticModelRevision(ident, selector);
+    checkVisibility.accept(model);
+    return model;
+  }
+
+  @Override
+  public SemanticModelRevision[] listSemanticModelRevisions(NameIdentifier ident) {
+    checkModelParent(ident);
+    return managedOperations.listSemanticModelRevisions(ident);
+  }
+
+  @Override
+  public SemanticModel publishSemanticModelRevision(
+      NameIdentifier ident, int revision, String principal) {
+    checkModelParent(ident);
+    return managedOperations.publishSemanticModelRevision(ident, revision, principal);
+  }
+
+  @Override
   public SemanticModel createSemanticModel(
       NameIdentifier ident,
       @Nullable String comment,
@@ -207,13 +234,28 @@ public class SemanticModelOperationDispatcher extends OperationDispatcher
 
   /** {@inheritDoc} */
   @Override
-  public OssieDocument exportOssieDocument(NameIdentifier ident, OssieFormat format) {
-    return OssieDocumentConverter.exportDocument(loadSemanticModel(ident), format);
+  public SemanticModelExport exportSemanticModel(
+      NameIdentifier ident,
+      SemanticModelRevisionSelector selector,
+      OssieFormat format,
+      Consumer<SemanticModelRevision> checkVisibility) {
+    SemanticModel model;
+    if (selector == SemanticModelRevisionSelector.ACTIVE) {
+      model = loadSemanticModel(ident);
+      checkVisibility.accept(model);
+    } else {
+      model = loadSemanticModelRevision(ident, selector, checkVisibility);
+    }
+    return new SemanticModelExport(
+        OssieDocumentConverter.exportDocument(model, format), model.revision());
   }
 
   @Override
   public SemanticModel alterSemanticModel(
-      NameIdentifier ident, SemanticModelSourceUpdate sourceUpdate, SemanticModelChange... changes)
+      NameIdentifier ident,
+      @Nullable Integer expectedRevision,
+      SemanticModelSourceUpdate sourceUpdate,
+      SemanticModelChange... changes)
       throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     if (changes == null || changes.length == 0) {
@@ -225,7 +267,21 @@ public class SemanticModelOperationDispatcher extends OperationDispatcher
     if (!schemaDispatcher.schemaExists(schemaIdent)) {
       throw new NoSuchSemanticModelException("Semantic Model %s does not exist", ident);
     }
-    return managedOperations.alterSemanticModel(ident, sourceUpdate, changes);
+    for (SemanticModelChange change : changes) {
+      if (change instanceof SemanticModelChange.RenameSemanticModel) {
+        Optional<String> targetSchema =
+            ((SemanticModelChange.RenameSemanticModel) change).getNewSchemaName();
+        if (targetSchema.isPresent()) {
+          NameIdentifier targetSchemaIdent =
+              NameIdentifier.of(
+                  ident.namespace().level(0), ident.namespace().level(1), targetSchema.get());
+          if (!schemaDispatcher.schemaExists(targetSchemaIdent)) {
+            throw new NoSuchSchemaException("Schema %s does not exist", targetSchemaIdent);
+          }
+        }
+      }
+    }
+    return managedOperations.alterSemanticModel(ident, sourceUpdate, expectedRevision, changes);
   }
 
   @Override
