@@ -18,10 +18,12 @@
 """httpx ``auth=`` hook for MCP -> Gravitino Kerberos (SPNEGO/Negotiate).
 
 Gravitino's Kerberos authenticator accepts a single-round AP-REQ in the
-``Authorization: Negotiate <base64>`` header whose ticket targets the
-Gravitino service principal (``HTTP/<fqdn>@<REALM>``). Kerberos tickets are
-single-use, so a token MUST be produced per request; only the initiator
-credential (TGT, sourced from a keytab or a credential cache) is cached.
+``Authorization: Negotiate <base64>`` header whose service ticket targets the
+Gravitino service principal (``HTTP/<fqdn>@<REALM>``). Although a service
+ticket can be reused, each request requires a fresh AP-REQ carrying a new
+authenticator (RFC 4120 section 3.2.3), so a Negotiate token MUST be produced
+per request; only the initiator credential (TGT, sourced from a keytab holding
+long-lived keys or from a credential cache) is cached.
 """
 
 import asyncio
@@ -47,13 +49,28 @@ _GSSAPI_REQUIRED = (
     "in the MCP environment (for example `uv sync --extra kerberos`)."
 )
 
+_CRED_STORE_UNSUPPORTED = (
+    "The installed GSSAPI implementation does not support credential store "
+    "options (--kerberos-keytab / --kerberos-ccache); use an MIT "
+    "Kerberos-backed gssapi build or pre-authenticate with kinit and omit "
+    "--kerberos-keytab/--kerberos-ccache."
+)
+
+_AUTH_FAILED = (
+    "Kerberos authentication failed; check MCP server logs for details."
+)
+
 
 class KerberosUnavailable(RuntimeError):
-    """The ``gssapi`` package is not installed in this environment."""
+    """The Kerberos environment is permanently unusable (missing gssapi or store support)."""
+
+
+class KerberosAuthenticationError(RuntimeError):
+    """Runtime Kerberos/GSS failure with raw diagnostics kept in server logs."""
 
 
 class KerberosAuth(httpx.Auth):
-    """Acquire a Kerberos ticket per request and attach it as Negotiate."""
+    """Produce a fresh AP-REQ per request and attach it as Negotiate."""
 
     requires_request_body = True
     requires_response_body = False
@@ -71,8 +88,8 @@ class KerberosAuth(httpx.Auth):
         Args:
             principal: Initiator principal, e.g. ``hadoop/host@REALM``.
             spn: Gravitino service principal, e.g. ``HTTP/host@REALM``.
-            keytab: Keytab holding ``principal``; empty means use the
-                process credential cache (``KRB5CCNAME``).
+            keytab: Keytab holding long-lived keys for ``principal``; empty
+                means use the process credential cache (``KRB5CCNAME``).
             ccache: Optional credential-cache location the GSS layer uses
                 to cache the TGT obtained from the keytab.
         """
@@ -80,66 +97,92 @@ class KerberosAuth(httpx.Auth):
         self.spn = spn
         self.keytab = keytab
         self.ccache = ccache
+        # Only synchronize credential acquisition, replacement, and
+        # invalidation; each SecurityContext.step() runs concurrently outside
+        # the lock so slow service-ticket lookups do not serialize callers.
         self._lock = threading.Lock()
         self._creds: Optional[object] = None
-
-    def principal_label(self) -> str:
-        """Return the identity used for audit attribution."""
-        return f"kerberos:{self.principal}"
 
     def validate(self) -> None:
         """Fail fast when the Kerberos stack or credential source is unusable."""
         if gssapi is None:
             raise KerberosUnavailable(_GSSAPI_REQUIRED)
-        # Acquiring once proves the keytab/ccache can reach the KDC.
+        # Acquiring once proves the keytab/ccache can reach the KDC and that
+        # the installed GSSAPI library supports any configured store options.
+        self._current_creds()
+
+    def _acquire(self) -> object:
+        if gssapi is None:
+            raise KerberosUnavailable(_GSSAPI_REQUIRED)
+        try:
+            name = gssapi.Name(
+                self.principal, gssapi.NameType.kerberos_principal
+            )
+            store = {}
+            if self.ccache:
+                store["ccache"] = self.ccache
+            if self.keytab:
+                store["client_keytab"] = self.keytab
+            if store:
+                return gssapi.Credentials(
+                    usage="initiate", name=name, store=store
+                )
+            return gssapi.Credentials(usage="initiate", name=name)
+        except NotImplementedError as exc:
+            raise KerberosUnavailable(_CRED_STORE_UNSUPPORTED) from exc
+        except gssapi.exceptions.GSSError as exc:
+            _LOG.error("Kerberos credential acquisition failed: %s", exc)
+            raise KerberosAuthenticationError(_AUTH_FAILED) from exc
+
+    def _current_creds(self) -> object:
         with self._lock:
             if self._creds is None:
                 self._creds = self._acquire()
+            return self._creds
 
-    def _acquire(self):
-        if gssapi is None:
-            # validate() already logged this at startup; a tool call that
-            # arrives afterwards must still fail with a readable message.
-            raise KerberosUnavailable(_GSSAPI_REQUIRED)
-        name = gssapi.Name(self.principal, gssapi.NameType.kerberos_principal)
-        store = {}
-        if self.ccache:
-            store["ccache"] = self.ccache
-        if self.keytab:
-            store["client_keytab"] = self.keytab
-        if store:
-            return gssapi.Credentials(usage="initiate", name=name, store=store)
-        return gssapi.Credentials(usage="initiate", name=name)
+    def _reacquire(self, failed_creds: object) -> object:
+        with self._lock:
+            if self._creds is failed_creds or self._creds is None:
+                self._creds = self._acquire()
+            return self._creds
 
-    def _token(self) -> str:
+    def _step(self, creds: object) -> str:
         """Create one AP-REQ and render it as an Authorization value."""
         ctx = gssapi.SecurityContext(
             name=gssapi.Name(self.spn, gssapi.NameType.kerberos_principal),
-            creds=self._creds,
+            creds=creds,
             mech=gssapi.MechType.kerberos,
         )
         token = ctx.step(None)
         if not token:
-            raise RuntimeError(
-                f"Kerberos GSS context returned no initial token for {self.spn}"
+            _LOG.error(
+                "Kerberos GSS context returned no initial token for %s",
+                self.spn,
             )
+            raise KerberosAuthenticationError(_AUTH_FAILED)
         return f"{NEGOTIATE_SCHEME} {base64.b64encode(token).decode('ascii')}"
 
     def _authorization(self) -> tuple[str, object]:
-        """Return ``(Authorization header, creds used)``, re-acquiring if needed."""
-        with self._lock:
-            if self._creds is None:
-                self._creds = self._acquire()
+        """Return ``(Authorization header, creds used)``, re-acquiring once if needed."""
+        creds = self._current_creds()
+        try:
+            return self._step(creds), creds
+        except gssapi.exceptions.GSSError as exc:
+            # An expired TGT is the common case; rebuild from the keytab
+            # once before surfacing the failure.
+            _LOG.warning(
+                "Kerberos init failed (%s); re-acquiring credentials", exc
+            )
+            creds = self._reacquire(creds)
             try:
-                return self._token(), self._creds
-            except gssapi.exceptions.GSSError as exc:
-                # An expired TGT is the common case; rebuild from the keytab
-                # once before surfacing the failure.
-                _LOG.warning(
-                    "Kerberos init failed (%s); re-acquiring credentials", exc
+                return self._step(creds), creds
+            except gssapi.exceptions.GSSError as retry_exc:
+                _LOG.error(
+                    "Kerberos token generation failed after re-acquiring "
+                    "credentials: %s",
+                    retry_exc,
                 )
-                self._creds = self._acquire()
-                return self._token(), self._creds
+                raise KerberosAuthenticationError(_AUTH_FAILED) from retry_exc
 
     def _reset(self, failed_creds: object) -> None:
         """Clear the cached credential only when it is still the rejected one."""

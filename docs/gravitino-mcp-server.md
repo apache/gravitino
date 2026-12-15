@@ -502,15 +502,15 @@ uv run mcp_server --metalake test --gravitino-uri http://192.168.4.242:40012 \
   --kerberos-spn HTTP/gravitino.example.com@EXAMPLE.COM
 ```
 
-Kerberos tickets are single-use, so MCP requests a fresh ticket for every call and caches only the initiator credential. When that credential expires, or Gravitino answers HTTP 401, MCP re-acquires it from the keytab (or credential cache) and retries once. The audit log records this identity as `kerberos:<principal>`.
+Although a Kerberos service ticket can be reused, each request needs a fresh AP-REQ carrying a new authenticator ([RFC 4120 §3.2.3](https://www.rfc-editor.org/rfc/rfc4120.html#section-3.2.3)). MCP therefore builds a fresh `Negotiate` token for every call and caches only the initiator credential obtained from the keytab (which holds long-lived keys) or credential cache. When that credential expires, or Gravitino answers HTTP 401, MCP re-acquires it from the keytab (or credential cache) and retries once. The audit log records this identity in clear text as `kerberos:<principal>`.
 
 Precedence: an incoming HTTP `Authorization` header wins over everything; otherwise `--token` wins over Kerberos, and Kerberos wins over OAuth client-credentials. `--no-service-identity-fallback` also rejects HTTP requests without `Authorization` when Kerberos is the service identity.
 
 ### Per-request identity (HTTP)
 
-When the server runs with HTTP transport, the `Authorization` header of each incoming MCP request is forwarded verbatim to Gravitino. The scheme is preserved, so OAuth2 (`Bearer`), Gravitino simple authentication (`Basic <base64(user:dummy)>`), Kerberos (`Negotiate`) and others all work. This keeps concurrent sessions from different principals isolated — one principal's identity never leaks into another's calls — and lets Gravitino enforce authorization per caller. The per-request header takes priority over the static `--token`, OAuth client-credentials and Kerberos.
+When the server runs with HTTP transport, the `Authorization` header of each incoming MCP request is forwarded verbatim to Gravitino. The scheme is preserved, so OAuth2 (`Bearer`), Gravitino simple authentication (`Basic <base64(user:dummy)>`), Kerberos (`Negotiate`) and others all work. Note that forwarding a single incoming `Negotiate` header can hit Kerberos replay detection when one MCP tool makes multiple Gravitino REST calls (for example `get_kb_article` reads metadata and content separately). This keeps concurrent sessions from different principals isolated — one principal's identity never leaks into another's calls — and lets Gravitino enforce authorization per caller. The per-request header takes priority over the static `--token`, OAuth client-credentials and Kerberos.
 
-**Security warning:** When OAuth client-credentials, Kerberos or `--token` is configured, an HTTP request with **no** `Authorization` header is authenticated as the **service identity**, not as anonymous. With OAuth, that identity refreshes automatically and stays valid for a long time; with Kerberos it stays valid as long as the keytab does. If the MCP HTTP endpoint is reachable by more than one caller, anyone who omits `Authorization` receives the service principal's full permissions. Use stdio transport for single-user integrations (for example Cursor), bind HTTP to a trusted network, or place the endpoint behind a reverse proxy that requires authentication.
+**Security warning:** When OAuth client-credentials, Kerberos or `--token` is configured, an HTTP request with **no** `Authorization` header is authenticated as the **service identity**, not as anonymous. With OAuth, that identity refreshes automatically and stays valid for a long time; with Kerberos, the keytab holds long-lived keys and stays valid as long as those keys remain active. If the MCP HTTP endpoint is reachable by more than one caller, anyone who omits `Authorization` receives the service principal's full permissions. Use stdio transport for single-user integrations (for example Cursor), bind HTTP to a trusted network, or place the endpoint behind a reverse proxy that requires authentication.
 
 For exposed or multi-caller HTTP deployments, set `--no-service-identity-fallback` (or `GRAVITINO_NO_SERVICE_IDENTITY_FALLBACK=1`) so requests without `Authorization` are rejected instead of using the service identity. The flag is ignored for stdio transport.
 
@@ -601,11 +601,7 @@ If the configured OAuth token endpoint rejects the MCP server's credentials or
 cannot be found, the tool reports `internal_error`. Check the server's OAuth
 configuration.
 
-If Kerberos authentication fails, the tool reports an error naming the GSS
-failure. Check that `gssapi` is installed (`uv sync --extra kerberos`), that
-`krb5.conf` points at the right KDC, that the keytab is readable by the MCP
-process, and that `--kerberos-spn` matches the principal in Gravitino's keytab
-(especially when `--gravitino-uri` uses an IP address).
+If Kerberos authentication fails, the tool reports `internal_error` with a stable authentication failure message while detailed GSS diagnostics are recorded in the MCP server logs. Check that `gssapi` is installed (`uv sync --extra kerberos`), that `krb5.conf` points at the right KDC, that the keytab is readable by the MCP process, and that `--kerberos-spn` matches the `HTTP/...` principal in Gravitino's keytab (especially when `--gravitino-uri` uses an IP address).
 
 MCP protocol errors use the usual JSON-RPC error envelope. If strict SDK input
 validation rejects a request before middleware runs, the SDK supplies the error
@@ -627,7 +623,7 @@ Every tool invocation that reaches the audit middleware is recorded as one struc
 | `error_type`     | Original Gravitino error type (for example `ForbiddenException`, `NoSuchTableException`, `CatalogInUseException`) or exception class name (for example `ConnectError`, `ValueError`, `ReadTimeout`); present only when `outcome` is `deny` or `error`.                                                                                                                                                                                         |
 | `error_category` | Normalized failure category (`unauthorized`, `permission_denied`, `invalid_params`, `not_found`, `conflict`, `timeout`, `rate_limited`, `unavailable`, `internal_error`); present only when `outcome` is `deny` or `error`.                                                                                                                                                                                                                    |
 
-For every scheme other than `Basic`, `principal` is a fingerprint of one credential, not a stable user identity. The hash has no key, so the fingerprint suits high-entropy tokens only: a short static credential can be recovered from the log by guessing. To trace what one user did, use the Gravitino server's [audit log](./gravitino-server-config.md#audit-logging).
+For every scheme other than `Basic` and the Kerberos service identity (`kerberos:<principal>`, which is logged in clear text), `principal` is a fingerprint of one credential, not a stable user identity. The hash has no key, so the fingerprint suits high-entropy tokens only: a short static credential can be recovered from the log by guessing. To trace what one user did, use the Gravitino server's [audit log](./gravitino-server-config.md#audit-logging).
 
 Example records:
 

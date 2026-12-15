@@ -57,8 +57,7 @@ def do_main():
     )
     _init_logging(setting)
     try:
-        setting.validate_oauth()
-        setting.validate_kerberos()
+        setting.validate_service_identity()
     except ValueError as exc:
         logging.error("%s", exc)
         raise SystemExit(1) from None

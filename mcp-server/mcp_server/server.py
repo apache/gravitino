@@ -200,14 +200,15 @@ def log_service_identity_fallback_policy(setting: Setting) -> None:
             "rejected (--no-service-identity-fallback)"
         )
         return
-    if setting.token.strip():
+    identity = setting.active_service_identity()
+    if identity == "token":
         logging.warning(
             "HTTP requests without an Authorization header will use the "
             "configured --token service identity. Do not expose this "
             "endpoint to untrusted callers."
         )
         return
-    if setting.has_kerberos():
+    if identity == "kerberos":
         logging.warning(
             "HTTP requests without an Authorization header will use the "
             "Kerberos service identity (%s). Do not expose this endpoint to "
@@ -215,7 +216,7 @@ def log_service_identity_fallback_policy(setting: Setting) -> None:
             setting.kerberos_principal.strip(),
         )
         return
-    if setting.has_oauth_client():
+    if identity == "oauth":
         logging.warning(
             "HTTP requests without an Authorization header will use the "
             "OAuth client-credentials service identity (%s). Do not expose "

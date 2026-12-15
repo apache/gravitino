@@ -29,11 +29,18 @@ import base64
 import hashlib
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 import httpx
+from fastmcp import Client
 
+from mcp_server.client.factory import RESTClientFactory
+from mcp_server.client.plain.plain_rest_client_operation import (
+    PlainRESTClientOperation,
+    _GravitinoAsyncClient,
+)
 from mcp_server.core import kerberos as kerberos_module
 from mcp_server.core.context import (
     GravitinoContext,
@@ -41,10 +48,14 @@ from mcp_server.core.context import (
     service_fallback_authorization,
     service_fallback_principal,
 )
-from mcp_server.core.kerberos import KerberosAuth, KerberosUnavailable
+from mcp_server.core.kerberos import (
+    KerberosAuth,
+    KerberosAuthenticationError,
+    KerberosUnavailable,
+)
 from mcp_server.core.setting import Setting
 from mcp_server.main import _parse_args, do_main
-from mcp_server.server import _get_principal_from_request
+from mcp_server.server import GravitinoMCPServer, _get_principal_from_request
 
 PRINCIPAL = "hadoop/host@EXAMPLE.COM"
 SPN = "HTTP/gravitino.example@EXAMPLE.COM"
@@ -118,6 +129,35 @@ def _token_of(request: httpx.Request) -> str:
     if scheme != "Negotiate":
         raise AssertionError(f"unexpected scheme {scheme}")
     return base64.b64decode(credential).decode("ascii")
+
+
+class _StreamingSyncTransport(httpx.BaseTransport):
+    """Consume ``request.stream`` directly without buffering via ``read()``."""
+
+    def __init__(self, statuses: list[int]):
+        self._statuses = list(statuses)
+        self.bodies: list[bytes] = []
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.bodies.append(b"".join(request.stream))
+        return httpx.Response(self._statuses.pop(0), request=request)
+
+
+class _StreamingAsyncTransport(httpx.AsyncBaseTransport):
+    """Consume ``request.stream`` directly without buffering via ``aread()``."""
+
+    def __init__(self, statuses: list[int]):
+        self._statuses = list(statuses)
+        self.bodies: list[bytes] = []
+
+    async def handle_async_request(
+        self, request: httpx.Request
+    ) -> httpx.Response:
+        chunks = []
+        async for chunk in request.stream:
+            chunks.append(chunk)
+        self.bodies.append(b"".join(chunks))
+        return httpx.Response(self._statuses.pop(0), request=request)
 
 
 class _KerberosTestCase(unittest.TestCase):
@@ -228,10 +268,19 @@ class TestKerberosAuth(_KerberosTestCase):
 
         self.assertIn("gssapi", str(ctx.exception))
 
-    def test_principal_label(self):
-        self.assertEqual(
-            self._auth().principal_label(), f"kerberos:{PRINCIPAL}"
+    def test_unsupported_credential_store_raises_kerberos_unavailable(self):
+        original = NotImplementedError(
+            "Your GSSAPI implementation does not have support for "
+            "manipulating credential stores"
         )
+        auth = self._auth(keytab="/etc/krb5.keytab")
+
+        with mock.patch.object(self.fake, "Credentials", side_effect=original):
+            with self.assertRaises(KerberosUnavailable) as ctx:
+                auth.validate()
+
+        self.assertIs(ctx.exception.__cause__, original)
+        self.assertIn("credential store", str(ctx.exception))
 
     def test_request_fails_readably_without_gssapi(self):
         auth = self._auth()
@@ -249,6 +298,38 @@ class TestKerberosAuth(_KerberosTestCase):
             self.fake.credentials[0].store,
             {"client_keytab": "/etc/krb5.keytab", "ccache": "/tmp/krb5cc"},
         )
+
+    def test_step_runs_concurrently_without_holding_credential_lock(self):
+        auth = self._auth()
+        auth.validate()
+        barrier = threading.Barrier(2, timeout=2.0)
+        original_step = _FakeSecurityContext.step
+
+        def concurrent_step(ctx_self, token):
+            barrier.wait()
+            return original_step(ctx_self, token)
+
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                results.append(auth._authorization())
+            except Exception as exc:  # pylint: disable=broad-except
+                errors.append(exc)
+
+        with mock.patch.object(_FakeSecurityContext, "step", concurrent_step):
+            threads = [
+                threading.Thread(target=worker),
+                threading.Thread(target=worker),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
 
     def test_async_flow_attaches_header(self):
         seen = []
@@ -276,42 +357,32 @@ class TestKerberosAuth(_KerberosTestCase):
     def test_sync_flow_retries_streaming_body_after_401(self):
         auth = self._auth()
         self.assertTrue(auth.requires_request_body)
-        bodies = []
-        statuses = [401, 200]
+        transport = _StreamingSyncTransport([401, 200])
 
         def body_stream():
             yield b"hello "
             yield b"world"
 
-        def handler(request):
-            bodies.append(request.read())
-            return httpx.Response(statuses.pop(0))
-
-        client = httpx.Client(transport=httpx.MockTransport(handler), auth=auth)
+        client = httpx.Client(transport=transport, auth=auth)
         self.addCleanup(client.close)
         response = client.post(
             "http://gravitino.example/api", content=body_stream()
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(bodies, [b"hello world", b"hello world"])
+        self.assertEqual(transport.bodies, [b"hello world", b"hello world"])
 
     def test_async_flow_retries_streaming_body_after_401(self):
         auth = self._auth()
-        bodies = []
-        statuses = [401, 200]
+        transport = _StreamingAsyncTransport([401, 200])
 
         async def body_stream():
             yield b"hello "
             yield b"world"
 
-        async def handler(request):
-            bodies.append(await request.aread())
-            return httpx.Response(statuses.pop(0))
-
         async def run():
             async with httpx.AsyncClient(
-                transport=httpx.MockTransport(handler), auth=auth
+                transport=transport, auth=auth
             ) as client:
                 return await client.post(
                     "http://gravitino.example/api", content=body_stream()
@@ -320,7 +391,7 @@ class TestKerberosAuth(_KerberosTestCase):
         response = asyncio.run(run())
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(bodies, [b"hello world", b"hello world"])
+        self.assertEqual(transport.bodies, [b"hello world", b"hello world"])
 
     def test_reset_ignores_stale_credentials(self):
         auth = self._auth()
@@ -413,13 +484,28 @@ class TestSettingKerberos(unittest.TestCase):
                     ).validate_kerberos()
                 self.assertIn("realm", str(ctx.exception))
 
-    def test_validate_rejects_service_principal(self):
-        with self.assertRaises(ValueError) as ctx:
-            Setting(
-                kerberos_principal="HTTP/host@EXAMPLE.COM"
-            ).validate_kerberos()
+    def test_validate_accepts_http_initiator_principal(self):
+        Setting(
+            kerberos_principal="HTTP/client.example@EXAMPLE.COM"
+        ).validate_kerberos()
 
-        self.assertIn("service principal", str(ctx.exception))
+    def test_resolved_spn_rejects_non_http_spn(self):
+        for bad_spn in (
+            "hdfs/host@EXAMPLE.COM",
+            "http/host@EXAMPLE.COM",
+            "HTTP/@EXAMPLE.COM",
+            "HTTP/",
+        ):
+            with self.subTest(spn=bad_spn):
+                setting = Setting(
+                    kerberos_principal=PRINCIPAL,
+                    kerberos_spn=bad_spn,
+                )
+                with self.assertRaises(ValueError) as ctx:
+                    setting.resolved_spn()
+                self.assertIn("HTTP/", str(ctx.exception))
+                with self.assertRaises(ValueError):
+                    setting.validate_kerberos()
 
     def test_validate_rejects_unreadable_keytab(self):
         with self.assertRaises(ValueError) as ctx:
@@ -626,6 +712,48 @@ class TestCliKerberos(unittest.TestCase):
 
         self.assertEqual(ctx.exception.code, 1)
 
+    def test_token_skips_kerberos_validation_in_do_main(self):
+        with mock.patch("mcp_server.main._init_logging"), mock.patch(
+            "mcp_server.main.GravitinoMCPServer"
+        ) as server_cls, mock.patch.object(
+            sys,
+            "argv",
+            [
+                "prog",
+                "--token",
+                "static-secret",
+                "--kerberos-principal",
+                PRINCIPAL,
+                "--kerberos-keytab",
+                "/nonexistent/stale.keytab",
+            ],
+        ):
+            do_main()
+
+        server_cls.assert_called_once()
+        server_cls.return_value.run.assert_called_once()
+
+    def test_whitespace_token_still_validates_kerberos_in_do_main(self):
+        with mock.patch("mcp_server.main._init_logging"), mock.patch(
+            "mcp_server.main.GravitinoMCPServer"
+        ), mock.patch.object(
+            sys,
+            "argv",
+            [
+                "prog",
+                "--token",
+                "   ",
+                "--kerberos-principal",
+                PRINCIPAL,
+                "--kerberos-keytab",
+                "/nonexistent/stale.keytab",
+            ],
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                do_main()
+
+        self.assertEqual(ctx.exception.code, 1)
+
 
 class TestContextKerberos(unittest.TestCase):
     def setUp(self):
@@ -645,12 +773,59 @@ class TestContextKerberos(unittest.TestCase):
         auth = create.call_args.kwargs["auth"]
         self.assertIsInstance(auth, KerberosAuth)
 
+    def test_token_skips_kerberos_validation_in_context(self):
+        setting = Setting(
+            metalake="ml",
+            token="static-secret",
+            kerberos_principal=PRINCIPAL,
+            kerberos_keytab="/nonexistent/stale.keytab",
+        )
+        with mock.patch(
+            "mcp_server.core.context.RESTClientFactory.create_rest_client"
+        ) as create, self.assertLogs(
+            "mcp_server.core.context", level="WARNING"
+        ) as logs:
+            GravitinoContext(setting)
+
+        self.assertIsNone(create.call_args.kwargs["auth"])
+        self.assertIn("Ignoring Kerberos", "\n".join(logs.output))
+
+    def test_whitespace_token_still_validates_kerberos_in_context(self):
+        setting = Setting(
+            metalake="ml",
+            token="   ",
+            kerberos_principal=PRINCIPAL,
+            kerberos_keytab="/nonexistent/stale.keytab",
+        )
+        with self.assertRaises(ValueError):
+            GravitinoContext(setting)
+
     def test_missing_gssapi_fails_startup(self):
         with mock.patch.object(kerberos_module, "gssapi", None), mock.patch(
             "mcp_server.core.context.RESTClientFactory.create_rest_client"
         ):
             with self.assertRaises(KerberosUnavailable):
                 GravitinoContext(Setting(kerberos_principal=PRINCIPAL))
+
+    def test_unsupported_credential_store_fails_startup(self):
+        original = NotImplementedError(
+            "Your GSSAPI implementation does not have support for "
+            "manipulating credential stores"
+        )
+        with mock.patch.object(
+            self.fake, "Credentials", side_effect=original
+        ), mock.patch(
+            "mcp_server.core.context.RESTClientFactory.create_rest_client"
+        ):
+            with self.assertRaises(KerberosUnavailable) as ctx:
+                GravitinoContext(
+                    Setting(
+                        kerberos_principal=PRINCIPAL,
+                        kerberos_ccache="/tmp/krb5cc",
+                    )
+                )
+
+        self.assertIs(ctx.exception.__cause__, original)
 
     def test_transient_kdc_error_does_not_fail_startup(self):
         with mock.patch.object(
@@ -667,3 +842,110 @@ class TestContextKerberos(unittest.TestCase):
         self.assertIn(
             "Kerberos service identity unavailable", "\n".join(logs.output)
         )
+
+
+class TestKerberosMcpErrorRedaction(unittest.TestCase):
+    """Verify raw GSS diagnostics never leak through MCP tool error responses."""
+
+    def setUp(self):
+        RESTClientFactory.set_rest_client(PlainRESTClientOperation)
+        self.fake = _FakeGSSAPI()
+        patcher = mock.patch.object(kerberos_module, "gssapi", self.fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _call_get_list_of_catalogs(self, setting: Setting):
+        original_init = _GravitinoAsyncClient.__init__
+
+        def init_with_transport(client, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"identifiers": []})
+            )
+            original_init(client, *args, **kwargs)
+
+        async def _run():
+            with mock.patch.object(
+                _GravitinoAsyncClient, "__init__", init_with_transport
+            ):
+                server = GravitinoMCPServer(setting)
+                async with Client(server.mcp) as client:
+                    return await client.call_tool_mcp(
+                        "get_list_of_catalogs", {}
+                    )
+
+        return asyncio.run(_run())
+
+    def test_gss_error_diagnostics_are_not_leaked_to_mcp_callers(self):
+        marker = "SYNTHETIC_SECRET_CCACHE=/var/run/secret/krb5cc_42"
+        setting = Setting(
+            metalake="authz",
+            kerberos_principal=PRINCIPAL,
+        )
+
+        # Case 1: initial _acquire() fails on startup and on the tool call.
+        with mock.patch.object(
+            self.fake,
+            "Credentials",
+            side_effect=_FakeGSSAPI.exceptions.GSSError(f"init fail: {marker}"),
+        ), self.assertLogs("mcp_server.core.kerberos", level="ERROR") as logs:
+            result = self._call_get_list_of_catalogs(setting)
+
+        self._assert_redacted_internal_error(result, marker)
+        self.assertIn(marker, "\n".join(logs.output))
+
+        # Case 2: initial _acquire() succeeds, step() fails once, re-acquire fails.
+        original_credentials = self.fake.Credentials
+        acquire_calls = 0
+
+        def fail_on_reacquire(*args, **kwargs):
+            nonlocal acquire_calls
+            acquire_calls += 1
+            if acquire_calls >= 2:
+                raise _FakeGSSAPI.exceptions.GSSError(
+                    f"reacquire fail: {marker}"
+                )
+            return original_credentials(*args, **kwargs)
+
+        self.fake.fail_steps = 1
+        with mock.patch.object(
+            self.fake, "Credentials", side_effect=fail_on_reacquire
+        ), self.assertLogs("mcp_server.core.kerberos", level="ERROR") as logs:
+            result = self._call_get_list_of_catalogs(setting)
+
+        self._assert_redacted_internal_error(result, marker)
+        self.assertIn(marker, "\n".join(logs.output))
+
+        # Case 3: initial _acquire() and re-acquire succeed, both step() calls fail.
+        self.fake.fail_steps = 0
+        with mock.patch.object(
+            _FakeSecurityContext,
+            "step",
+            side_effect=_FakeGSSAPI.exceptions.GSSError(
+                f"second step fail: {marker}"
+            ),
+        ), self.assertLogs("mcp_server.core.kerberos", level="ERROR") as logs:
+            result = self._call_get_list_of_catalogs(setting)
+
+        self._assert_redacted_internal_error(result, marker)
+        self.assertIn(marker, "\n".join(logs.output))
+
+    def test_kerberos_auth_error_preserves_cause(self):
+        cause = _FakeGSSAPI.exceptions.GSSError("secret detail")
+        auth = KerberosAuth(principal=PRINCIPAL, spn=SPN)
+
+        with mock.patch.object(self.fake, "Credentials", side_effect=cause):
+            with self.assertRaises(KerberosAuthenticationError) as ctx:
+                auth.validate()
+
+        self.assertIs(ctx.exception.__cause__, cause)
+        self.assertNotIn("secret detail", str(ctx.exception))
+
+    def _assert_redacted_internal_error(self, result, marker: str):
+        self.assertTrue(result.isError)
+        self.assertEqual(
+            result.meta["org.apache.gravitino/error"]["category"],
+            "internal_error",
+        )
+        body = "\n".join(getattr(item, "text", "") for item in result.content)
+        self.assertIn("Kerberos authentication failed", body)
+        self.assertNotIn(marker, body)

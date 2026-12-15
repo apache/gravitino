@@ -106,12 +106,21 @@ class Setting:  # pylint: disable=too-many-instance-attributes
         """Return the Gravitino service principal to request a ticket for.
 
         Defaults to ``HTTP/<gravitino_uri host>@<principal realm>``, which
-        matches the Java client's derivation. The host must be the name in
-        Gravitino's keytab, so deployments that address the server by IP need
-        an explicit ``--kerberos-spn``.
+        matches the Java client's derivation. Gravitino's
+        ``KerberosAuthenticator`` requires the target SPN to start with
+        ``HTTP/``. The host must match the name in Gravitino's keytab, so
+        deployments that address the server by IP need an explicit
+        ``--kerberos-spn``.
         """
-        if self.kerberos_spn.strip():
-            return self.kerberos_spn.strip()
+        spn = self.kerberos_spn.strip()
+        if spn:
+            target_host = spn[len("HTTP/") :].split("@", 1)[0]
+            if not spn.startswith("HTTP/") or not target_host:
+                raise ValueError(
+                    "Kerberos SPN must start with 'HTTP/' and include a host, "
+                    "for example HTTP/gravitino.example.com@EXAMPLE.COM."
+                )
+            return spn
         host = urlparse(self.gravitino_uri).hostname or ""
         if not host:
             raise ValueError(
@@ -132,13 +141,34 @@ class Setting:  # pylint: disable=too-many-instance-attributes
         """
         return not self.tags or METALAKE_TOOL_TAG in self.tags
 
+    def active_service_identity(self) -> str:
+        """Return the active service identity mode, applying precedence rules.
+
+        Returns ``"token"``, ``"kerberos"``, ``"oauth"``, or ``""``.
+        """
+        if self.token.strip():
+            return "token"
+        if self.has_kerberos():
+            return "kerberos"
+        if self.has_oauth_client():
+            return "oauth"
+        return ""
+
     def has_service_identity(self) -> bool:
         """Return True when a static token, OAuth client or Kerberos is set."""
-        return (
-            bool(self.token.strip())
-            or self.has_oauth_client()
-            or self.has_kerberos()
-        )
+        return bool(self.active_service_identity())
+
+    def validate_service_identity(self) -> None:
+        """Validate the active service-identity settings before serving.
+
+        Precedence matches runtime selection: a non-empty static ``--token``
+        wins over Kerberos, so ignored Kerberos flags (such as a stale keytab)
+        are not validated when ``--token`` is set. A whitespace-only token is
+        treated as unset.
+        """
+        self.validate_oauth()
+        if not self.token.strip():
+            self.validate_kerberos()
 
     def validate_oauth(self) -> None:
         """Reject a partial OAuth client-credentials configuration."""
@@ -182,11 +212,6 @@ class Setting:  # pylint: disable=too-many-instance-attributes
             raise ValueError(
                 "Kerberos principal must include both principal name and realm, "
                 "for example hadoop/host@EXAMPLE.COM."
-            )
-        if principal.upper().startswith("HTTP/"):
-            raise ValueError(
-                "Kerberos principal looks like a service principal; it must "
-                "be the client identity used to obtain a TGT."
             )
         keytab = self.kerberos_keytab.strip()
         if keytab and not (

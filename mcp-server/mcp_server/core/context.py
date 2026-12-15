@@ -23,7 +23,10 @@ from contextvars import ContextVar
 from typing import Any
 
 from mcp_server.client.factory import RESTClientFactory
-from mcp_server.core.kerberos import KerberosAuth, KerberosUnavailable
+from mcp_server.core.kerberos import (
+    KerberosAuth,
+    KerberosAuthenticationError,
+)
 from mcp_server.core.oauth import RefreshableBearerAuth
 from mcp_server.core.setting import Setting
 
@@ -211,10 +214,10 @@ def service_fallback_authorization(setting: Setting) -> str:
     stdio / no-header calls to the service client. Kerberos has no static
     header value; :func:`service_fallback_principal` names that identity.
     """
-    static = startup_authorization(setting)
-    if static:
-        return static
-    if setting.has_oauth_client() and not setting.has_kerberos():
+    identity = setting.active_service_identity()
+    if identity == "token":
+        return startup_authorization(setting)
+    if identity == "oauth":
         return f"OAuth {setting.oauth_client_id.strip()}"
     return ""
 
@@ -225,18 +228,16 @@ def service_fallback_principal(setting: Setting) -> str:
     Only Kerberos needs this: its identity lives in the client credential, not
     in a header value, so the audit record would otherwise say "anonymous".
     """
-    if setting.token.strip():
-        return ""
-    if setting.has_kerberos():
+    if setting.active_service_identity() == "kerberos":
         return f"kerberos:{setting.kerberos_principal.strip()}"
     return ""
 
 
 def _service_auth(setting: Setting):
     """httpx ``auth=`` hook for the service identity, or None for static."""
-    setting.validate_oauth()
-    static = startup_authorization(setting)
-    if static:
+    setting.validate_service_identity()
+    identity = setting.active_service_identity()
+    if identity == "token":
         if setting.has_oauth_client():
             _LOG.warning(
                 "Ignoring OAuth client credentials because --token is set"
@@ -246,7 +247,7 @@ def _service_auth(setting: Setting):
                 "Ignoring Kerberos configuration because --token is set"
             )
         return None
-    if setting.has_kerberos():
+    if identity == "kerberos":
         if setting.has_oauth_client():
             _LOG.warning(
                 "Ignoring OAuth client credentials because Kerberos is configured"
@@ -257,23 +258,22 @@ def _service_auth(setting: Setting):
             keytab=setting.kerberos_keytab.strip(),
             ccache=setting.kerberos_ccache.strip(),
         )
-    if not setting.has_oauth_client():
-        return None
-    return RefreshableBearerAuth(
-        token_endpoint=setting.oauth_token_endpoint.strip(),
-        client_id=setting.oauth_client_id.strip(),
-        client_secret=setting.oauth_client_secret.strip(),
-        scope=setting.oauth_scope.strip(),
-    )
+    if identity == "oauth":
+        return RefreshableBearerAuth(
+            token_endpoint=setting.oauth_token_endpoint.strip(),
+            client_id=setting.oauth_client_id.strip(),
+            client_secret=setting.oauth_client_secret.strip(),
+            scope=setting.oauth_scope.strip(),
+        )
+    return None
 
 
 class GravitinoContext:
     def __init__(self, setting: Setting):
         # Enforced here (not only in do_main()) so any path that constructs a
         # GravitinoContext directly - not just the CLI entrypoint - fails fast
-        # on an invalid Setting.
-        setting.validate_oauth()
-        setting.validate_kerberos()
+        # on an invalid active service identity Setting.
+        setting.validate_service_identity()
         self._setting = setting
         # Built once and shared by every service-identity client. Separate
         # instances share the token cache key but each owns its own refresh
@@ -286,12 +286,11 @@ class GravitinoContext:
         if validate is not None:
             try:
                 validate()
-            except KerberosUnavailable:
-                raise
-            except Exception as exc:  # pylint: disable=broad-except
+            except KerberosAuthenticationError as exc:
                 # Keep serving when the KDC is transiently unreachable: runtime
                 # GSS failures will surface on tool calls instead of
-                # crash-looping the server at startup.
+                # crash-looping the server at startup. Permanent setup errors
+                # such as KerberosUnavailable propagate and fail fast.
                 _LOG.error("Kerberos service identity unavailable: %s", exc)
         # Eagerly built only when a startup default is configured, so the
         # common single-metalake deployment pays no extra cost. Left unset
