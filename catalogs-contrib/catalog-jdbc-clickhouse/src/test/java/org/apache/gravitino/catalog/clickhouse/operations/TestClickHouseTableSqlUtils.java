@@ -180,6 +180,28 @@ public class TestClickHouseTableSqlUtils {
   }
 
   @Test
+  void testParsePartitioningParenthesizedElements() {
+    // ClickHouse 26.5+ reports PARTITION BY ((a), (b)) as "((a), (b))".
+    for (String key : new String[] {"((a), (b))", "(a), (b)", "(a, (b))"}) {
+      Transform[] parsed = ClickHouseTableSqlUtils.parsePartitioning(key);
+      Assertions.assertArrayEquals(
+          new Transform[] {Transforms.identity("a"), Transforms.identity("b")}, parsed, key);
+    }
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.month("dt"), Transforms.identity("b")},
+        ClickHouseTableSqlUtils.parsePartitioning("((toYYYYMM(dt)), (b))"));
+  }
+
+  @Test
+  void testParsePartitioningKeepsExpressionOfTwoQuotedColumns() {
+    // "`a-b` + `x-y`" is an expression, not a quoted column named "a-b` + `x-y".
+    Assertions.assertEquals(0, ClickHouseTableSqlUtils.parsePartitioning("`a-b` + `x-y`").length);
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.identity("a-b")},
+        ClickHouseTableSqlUtils.parsePartitioning("`a-b`"));
+  }
+
+  @Test
   void testUnsupportedNestedExpressionsRemainUnsupported() {
     for (String expression :
         new String[] {

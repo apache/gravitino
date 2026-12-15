@@ -1897,10 +1897,8 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
     if (StringUtils.isBlank(trimmed)) {
       return UnparsedExpression.of(expression);
     }
-    String unquoted = trimmed;
-    if (StringUtils.startsWith(unquoted, "`") && StringUtils.endsWith(unquoted, "`")) {
-      unquoted = unquoted.substring(1, unquoted.length() - 1);
-    }
+    String quotedName = ClickHouseExpressionUtils.unquoteIdentifier(trimmed);
+    String unquoted = quotedName != null ? quotedName : trimmed;
     if (unquoted.matches("[A-Za-z_][A-Za-z0-9_]*")) {
       return NamedReference.field(unquoted);
     }

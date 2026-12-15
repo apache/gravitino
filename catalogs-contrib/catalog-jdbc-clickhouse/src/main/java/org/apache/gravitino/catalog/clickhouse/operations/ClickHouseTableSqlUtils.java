@@ -370,10 +370,11 @@ final class ClickHouseTableSqlUtils {
       return Transforms.EMPTY_TRANSFORM;
     }
 
-    String[] parts = trimmedKey.split(",");
     List<Transform> transforms = new ArrayList<>();
-    for (String part : parts) {
-      String expression = StringUtils.trim(part);
+    for (String part : ClickHouseExpressionUtils.splitTopLevel(trimmedKey)) {
+      // Since 26.5 ClickHouse keeps parentheses around single elements: PARTITION BY ((a), (b))
+      // is reported as "((a), (b))", which leaves "(a)" and "(b)" here.
+      String expression = ClickHouseExpressionUtils.stripRedundantParentheses(part);
       if (StringUtils.isBlank(expression)) {
         continue;
       }
@@ -478,11 +479,9 @@ final class ClickHouseTableSqlUtils {
   }
 
   static String normalizeIdentifier(String identifier) {
-    String col = StringUtils.trim(identifier);
-    if (StringUtils.startsWith(col, "`") && StringUtils.endsWith(col, "`") && col.length() >= 2) {
-      return col.substring(1, col.length() - 1);
-    }
-    return col;
+    // Unquote only a single quoted identifier: "`a-b` + `x-y`" is an expression and stays intact.
+    String unquoted = ClickHouseExpressionUtils.unquoteIdentifier(identifier);
+    return unquoted != null ? unquoted : StringUtils.trim(identifier);
   }
 
   static boolean isSimpleIdentifier(String identifier) {
@@ -665,10 +664,8 @@ final class ClickHouseTableSqlUtils {
   @Nullable
   private static String extractPartitionIdentifier(String expression) {
     String trimmed = StringUtils.trim(expression);
-    if (StringUtils.startsWith(trimmed, "`")
-        && StringUtils.endsWith(trimmed, "`")
-        && trimmed.length() >= 2) {
-      String inner = trimmed.substring(1, trimmed.length() - 1);
+    if (StringUtils.startsWith(trimmed, "`")) {
+      String inner = ClickHouseExpressionUtils.unquoteIdentifier(trimmed);
       return StringUtils.isNotBlank(inner) ? inner : null;
     }
     return isStrictIdentifier(trimmed) ? trimmed : null;

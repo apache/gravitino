@@ -4084,6 +4084,48 @@ public class CatalogClickHouseIT extends BaseIT {
 
   @Test
   @Tag("gravitino-docker-test")
+  void testLoadNativeKeyExpressionOfQuotedColumns() {
+    // The key element "`a-b` + `x-y`" starts and ends with a backtick, but it is an expression of
+    // two quoted columns. Only "`my col`" is a single quoted identifier to unquote.
+    String tableName = GravitinoITUtils.genRandomName("ch_quoted_expr_");
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`my col` Int32, `a-b` Int32, `x-y` Int32) "
+                + "ENGINE = MergeTree ORDER BY (`my col`, `a-b` + `x-y`)",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(NameIdentifier.of(schemaName, tableName));
+
+    Index primaryKey =
+        Arrays.stream(loaded.index())
+            .filter(index -> index.type() == Index.IndexType.PRIMARY_KEY)
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertArrayEquals(
+        new String[][] {{"my col"}, {"`a-b` + `x-y`"}}, primaryKey.fieldNames());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
+  void testLoadNativeTableWithParenthesizedPartitionElements() {
+    // ClickHouse 26.5+ reports PARTITION BY ((a), (b)) as "((a), (b))"; earlier versions report
+    // "(a, b)". Both must load as identity(a), identity(b).
+    String tableName = GravitinoITUtils.genRandomName("ch_paren_part_");
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`id` UInt32, `a` UInt32, `b` UInt32) ENGINE = MergeTree "
+                + "PARTITION BY ((`a`), (`b`)) ORDER BY `id`",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(NameIdentifier.of(schemaName, tableName));
+
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.identity("a"), Transforms.identity("b")},
+        loaded.partitioning());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
   void testLoadNativeTextDataSkippingIndexes() {
     String tableName = GravitinoITUtils.genRandomName("ch_text_idx_");
     NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);

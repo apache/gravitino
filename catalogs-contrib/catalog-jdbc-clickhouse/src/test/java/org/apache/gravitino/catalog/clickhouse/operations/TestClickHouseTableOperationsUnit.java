@@ -551,6 +551,17 @@ public class TestClickHouseTableOperationsUnit {
   }
 
   @Test
+  void testGetIndexesUnquotesOnlyWholeQuotedIdentifiers() throws Exception {
+    // ORDER BY (`a-b` + `x-y`) is reported as "`a-b` + `x-y`", or "(`a-b` + `x-y`)" on 26.5+.
+    // Its first and last backticks belong to different names, so it must stay intact.
+    Assertions.assertArrayEquals(
+        new String[][] {{"my col"}, {"`a-b` + `x-y`"}},
+        getPrimaryKeys("`my col`, `a-b` + `x-y`").get(0).fieldNames());
+    Assertions.assertArrayEquals(
+        new String[][] {{"`a-b` + `x-y`"}}, getPrimaryKeys("(`a-b` + `x-y`)").get(0).fieldNames());
+  }
+
+  @Test
   void testGetIndexesKeepsDifferentPrimaryKeyNamesSeparate() throws Exception {
     ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
     ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);

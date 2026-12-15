@@ -98,6 +98,28 @@ public final class ClickHouseExpressionUtils {
     return parts;
   }
 
+  /**
+   * Returns the name inside a backtick-quoted identifier, or null if the value is not exactly one
+   * quoted identifier. {@code `a-b`} gives {@code a-b}; {@code `a-b` + `x-y`} gives null, because
+   * its first backtick is closed before the end.
+   *
+   * @param value the value, possibly null
+   * @return the text between the backticks, or null
+   */
+  @Nullable
+  public static String unquoteIdentifier(@Nullable String value) {
+    if (value == null) {
+      return null;
+    }
+    String trimmed = value.trim();
+    if (trimmed.length() >= 2
+        && trimmed.charAt(0) == '`'
+        && closingQuote(trimmed, 0) == trimmed.length() - 1) {
+      return trimmed.substring(1, trimmed.length() - 1);
+    }
+    return null;
+  }
+
   private static String strip(@Nullable String expression, boolean keepTuples) {
     if (expression == null) {
       return null;

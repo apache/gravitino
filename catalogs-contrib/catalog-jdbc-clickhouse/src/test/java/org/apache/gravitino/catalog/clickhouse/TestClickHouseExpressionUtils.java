@@ -83,6 +83,17 @@ public class TestClickHouseExpressionUtils {
   }
 
   @Test
+  void testUnquoteIdentifier() {
+    Assertions.assertEquals("a-b", ClickHouseExpressionUtils.unquoteIdentifier(" `a-b` "));
+    Assertions.assertEquals("x,y", ClickHouseExpressionUtils.unquoteIdentifier("`x,y`"));
+    Assertions.assertEquals("a\\`b", ClickHouseExpressionUtils.unquoteIdentifier("`a\\`b`"));
+    Assertions.assertNull(ClickHouseExpressionUtils.unquoteIdentifier("`a-b` + `x-y`"));
+    Assertions.assertNull(ClickHouseExpressionUtils.unquoteIdentifier("a"));
+    Assertions.assertNull(ClickHouseExpressionUtils.unquoteIdentifier("`"));
+    Assertions.assertNull(ClickHouseExpressionUtils.unquoteIdentifier(null));
+  }
+
+  @Test
   void testStripRedundantParenthesesKeepsBraceContent() {
     Assertions.assertEquals(
         "{'a': 1, 'b': 2}",
