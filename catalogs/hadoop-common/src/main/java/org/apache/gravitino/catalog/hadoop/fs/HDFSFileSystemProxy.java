@@ -42,6 +42,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -359,6 +360,11 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
     return LIVE_KEYTAB_FILES.contains(file);
   }
 
+  @VisibleForTesting
+  static void untrackLiveKeytabFile(File file) {
+    LIVE_KEYTAB_FILES.remove(file);
+  }
+
   private synchronized void close() {
     if (kerberosClient != null) {
       try {
@@ -500,8 +506,13 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
               .krb5Conf(Constants.HADOOP_KRB5_CONF, Constants.SECURITY_KRB5_ENV)
               .build();
       // One file for each open proxy: another proxy for the same entity would rewrite a shared
-      // file while this one still renews its ticket from it. close() deletes it.
-      String identifier = properties.getOrDefault(GRAVITINO_ID_KEY, "");
+      // file while this one still renews its ticket from it. close() deletes it. Replace path
+      // separators so File.getName() cannot strip part of the identifier after KeytabNames
+      // reserves a slot under it.
+      String identifier =
+          Objects.toString(properties.get(GRAVITINO_ID_KEY), "")
+              .replace('/', '_')
+              .replace('\\', '_');
       // The JDK never reads the file fetched into, so its name is not reused. It is recorded
       // before the fetch, so that close() also deletes what a failed fetch leaves behind.
       File destination =

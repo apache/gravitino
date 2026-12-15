@@ -3245,12 +3245,17 @@ public class TestFilesetCatalogOperations {
     Path path = new Path("hdfs://localhost:8020/cache_key");
     Map<String, String> conf =
         withSetting(
-            filesetConf("svc@EXAMPLE.COM", "1"), FILESYSTEM_CONNECTION_TIMEOUT_SECONDS, "1");
+            filesetConf("svc@EXAMPLE.COM", "1"), FILESYSTEM_CONNECTION_TIMEOUT_SECONDS, "2");
+    CountDownLatch stopped = new CountDownLatch(1);
     try (FilesetCatalogOperations ops = newOpsWithStubbedHdfs(BUILTIN_HDFS_FS_PROVIDER)) {
       // As if reading the config.resources files hung while the settings were resolved.
       Mockito.doAnswer(
               invocation -> {
-                Thread.sleep(10_000);
+                try {
+                  new CountDownLatch(1).await();
+                } catch (InterruptedException e) {
+                  stopped.countDown();
+                }
                 return invocation.callRealMethod();
               })
           .when(ops)
@@ -3260,13 +3265,15 @@ public class TestFilesetCatalogOperations {
           Assertions.assertThrows(
               GravitinoRuntimeException.class, () -> ops.getFileSystemWithCache(path, conf));
       // Waited for the resolution its timeout long, rather than failing without starting it.
-      Assertions.assertTrue(System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(1));
+      Assertions.assertTrue(System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(2));
       // The settings step timed out, not the file system step after it, with the timeout set.
       Assertions.assertTrue(
           e.getMessage().contains("Failed to resolve the login settings"), e.getMessage());
-      Assertions.assertTrue(e.getMessage().contains("within 1 seconds"), e.getMessage());
+      Assertions.assertTrue(e.getMessage().contains("within 2 seconds"), e.getMessage());
       Assertions.assertInstanceOf(TimeoutException.class, e.getCause());
       Assertions.assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
+      // Verified before close() so this proves leaveInFlightHdfsLoginResolution interrupted it.
+      Assertions.assertTrue(stopped.await(10, TimeUnit.SECONDS));
     }
   }
 
@@ -3467,6 +3474,167 @@ public class TestFilesetCatalogOperations {
     }
   }
 
+  @Test
+  @Timeout(60)
+  public void testConcurrentMissesOfDifferentUsersIsolateConfigurations() throws Exception {
+    File resource = new File(UNFORMALIZED_TEST_ROOT_PATH, "cache_key/shared-two-users-site.xml");
+    writePrincipal(resource, "svc-v1@EXAMPLE.COM");
+    Map<String, String> conf =
+        ImmutableMap.of(
+            AuthenticationConfig.AUTH_TYPE_KEY,
+            "kerberos",
+            CONFIG_RESOURCES,
+            resource.getAbsolutePath(),
+            FILESYSTEM_CONNECTION_TIMEOUT_SECONDS,
+            "30");
+    Path path = new Path("hdfs://localhost:8020/cache_key");
+    CountDownLatch readV1 = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ExecutorService callers = Executors.newFixedThreadPool(2);
+    try (FilesetCatalogOperations ops = newOpsWithStubbedHdfs(BUILTIN_HDFS_FS_PROVIDER)) {
+      Mockito.doAnswer(
+              invocation -> {
+                Object hadoopConf = invocation.callRealMethod();
+                readV1.countDown();
+                Uninterruptibles.awaitUninterruptibly(release);
+                return hadoopConf;
+              })
+          .doCallRealMethod()
+          .when(ops)
+          .loadHdfsConfiguration(any());
+      try {
+        UserPrincipal alice = new UserPrincipal("alice");
+        UserPrincipal bob = new UserPrincipal("bob");
+        Future<FileSystem> aliceFuture =
+            callers.submit(
+                () -> PrincipalUtils.doAs(alice, () -> ops.getFileSystemWithCache(path, conf)));
+        Assertions.assertTrue(readV1.await(10, TimeUnit.SECONDS));
+        Future<FileSystem> bobFuture =
+            callers.submit(
+                () -> PrincipalUtils.doAs(bob, () -> ops.getFileSystemWithCache(path, conf)));
+        FilesetCatalogOperations.InFlightHdfsLogin inFlight =
+            ops.inFlightHdfsLoginResolutions.get(conf);
+        Assertions.assertNotNull(inFlight);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (inFlight.waiters.get() < 2) {
+          Assertions.assertTrue(System.nanoTime() < deadline, "second user never joined");
+          Thread.sleep(10);
+        }
+        release.countDown();
+        FileSystem aliceFs = aliceFuture.get(30, TimeUnit.SECONDS);
+        FileSystem bobFs = bobFuture.get(30, TimeUnit.SECONDS);
+        Assertions.assertNotSame(aliceFs, bobFs);
+        ArgumentCaptor<Configuration> loginConfs = ArgumentCaptor.forClass(Configuration.class);
+        Mockito.verify(ops, Mockito.times(2))
+            .createFileSystem(any(), any(), any(), any(), any(), loginConfs.capture());
+        List<Configuration> captured = loginConfs.getAllValues();
+        Assertions.assertEquals(2, captured.size());
+        Assertions.assertNotNull(captured.get(0));
+        Assertions.assertNotNull(captured.get(1));
+        // Each concurrent FileSystem creation gets its own Configuration instance.
+        Assertions.assertNotSame(captured.get(0), captured.get(1));
+        Assertions.assertEquals(
+            "svc-v1@EXAMPLE.COM", captured.get(0).get(HADOOP_SECURITY_PRINCIPAL));
+        Assertions.assertEquals(
+            "svc-v1@EXAMPLE.COM", captured.get(1).get(HADOOP_SECURITY_PRINCIPAL));
+        // Once for the shared in-flight lookup, once inside createFileSystemIfLoginMatches for the
+        // second user whose takeConfiguration() returned null.
+        Mockito.verify(ops, Mockito.times(2)).resolveHdfsLogin(any());
+        Assertions.assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
+      } finally {
+        release.countDown();
+        callers.shutdownNow();
+      }
+    }
+  }
+
+  @Test
+  @Timeout(60)
+  public void testAbandonedLoginSettingsResolutionDoesNotEvictActiveNewerResolution()
+      throws Exception {
+    File resource = new File(UNFORMALIZED_TEST_ROOT_PATH, "cache_key/active-newer-site.xml");
+    writePrincipal(resource, "svc-v1@EXAMPLE.COM");
+    Map<String, String> conf =
+        ImmutableMap.of(
+            AuthenticationConfig.AUTH_TYPE_KEY,
+            "kerberos",
+            CONFIG_RESOURCES,
+            resource.getAbsolutePath(),
+            FILESYSTEM_CONNECTION_TIMEOUT_SECONDS,
+            "30");
+    Path path = new Path("hdfs://localhost:8020/cache_key");
+    CountDownLatch readV1 = new CountDownLatch(1);
+    CountDownLatch releaseV1 = new CountDownLatch(1);
+    CountDownLatch readV2 = new CountDownLatch(1);
+    CountDownLatch releaseV2 = new CountDownLatch(1);
+    ExecutorService callers = Executors.newFixedThreadPool(2);
+    try (FilesetCatalogOperations ops = newOpsWithStubbedHdfs(BUILTIN_HDFS_FS_PROVIDER)) {
+      Mockito.doAnswer(
+              invocation -> {
+                Object hadoopConf = invocation.callRealMethod();
+                readV1.countDown();
+                Uninterruptibles.awaitUninterruptibly(releaseV1);
+                return hadoopConf;
+              })
+          .doAnswer(
+              invocation -> {
+                Object hadoopConf = invocation.callRealMethod();
+                readV2.countDown();
+                Uninterruptibles.awaitUninterruptibly(releaseV2);
+                return hadoopConf;
+              })
+          .doCallRealMethod()
+          .when(ops)
+          .loadHdfsConfiguration(any());
+      try {
+        Future<FileSystem> first = callers.submit(() -> ops.getFileSystemWithCache(path, conf));
+        Assertions.assertTrue(readV1.await(10, TimeUnit.SECONDS));
+        // Interrupt the sole waiter so it abandons the v1 resolution while worker 1 stays paused.
+        first.cancel(true);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!ops.inFlightHdfsLoginResolutions.isEmpty()) {
+          Assertions.assertTrue(System.nanoTime() < deadline, "abandoned resolution never left");
+          Thread.sleep(10);
+        }
+
+        writePrincipal(resource, "svc-v2@EXAMPLE.COM");
+        // Start the newer v2 resolution and hold it active in inFlightHdfsLoginResolutions.
+        Future<FileSystem> second = callers.submit(() -> ops.getFileSystemWithCache(path, conf));
+        Assertions.assertTrue(readV2.await(10, TimeUnit.SECONDS));
+        FilesetCatalogOperations.InFlightHdfsLogin activeV2 =
+            ops.inFlightHdfsLoginResolutions.get(conf);
+        Assertions.assertNotNull(activeV2);
+
+        // Let the abandoned v1 worker complete while activeV2 is still registered in the map.
+        long completedBeforeRelease = ops.loginSettingsExecutor.getCompletedTaskCount();
+        releaseV1.countDown();
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (ops.loginSettingsExecutor.getCompletedTaskCount() < completedBeforeRelease + 1) {
+          Assertions.assertTrue(System.nanoTime() < deadline, "abandoned worker never finished");
+          Thread.sleep(10);
+        }
+        // The identity guard current != inFlight kept activeV2 registered and cache empty.
+        Assertions.assertSame(activeV2, ops.inFlightHdfsLoginResolutions.get(conf));
+        Assertions.assertNull(ops.hdfsLoginSettingsCache.getIfPresent(conf));
+
+        releaseV2.countDown();
+        FileSystem secondFs = second.get(30, TimeUnit.SECONDS);
+        Assertions.assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
+        Assertions.assertSame(secondFs, ops.getFileSystemWithCache(path, conf));
+        Assertions.assertEquals(
+            "svc-v2@EXAMPLE.COM",
+            ops.hdfsLoginSettingsCache
+                .getIfPresent(conf)
+                .settings
+                .get(KerberosConfig.PRINCIPAL_KEY));
+      } finally {
+        releaseV1.countDown();
+        releaseV2.countDown();
+        callers.shutdownNow();
+      }
+    }
+  }
+
   private enum NewerLoginSettings {
     CACHED,
     EVICTED,
@@ -3546,12 +3714,22 @@ public class TestFilesetCatalogOperations {
           Assertions.assertTrue(System.nanoTime() < deadline, "timed-out worker never finished");
           Thread.sleep(10);
         }
-        if (newerLoginSettings != NewerLoginSettings.CACHED) {
+        if (newerLoginSettings == NewerLoginSettings.CACHED) {
+          // Verify before calling getFileSystemWithCache so retry-once cannot mask an overwrite.
+          FilesetCatalogOperations.HdfsLogin cached = ops.hdfsLoginSettingsCache.getIfPresent(conf);
+          Assertions.assertNotNull(cached);
+          Assertions.assertEquals(
+              "svc-v2@EXAMPLE.COM", cached.settings.get(KerberosConfig.PRINCIPAL_KEY));
+        } else {
           Assertions.assertNull(ops.hdfsLoginSettingsCache.getIfPresent(conf));
         }
         Assertions.assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
+        Mockito.clearInvocations(ops);
         // The abandoned first worker did not put back svc-v1, so the next lookup gets svc-v2.
         Assertions.assertSame(second, ops.getFileSystemWithCache(path, conf));
+        if (newerLoginSettings == NewerLoginSettings.CACHED) {
+          Mockito.verify(ops, never()).resolveHdfsLogin(any());
+        }
         Assertions.assertEquals(
             "svc-v2@EXAMPLE.COM",
             ops.hdfsLoginSettingsCache
@@ -4181,7 +4359,7 @@ public class TestFilesetCatalogOperations {
     Path path = new Path("hdfs://localhost:8020/cache_key");
 
     try (FilesetCatalogOperations ops = newOpsWithStubbedHdfs(BUILTIN_HDFS_FS_PROVIDER)) {
-      ops.getFileSystemWithCache(path, conf);
+      FileSystem initial = ops.getFileSystemWithCache(path, conf);
       writePrincipal(resource, "svc-v2@EXAMPLE.COM");
       Mockito.clearInvocations(ops);
       List<FilesetCatalogOperations.HdfsLogin> logins = new CopyOnWriteArrayList<>();
@@ -4212,6 +4390,14 @@ public class TestFilesetCatalogOperations {
           edited, PrincipalUtils.doAs(bob, () -> ops.getFileSystemWithCache(path, conf)));
       Assertions.assertNotSame(
           edited, PrincipalUtils.doAs(bob, () -> ops.getFileSystemWithCache(path, svcV1)));
+
+      // Rolling the XML back to svc-v1 makes the default user miss (svc-v2, defaultUser), detect
+      // the stale svc-v2 entry, re-resolve svc-v1, and reuse the original cached svc-v1 client.
+      writePrincipal(resource, "svc-v1@EXAMPLE.COM");
+      Assertions.assertSame(initial, ops.getFileSystemWithCache(path, conf));
+      Assertions.assertEquals(
+          "svc-v1@EXAMPLE.COM",
+          ops.hdfsLoginSettingsCache.getIfPresent(conf).settings.get(KerberosConfig.PRINCIPAL_KEY));
     }
   }
 
@@ -4576,6 +4762,13 @@ public class TestFilesetCatalogOperations {
         // At once, and as a closed catalog rather than a failed probe.
         ConnectionFailedException e = probe.get(10, TimeUnit.SECONDS);
         Assertions.assertTrue(e.getMessage().contains("(catalog closed)"), e.getMessage());
+        // A probe submitted after close() finishes is classified the same way.
+        ConnectionFailedException afterClose =
+            Assertions.assertThrows(
+                ConnectionFailedException.class,
+                () -> ops.testConnection(NameIdentifier.of("metalake", "catalog")));
+        Assertions.assertTrue(
+            afterClose.getMessage().contains("(catalog closed)"), afterClose.getMessage());
       } finally {
         blocked.countDown();
         callers.shutdownNow();

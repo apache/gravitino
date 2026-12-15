@@ -318,18 +318,28 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
   /**
    * The login settings of a configuration and the Hadoop configuration they were resolved from,
-   * which a file system logs in with, or null for settings found in the cache.
+   * which at most one file system logs in with, or null for settings found in the cache.
    */
   static class HdfsLogin {
     @Nullable final Configuration configuration;
     final Map<String, String> settings;
     // The settings serialized once, to build the authority of a cache key on every lookup.
     final String encodedSettings;
+    // Ensures concurrent callers that share one resolution never hand the same mutable
+    // Configuration instance to two concurrent FileSystem creations.
+    private final AtomicBoolean configurationTaken = new AtomicBoolean();
 
     HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings) {
       this.configuration = configuration;
       this.settings = settings;
       this.encodedSettings = HDFSFileSystemProxy.encodeLoginSettings(settings);
+    }
+
+    @Nullable
+    Configuration takeConfiguration() {
+      return configuration != null && configurationTaken.compareAndSet(false, true)
+          ? configuration
+          : null;
     }
   }
 
@@ -338,9 +348,6 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     final FutureTask<Void> task;
     // Updated only inside inFlightHdfsLoginResolutions computations for this key.
     @VisibleForTesting final AtomicInteger waiters = new AtomicInteger(1);
-    // Only the first caller reuses the resolved Hadoop Configuration directly; other concurrent
-    // callers get an in-memory copy so they do not share one mutable Configuration.
-    private final AtomicBoolean claimed = new AtomicBoolean();
 
     InFlightHdfsLogin(
         Map<String, String> conf,
@@ -357,13 +364,6 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               }
             }
           };
-    }
-
-    HdfsLogin claim(HdfsLogin login) {
-      if (claimed.compareAndSet(false, true) || login.configuration == null) {
-        return login;
-      }
-      return new HdfsLogin(new Configuration(login.configuration), login.settings);
     }
   }
 
@@ -1170,7 +1170,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       cancel(loginSettingsExecutor.shutdownNow());
     }
     // The keys hold merged configurations, which may carry resolved secrets. Cleared after the pool
-    // is shut down: hdfsLoginSettings removes what it puts once it sees the pool shut down.
+    // is shut down: runHdfsLoginResolution skips or removes what it puts once it sees the pool shut
+    // down.
     hdfsLoginSettingsCache.invalidateAll();
 
     if (fileSystemCache != null) {
@@ -1756,7 +1757,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     try {
       HdfsLogin login = inFlight.result.get(timeoutSeconds, TimeUnit.SECONDS);
       completedNormally = true;
-      return inFlight.claim(login);
+      return login;
     } catch (TimeoutException e) {
       throw loginSettingsTimeout(path, timeoutSeconds, e);
     } catch (InterruptedException e) {
@@ -1920,7 +1921,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         path.toUri().getScheme() != null
             ? path.toUri().getScheme()
             : defaultFileSystemProvider.scheme();
-    Configuration loginConf = login != null ? login.configuration : null;
+    Configuration loginConf = login != null ? login.takeConfiguration() : null;
     if (login != null && loginConf == null) {
       // Resolved here, so that reading the config.resources files is under the timeout too. The
       // file system logs in with the configuration that was checked.
@@ -1928,7 +1929,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       if (!current.settings.equals(login.settings)) {
         return null;
       }
-      loginConf = current.configuration;
+      loginConf = current.takeConfiguration();
     }
     return createFileSystem(path, config, scheme, provider, user, loginConf);
   }
@@ -2028,7 +2029,15 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       // Waiting would time out at once, and the task could start with nobody to take its result.
       throw new TimeoutException();
     }
-    Future<T> future = executor.submit(task);
+    Future<T> future;
+    try {
+      future = executor.submit(task);
+    } catch (RejectedExecutionException e) {
+      if (executor.isShutdown()) {
+        throw new RejectedExecutionException("The fileset catalog is closed", e);
+      }
+      throw e;
+    }
     try {
       return future.get(timeoutSeconds, TimeUnit.SECONDS);
     } catch (TimeoutException e) {
@@ -2271,7 +2280,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       if (current instanceof TimeoutException || message.contains("timed out")) {
         return "timeout";
       }
-      // A queued probe that close() cancelled.
+      // A queued probe that close() cancelled, or one submitted after close().
       if (message.contains("the fileset catalog is closed")) {
         return "catalog closed";
       }

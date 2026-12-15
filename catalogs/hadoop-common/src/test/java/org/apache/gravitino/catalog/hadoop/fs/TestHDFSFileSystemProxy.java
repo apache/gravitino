@@ -550,28 +550,39 @@ public class TestHDFSFileSystemProxy {
     boolean lockable = lockedDir.setWritable(false) && !lockedDir.canWrite();
     lockedDir.setWritable(true);
     assumeTrue(lockable, "a directory without write permission does not stop root");
+    Map<String, String> config =
+        ImmutableMap.<String, String>builder()
+            .putAll(KERBEROS_CONFIG)
+            .put("gravitino.identifier", "failed-delete")
+            .build();
     List<File> keytabs = new ArrayList<>();
     KerberosClient client = mockLoggedInClient(keytabs);
     try (MockedStatic<KerberosClient> clients = mockStatic(KerberosClient.class);
         MockedStatic<KerberosAuthUtils> authUtils = mockStatic(KerberosAuthUtils.class)) {
       stubKerberosLogin(clients, client);
       stubKeytabFetch(authUtils, lockedDir);
-      FileSystem fs = new HDFSFileSystemProxy(new Path("file:///"), KERBEROS_CONFIG).getProxy();
+      FileSystem fs = new HDFSFileSystemProxy(new Path("file:///"), config).getProxy();
       try {
-        lockedDir.setWritable(false);
-        fs.close();
-        verify(client, times(1)).close();
-        assertTrue(keytabs.get(0).exists());
-      } finally {
-        lockedDir.setWritable(true);
-      }
+        try {
+          lockedDir.setWritable(false);
+          fs.close();
+          verify(client, times(1)).close();
+          assertTrue(keytabs.get(0).exists());
+        } finally {
+          lockedDir.setWritable(true);
+        }
 
-      // The failure may be temporary, so the file is still deleted at exit.
-      assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(0)));
-      assertTrue(isDeletedOnExit(keytabs.get(0)));
-      // Its name stays taken while the file may still be there.
-      new HDFSFileSystemProxy(new Path("file:///"), KERBEROS_CONFIG).getProxy().close();
-      assertNotEquals(keytabs.get(0).getName(), keytabs.get(1).getName());
+        // The failure may be temporary, so the file is still deleted at exit.
+        assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(0)));
+        assertTrue(isDeletedOnExit(keytabs.get(0)));
+        // Its name stays taken while the file may still be there.
+        new HDFSFileSystemProxy(new Path("file:///"), config).getProxy().close();
+        assertNotEquals(keytabs.get(0).getName(), keytabs.get(1).getName());
+      } finally {
+        if (!keytabs.isEmpty()) {
+          HDFSFileSystemProxy.untrackLiveKeytabFile(keytabs.get(0));
+        }
+      }
     }
   }
 
@@ -1008,6 +1019,98 @@ public class TestHDFSFileSystemProxy {
         b.close();
         c.close();
         d.close();
+      }
+    }
+  }
+
+  @Test
+  public void testIdentifiersWithPathSeparatorsKeepDistinctKeytabFiles(@TempDir File keytabDir)
+      throws Exception {
+    Map<String, String> firstConfig =
+        ImmutableMap.<String, String>builder()
+            .putAll(KERBEROS_CONFIG)
+            .put("gravitino.identifier", "team1/svc")
+            .build();
+    Map<String, String> secondConfig =
+        ImmutableMap.<String, String>builder()
+            .putAll(KERBEROS_CONFIG)
+            .put("gravitino.identifier", "team2/svc")
+            .build();
+    List<File> keytabs = new ArrayList<>();
+    KerberosClient client = mockLoggedInClient(keytabs);
+    try (MockedStatic<KerberosClient> clients = mockStatic(KerberosClient.class);
+        MockedStatic<KerberosAuthUtils> authUtils = mockStatic(KerberosAuthUtils.class)) {
+      stubKerberosLogin(clients, client);
+      stubKeytabFetch(authUtils, keytabDir);
+      FileSystem first = new HDFSFileSystemProxy(new Path("file:///"), firstConfig).getProxy();
+      FileSystem second = new HDFSFileSystemProxy(new Path("file:///"), secondConfig).getProxy();
+      try {
+        assertNotEquals(keytabs.get(0), keytabs.get(1));
+        assertTrue(keytabs.get(0).exists());
+        assertTrue(keytabs.get(1).exists());
+        assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(0)));
+        assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(1)));
+        // Closing the first proxy must leave the second proxy's keytab intact on disk and tracked.
+        first.close();
+        assertFalse(keytabs.get(0).exists());
+        assertTrue(keytabs.get(1).exists());
+        assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(1)));
+      } finally {
+        first.close();
+        second.close();
+      }
+    }
+  }
+
+  @Test
+  public void testProxiesOfOneFilesetWithDifferentPrincipalsAndKeytabsKeepOwnFiles(
+      @TempDir File keytabDir) throws Exception {
+    Map<String, String> firstConfig =
+        ImmutableMap.of(
+            AuthenticationConfig.AUTH_TYPE_KEY,
+            "kerberos",
+            KerberosConfig.PRINCIPAL_KEY,
+            "svc-v1@EXAMPLE.COM",
+            KerberosConfig.KEY_TAB_URI_KEY,
+            "file:///tmp/svc-v1.keytab",
+            "gravitino.identifier",
+            "fileset-switch");
+    Map<String, String> secondConfig =
+        ImmutableMap.of(
+            AuthenticationConfig.AUTH_TYPE_KEY,
+            "kerberos",
+            KerberosConfig.PRINCIPAL_KEY,
+            "svc-v2@EXAMPLE.COM",
+            KerberosConfig.KEY_TAB_URI_KEY,
+            "file:///tmp/svc-v2.keytab",
+            "gravitino.identifier",
+            "fileset-switch");
+    List<File> keytabs = new ArrayList<>();
+    KerberosClient client = mockLoggedInClient(keytabs);
+    try (MockedStatic<KerberosClient> clients = mockStatic(KerberosClient.class);
+        MockedStatic<KerberosAuthUtils> authUtils = mockStatic(KerberosAuthUtils.class)) {
+      stubKerberosLogin(clients, client);
+      stubKeytabFetch(authUtils, keytabDir);
+      FileSystem first = new HDFSFileSystemProxy(new Path("file:///"), firstConfig).getProxy();
+      FileSystem second = new HDFSFileSystemProxy(new Path("file:///"), secondConfig).getProxy();
+      try {
+        assertNotEquals(keytabs.get(0), keytabs.get(1));
+        assertEquals(
+            "file:///tmp/svc-v1.keytab",
+            new String(Files.readAllBytes(keytabs.get(0).toPath()), StandardCharsets.UTF_8));
+        assertEquals(
+            "file:///tmp/svc-v2.keytab",
+            new String(Files.readAllBytes(keytabs.get(1).toPath()), StandardCharsets.UTF_8));
+        // Closing the newer proxy leaves the first proxy's keytab intact for renewal on rollback.
+        second.close();
+        assertFalse(keytabs.get(1).exists());
+        assertTrue(keytabs.get(0).exists());
+        assertEquals(
+            "file:///tmp/svc-v1.keytab",
+            new String(Files.readAllBytes(keytabs.get(0).toPath()), StandardCharsets.UTF_8));
+      } finally {
+        first.close();
+        second.close();
       }
     }
   }
