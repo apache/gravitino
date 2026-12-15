@@ -37,6 +37,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.core.JsonParseException;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
@@ -61,6 +62,7 @@ import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.AlreadyExistsException;
 import org.apache.iceberg.exceptions.NoSuchIcebergTableException;
+import org.apache.iceberg.exceptions.RuntimeIOException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -521,7 +523,43 @@ class TestGlueCatalogOperationsForIceberg {
     assertTrue(e.getMessage().contains("reading the metadata of table " + TABLE), e.getMessage());
     assertTrue(e.getMessage().contains(metadataLocation), e.getMessage());
     assertFalse(e.getMessage().contains("not json"), e.getMessage());
-    assertTrue(e.getCause().getMessage().contains("Cannot parse"), e.getMessage());
+    assertNull(e.getCause());
+    verify(mockIcebergCatalog, never())
+        .registerTable(any(TableIdentifier.class), any(String.class));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testRegisterIcebergTableReportsMalformedJsonWithoutEchoingFileContent() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mock(Table.class);
+    JsonParseException parseFailure =
+        new JsonParseException(null, "Unrecognized token 'secret_payload'");
+    when(registered.schema())
+        .thenThrow(
+            new RuntimeIOException(parseFailure, "Failed to read file: %s", metadataLocation));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("cat", "ns", DB, TABLE),
+                    new Column[0],
+                    null,
+                    Map.of(
+                        GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+                    new Transform[0],
+                    Distributions.NONE,
+                    null,
+                    Indexes.EMPTY_INDEXES));
+    assertTrue(e.getMessage().contains("reading the metadata of table " + TABLE), e.getMessage());
+    assertTrue(e.getMessage().contains(metadataLocation), e.getMessage());
+    assertFalse(e.getMessage().contains("secret_payload"), e.getMessage());
+    assertNull(e.getCause());
     verify(mockIcebergCatalog, never())
         .registerTable(any(TableIdentifier.class), any(String.class));
     verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());

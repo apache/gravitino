@@ -20,6 +20,7 @@ package org.apache.gravitino.catalog.glue;
 
 import static org.apache.gravitino.catalog.glue.GlueConstants.LOCATION;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
@@ -1061,14 +1062,32 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       registeredSchema = registered.schema();
       registeredProperties = registered.properties();
     } catch (IllegalArgumentException e) {
-      // The parser rejects the file itself. Keep the argument error, but say which read failed;
-      // the parser's message can quote the file, so it stays on the cause only.
+      // Log the parser failure on the server, but omit the cause because ErrorResponse serializes
+      // stack traces (including cause messages) into HTTP responses and the parser can quote the
+      // file content.
+      LOG.warn(
+          "Failed to parse Iceberg metadata of table {}.{} from {}",
+          dbName,
+          ident.name(),
+          metadataLocation,
+          e);
       throw new IllegalArgumentException(
           String.format(
               "reading the metadata of table %s from %s: the file is not valid Iceberg metadata",
-              ident.name(), metadataLocation),
-          e);
+              ident.name(), metadataLocation));
     } catch (RuntimeException e) {
+      if (isJsonParseFailure(e)) {
+        LOG.warn(
+            "Failed to parse Iceberg metadata of table {}.{} from {}",
+            dbName,
+            ident.name(),
+            metadataLocation,
+            e);
+        throw new IllegalArgumentException(
+            String.format(
+                "reading the metadata of table %s from %s: the file is not valid Iceberg metadata",
+                ident.name(), metadataLocation));
+      }
       throw GlueExceptionConverter.toIcebergException(
           e,
           String.format(
@@ -1115,6 +1134,15 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     }
     LOG.info("Registered Iceberg table {}.{} from {}", dbName, ident.name(), metadataLocation);
     return loadTable(ident);
+  }
+
+  private static boolean isJsonParseFailure(Throwable throwable) {
+    for (Throwable t = throwable; t != null; t = t.getCause() == t ? null : t.getCause()) {
+      if (t instanceof JsonProcessingException) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Request columns of a registration are optional, and must match the metadata file if given. */
