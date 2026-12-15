@@ -283,8 +283,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
     try {
       Table table = catalog().asTableCatalog().loadTable(ident);
       return toFlinkTable(table, tablePath);
-    } catch (NoSuchTableException e) {
-      // Fall through to check views.
+    } catch (NoSuchTableException | NoSuchSchemaException e) {
+      // Fall through to check views. A missing schema means the table does not exist.
     } catch (ForbiddenException e) {
       throw new CatalogException(e);
     } catch (CatalogException e) {
@@ -1119,7 +1119,7 @@ public abstract class BaseCatalog extends AbstractCatalog {
     try {
       View view = catalog().asViewCatalog().loadView(ident);
       return toFlinkView(view);
-    } catch (NoSuchViewException e) {
+    } catch (NoSuchViewException | NoSuchSchemaException e) {
       throw new TableNotExistException(catalogName(), tablePath, e);
     } catch (UnsupportedOperationException e) {
       LOG.debug(

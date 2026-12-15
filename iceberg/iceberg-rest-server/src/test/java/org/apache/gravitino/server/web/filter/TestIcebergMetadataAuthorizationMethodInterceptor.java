@@ -75,6 +75,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -141,6 +142,57 @@ public class TestIcebergMetadataAuthorizationMethodInterceptor {
     assertEquals(
         NameIdentifierUtil.ofTable(TEST_METALAKE, TEST_CATALOG, TEST_SCHEMA, "my-table").toString(),
         tableId.toString());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"table.with.dots", "table%2Ewith%2Edots", "table%2ewith%2edots"})
+  void testLoadDottedTableReturnsBadRequestDuringAuthorization(String table) throws Throwable {
+    IcebergCatalogWrapperManager wrapperManager = Mockito.mock(IcebergCatalogWrapperManager.class);
+    CatalogWrapperForREST wrapper = Mockito.mock(CatalogWrapperForREST.class);
+    Mockito.when(wrapperManager.getCatalogWrapper(TEST_CATALOG)).thenReturn(wrapper);
+    resetContext(wrapperManager, false);
+
+    Method method =
+        IcebergTableOperations.class.getMethod(
+            "loadTable",
+            String.class,
+            String.class,
+            String.class,
+            String.class,
+            String.class,
+            String.class);
+    MethodInvocation invocation = Mockito.mock(MethodInvocation.class);
+    Mockito.when(invocation.getMethod()).thenReturn(method);
+    Mockito.when(invocation.getArguments())
+        .thenReturn(new Object[] {TEST_CATALOG + "/", TEST_SCHEMA, table, "all", null, null});
+
+    GravitinoAuthorizer authorizer = Mockito.mock(GravitinoAuthorizer.class);
+    GravitinoAuthorizerProvider provider = Mockito.mock(GravitinoAuthorizerProvider.class);
+    Mockito.when(provider.getGravitinoAuthorizer()).thenReturn(authorizer);
+    try (MockedStatic<AuthorizationUtils> authorization =
+            Mockito.mockStatic(AuthorizationUtils.class);
+        MockedStatic<GravitinoAuthorizerProvider> providerStatic =
+            Mockito.mockStatic(GravitinoAuthorizerProvider.class);
+        MockedStatic<PrincipalUtils> principalUtils = Mockito.mockStatic(PrincipalUtils.class)) {
+      providerStatic.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      principalUtils
+          .when(PrincipalUtils::getCurrentPrincipal)
+          .thenReturn(new UserPrincipal("tester"));
+      principalUtils.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+
+      IcebergMetadataAuthorizationMethodInterceptor interceptor =
+          new IcebergMetadataAuthorizationMethodInterceptor();
+      try (Response response = (Response) interceptor.invoke(invocation)) {
+        assertEquals(400, response.getStatus());
+        ErrorResponse error = (ErrorResponse) response.getEntity();
+        assertEquals(400, error.code());
+        assertEquals("IllegalNameIdentifierException", error.type());
+        assertTrue(error.message().contains("table.with.dots"));
+        assertTrue(error.message().contains("qualified-name separator"));
+      }
+      Mockito.verify(invocation, Mockito.never()).proceed();
+      Mockito.verifyNoInteractions(authorizer);
+    }
   }
 
   @ParameterizedTest

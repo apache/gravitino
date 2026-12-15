@@ -28,6 +28,7 @@ import org.apache.gravitino.audit.v2.SimpleFormatterV2;
 import org.apache.gravitino.config.ConfigBuilder;
 import org.apache.gravitino.config.ConfigConstants;
 import org.apache.gravitino.config.ConfigEntry;
+import org.apache.gravitino.kb.KnowledgeBaseArticle;
 import org.apache.gravitino.secret.SensitivePropertyKeyKeywords;
 import org.apache.gravitino.stats.storage.JdbcPartitionStatisticStorageFactory;
 import org.apache.gravitino.utils.FileFetcher;
@@ -36,6 +37,17 @@ import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 public class Configs {
 
   private Configs() {}
+
+  /** Maximum UTF-8 byte length of both submitted and stored Knowledge Base Article bodies. */
+  public static final ConfigEntry<Integer> KB_ARTICLE_MAX_BODY_BYTES =
+      new ConfigBuilder("gravitino.kb.article.maxBodyBytes")
+          .doc("Maximum size in bytes of a submitted or stored Knowledge Base Article body.")
+          .version(ConfigConstants.VERSION_2_0_0)
+          .intConf()
+          .checkValue(
+              value -> value >= 1 && value <= KnowledgeBaseArticle.MAX_BODY_BYTES_LIMIT,
+              "Must be between 1 and " + KnowledgeBaseArticle.MAX_BODY_BYTES_LIMIT + " bytes")
+          .createWithDefault(Math.toIntExact(KnowledgeBaseArticle.DEFAULT_MAX_BODY_BYTES));
 
   public static final String RELATIONAL_ENTITY_STORE = "relational";
   public static final String ENTITY_STORE_KEY = "gravitino.entity.store";
@@ -364,6 +376,17 @@ public class Configs {
                   MAX_VERSION_RETENTION_COUNT))
           .createWithDefault(DEFAULT_VERSION_RETENTION_COUNT);
 
+  /** Number of newest revisions retained per Semantic Model. */
+  public static final ConfigEntry<Long> SEMANTIC_MODEL_VERSION_RETENTION_COUNT =
+      new ConfigBuilder("gravitino.entity.store.semanticModel.versionRetentionCount")
+          .doc(
+              "Number of newest Semantic Model revisions to retain (1–1000). Active and explicitly "
+                  + "published revisions are retained independently of this count.")
+          .version(ConfigConstants.VERSION_2_0_0)
+          .longConf()
+          .checkValue(v -> v >= 1L && v <= 1000L, "Semantic Model retention count must be 1–1000")
+          .createWithDefault(100L);
+
   // The followings are configurations for tree lock
 
   public static final ConfigEntry<Long> TREE_LOCK_MAX_NODE_IN_MEMORY =
@@ -400,6 +423,14 @@ public class Configs {
           .version(ConfigConstants.VERSION_1_0_0)
           .stringConf()
           .createWithDefault("org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer");
+
+  /** Whether the built-in authorizer evaluates tag access policies; disabled by default. */
+  public static final ConfigEntry<Boolean> ENABLE_TAG_BASED_AUTHORIZATION =
+      new ConfigBuilder("gravitino.authorization.tagBasedAuthorization.enabled")
+          .doc("Enable tag based authorization in the built-in authorizer.")
+          .version(ConfigConstants.VERSION_2_0_0)
+          .booleanConf()
+          .createWithDefault(false);
 
   public static final ConfigEntry<Integer> GRAVITINO_AUTHORIZATION_THREAD_POOL_SIZE =
       new ConfigBuilder("gravitino.authorization.threadPoolSize")

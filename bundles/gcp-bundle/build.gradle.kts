@@ -25,6 +25,10 @@ plugins {
 }
 
 dependencies {
+  // gcs-connector 1.9.4 brings in jackson-core 2.9.2 through google-http-client-jackson2. Newer
+  // gcs-connector releases need Java 11 or later, which the bundle cannot use, so use the Jackson
+  // of the project instead. google-http-client-jackson2 only uses the stable JsonFactory API.
+  implementation(platform(libs.jackson.bom))
   implementation(project(":bundles:gcp")) {
     // There is already a dependency on commons-logging v1.2 in hadoop-gcs, so exclude the one.
     exclude(group = "commons-logging", module = "commons-logging")
@@ -35,6 +39,8 @@ dependencies {
   implementation(libs.hadoop3.client.runtime)
   implementation(libs.hadoop3.gcs)
   testImplementation(libs.junit.jupiter.api)
+  testImplementation(libs.junit.jupiter.params)
+  testImplementation(libs.slf4j.api)
   testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
@@ -42,6 +48,11 @@ tasks.withType(ShadowJar::class.java) {
   isZip64 = true
   configurations = listOf(project.configurations.runtimeClasspath.get())
   archiveClassifier.set("")
+
+  // Exclude multi-release classes (such as jackson-core's Java 9 module-info and Java 11
+  // helpers). The shaded jar manifest does not set Multi-Release: true, so nothing under
+  // META-INF/versions/ is ever loaded.
+  exclude("META-INF/versions/**")
 
   dependencies {
     exclude(dependency("org.slf4j:slf4j-api"))

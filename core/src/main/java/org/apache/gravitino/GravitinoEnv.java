@@ -19,6 +19,7 @@
 package org.apache.gravitino;
 
 import com.google.common.base.Preconditions;
+import javax.annotation.Nullable;
 import org.apache.gravitino.audit.AuditLogManager;
 import org.apache.gravitino.authorization.AccessControlDispatcher;
 import org.apache.gravitino.authorization.AccessControlManager;
@@ -66,6 +67,8 @@ import org.apache.gravitino.domain.DomainDispatcher;
 import org.apache.gravitino.domain.DomainManager;
 import org.apache.gravitino.domain.DomainNormalizeDispatcher;
 import org.apache.gravitino.encryption.kms.KmsClientRegistry;
+import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.TermPublicationPolicy;
 import org.apache.gravitino.hook.AccessControlHookDispatcher;
 import org.apache.gravitino.hook.CatalogHookDispatcher;
 import org.apache.gravitino.hook.DomainHookDispatcher;
@@ -85,6 +88,7 @@ import org.apache.gravitino.job.BuiltInJobTemplateEventListener;
 import org.apache.gravitino.job.JobManager;
 import org.apache.gravitino.job.JobOperationDispatcher;
 import org.apache.gravitino.job.JobTemplateValidationDispatcher;
+import org.apache.gravitino.kb.ArticleManager;
 import org.apache.gravitino.listener.AccessControlEventDispatcher;
 import org.apache.gravitino.listener.CatalogEventDispatcher;
 import org.apache.gravitino.listener.DomainEventDispatcher;
@@ -147,6 +151,8 @@ public class GravitinoEnv {
   private MetalakeManager metalakeManager;
 
   private DomainManager domainManager;
+  private GlossaryManager glossaryManager;
+  private ArticleManager articleManager;
 
   private SchemaDispatcher schemaDispatcher;
   private SchemaDispatcher internalSchemaDispatcher;
@@ -271,7 +277,7 @@ public class GravitinoEnv {
     initializeConfig(config);
     this.manageFullComponents = false;
     initCommonComponents();
-    initMetadataComponents();
+    initMetadataComponents(null);
     LOG.info("Gravitino metadata environment is initialized.");
   }
 
@@ -610,6 +616,16 @@ public class GravitinoEnv {
     return idGenerator;
   }
 
+  /** Returns the core glossary definition manager. */
+  public GlossaryManager glossaryManager() {
+    return glossaryManager;
+  }
+
+  /** Returns the core Knowledge Base Article manager. */
+  public ArticleManager articleManager() {
+    return articleManager;
+  }
+
   /**
    * Get the CatalogManager associated with the Gravitino environment.
    *
@@ -936,7 +952,7 @@ public class GravitinoEnv {
     metricsSystem.register(new JVMMetricsSource());
   }
 
-  private MetadataOperations initMetadataComponents() {
+  private MetadataOperations initMetadataComponents(@Nullable EventBus articleEventBus) {
     initEntityStoreAndCatalogManager();
 
     this.metalakeManager = new MetalakeManager(entityStore, idGenerator, catalogManager);
@@ -966,6 +982,15 @@ public class GravitinoEnv {
 
     this.internalTagDispatcher = new TagManager(idGenerator, entityStore);
     this.internalPolicyDispatcher = new PolicyManager(idGenerator, entityStore);
+    this.glossaryManager =
+        new GlossaryManager(
+            idGenerator, config.get(Configs.ENABLE_AUTHORIZATION), TermPublicationPolicy.load());
+    this.articleManager =
+        ArticleManager.withEventBus(
+            idGenerator,
+            config.get(Configs.KB_ARTICLE_MAX_BODY_BYTES),
+            config.get(Configs.ENABLE_AUTHORIZATION),
+            articleEventBus);
     this.domainManager = new DomainManager(idGenerator, entityStore);
     this.internalDomainDispatcher = new DomainNormalizeDispatcher(domainManager);
 
@@ -1090,7 +1115,7 @@ public class GravitinoEnv {
   }
 
   private void initGravitinoServerComponents() {
-    MetadataOperations metadataOperations = initMetadataComponents();
+    MetadataOperations metadataOperations = initMetadataComponents(eventBus);
     initPublicMetadataDispatchers(metadataOperations);
 
     this.auxServiceManager = new AuxiliaryServiceManager();

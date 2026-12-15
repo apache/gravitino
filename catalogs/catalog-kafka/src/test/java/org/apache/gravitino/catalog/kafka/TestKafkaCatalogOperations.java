@@ -40,6 +40,7 @@ import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_JDBC_BACKEND_WAIT_M
 import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_STORE;
 import static org.apache.gravitino.Configs.ENTITY_STORE;
 import static org.apache.gravitino.Configs.RELATIONAL_ENTITY_STORE;
+import static org.apache.gravitino.Configs.SEMANTIC_MODEL_VERSION_RETENTION_COUNT;
 import static org.apache.gravitino.Configs.STORE_DELETE_AFTER_TIME;
 import static org.apache.gravitino.Configs.STORE_TRANSACTION_MAX_SKEW_TIME;
 import static org.apache.gravitino.Configs.VERSION_RETENTION_COUNT;
@@ -58,6 +59,7 @@ import com.google.common.collect.ImmutableMap;
 import java.io.File;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import javax.servlet.http.HttpServletRequest;
@@ -100,6 +102,7 @@ import org.apache.gravitino.utils.ThrowableFunction;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.ListTopicsResult;
 import org.apache.kafka.common.KafkaFuture;
+import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.errors.InvalidPartitionsException;
 import org.junit.jupiter.api.AfterAll;
@@ -155,13 +158,26 @@ public class TestKafkaCatalogOperations extends KafkaClusterEmbedded {
           throw new UnsupportedOperationException("Does not support model version properties");
         }
       };
+  // initialize() sets Kafka client JVM defaults, so restore them for the other tests in this JVM.
+  private static final String[] KAFKA_JVM_PROPERTIES = {
+    AbstractConfig.AUTOMATIC_CONFIG_PROVIDERS_PROPERTY,
+    KafkaCatalogOperations.OAUTHBEARER_ALLOWED_URLS_PROPERTY
+  };
   private static EntityStore store;
   private static IdGenerator idGenerator;
   private static CatalogEntity kafkaCatalogEntity;
   private static KafkaCatalogOperations kafkaCatalogOperations;
 
+  private static final Map<String, String> savedKafkaJvmProperties = new HashMap<>();
+
   @BeforeAll
   public static void setUp() throws IOException, IllegalAccessException {
+    for (String property : KAFKA_JVM_PROPERTIES) {
+      String value = System.getProperty(property);
+      if (value != null) {
+        savedKafkaJvmProperties.put(property, value);
+      }
+    }
     Config config = Mockito.mock(Config.class);
     Mockito.when(config.get(STORE_TRANSACTION_MAX_SKEW_TIME)).thenReturn(1000L);
     Mockito.when(config.get(STORE_DELETE_AFTER_TIME)).thenReturn(20 * 60 * 1000L);
@@ -183,6 +199,7 @@ public class TestKafkaCatalogOperations extends KafkaClusterEmbedded {
     f.deleteOnExit();
 
     when(config.get(VERSION_RETENTION_COUNT)).thenReturn(1L);
+    when(config.get(SEMANTIC_MODEL_VERSION_RETENTION_COUNT)).thenReturn(100L);
     when(config.get(STORE_TRANSACTION_MAX_SKEW_TIME)).thenReturn(1000L);
     when(config.get(STORE_DELETE_AFTER_TIME)).thenReturn(20 * 60 * 1000L);
     when(config.get(ENTITY_CHANGE_LOG_POLL_INTERVAL_SECS)).thenReturn(3L);
@@ -245,6 +262,14 @@ public class TestKafkaCatalogOperations extends KafkaClusterEmbedded {
 
   @AfterAll
   public static void tearDown() throws IOException {
+    for (String property : KAFKA_JVM_PROPERTIES) {
+      String value = savedKafkaJvmProperties.get(property);
+      if (value == null) {
+        System.clearProperty(property);
+      } else {
+        System.setProperty(property, value);
+      }
+    }
     if (store != null) {
       store.close();
       FileUtils.deleteQuietly(FileUtils.getFile(H2_FILE));

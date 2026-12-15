@@ -99,6 +99,18 @@ Pull request tests run with GitHub Actions in your fork, not in `apache/gravitin
 3. Open the pull request. Its **Fork CI** check verifies the suite jobs and the exact tested head, base branch and base SHA. A pre-PR run is accepted only if its inferred base matches the PR. After retargeting a PR, push again or ask a committer for a trusted run. The separate **ASF Allowlist Check** scans the PR's workflow YAML using reviewed upstream code.
 4. Keep your branch up to date before merging. Strict branch protection requires an up-to-date branch. If the base changes, update your branch and run CI again. The **Fork CI** check can stay green after the base branch moves on; strict branch protection, not the check, blocks the merge until the branch is updated.
 
+### Warming the Gradle cache in your fork
+
+**Warm Gradle cache** builds the same distribution used by the integration tests and compiles the Spark 3.5 test sources for Scala 2.13. It also resolves external dependencies across the modules, excluding the historical Lance Spark bundles. Before publishing the cache, it repeats these tasks offline from a clean checkout with only the Gradle dependency and wrapper directories and an empty local Maven repository. Changes to Gradle build inputs or the warm-up recipe generate a new key.
+
+Sync your fork's default branch, then open **Actions → Warm Gradle cache** in your fork. Enable the workflow if prompted. It checks daily. To warm immediately, select **Run workflow**. Select the default branch to warm upstream `main` for all branches. The warm-up skips rebuilding an exact verified key. For a new key, a fresh runner downloads the dependencies again so obsolete versions from earlier archives do not accumulate. This increases download traffic when generating a new archive. A manual run also restores that archive on a second runner and builds offline. [GitHub's workflow enablement guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
+
+Selecting a PR branch verifies that branch's commit. Any cache it saves is scoped to that branch. Fork CI computes its key after merging the commit into the upstream target. If the merge changes any hashed build input, the branch archive is only a best-effort seed and Gradle may need to download dependencies. To get an exact hit, update the PR branch with its target, warm it, and rerun Fork CI while the build inputs still match.
+
+Fork CI checks for an exact verified cache on the PR branch and the fork's default branch. On a hit, it skips the setup-java cache to avoid transferring the same dependencies twice. Each fresh runner regenerates Gradle transforms and other derived files, which can add build time. On a miss, Fork CI tries its normal exact setup-java cache, then a verified cache for the runner OS and architecture, then a default-branch setup-java cache. The job log shows which archive was restored.
+
+Check **Actions → Caches** for storage usage. Verified and older entries may coexist until GitHub evicts the least recently accessed entries. [GitHub's cache limits and eviction policy](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy)
+
 ### Running Fork CI again
 
 `apache/gravitino` cannot start or cancel runs in your fork, so you control Fork CI from your fork. To run CI again without changing code, use any of these:
