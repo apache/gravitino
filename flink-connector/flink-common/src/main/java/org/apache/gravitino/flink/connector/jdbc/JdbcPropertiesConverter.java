@@ -35,7 +35,10 @@ import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 public abstract class JdbcPropertiesConverter
     implements CatalogPropertiesConverter, SchemaAndTablePropertiesConverter {
 
-  private static final Pattern jdbcUrlPattern = Pattern.compile("(jdbc:\\w+://[^:/]+(?::\\d+)?)");
+  // Match bracketed IPv6 before trying the ordinary hostname and optional port.
+  private static final Pattern jdbcUrlPattern =
+      Pattern.compile(
+          "(jdbc:\\w+://(?:\\[[0-9A-Fa-f:.]+(?:%[0-9A-Za-z_.~-]+)?\\]|[^:/]+)(?::\\d+)?)");
 
   // Group 1 is the URL up to the authority, group 2 the optional query parameters.
   private static final Pattern jdbcBaseUrlPattern =
