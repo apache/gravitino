@@ -322,6 +322,17 @@ public class TestTagOperations extends BaseOperationsTest {
   }
 
   @Test
+  void testAddPolicyForTagWithoutRequestBody() {
+    try (Response response =
+        target(tagPath(metalake) + "/tag1/policies/policy1")
+            .request("application/vnd.gravitino.v1+json")
+            .post(Entity.json(""))) {
+      assertNullRequestBodyRejected(response);
+    }
+    Mockito.verifyNoInteractions(tagManager);
+  }
+
+  @Test
   public void testAddPolicyForTagAlreadyAssociated() {
     String tagName = "tag1";
     String policyName = "policy1";

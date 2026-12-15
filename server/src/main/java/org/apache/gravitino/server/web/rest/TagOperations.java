@@ -426,10 +426,9 @@ public class TagOperations {
           httpRequest,
           () -> {
             checkVisibleTag(metalake, tagName);
-            PolicyTagAddRequest effectiveRequest =
-                request == null ? new PolicyTagAddRequest() : request;
-            effectiveRequest.validate();
-            PolicyAssociationSelector selector = effectiveRequest.selector();
+            Preconditions.checkArgument(request != null, "Request body cannot be null");
+            request.validate();
+            PolicyAssociationSelector selector = request.selector();
             tagDispatcher.addPolicyForTag(metalake, tagName, policyName, selector);
             return Utils.ok(
                 new PolicyTagAssociationResponse(
