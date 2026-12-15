@@ -22,7 +22,6 @@ package org.apache.gravitino.server.web.rest;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import com.google.common.base.Preconditions;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -394,23 +393,41 @@ public class ArticleOperations {
       @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
       @PathParam("article") String article,
       @QueryParam("limit") @DefaultValue("20") String limit,
-      @QueryParam("cursor") @Nullable String cursor) {
+      @QueryParam("offset") @DefaultValue("0") String offset) {
     return execute(
         OperationType.LIST,
         metalake,
         article,
         () -> {
           var page =
-              manager.listTermNamesForEdit(metalake, article, Integer.parseInt(limit), cursor);
-          Map<String, Object> result = new HashMap<>();
-          result.put("code", 0);
-          result.put("names", page.names());
-          result.put("hasMore", page.nextCursor() != null);
-          if (page.nextCursor() != null) {
-            result.put("nextCursor", page.nextCursor());
-          }
-          return Utils.ok(result);
+              manager.listTermNamesForEdit(
+                  metalake, article, Integer.parseInt(limit), Integer.parseInt(offset));
+          return Utils.ok(Map.of("code", 0, "names", page.names(), "hasMore", page.hasMore()));
         });
+  }
+
+  /** Lists all live bound asset identifiers for the Article editor. */
+  @GET
+  @Path("{article}/objects/identifiers")
+  @Timed(
+      name = "list-article-object-identifiers." + MetricNames.HTTP_PROCESS_DURATION,
+      absolute = true)
+  @ResponseMetered(name = "list-article-object-identifiers", absolute = true)
+  @AuthorizationExpression(expression = "")
+  public Response listAssetIdentifiersForEdit(
+      @PathParam("metalake") @AuthorizationMetadata(type = EntityType.METALAKE) String metalake,
+      @PathParam("article") String article,
+      @QueryParam("limit") @DefaultValue("20") String limit,
+      @QueryParam("offset") @DefaultValue("0") String offset) {
+    return execute(
+        OperationType.LIST,
+        metalake,
+        article,
+        () ->
+            Utils.ok(
+                new ArticleAssetBindingsResponse(
+                    manager.listAssetIdentifiersForEdit(
+                        metalake, article, Integer.parseInt(limit), Integer.parseInt(offset)))));
   }
 
   /**

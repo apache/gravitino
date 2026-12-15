@@ -86,7 +86,7 @@ public interface GlossaryTermRevisionMapper {
       method = "updateRevisionHead")
   void updateRevisionHead(Head head);
 
-  /** Appends the proposed or published content; subsequent decisions only change lifecycle. */
+  /** Appends the proposed or published definition. */
   @InsertProvider(
       type = GlossaryTermRevisionSQLProviderFactory.class,
       method = "insertTermRevision")
@@ -128,14 +128,15 @@ public interface GlossaryTermRevisionMapper {
       @Param("revisionId") long revisionId,
       @Param("snapshot") String snapshot);
 
-  /** Records the decision without replacing the snapshot. */
+  /** Records the decision and, when supplied, the snapshot with its materialized live version. */
   @UpdateProvider(
       type = GlossaryTermRevisionSQLProviderFactory.class,
       method = "updateRevisionLifecycle")
   void updateRevisionLifecycle(
       @Param("termId") long termId,
       @Param("revisionId") long revisionId,
-      @Param("state") String state);
+      @Param("state") String state,
+      @Param("publishedSnapshot") @Nullable String publishedSnapshot);
 
   /** Removes one collected identity's snapshots. */
   @DeleteProvider(
