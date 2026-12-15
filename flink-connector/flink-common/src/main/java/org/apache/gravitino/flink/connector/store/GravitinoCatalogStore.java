@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.flink.connector.store;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -56,22 +57,35 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
   private final GravitinoCatalogManager gravitinoCatalogManager;
   @Nullable private final CatalogManagerHold managerHold;
   @Nullable private final CatalogManagerBinding managerBinding;
+  @Nullable private final WeakReference<ClassLoader> sessionClassLoader;
   private final AtomicBoolean released = new AtomicBoolean(false);
 
   public GravitinoCatalogStore(GravitinoCatalogManager catalogManager) {
     this.gravitinoCatalogManager = catalogManager;
     this.managerHold = null;
     this.managerBinding = CatalogManagerBinding.forManager(catalogManager);
+    this.sessionClassLoader = null;
   }
 
   /**
    * Creates a store that holds the manager for the settings while the store is reachable, until
    * {@link #releaseManager()} is called. Flink can discard a store without closing its factory.
    */
-  GravitinoCatalogStore(CatalogManagerSettings settings) {
+  GravitinoCatalogStore(CatalogManagerSettings settings, @Nullable ClassLoader sessionClassLoader) {
     this.managerHold = CatalogManagerHold.acquire(this, settings);
     this.gravitinoCatalogManager = managerHold.manager();
     this.managerBinding = CatalogManagerBinding.forManager(gravitinoCatalogManager);
+    this.sessionClassLoader =
+        sessionClassLoader == null ? null : new WeakReference<>(sessionClassLoader);
+  }
+
+  @Override
+  public void close() throws CatalogException {
+    try {
+      super.close();
+    } finally {
+      releaseManager();
+    }
   }
 
   /** Releases the manager hold that this store acquired, if any. Later calls do nothing. */
@@ -83,9 +97,19 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     }
   }
 
+  /**
+   * Records a pending store binding for the given catalog name without expected descriptor options.
+   * Used by {@link GravitinoSessionCatalogStore} when {@code ALTER CATALOG} converts a session
+   * catalog into a Gravitino-managed catalog.
+   */
+  void recordPendingBindingForCatalog(String catalogName) {
+    recordPendingBinding(catalogName, null);
+  }
+
   @Override
   public void storeCatalog(String catalogName, CatalogDescriptor descriptor)
       throws CatalogException {
+    boolean fromPriorContains = CatalogManagerBinding.hasPendingStoreBinding(this, catalogName);
     CatalogManagerBinding.clearPendingStoreBinding();
     Configuration configuration = descriptor.getConfiguration();
     Map<String, String> gravitino = configuration.toMap();
@@ -99,7 +123,9 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
           null,
           catalogFactory.gravitinoCatalogProvider(),
           gravitinoProperties);
-      recordPendingBinding(catalogName, configuration.toMap());
+      if (fromPriorContains) {
+        recordPendingBinding(catalogName, configuration.toMap());
+      }
     } finally {
       CatalogManagerHold.keepAlive(this);
     }
@@ -171,10 +197,13 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
 
   @Override
   public boolean contains(String catalogName) throws CatalogException {
+    boolean fromPriorGetCatalog = CatalogManagerBinding.hasPendingStoreBinding(this, catalogName);
     CatalogManagerBinding.clearPendingStoreBinding();
     try {
       boolean exists = gravitinoCatalogManager.contains(catalogName);
-      recordPendingBinding(catalogName, null);
+      if (!exists || fromPriorGetCatalog) {
+        recordPendingBinding(catalogName, null);
+      }
       return exists;
     } finally {
       CatalogManagerHold.keepAlive(this);
@@ -299,8 +328,9 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
   private void recordPendingBinding(
       String catalogName, @Nullable Map<String, String> descriptorOptions) {
     if (managerBinding != null && !released.get()) {
+      ClassLoader classLoader = sessionClassLoader == null ? null : sessionClassLoader.get();
       CatalogManagerBinding.recordPendingStoreBinding(
-          this, released, catalogName, managerBinding, descriptorOptions);
+          this, released, classLoader, catalogName, managerBinding, descriptorOptions);
     }
   }
 

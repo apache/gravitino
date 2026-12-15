@@ -119,7 +119,9 @@ public abstract class BaseCatalog extends AbstractCatalog {
 
   @Nullable private volatile CatalogManagerBinding storeBinding;
   @Nullable private volatile CatalogManagerHold managerHold;
+  @Nullable private CatalogManagerHold openingHold;
   @Nullable private GravitinoCatalogManager.ConfigurationBinding managerBinding;
+  private boolean opening;
   private boolean opened;
   private volatile boolean closed;
   private volatile LoadedCatalog loadedCatalog;
@@ -181,26 +183,37 @@ public abstract class BaseCatalog extends AbstractCatalog {
   @Override
   public synchronized void open() throws CatalogException {
     boolean newHold = managerHold == null;
-    closed = false;
+    opening = true;
     try {
       if (newHold) {
-        managerHold = bindManager(false);
+        openingHold = bindManager(false);
       }
       openCatalog();
+      if (newHold) {
+        managerHold = openingHold;
+        openingHold = null;
+      }
       opened = true;
+      closed = false;
     } catch (RuntimeException | Error failure) {
+      loadedCatalog = null;
       closed = !opened;
       if (newHold) {
-        try {
-          releaseManagerHold();
-        } catch (RuntimeException | Error cleanupFailure) {
-          if (cleanupFailure != failure) {
-            failure.addSuppressed(cleanupFailure);
+        CatalogManagerHold hold = openingHold;
+        openingHold = null;
+        if (hold != null) {
+          try {
+            hold.close();
+          } catch (RuntimeException | Error cleanupFailure) {
+            if (cleanupFailure != failure) {
+              failure.addSuppressed(cleanupFailure);
+            }
           }
         }
       }
       throw failure;
     } finally {
+      opening = false;
       CatalogManagerHold.keepAlive(this);
     }
   }
@@ -1398,6 +1411,7 @@ public abstract class BaseCatalog extends AbstractCatalog {
     LoadedCatalog loaded = loadedCatalog;
     if (loaded == null || loaded.manager != manager) {
       synchronized (this) {
+        manager = managerForCatalogLocked();
         loaded = loadedCatalog;
         if (loaded == null || loaded.manager != manager) {
           loaded = new LoadedCatalog(manager, manager.getGravitinoCatalogInfo(getName()));
@@ -1422,26 +1436,33 @@ public abstract class BaseCatalog extends AbstractCatalog {
 
   private GravitinoCatalogManager managerForCatalog() {
     CatalogManagerHold hold = managerHold;
-    Preconditions.checkState(!closed, "Catalog %s is closed", getName());
-    if (hold != null) {
+    if (hold != null && !closed) {
       return hold.manager();
     }
     synchronized (this) {
-      Preconditions.checkState(!closed, "Catalog %s is closed", getName());
-      hold = managerHold;
-      if (hold == null && opened) {
-        // A native-only open can precede installation of the Gravitino catalog store.
-        hold = bindManager(true);
-        managerHold = hold;
-      }
-      if (hold != null) {
-        return hold.manager();
-      }
-      CatalogManagerBinding binding = storeBinding;
-      return binding == null
-          ? GravitinoCatalogManager.get()
-          : GravitinoCatalogManager.registeredFor(binding);
+      return managerForCatalogLocked();
     }
+  }
+
+  /** Must be called with {@code this} monitor held. */
+  private GravitinoCatalogManager managerForCatalogLocked() {
+    Preconditions.checkState(!closed || opening, "Catalog %s is closed", getName());
+    if (opening && openingHold != null) {
+      return openingHold.manager();
+    }
+    CatalogManagerHold hold = managerHold;
+    if (hold == null && opened) {
+      // A native-only open can precede installation of the Gravitino catalog store.
+      hold = bindManager(true);
+      managerHold = hold;
+    }
+    if (hold != null) {
+      return hold.manager();
+    }
+    CatalogManagerBinding binding = storeBinding;
+    return binding == null
+        ? GravitinoCatalogManager.get()
+        : GravitinoCatalogManager.registeredFor(binding);
   }
 
   @Nullable

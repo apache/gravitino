@@ -95,6 +95,7 @@ public class GravitinoCatalogManagerIT22 extends GravitinoCatalogManagerIT {
       throws Exception {
     client.createMetalake(newMetalake, "", Map.of());
     SessionHandle working = openSession();
+    GravitinoCatalogManager original = GravitinoCatalogManager.get();
     try {
       // Flink fails the session after it opened the store factory, and abandons the store
       // without closing it.
@@ -107,9 +108,20 @@ public class GravitinoCatalogManagerIT22 extends GravitinoCatalogManagerIT {
     }
 
     // The abandoned store may still hold the original manager. A session on another metalake
-    // opens immediately anyway.
-    closeSession(
-        openSession(Map.of("table.catalog-store.gravitino.gravitino.metalake", newMetalake)));
+    // opens immediately anyway and registers its own manager.
+    SessionHandle retry =
+        openSession(Map.of("table.catalog-store.gravitino.gravitino.metalake", newMetalake));
+    try {
+      try {
+        assertNotSame(original, GravitinoCatalogManager.get());
+      } catch (IllegalStateException ambiguous) {
+        assertTrue(
+            ambiguous.getMessage().contains("Multiple GravitinoCatalogManagers are registered"),
+            ambiguous::getMessage);
+      }
+    } finally {
+      closeSession(retry);
+    }
 
     await()
         .atMost(Duration.ofSeconds(30))

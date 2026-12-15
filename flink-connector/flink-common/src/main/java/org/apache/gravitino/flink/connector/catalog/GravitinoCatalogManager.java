@@ -115,7 +115,13 @@ public class GravitinoCatalogManager {
     try {
       this.metalake = gravitinoClient.loadMetalake(configurationBinding.settings.metalake());
     } catch (RuntimeException | Error failure) {
-      gravitinoClient.close();
+      try {
+        gravitinoClient.close();
+      } catch (RuntimeException | Error cleanupFailure) {
+        if (cleanupFailure != failure) {
+          failure.addSuppressed(cleanupFailure);
+        }
+      }
       throw failure;
     }
   }
@@ -297,7 +303,18 @@ public class GravitinoCatalogManager {
       }
       registered.holders++;
     }
-    built.gravitinoClient.close();
+    try {
+      built.gravitinoClient.close();
+    } catch (RuntimeException | Error failure) {
+      try {
+        registered.close();
+      } catch (RuntimeException | Error cleanupFailure) {
+        if (cleanupFailure != failure) {
+          failure.addSuppressed(cleanupFailure);
+        }
+      }
+      throw failure;
+    }
     return registered;
   }
 
@@ -403,7 +420,14 @@ public class GravitinoCatalogManager {
       return findRegistered(pinnedBinding::equals, () -> keyOf(pinnedBinding.settings));
     }
     CatalogManagerSettings settings = storeBinding.settings();
-    return findRegistered(binding -> binding.settings.equals(settings), () -> keyOf(settings));
+    boolean hasMatchingSettings =
+        MANAGERS.values().stream()
+            .anyMatch(manager -> manager.key.binding.settings.equals(settings));
+    if (!hasMatchingSettings) {
+      return null;
+    }
+    ManagerKey callerKey = keyOf(settings);
+    return findRegistered(callerKey.binding::equals, () -> callerKey);
   }
 
   /**

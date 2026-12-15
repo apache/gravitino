@@ -72,7 +72,13 @@ public final class CatalogManagerHold extends FinalizablePhantomReference<Object
     try {
       return register(owner, manager);
     } catch (RuntimeException | Error failure) {
-      manager.close();
+      try {
+        manager.close();
+      } catch (RuntimeException | Error cleanupFailure) {
+        if (cleanupFailure != failure) {
+          failure.addSuppressed(cleanupFailure);
+        }
+      }
       throw failure;
     }
   }

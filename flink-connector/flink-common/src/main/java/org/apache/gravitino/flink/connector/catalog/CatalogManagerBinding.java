@@ -21,8 +21,11 @@ package org.apache.gravitino.flink.connector.catalog;
 
 import com.google.common.base.Preconditions;
 import java.lang.ref.WeakReference;
-import java.util.HashMap;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.Nullable;
 import org.apache.flink.annotation.Internal;
@@ -84,6 +87,7 @@ public final class CatalogManagerBinding {
    *
    * @param store the catalog store that supplied or checked the catalog
    * @param released flag set to {@code true} once the store releases its manager
+   * @param sessionClassLoader the class loader of the session that opened the store, or null
    * @param catalogName the catalog name
    * @param binding the immutable manager binding of the store
    * @param descriptorOptions descriptor options (may include {@code type}), or null if unavailable
@@ -91,6 +95,7 @@ public final class CatalogManagerBinding {
   public static void recordPendingStoreBinding(
       Object store,
       AtomicBoolean released,
+      @Nullable ClassLoader sessionClassLoader,
       String catalogName,
       CatalogManagerBinding binding,
       @Nullable Map<String, String> descriptorOptions) {
@@ -98,13 +103,27 @@ public final class CatalogManagerBinding {
     Preconditions.checkNotNull(released, "Released flag cannot be null");
     Preconditions.checkNotNull(catalogName, "Catalog name cannot be null");
     Preconditions.checkNotNull(binding, "CatalogManagerBinding cannot be null");
-    Map<String, String> expectedOptions = null;
-    if (descriptorOptions != null) {
-      expectedOptions = new HashMap<>(descriptorOptions);
-      expectedOptions.remove(CommonCatalogOptions.CATALOG_TYPE.key());
-    }
+    byte[] expectedOptionsDigest =
+        descriptorOptions == null ? null : digestOptions(descriptorOptions);
     PENDING_STORE_BINDING.set(
-        new PendingStoreBinding(store, released, catalogName, binding, expectedOptions));
+        new PendingStoreBinding(
+            store, released, sessionClassLoader, catalogName, binding, expectedOptionsDigest));
+  }
+
+  /**
+   * Returns whether the current thread already holds an active pending binding for the given store
+   * and catalog name.
+   *
+   * @param store the catalog store
+   * @param catalogName the catalog name
+   * @return true if an active pending binding matches the store and catalog name
+   */
+  public static boolean hasPendingStoreBinding(Object store, String catalogName) {
+    PendingStoreBinding pending = PENDING_STORE_BINDING.get();
+    return pending != null
+        && pending.store.get() == store
+        && !pending.released.get()
+        && pending.catalogName.equals(catalogName);
   }
 
   /** Clears any pending store binding recorded on the current thread. */
@@ -166,24 +185,64 @@ public final class CatalogManagerBinding {
     return "CatalogManagerBinding{settings=" + settings + "}";
   }
 
+  private static byte[] digestOptions(Map<String, String> options) {
+    MessageDigest digest;
+    try {
+      digest = MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 MessageDigest is unavailable", e);
+    }
+    TreeMap<String, String> sorted = new TreeMap<>();
+    for (Map.Entry<String, String> entry : options.entrySet()) {
+      String key = entry.getKey();
+      if (key != null && !CommonCatalogOptions.CATALOG_TYPE.key().equals(key)) {
+        sorted.put(key, entry.getValue());
+      }
+    }
+    for (Map.Entry<String, String> entry : sorted.entrySet()) {
+      updateField(digest, entry.getKey());
+      updateField(digest, entry.getValue());
+    }
+    return digest.digest();
+  }
+
+  private static void updateField(MessageDigest digest, @Nullable String value) {
+    if (value == null) {
+      digest.update((byte) 0);
+      return;
+    }
+    digest.update((byte) 1);
+    byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+    int len = bytes.length;
+    digest.update((byte) (len >>> 24));
+    digest.update((byte) (len >>> 16));
+    digest.update((byte) (len >>> 8));
+    digest.update((byte) len);
+    digest.update(bytes);
+  }
+
   private static final class PendingStoreBinding {
     private final WeakReference<Object> store;
     private final AtomicBoolean released;
+    @Nullable private final WeakReference<ClassLoader> sessionClassLoader;
     private final String catalogName;
     private final CatalogManagerBinding binding;
-    @Nullable private final Map<String, String> expectedOptions;
+    @Nullable private final byte[] expectedOptionsDigest;
 
     private PendingStoreBinding(
         Object store,
         AtomicBoolean released,
+        @Nullable ClassLoader sessionClassLoader,
         String catalogName,
         CatalogManagerBinding binding,
-        @Nullable Map<String, String> expectedOptions) {
+        @Nullable byte[] expectedOptionsDigest) {
       this.store = new WeakReference<>(store);
       this.released = released;
+      this.sessionClassLoader =
+          sessionClassLoader == null ? null : new WeakReference<>(sessionClassLoader);
       this.catalogName = catalogName;
       this.binding = binding;
-      this.expectedOptions = expectedOptions;
+      this.expectedOptionsDigest = expectedOptionsDigest;
     }
 
     private boolean matches(CatalogFactory.Context context) {
@@ -197,10 +256,16 @@ public final class CatalogManagerBinding {
       if (!catalogName.equals(context.getName())) {
         return false;
       }
-      if (expectedOptions != null) {
-        return expectedOptions.equals(context.getOptions());
+      if (sessionClassLoader != null) {
+        ClassLoader expectedClassLoader = sessionClassLoader.get();
+        if (expectedClassLoader == null || expectedClassLoader != context.getClassLoader()) {
+          return false;
+        }
       }
-      return CatalogManagerSettings.isGravitinoCatalogStore(context.getConfiguration());
+      if (expectedOptionsDigest != null) {
+        return MessageDigest.isEqual(expectedOptionsDigest, digestOptions(context.getOptions()));
+      }
+      return true;
     }
   }
 }

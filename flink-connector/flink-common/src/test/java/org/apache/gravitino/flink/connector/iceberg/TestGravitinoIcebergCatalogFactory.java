@@ -33,6 +33,7 @@ import org.apache.flink.table.factories.FactoryUtil;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 import org.apache.gravitino.flink.connector.catalog.CatalogManagerBinding;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerHold;
 import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.iceberg.rest.auth.AuthProperties;
@@ -239,9 +240,11 @@ class TestGravitinoIcebergCatalogFactory {
     Map<String, String> descriptorOptions = new HashMap<>(options);
     descriptorOptions.put(
         CommonCatalogOptions.CATALOG_TYPE.key(), GravitinoIcebergCatalogFactoryOptions.IDENTIFIER);
+    Object store = new Object();
     CatalogManagerBinding.recordPendingStoreBinding(
-        new Object(),
+        store,
         new AtomicBoolean(false),
+        getClass().getClassLoader(),
         "iceberg_cat",
         CatalogManagerBinding.fromSettings(storeSettings),
         descriptorOptions);
@@ -259,7 +262,12 @@ class TestGravitinoIcebergCatalogFactory {
     CatalogFactory.Context context =
         new FactoryUtil.DefaultCatalogContext(
             "iceberg_cat", options, mutatedSession, getClass().getClassLoader());
-    capturingFactory.createCatalog(context);
+    try {
+      capturingFactory.createCatalog(context);
+    } finally {
+      CatalogManagerHold.keepAlive(store);
+      CatalogManagerBinding.clearPendingStoreBinding();
+    }
 
     Map<String, String> result = capturedIcebergProps.get();
     Assertions.assertNotNull(result);

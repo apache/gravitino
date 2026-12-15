@@ -181,10 +181,19 @@ public abstract class GravitinoCatalogManagerIT extends BaseIT {
     SessionHandle first = openSession();
     try {
       GravitinoCatalogManager manager = GravitinoCatalogManager.get();
-      closeSession(
+      SessionHandle second =
           openSession(
               Collections.singletonMap(
-                  "table.catalog-store.gravitino.gravitino.metalake", otherMetalake)));
+                  "table.catalog-store.gravitino.gravitino.metalake", otherMetalake));
+      try {
+        IllegalStateException ambiguous =
+            Assertions.assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+        Assertions.assertTrue(
+            ambiguous.getMessage().contains("Multiple GravitinoCatalogManagers are registered"),
+            ambiguous::getMessage);
+      } finally {
+        closeSession(second);
+      }
       Assertions.assertSame(manager, GravitinoCatalogManager.get());
     } finally {
       closeSession(first);

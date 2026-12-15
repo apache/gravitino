@@ -58,12 +58,12 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
   private CatalogStore catalogStore;
 
   @Override
-  public CatalogStore createCatalogStore() {
+  public synchronized CatalogStore createCatalogStore() {
     return catalogStore;
   }
 
   @Override
-  public void open(Context context) throws CatalogException {
+  public synchronized void open(Context context) throws CatalogException {
     FactoryUtil.FactoryHelper<CatalogStoreFactory> factoryHelper =
         createCatalogStoreFactoryHelper(this, context);
     factoryHelper.validate();
@@ -83,47 +83,86 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
 
     // Flink can abandon the factory without closing it if listener discovery fails. Check that
     // the factories are discoverable before taking a hold. Flink creates the listeners itself.
+    ReadableConfig sessionConfiguration = context.getConfiguration();
     List<String> listenerIdentifiers =
-        context
-            .getConfiguration()
-            .getOptional(TABLE_CATALOG_MODIFICATION_LISTENERS)
-            .orElse(Collections.emptyList());
+        sessionConfiguration == null
+            ? Collections.emptyList()
+            : sessionConfiguration
+                .getOptional(TABLE_CATALOG_MODIFICATION_LISTENERS)
+                .orElse(Collections.emptyList());
     for (String identifier : listenerIdentifiers) {
       FactoryUtil.discoverFactory(
           context.getClassLoader(), CatalogModificationListenerFactory.class, identifier);
     }
 
-    this.enableSessionCatalogSupport = sessionCatalogSupport;
-    this.gravitinoCatalogStore = new GravitinoCatalogStore(settings);
-    if (enableSessionCatalogSupport) {
-      this.memoryCatalogStore = new GenericInMemoryCatalogStore();
-      this.memoryCatalogStore.open();
-      if (!excludedCatalogs.isEmpty()) {
-        LOG.info(
-            "Catalogs {} are excluded from Gravitino in this session; only session catalogs "
-                + "can use these names.",
-            excludedCatalogs);
+    GravitinoCatalogStore store = new GravitinoCatalogStore(settings, context.getClassLoader());
+    try {
+      this.enableSessionCatalogSupport = sessionCatalogSupport;
+      this.gravitinoCatalogStore = store;
+      if (enableSessionCatalogSupport) {
+        this.memoryCatalogStore = new GenericInMemoryCatalogStore();
+        this.memoryCatalogStore.open();
+        if (!excludedCatalogs.isEmpty()) {
+          LOG.info(
+              "Catalogs {} are excluded from Gravitino in this session; only session catalogs "
+                  + "can use these names.",
+              excludedCatalogs);
+        }
+        if (sessionCatalogShadowing) {
+          LOG.info(
+              "Session catalog shadowing is enabled; session catalogs can use the names of "
+                  + "Gravitino catalogs that this session has not accessed.");
+        }
+        this.catalogStore =
+            new GravitinoSessionCatalogStore(
+                gravitinoCatalogStore,
+                memoryCatalogStore,
+                excludedCatalogs,
+                sessionCatalogShadowing);
+      } else {
+        this.catalogStore = gravitinoCatalogStore;
       }
-      if (sessionCatalogShadowing) {
-        LOG.info(
-            "Session catalog shadowing is enabled; session catalogs can use the names of "
-                + "Gravitino catalogs that this session has not accessed.");
+    } catch (RuntimeException | Error failure) {
+      this.gravitinoCatalogStore = null;
+      this.memoryCatalogStore = null;
+      this.catalogStore = null;
+      try {
+        store.releaseManager();
+      } catch (RuntimeException | Error cleanupFailure) {
+        if (cleanupFailure != failure) {
+          failure.addSuppressed(cleanupFailure);
+        }
       }
-      this.catalogStore =
-          new GravitinoSessionCatalogStore(
-              gravitinoCatalogStore, memoryCatalogStore, excludedCatalogs, sessionCatalogShadowing);
-    } else {
-      this.catalogStore = gravitinoCatalogStore;
+      throw failure;
     }
   }
 
   @Override
   public synchronized void close() throws CatalogException {
+    Throwable failure = null;
     if (gravitinoCatalogStore != null) {
-      gravitinoCatalogStore.releaseManager();
+      try {
+        gravitinoCatalogStore.releaseManager();
+      } catch (RuntimeException | Error e) {
+        failure = e;
+      }
     }
     if (memoryCatalogStore != null) {
-      memoryCatalogStore.close();
+      try {
+        memoryCatalogStore.close();
+      } catch (RuntimeException | Error e) {
+        if (failure == null) {
+          failure = e;
+        } else if (e != failure) {
+          failure.addSuppressed(e);
+        }
+      }
+    }
+    if (failure instanceof RuntimeException) {
+      throw (RuntimeException) failure;
+    }
+    if (failure instanceof Error) {
+      throw (Error) failure;
     }
   }
 
