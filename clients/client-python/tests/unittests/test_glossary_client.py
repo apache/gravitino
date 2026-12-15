@@ -476,7 +476,7 @@ class TestGlossaryClient(unittest.TestCase):
             lambda name: self.metalake.list_term_relations(
                 name, GlossaryOperations.RelationDirection.RELATED
             ),
-            lambda name: self.metalake.get_term_hierarchy(name),
+            self.metalake.get_term_hierarchy,
             self.metalake.list_term_revisions,
             lambda name: self.metalake.get_term_revision(name, 1),
         )

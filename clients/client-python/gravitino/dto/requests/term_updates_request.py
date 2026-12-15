@@ -45,75 +45,82 @@ class TermUpdatesRequest(RESTRequest):
         ),
     )
 
+    # Single-argument changes: change type -> (request type, attribute).
+    _SIMPLE_UPDATES = {
+        TermChange.Rename: (TermUpdateRequest.RenameTermRequest, "new_name"),
+        TermChange.UpdateDefinition: (
+            TermUpdateRequest.UpdateDefinitionRequest,
+            "new_definition",
+        ),
+        TermChange.SetStatus: (TermUpdateRequest.SetStatusRequest, "status"),
+        TermChange.AddSynonym: (TermUpdateRequest.AddSynonymRequest, "synonym"),
+        TermChange.RemoveSynonym: (
+            TermUpdateRequest.RemoveSynonymRequest,
+            "synonym",
+        ),
+        TermChange.AddDomain: (TermUpdateRequest.AddDomainRequest, "domain"),
+        TermChange.RemoveDomain: (TermUpdateRequest.RemoveDomainRequest, "domain"),
+        TermChange.AddBroader: (TermUpdateRequest.AddBroaderRequest, "broader"),
+        TermChange.RemoveBroader: (
+            TermUpdateRequest.RemoveBroaderRequest,
+            "broader",
+        ),
+        TermChange.AddRelated: (TermUpdateRequest.AddRelatedRequest, "related"),
+        TermChange.RemoveRelated: (
+            TermUpdateRequest.RemoveRelatedRequest,
+            "related",
+        ),
+        TermChange.AddContains: (TermUpdateRequest.AddContainsRequest, "contained"),
+        TermChange.RemoveContains: (
+            TermUpdateRequest.RemoveContainsRequest,
+            "contained",
+        ),
+        TermChange.SetReplacement: (
+            TermUpdateRequest.SetReplacementRequest,
+            "replacement",
+        ),
+        TermChange.ClearReplacement: (
+            TermUpdateRequest.ClearReplacementRequest,
+            "replacement",
+        ),
+        TermChange.SetSourceRef: (
+            TermUpdateRequest.SetSourceRefRequest,
+            "source_ref",
+        ),
+        TermChange.RemoveProperty: (
+            TermUpdateRequest.RemovePropertyRequest,
+            "property_name",
+        ),
+    }
+
+    @staticmethod
+    def _to_update(change: TermChangeVariant) -> TermUpdateRequestBase:
+        simple = TermUpdatesRequest._SIMPLE_UPDATES.get(type(change))
+        if simple is not None:
+            request_type, attribute = simple
+            return request_type(getattr(change, attribute))
+        if isinstance(change, TermChange.UpdateLinks):
+            return TermUpdateRequest.UpdateLinksRequest(
+                [TermLinkDTO(link.url, link.label) for link in change.links]
+            )
+        if isinstance(change, TermChange.SetProperty):
+            return TermUpdateRequest.SetPropertyRequest(
+                change.property_name, change.value
+            )
+        raise IllegalArgumentException(
+            f"Unsupported term change: {type(change).__name__}"
+        )
+
     @staticmethod
     def from_changes(
         changes: tuple[TermChangeVariant, ...],
         expected_revision: Optional[str] = None,
     ) -> "TermUpdatesRequest":
         """Build an updates request from API term changes."""
-        updates: list[TermUpdateRequestBase] = []
-        for change in changes:
-            if isinstance(change, TermChange.Rename):
-                updates.append(TermUpdateRequest.RenameTermRequest(change.new_name))
-            elif isinstance(change, TermChange.UpdateDefinition):
-                updates.append(
-                    TermUpdateRequest.UpdateDefinitionRequest(change.new_definition)
-                )
-            elif isinstance(change, TermChange.SetStatus):
-                updates.append(TermUpdateRequest.SetStatusRequest(change.status))
-            elif isinstance(change, TermChange.AddSynonym):
-                updates.append(TermUpdateRequest.AddSynonymRequest(change.synonym))
-            elif isinstance(change, TermChange.RemoveSynonym):
-                updates.append(TermUpdateRequest.RemoveSynonymRequest(change.synonym))
-            elif isinstance(change, TermChange.AddDomain):
-                updates.append(TermUpdateRequest.AddDomainRequest(change.domain))
-            elif isinstance(change, TermChange.RemoveDomain):
-                updates.append(TermUpdateRequest.RemoveDomainRequest(change.domain))
-            elif isinstance(change, TermChange.AddBroader):
-                updates.append(TermUpdateRequest.AddBroaderRequest(change.broader))
-            elif isinstance(change, TermChange.RemoveBroader):
-                updates.append(TermUpdateRequest.RemoveBroaderRequest(change.broader))
-            elif isinstance(change, TermChange.AddRelated):
-                updates.append(TermUpdateRequest.AddRelatedRequest(change.related))
-            elif isinstance(change, TermChange.RemoveRelated):
-                updates.append(TermUpdateRequest.RemoveRelatedRequest(change.related))
-            elif isinstance(change, TermChange.AddContains):
-                updates.append(TermUpdateRequest.AddContainsRequest(change.contained))
-            elif isinstance(change, TermChange.RemoveContains):
-                updates.append(
-                    TermUpdateRequest.RemoveContainsRequest(change.contained)
-                )
-            elif isinstance(change, TermChange.SetReplacement):
-                updates.append(
-                    TermUpdateRequest.SetReplacementRequest(change.replacement)
-                )
-            elif isinstance(change, TermChange.ClearReplacement):
-                updates.append(
-                    TermUpdateRequest.ClearReplacementRequest(change.replacement)
-                )
-            elif isinstance(change, TermChange.UpdateLinks):
-                updates.append(
-                    TermUpdateRequest.UpdateLinksRequest(
-                        [TermLinkDTO(link.url, link.label) for link in change.links]
-                    )
-                )
-            elif isinstance(change, TermChange.SetSourceRef):
-                updates.append(TermUpdateRequest.SetSourceRefRequest(change.source_ref))
-            elif isinstance(change, TermChange.SetProperty):
-                updates.append(
-                    TermUpdateRequest.SetPropertyRequest(
-                        change.property_name, change.value
-                    )
-                )
-            elif isinstance(change, TermChange.RemoveProperty):
-                updates.append(
-                    TermUpdateRequest.RemovePropertyRequest(change.property_name)
-                )
-            else:
-                raise IllegalArgumentException(
-                    f"Unsupported term change: {type(change).__name__}"
-                )
-        return TermUpdatesRequest(updates, expected_revision)
+        return TermUpdatesRequest(
+            [TermUpdatesRequest._to_update(change) for change in changes],
+            expected_revision,
+        )
 
     def validate(self) -> None:
         Precondition.check_argument(
