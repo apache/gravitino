@@ -24,6 +24,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network.Ipam.Config;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import java.io.Closeable;
@@ -41,6 +42,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -109,6 +111,12 @@ public class ContainerSuite implements Closeable {
    */
   private static volatile HiveContainer hiveContainerWithS3;
 
+  // The environment variables the running `hiveContainer` was started with.
+  private static volatile Map<String, String> hiveContainerEnv = ImmutableMap.of();
+
+  // The environment variables the running `hiveContainerWithS3` was started with.
+  private static volatile Map<String, String> hiveContainerWithS3Env = ImmutableMap.of();
+
   protected static final CloseableGroup closer = CloseableGroup.create();
 
   private static void initIfNecessary() {
@@ -148,49 +156,84 @@ public class ContainerSuite implements Closeable {
     return network;
   }
 
+  /**
+   * Starts the shared Hive container, or reuses the running one when it is still running with the
+   * same settings. Omitted settings count as their defaults, for example Hive 2 when no Hive
+   * version is given. A running container with other settings, for example another Hive version, is
+   * stopped and replaced, so test classes do not have to close the whole suite to switch versions.
+   *
+   * @param env the environment variables the Hive container needs
+   */
   public void startHiveContainer(Map<String, String> env) {
     ImmutableMap.Builder<String, String> builder = ImmutableMap.builder();
     builder.putAll(env);
     builder.put("HADOOP_USER_NAME", "anonymous");
+    Map<String, String> envVars = builder.build();
 
     ITUtils.cleanDisk();
-    if (hiveContainer == null) {
-      synchronized (ContainerSuite.class) {
-        if (hiveContainer == null) {
-          initIfNecessary();
-          // Start Hive container
-          HiveContainer.Builder hiveBuilder =
-              HiveContainer.builder()
-                  .withHostName("gravitino-ci-hive")
-                  .withEnvVars(builder.build())
-                  .withNetwork(network);
-          HiveContainer container = closer.register(hiveBuilder.build());
-          container.start();
-          hiveContainer = container;
-        }
+    synchronized (ContainerSuite.class) {
+      if (hiveContainer != null
+          && !canReuseHiveContainer(
+              hiveContainer.getContainer().isRunning(), hiveContainerEnv, envVars)) {
+        LOG.info(
+            "Replacing the Hive container started with {} by one with {}",
+            hiveContainerEnv,
+            envVars);
+        stopHiveContainer();
+      }
+
+      if (hiveContainer == null) {
+        initIfNecessary();
+        // The Hive container with S3 uses the same host name.
+        stopHiveContainerWithS3();
+        HiveContainer.Builder hiveBuilder =
+            HiveContainer.builder()
+                .withHostName("gravitino-ci-hive")
+                .withEnvVars(envVars)
+                .withNetwork(network);
+        HiveContainer container = closer.register(hiveBuilder.build());
+        container.start();
+        hiveContainer = container;
+        hiveContainerEnv = envVars;
       }
     }
   }
 
+  /**
+   * Starts the Hive container with S3 support, or reuses the running one if it is still running
+   * with the same settings, omitted settings counting as their defaults. Otherwise the running
+   * container is replaced, so a test class never inherits another class's storage settings.
+   *
+   * @param env the environment variables the Hive container needs
+   */
   public void startHiveContainerWithS3(Map<String, String> env) {
     ImmutableMap.Builder<String, String> builder = ImmutableMap.builder();
     builder.putAll(env);
     builder.put("HADOOP_USER_NAME", "anonymous");
+    Map<String, String> envVars = builder.build();
+
     ITUtils.cleanDisk();
-    if (hiveContainerWithS3 == null) {
-      synchronized (ContainerSuite.class) {
-        if (hiveContainerWithS3 == null) {
-          initIfNecessary();
-          // Start Hive container
-          HiveContainer.Builder hiveBuilder =
-              HiveContainer.builder()
-                  .withHostName("gravitino-ci-hive")
-                  .withEnvVars(builder.build())
-                  .withNetwork(network);
-          HiveContainer container = closer.register(hiveBuilder.build());
-          container.start();
-          hiveContainerWithS3 = container;
-        }
+    synchronized (ContainerSuite.class) {
+      if (hiveContainerWithS3 != null
+          && !canReuseHiveContainer(
+              hiveContainerWithS3.getContainer().isRunning(), hiveContainerWithS3Env, envVars)) {
+        LOG.info("Replacing the Hive container with S3 for a class with other settings");
+        stopHiveContainerWithS3();
+      }
+
+      if (hiveContainerWithS3 == null) {
+        initIfNecessary();
+        // The plain Hive container uses the same host name.
+        stopHiveContainer();
+        HiveContainer.Builder hiveBuilder =
+            HiveContainer.builder()
+                .withHostName("gravitino-ci-hive")
+                .withEnvVars(envVars)
+                .withNetwork(network);
+        HiveContainer container = closer.register(hiveBuilder.build());
+        container.start();
+        hiveContainerWithS3 = container;
+        hiveContainerWithS3Env = envVars;
       }
     }
   }
@@ -956,6 +999,71 @@ public class ContainerSuite implements Closeable {
     return new long[] {startIp, endIp};
   }
 
+  /**
+   * Returns whether a Hive container can be reused: it must still be running, a container that has
+   * exited is replaced even if its settings match, and have the same settings.
+   *
+   * @param running whether the container is running
+   * @param runningEnv the environment variables the container was started with
+   * @param requestedEnv the environment variables a test class asks for
+   * @return true if the container can be reused
+   */
+  @VisibleForTesting
+  static boolean canReuseHiveContainer(
+      boolean running, Map<String, String> runningEnv, Map<String, String> requestedEnv) {
+    return running && hasSameHiveSettings(runningEnv, requestedEnv);
+  }
+
+  /**
+   * Returns whether a Hive container started with {@code runningEnv} behaves like one started with
+   * {@code requestedEnv}. The environments are compared with the image defaults filled in, so an
+   * omitted Hive version or SerDe setting matches its default and not whatever is running.
+   *
+   * @param runningEnv the environment variables the running container was started with
+   * @param requestedEnv the environment variables a test class asks for
+   * @return true if the running container can be reused
+   */
+  @VisibleForTesting
+  static boolean hasSameHiveSettings(
+      Map<String, String> runningEnv, Map<String, String> requestedEnv) {
+    return effectiveHiveEnv(runningEnv).equals(effectiveHiveEnv(requestedEnv));
+  }
+
+  private static Map<String, String> effectiveHiveEnv(Map<String, String> env) {
+    Map<String, String> effective = new HashMap<>(env);
+    // The image runs Hive 3 only for "hive3" and Hive 2 otherwise.
+    effective.put(
+        HiveContainer.HIVE_RUNTIME_VERSION,
+        HiveContainer.HIVE3.equals(env.get(HiveContainer.HIVE_RUNTIME_VERSION))
+            ? HiveContainer.HIVE3
+            : HiveContainer.HIVE2);
+    // HiveContainer enables the SerDe overrides only for "true".
+    effective.put(
+        HiveContainer.ENABLE_SERDE_SCHEMA_TESTS,
+        String.valueOf("true".equals(env.get(HiveContainer.ENABLE_SERDE_SCHEMA_TESTS))));
+    return effective;
+  }
+
+  private static void stopHiveContainer() {
+    if (hiveContainer != null) {
+      // close() also copies the container's logs to the CI artifacts. Unregister it first, so that
+      // closing the suite does not close it, and copy its logs, a second time.
+      closer.unregister(hiveContainer);
+      hiveContainer.close();
+      hiveContainer = null;
+      hiveContainerEnv = ImmutableMap.of();
+    }
+  }
+
+  private static void stopHiveContainerWithS3() {
+    if (hiveContainerWithS3 != null) {
+      closer.unregister(hiveContainerWithS3);
+      hiveContainerWithS3.close();
+      hiveContainerWithS3 = null;
+      hiveContainerWithS3Env = ImmutableMap.of();
+    }
+  }
+
   @Override
   public void close() throws IOException {
     try {
@@ -963,6 +1071,9 @@ public class ContainerSuite implements Closeable {
       mySQLContainer = null;
       mySQLVersion5Container = null;
       hiveContainer = null;
+      hiveContainerEnv = ImmutableMap.of();
+      hiveContainerWithS3 = null;
+      hiveContainerWithS3Env = ImmutableMap.of();
       hiveRangerContainer = null;
       trinoContainer = null;
       trinoITContainers = null;

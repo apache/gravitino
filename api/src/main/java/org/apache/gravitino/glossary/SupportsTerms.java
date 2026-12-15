@@ -29,10 +29,10 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
  * metadata objects of the types in {@link TermBinding#IMPLEMENTED_BY_TYPES}.
  *
  * <p>Reads first require access to the target metadata object, before enumerating columns or
- * reading bindings. A column requires read access to its containing table. Glossary view or
+ * reading bindings. A column requires read access to its containing table or view. Glossary view or
  * management privileges do not replace target access. Only visible terms are returned, and their
- * domains and nested relations follow {@link GlossaryTerm}'s visibility rules. Step 1 supports
- * bindings to a view itself, but not to view output columns.
+ * domains and nested relations follow {@link GlossaryTerm}'s visibility rules. A view and its
+ * output columns have independent bindings.
  *
  * <p>All term read and write checks also require effective {@code VIEW_DEFINITION}, using the
  * grant-implication and explicit-deny rules in {@link GlossaryOperations}. Ownership, create or
@@ -84,16 +84,14 @@ public interface SupportsTerms {
       throws NoSuchTermException, IllegalArgumentException, ForbiddenException;
 
   /**
-   * Lists the terms bound to each column of a table, in one call. Reading the table must be
-   * authorized before enumerating columns. View-column terms are outside Step 1, even when the view
-   * supports its own term bindings.
+   * Lists the terms bound to each column of a table or view in one call. The caller must be
+   * authorized to read the parent before enumerating columns.
    *
    * @return The terms of each column that has visible terms, by column name.
-   * @throws ForbiddenException If the caller cannot read the table.
-   * @throws UnsupportedOperationException If table-column term operations are not supported,
-   *     including when the object is a view.
+   * @throws ForbiddenException If the caller cannot read the table or view.
+   * @throws UnsupportedOperationException If column term operations are not supported.
    */
   default Map<String, GlossaryTerm[]> listColumnTerms() {
-    throw new UnsupportedOperationException("Table-column term operations are not supported.");
+    throw new UnsupportedOperationException("Column term operations are not supported.");
   }
 }

@@ -23,6 +23,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.lance.LanceRESTService;
 import org.apache.gravitino.lance.common.config.LanceConfig;
 import org.apache.gravitino.server.ServerConfig;
+import org.apache.gravitino.server.ServerShutdownWaiter;
 import org.apache.gravitino.server.authentication.ServerAuthenticator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +72,9 @@ public class GravitinoLanceRESTServer {
     String confPath = System.getenv("GRAVITINO_TEST") == null ? "" : args[0];
     ServerConfig serverConfig = ServerConfig.loadConfig(confPath, CONF_FILE);
     GravitinoLanceRESTServer lanceRESTServer = new GravitinoLanceRESTServer(serverConfig);
+    // Read the shutdown timeout now, so that an invalid value fails at startup and not on SIGTERM.
+    int shutdownTimeoutMs =
+        ServerConfig.getServiceShutdownTimeout(serverConfig, LanceConfig.LANCE_CONFIG_PREFIX);
     lanceRESTServer.initialize();
 
     try {
@@ -81,19 +85,10 @@ public class GravitinoLanceRESTServer {
     }
     LOG.info("Done, Gravitino Lance REST server started.");
 
+    ServerShutdownWaiter shutdownWaiter = new ServerShutdownWaiter();
+    // Keep the JVM alive until the main thread has stopped the server, or the timeout passes.
     Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(
-                () -> {
-                  try {
-                    Thread.sleep(serverConfig.get(ServerConfig.SERVER_SHUTDOWN_TIMEOUT));
-                  } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    LOG.error("Interrupted exception:", e);
-                  } catch (Exception e) {
-                    LOG.error("Error while running clean-up tasks in shutdown hook", e);
-                  }
-                }));
+        .addShutdownHook(new Thread(() -> shutdownWaiter.awaitStopped(shutdownTimeoutMs)));
     lanceRESTServer.join();
 
     LOG.info("Shutting down Gravitino Lance REST Server ... ");
@@ -102,6 +97,8 @@ public class GravitinoLanceRESTServer {
       LOG.info("Gravitino Lance REST Server has shut down.");
     } catch (Exception e) {
       LOG.error("Error while stopping Gravitino Lance REST Server", e);
+    } finally {
+      shutdownWaiter.markStopped();
     }
   }
 }

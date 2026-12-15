@@ -436,7 +436,15 @@ allprojects {
 
       kotlinGradle {
         target("*.gradle.kts")
-        ktlint().editorConfigOverride(mapOf("indent_size" to 2))
+        // ktlint 0.48 is the oldest line Spotless 8.0 supports. It enforces trailing commas by
+        // default, so those rules are turned off to keep the existing formatting.
+        ktlint("0.48.2").editorConfigOverride(
+          mapOf(
+            "indent_size" to 2,
+            "ktlint_standard_trailing-comma-on-call-site" to "disabled",
+            "ktlint_standard_trailing-comma-on-declaration-site" to "disabled"
+          )
+        )
       }
     }
   }
@@ -1144,11 +1152,11 @@ subprojects {
       val isCoreSuiteTask =
         project.path == ":core" &&
           name in setOf(
-          "coreUnitTest",
-          "coreH2Test",
-          "coreMySQLTest",
-          "corePostgreSQLTest"
-        )
+            "coreUnitTest",
+            "coreH2Test",
+            "coreMySQLTest",
+            "corePostgreSQLTest"
+          )
       if (!isCoreSuiteTask) {
         finalizedBy(tasks.getByName("jacocoTestReport"))
       }
@@ -1269,6 +1277,61 @@ tasks.rat {
 }
 
 tasks.check.get().dependsOn(tasks.rat)
+// Fails when a module that ships Netty jars resolves any Netty artifact to a version other than
+// the single Netty version of the build (`netty` in gradle/libs.versions.toml). It guards against
+// transitive dependencies (Hadoop, Hive, Arrow, AWS SDK, ...) silently pulling older Netty releases
+// into the distribution.
+// Each module verifies its own runtimeClasspath, because Gradle only supports resolving a
+// configuration from the project that owns it. The root task aggregates the module tasks.
+val nettyVersion: String = libs.versions.netty.get()
+val nettyShippingModules = listOf(
+  ":server",
+  ":catalogs:catalog-glue",
+  ":catalogs:hive-metastore2-libs",
+  ":catalogs:hive-metastore3-libs"
+)
+// HiveClientClassLoader loads every jar staged under these modules' build/libs in tests, so a jar
+// left over from an earlier build would be loaded next to the current ones.
+val nettyStagedModules = listOf(":catalogs:hive-metastore2-libs", ":catalogs:hive-metastore3-libs")
+subprojects {
+  if (project.path in nettyShippingModules) {
+    val checkStagedLibs = project.path in nettyStagedModules
+    tasks.register("verifyNettyVersions") {
+      group = "verification"
+      description = "Fails when ${project.path} resolves Netty to a version other than $nettyVersion."
+      if (checkStagedLibs) {
+        dependsOn("copyDepends")
+      }
+      doLast {
+        val resolved = configurations.getByName("runtimeClasspath").incoming.resolutionResult
+          .allComponents
+          .mapNotNull { it.moduleVersion }
+          .filter { it.group == "io.netty" && it.version != nettyVersion }
+          .map { "${project.path} resolves ${it.group}:${it.name}:${it.version}" }
+          .distinct()
+        val staged = if (checkStagedLibs) {
+          layout.buildDirectory.dir("libs").get().asFile
+            .listFiles { f -> f.name.startsWith("netty-") && f.name.endsWith(".jar") }
+            .orEmpty()
+            .filter { !it.name.endsWith("-$nettyVersion.jar") }
+            .map { "${project.path} stages ${it.name}" }
+        } else {
+          emptyList()
+        }
+        check(resolved.isEmpty() && staged.isEmpty()) {
+          "Expected every io.netty artifact to be $nettyVersion:\n" +
+            (resolved + staged).joinToString("\n")
+        }
+      }
+    }
+  }
+}
+val verifyNettyVersions by tasks.registering {
+  group = "verification"
+  description = "Fails when a module that ships Netty resolves it to a version other than $nettyVersion."
+  nettyShippingModules.forEach { dependsOn("$it:verifyNettyVersions") }
+}
+tasks.check.get().dependsOn(verifyNettyVersions)
 
 apply(from = "dev/release/maven/test-legal-files.gradle")
 
@@ -1943,9 +2006,44 @@ gradle.projectsEvaluated {
     // containers, and configuration files. Running them together lets one test stop or reset
     // resources while another test is still using them. Normal builds keep independent unit tests
     // parallel and serialize only projects that contain Docker-tagged tests.
+    // The settings that setTestEnvironment applies in doFirst change which tests run and against
+    // what, so declare them as inputs: a result from another backend, mode or test selection must
+    // not count as up to date or be taken from the build cache.
+    tasks.withType<Test>().configureEach {
+      inputs.property("gravitino.test.jdbcBackend", project.findProperty("jdbcBackend") ?: "h2")
+      inputs.property("gravitino.test.testMode", project.findProperty("testMode") ?: "embedded")
+      inputs.property("gravitino.test.skipTests", project.hasProperty("skipTests"))
+      inputs.property("gravitino.test.skipITs", project.hasProperty("skipITs"))
+      inputs.property("gravitino.test.dockerTest", rootProject.extra["dockerTest"] == true)
+      inputs.property(
+        "gravitino.test.dorisMultiVersionTest",
+        project.hasProperty("dorisMultiVersionTest")
+      )
+    }
+
+    // A normal test run also runs the integration tests of a project unless -PskipITs is set, even
+    // with Docker tests disabled.
+    val runsIntegrationTests =
+      runsIntegrationTestsOnly ||
+        (
+          !rootProject.hasProperty("skipITs") && !fileTree("src/test") {
+            include("**/integration/test/**/*.java", "**/integration/test/**/*.kt")
+          }.isEmpty
+          )
+
     if (runsIntegrationTestsOnly || hasDockerTests) {
       tasks.withType<Test>().configureEach {
         usesService(sharedTestEnvironmentLock)
+      }
+    }
+
+    if (runsIntegrationTests || hasDockerTests) {
+      tasks.withType<Test>().configureEach {
+        // These tests also depend on containers, servers and files outside the task's inputs and
+        // outputs, so run them every time: never skip them as up to date or take them from the
+        // build cache. Test tasks of projects without integration tests stay cacheable.
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("Integration tests depend on state that is not a task input") { true }
       }
     }
 
