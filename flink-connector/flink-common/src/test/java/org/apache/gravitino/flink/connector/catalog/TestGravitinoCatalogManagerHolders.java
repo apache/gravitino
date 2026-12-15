@@ -26,7 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -47,14 +49,18 @@ import java.security.PrivilegedAction;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.api.EnvironmentSettings;
@@ -63,9 +69,13 @@ import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.api.config.TableConfigOptions;
 import org.apache.flink.table.api.internal.TableEnvironmentImpl;
 import org.apache.flink.table.catalog.AbstractCatalog;
+import org.apache.flink.table.catalog.CatalogDescriptor;
+import org.apache.flink.table.catalog.CommonCatalogOptions;
 import org.apache.flink.table.catalog.GenericInMemoryCatalog;
 import org.apache.flink.table.catalog.listener.CatalogModificationListenerFactory;
+import org.apache.flink.table.factories.CatalogFactory;
 import org.apache.flink.table.factories.CatalogStoreFactory;
+import org.apache.flink.table.factories.FactoryUtil;
 import org.apache.flink.table.factories.TableFactoryUtil;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.SupportsSchemas;
@@ -74,6 +84,11 @@ import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.client.KerberosTokenProvider;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
+import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
+import org.apache.gravitino.flink.connector.PartitionConverter;
+import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
+import org.apache.gravitino.flink.connector.jdbc.GravitinoJdbcCatalogFactory;
+import org.apache.gravitino.flink.connector.jdbc.JdbcPropertiesConstants;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactory;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.gravitino.flink.connector.utils.CatalogCompat;
@@ -97,6 +112,7 @@ public class TestGravitinoCatalogManagerHolders {
 
   @AfterEach
   void tearDown() {
+    CatalogManagerBinding.clearPendingStoreBinding();
     // Close until no manager is registered: a test that failed may have left holds behind.
     for (int i = 0; i < 10; i++) {
       List<GravitinoCatalogManager> registered;
@@ -895,9 +911,10 @@ public class TestGravitinoCatalogManagerHolders {
       GravitinoCatalogManager first = createAsHadoopUser("first_user");
       GravitinoCatalogManager second = createAsHadoopUser("second_user");
       BaseCatalog catalog =
-          BaseCatalog.withStoreSettings(
+          BaseCatalog.withManagerBinding(
               catalogWith(new GenericInMemoryCatalog("detached", "default")),
-              CatalogManagerSettings.of(URI, METALAKE, Collections.emptyMap()));
+              CatalogManagerBinding.fromSettings(
+                  CatalogManagerSettings.of(URI, METALAKE, Collections.emptyMap())));
       try {
         UserGroupInformation.createRemoteUser("second_user")
             .doAs(
@@ -953,6 +970,319 @@ public class TestGravitinoCatalogManagerHolders {
       IllegalStateException unregistered =
           assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
       assertEquals("GravitinoCatalogManager has not created yet", unregistered.getMessage());
+    }
+  }
+
+  @Test
+  void testChangingTableConfigBeforeGetCatalogCannotRedirectToAnotherMetalake() {
+    String sharedCatalog = "shared_catalog";
+    try (MockedConstruction<GravitinoAdminClient> ignored =
+        mockConstruction(
+            GravitinoAdminClient.class,
+            (client, context) -> stubSharedStoreCatalog(client, sharedCatalog))) {
+      TableEnvironmentImpl original = tableEnvironmentFor("alice", METALAKE);
+      TableEnvironmentImpl other = tableEnvironmentFor("alice", OTHER_METALAKE);
+      try {
+        original
+            .getConfig()
+            .getConfiguration()
+            .setString("table.catalog-store.gravitino.gravitino.metalake", OTHER_METALAKE);
+
+        org.apache.flink.table.catalog.Catalog loadedFromOriginal =
+            original.getCatalog(sharedCatalog).orElseThrow();
+        org.apache.flink.table.catalog.Catalog loadedFromOther =
+            other.getCatalog(sharedCatalog).orElseThrow();
+
+        assertEquals(List.of("original_schema"), loadedFromOriginal.listDatabases());
+        assertEquals(List.of("other_schema"), loadedFromOther.listDatabases());
+      } finally {
+        original.getCatalogManager().close();
+        other.getCatalogManager().close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testChangingTableConfigStoreKindBeforeGetCatalogStillBindsToOriginalStore() {
+    String sharedCatalog = "shared_catalog";
+    try (MockedConstruction<GravitinoAdminClient> ignored =
+        mockConstruction(
+            GravitinoAdminClient.class,
+            (client, context) -> stubSharedStoreCatalog(client, sharedCatalog))) {
+      TableEnvironmentImpl original = tableEnvironmentFor("alice", METALAKE);
+      TableEnvironmentImpl other = tableEnvironmentFor("alice", OTHER_METALAKE);
+      try {
+        original
+            .getConfig()
+            .getConfiguration()
+            .setString("table.catalog-store.kind", "generic_in_memory");
+        original
+            .getConfig()
+            .getConfiguration()
+            .setString("table.catalog-store.gravitino.gravitino.metalake", OTHER_METALAKE);
+
+        org.apache.flink.table.catalog.Catalog loadedFromOriginal =
+            original.getCatalog(sharedCatalog).orElseThrow();
+
+        assertEquals(List.of("original_schema"), loadedFromOriginal.listDatabases());
+      } finally {
+        original.getCatalogManager().close();
+        other.getCatalogManager().close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testChangingTableConfigBeforeCreateCatalogCannotRedirectToAnotherMetalake() {
+    String createdCatalog = "created_catalog";
+    try (MockedConstruction<GravitinoAdminClient> ignored =
+        mockConstruction(
+            GravitinoAdminClient.class,
+            (client, context) -> {
+              GravitinoMetalake originalMetalake =
+                  metalakeWithStoreCatalog(createdCatalog, "original_schema", false);
+              GravitinoMetalake otherMetalake =
+                  metalakeWithStoreCatalog(createdCatalog, "other_schema", false);
+              when(client.loadMetalake(METALAKE)).thenReturn(originalMetalake);
+              when(client.loadMetalake(OTHER_METALAKE)).thenReturn(otherMetalake);
+            })) {
+      TableEnvironmentImpl original = tableEnvironmentFor("alice", METALAKE);
+      TableEnvironmentImpl other = tableEnvironmentFor("alice", OTHER_METALAKE);
+      try {
+        original
+            .getConfig()
+            .getConfiguration()
+            .setString("table.catalog-store.gravitino.gravitino.metalake", OTHER_METALAKE);
+
+        Configuration descriptorConfig = new Configuration();
+        descriptorConfig.setString(
+            CommonCatalogOptions.CATALOG_TYPE.key(), StoreBoundTestCatalogFactory.IDENTIFIER);
+        original.createCatalog(
+            createdCatalog, CatalogDescriptor.of(createdCatalog, descriptorConfig));
+
+        org.apache.flink.table.catalog.Catalog loaded =
+            original.getCatalog(createdCatalog).orElseThrow();
+        assertEquals(List.of("original_schema"), loaded.listDatabases());
+      } finally {
+        original.getCatalogManager().close();
+        other.getCatalogManager().close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testStoreCatalogBindingPreservesHadoopUserIdentityAcrossCallers() {
+    String sharedCatalog = "shared_catalog";
+    AtomicInteger clientIndex = new AtomicInteger();
+    try (MockedConstruction<GravitinoAdminClient> construction =
+        mockConstruction(
+            GravitinoAdminClient.class,
+            (client, context) -> {
+              String schemaName =
+                  clientIndex.getAndIncrement() == 0 ? "first_user_schema" : "second_user_schema";
+              GravitinoMetalake metalake =
+                  metalakeWithStoreCatalog(sharedCatalog, schemaName, true);
+              when(client.loadMetalake(METALAKE)).thenReturn(metalake);
+            })) {
+      TableEnvironmentImpl firstEnv = tableEnvironmentAsHadoopUser("first_user");
+      TableEnvironmentImpl secondEnv = tableEnvironmentAsHadoopUser("second_user");
+      try {
+        org.apache.flink.table.catalog.Catalog loadedFromFirst =
+            UserGroupInformation.createRemoteUser("second_user")
+                .doAs(
+                    (PrivilegedAction<org.apache.flink.table.catalog.Catalog>)
+                        () -> firstEnv.getCatalog(sharedCatalog).orElseThrow());
+
+        assertEquals(List.of("first_user_schema"), loadedFromFirst.listDatabases());
+        assertEquals(
+            List.of("second_user_schema"),
+            secondEnv.getCatalog(sharedCatalog).orElseThrow().listDatabases());
+        assertEquals(2, construction.constructed().size());
+      } finally {
+        firstEnv.getCatalogManager().close();
+        secondEnv.getCatalogManager().close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testStoreCatalogBindingPreservesKerberosLoginAcrossCallers() {
+    String sharedCatalog = "shared_catalog";
+    String principal = "catalog_user";
+    UserGroupInformation firstLogin = UserGroupInformation.createRemoteUser(principal);
+    UserGroupInformation secondLogin = UserGroupInformation.createRemoteUser(principal);
+    firstLogin.setAuthenticationMethod(AuthenticationMethod.KERBEROS);
+    secondLogin.setAuthenticationMethod(AuthenticationMethod.KERBEROS);
+    AtomicInteger clientIndex = new AtomicInteger();
+    try (MockedStatic<UserGroupInformation> hadoop =
+            mockStatic(UserGroupInformation.class, CALLS_REAL_METHODS);
+        MockedStatic<KerberosTokenProvider> kerberos = mockStatic(KerberosTokenProvider.class);
+        MockedConstruction<GravitinoAdminClient> construction =
+            mockConstruction(
+                GravitinoAdminClient.class,
+                (client, context) -> {
+                  String schemaName =
+                      clientIndex.getAndIncrement() == 0
+                          ? "first_login_schema"
+                          : "second_login_schema";
+                  GravitinoMetalake metalake =
+                      metalakeWithStoreCatalog(sharedCatalog, schemaName, true);
+                  when(client.loadMetalake(METALAKE)).thenReturn(metalake);
+                })) {
+      hadoop.when(UserGroupInformation::isSecurityEnabled).thenReturn(true);
+      KerberosTokenProvider.Builder builder = mock(KerberosTokenProvider.Builder.class);
+      kerberos.when(KerberosTokenProvider::builder).thenReturn(builder);
+      when(builder.build()).thenReturn(mock(KerberosTokenProvider.class));
+
+      TableEnvironmentImpl firstEnv = tableEnvironmentAsHadoopUser(firstLogin);
+      TableEnvironmentImpl secondEnv = tableEnvironmentAsHadoopUser(secondLogin);
+      try {
+        org.apache.flink.table.catalog.Catalog loadedFromFirst =
+            secondLogin.doAs(
+                (PrivilegedAction<org.apache.flink.table.catalog.Catalog>)
+                    () -> firstEnv.getCatalog(sharedCatalog).orElseThrow());
+
+        assertEquals(List.of("first_login_schema"), loadedFromFirst.listDatabases());
+        assertEquals(
+            List.of("second_login_schema"),
+            secondEnv.getCatalog(sharedCatalog).orElseThrow().listDatabases());
+        assertEquals(2, construction.constructed().size());
+      } finally {
+        firstEnv.getCatalogManager().close();
+        secondEnv.getCatalogManager().close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testPendingStoreBindingIsClearedOnCloseAndRequiresMatchingOptions() {
+    String sharedCatalog = "shared_catalog";
+    try (MockedConstruction<GravitinoAdminClient> ignored =
+        mockConstruction(
+            GravitinoAdminClient.class,
+            (client, context) -> stubSharedStoreCatalog(client, sharedCatalog))) {
+      GravitinoCatalogStoreFactory factory = openFactory("alice", METALAKE);
+      try {
+        Optional<CatalogDescriptor> descriptor =
+            factory.createCatalogStore().getCatalog(sharedCatalog);
+        assertTrue(descriptor.isPresent());
+
+        // Mismatched options must not steal the pending store binding.
+        CatalogFactory.Context mismatchedContext =
+            new FactoryUtil.DefaultCatalogContext(
+                sharedCatalog,
+                Collections.singletonMap("other-option", "value"),
+                new Configuration(),
+                getClass().getClassLoader());
+        assertNull(CatalogManagerBinding.fromCatalogContext(mismatchedContext));
+
+        // Closing the store invalidates its pending binding.
+        assertTrue(factory.createCatalogStore().getCatalog(sharedCatalog).isPresent());
+      } finally {
+        factory.close();
+      }
+
+      CatalogFactory.Context afterCloseContext =
+          new FactoryUtil.DefaultCatalogContext(
+              sharedCatalog,
+              Collections.emptyMap(),
+              new Configuration(),
+              getClass().getClassLoader());
+      assertNull(CatalogManagerBinding.fromCatalogContext(afterCloseContext));
+    }
+  }
+
+  @Test
+  void testJdbcCatalogFactoryConsumesStoreBindingBeforeRemovingDriverOption() {
+    String jdbcCatalog = "shared_jdbc";
+    try (MockedConstruction<GravitinoAdminClient> ignored =
+        mockConstruction(
+            GravitinoAdminClient.class,
+            (client, context) -> {
+              GravitinoMetalake original =
+                  metalakeWithStoreCatalog(jdbcCatalog, "original_schema", true);
+              GravitinoMetalake other = metalakeWithStoreCatalog(jdbcCatalog, "other_schema", true);
+              when(client.loadMetalake(METALAKE)).thenReturn(original);
+              when(client.loadMetalake(OTHER_METALAKE)).thenReturn(other);
+            })) {
+      GravitinoCatalogStoreFactory originalFactory = openFactory("alice", METALAKE);
+      GravitinoCatalogStoreFactory otherFactory = openFactory("alice", OTHER_METALAKE);
+      try {
+        GravitinoCatalogManager originalManager =
+            GravitinoCatalogManager.registeredFor(
+                CatalogManagerBinding.fromSettings(
+                    CatalogManagerSettings.of(URI, METALAKE, config("alice"))));
+        Map<String, String> descriptorOptions = new HashMap<>();
+        descriptorOptions.put(CommonCatalogOptions.CATALOG_TYPE.key(), "gravitino-jdbc-mysql");
+        descriptorOptions.put(JdbcPropertiesConstants.FLINK_DRIVER, "com.mysql.cj.jdbc.Driver");
+        descriptorOptions.put(
+            JdbcPropertiesConstants.FLINK_JDBC_URL, "jdbc:mysql://localhost:3306");
+        CatalogManagerBinding.recordPendingStoreBinding(
+            originalFactory.createCatalogStore(),
+            new AtomicBoolean(false),
+            jdbcCatalog,
+            CatalogManagerBinding.forManager(originalManager),
+            descriptorOptions);
+
+        Map<String, String> factoryOptions = new HashMap<>(descriptorOptions);
+        factoryOptions.remove(CommonCatalogOptions.CATALOG_TYPE.key());
+        CatalogFactory.Context mutatedContext =
+            new FactoryUtil.DefaultCatalogContext(
+                jdbcCatalog,
+                factoryOptions,
+                factoryConfiguration("alice", OTHER_METALAKE),
+                getClass().getClassLoader());
+
+        GravitinoJdbcCatalogFactory jdbcFactory =
+            new GravitinoJdbcCatalogFactory() {
+              @Override
+              protected SchemaAndTablePropertiesConverter schemaAndTablePropertiesConverter() {
+                return null;
+              }
+
+              @Override
+              protected org.apache.flink.table.catalog.Catalog newCatalog(
+                  Context context,
+                  String defaultDatabase,
+                  SchemaAndTablePropertiesConverter schemaAndTablePropertiesConverter,
+                  PartitionConverter partitionConverter) {
+                return catalogWith(
+                    context.getName(), new GenericInMemoryCatalog(context.getName(), "default"));
+              }
+
+              @Override
+              public String factoryIdentifier() {
+                return "gravitino-jdbc-mysql";
+              }
+
+              @Override
+              public String gravitinoCatalogProvider() {
+                return "jdbc-mysql";
+              }
+
+              @Override
+              public CatalogPropertiesConverter catalogPropertiesConverter() {
+                return null;
+              }
+            };
+
+        BaseCatalog created = (BaseCatalog) jdbcFactory.createCatalog(mutatedContext);
+        try {
+          created.open();
+          assertEquals(List.of("original_schema"), created.listDatabases());
+        } finally {
+          created.close();
+        }
+      } finally {
+        originalFactory.close();
+        otherFactory.close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
     }
   }
 
@@ -1069,7 +1399,11 @@ public class TestGravitinoCatalogManagerHolders {
   }
 
   private static BaseCatalog catalogWith(AbstractCatalog nativeCatalog) {
-    return new BaseCatalog("detached", Map.of(), "default", null, null) {
+    return catalogWith("detached", nativeCatalog);
+  }
+
+  private static BaseCatalog catalogWith(String catalogName, AbstractCatalog nativeCatalog) {
+    return new BaseCatalog(catalogName, Map.of(), "default", null, null) {
       @Override
       protected AbstractCatalog realCatalog() {
         return nativeCatalog;
@@ -1185,8 +1519,71 @@ public class TestGravitinoCatalogManagerHolders {
         CatalogManagerSettings.fromSessionConfiguration(
             factoryConfiguration(username, metalake),
             TestGravitinoCatalogManagerHolders.class.getClassLoader());
-    return BaseCatalog.withStoreSettings(
-        catalogWith(new GenericInMemoryCatalog("detached", "default")), storeSettings);
+    return BaseCatalog.withManagerBinding(
+        catalogWith(new GenericInMemoryCatalog("detached", "default")),
+        CatalogManagerBinding.fromSettings(storeSettings));
+  }
+
+  private static void stubSharedStoreCatalog(GravitinoAdminClient client, String catalogName) {
+    GravitinoMetalake original = metalakeWithStoreCatalog(catalogName, "original_schema", true);
+    GravitinoMetalake other = metalakeWithStoreCatalog(catalogName, "other_schema", true);
+    when(client.loadMetalake(METALAKE)).thenReturn(original);
+    when(client.loadMetalake(OTHER_METALAKE)).thenReturn(other);
+  }
+
+  private static GravitinoMetalake metalakeWithStoreCatalog(
+      String catalogName, String schemaName, boolean exists) {
+    GravitinoMetalake metalake = mock(GravitinoMetalake.class);
+    Catalog catalog = mock(Catalog.class);
+    SupportsSchemas schemas = mock(SupportsSchemas.class);
+    when(catalog.type()).thenReturn(Catalog.Type.RELATIONAL);
+    when(catalog.provider()).thenReturn(StoreBoundTestCatalogFactory.PROVIDER);
+    when(catalog.properties()).thenReturn(Collections.emptyMap());
+    when(catalog.supportsSecrets()).thenThrow(new UnsupportedOperationException());
+    when(catalog.supportsCredentials()).thenThrow(new UnsupportedOperationException());
+    when(catalog.asSchemas()).thenReturn(schemas);
+    when(schemas.listSchemas()).thenReturn(new String[] {schemaName});
+    when(metalake.catalogExists(catalogName)).thenReturn(exists);
+    when(metalake.loadCatalog(anyString()))
+        .thenAnswer(
+            call -> {
+              if (catalogName.equals(call.getArgument(0))) {
+                return catalog;
+              }
+              throw new NoSuchCatalogException("Catalog is missing");
+            });
+    when(metalake.createCatalog(eq(catalogName), any(), any(), any(), any())).thenReturn(catalog);
+    return metalake;
+  }
+
+  private static TableEnvironmentImpl tableEnvironmentFor(String username, String metalake) {
+    return (TableEnvironmentImpl)
+        TableEnvironment.create(
+            EnvironmentSettings.newInstance()
+                .inBatchMode()
+                .withConfiguration(factoryConfiguration(username, metalake))
+                .build());
+  }
+
+  private static TableEnvironmentImpl tableEnvironmentAsHadoopUser(String username) {
+    return tableEnvironmentAsHadoopUser(UserGroupInformation.createRemoteUser(username));
+  }
+
+  private static TableEnvironmentImpl tableEnvironmentAsHadoopUser(UserGroupInformation user) {
+    Configuration conf = new Configuration();
+    String prefix = "table.catalog-store.gravitino.gravitino.";
+    conf.setString("table.catalog-store.kind", "gravitino");
+    conf.setString(prefix + "uri", URI);
+    conf.setString(prefix + "metalake", METALAKE);
+    return user.doAs(
+        (PrivilegedAction<TableEnvironmentImpl>)
+            () ->
+                (TableEnvironmentImpl)
+                    TableEnvironment.create(
+                        EnvironmentSettings.newInstance()
+                            .inBatchMode()
+                            .withConfiguration(conf)
+                            .build()));
   }
 
   private static Configuration factoryConfiguration(String username) {

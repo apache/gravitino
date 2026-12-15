@@ -306,7 +306,7 @@ public class GravitinoCatalogManager {
    *
    * @param owner the catalog
    * @param required whether the catalog needs a manager now
-   * @param storeSettings the settings of the catalog store of the session that created the catalog,
+   * @param storeBinding the binding of the catalog store of the session that created the catalog,
    *     or null if it was created outside a Gravitino catalog store
    * @param previousBinding the configuration the catalog was bound to before it was closed
    * @return the hold, or null if no manager serves the catalog and it is not required
@@ -316,20 +316,21 @@ public class GravitinoCatalogManager {
   static CatalogManagerHold retainRegistered(
       Object owner,
       boolean required,
-      @Nullable CatalogManagerSettings storeSettings,
+      @Nullable CatalogManagerBinding storeBinding,
       @Nullable ConfigurationBinding previousBinding) {
     GravitinoCatalogManager manager;
     synchronized (LOCK) {
       if (previousBinding != null) {
-        manager = findRegistered(previousBinding::equals, () -> keyOf(previousBinding.settings));
+        manager = preferredIfRegistered(storeBinding, previousBinding);
+        if (manager == null) {
+          manager = findRegistered(previousBinding::equals, () -> keyOf(previousBinding.settings));
+        }
         Preconditions.checkState(
             manager != null,
             "No GravitinoCatalogManager is registered for the Gravitino configuration of the "
                 + "catalog. Create a new catalog for the current configuration.");
-      } else if (storeSettings != null) {
-        manager =
-            findRegistered(
-                binding -> binding.settings.equals(storeSettings), () -> keyOf(storeSettings));
+      } else if (storeBinding != null) {
+        manager = registeredForLocked(storeBinding);
         Preconditions.checkState(
             manager != null || !required,
             "No GravitinoCatalogManager is registered for the Gravitino catalog store of the "
@@ -348,15 +349,13 @@ public class GravitinoCatalogManager {
   /**
    * Returns the registered manager that serves a catalog that holds none.
    *
-   * @param storeSettings the settings of the catalog store of the session that created the catalog
+   * @param storeBinding the binding of the catalog store of the session that created the catalog
    * @return the manager
    * @throws IllegalStateException if none or several managers serve the catalog
    */
-  static GravitinoCatalogManager registeredFor(CatalogManagerSettings storeSettings) {
+  static GravitinoCatalogManager registeredFor(CatalogManagerBinding storeBinding) {
     synchronized (LOCK) {
-      GravitinoCatalogManager manager =
-          findRegistered(
-              binding -> binding.settings.equals(storeSettings), () -> keyOf(storeSettings));
+      GravitinoCatalogManager manager = registeredForLocked(storeBinding);
       Preconditions.checkState(
           manager != null,
           "No GravitinoCatalogManager is registered for the Gravitino catalog store of the "
@@ -365,8 +364,46 @@ public class GravitinoCatalogManager {
     }
   }
 
+  @Nullable
   ConfigurationBinding configurationBinding() {
-    return key.binding;
+    return key == null ? null : key.binding;
+  }
+
+  boolean isClosed() {
+    return isClosed;
+  }
+
+  /** Must be called with {@link #LOCK} held. */
+  @Nullable
+  private static GravitinoCatalogManager preferredIfRegistered(
+      @Nullable CatalogManagerBinding storeBinding,
+      @Nullable ConfigurationBinding expectedConfiguration) {
+    if (storeBinding == null) {
+      return null;
+    }
+    GravitinoCatalogManager preferred = storeBinding.preferredManager();
+    if (preferred == null || MANAGERS.get(preferred.key) != preferred) {
+      return null;
+    }
+    if (expectedConfiguration != null && !expectedConfiguration.equals(preferred.key.binding)) {
+      return null;
+    }
+    return preferred;
+  }
+
+  /** Must be called with {@link #LOCK} held. */
+  @Nullable
+  private static GravitinoCatalogManager registeredForLocked(CatalogManagerBinding storeBinding) {
+    GravitinoCatalogManager preferred = preferredIfRegistered(storeBinding, null);
+    if (preferred != null) {
+      return preferred;
+    }
+    ConfigurationBinding pinnedBinding = storeBinding.configurationBinding();
+    if (pinnedBinding != null) {
+      return findRegistered(pinnedBinding::equals, () -> keyOf(pinnedBinding.settings));
+    }
+    CatalogManagerSettings settings = storeBinding.settings();
+    return findRegistered(binding -> binding.settings.equals(settings), () -> keyOf(settings));
   }
 
   /**
@@ -558,6 +595,10 @@ public class GravitinoCatalogManager {
       this.settings = settings;
       this.hadoopUserName = hadoopUserName;
       this.kerberos = kerberos;
+    }
+
+    CatalogManagerSettings settings() {
+      return settings;
     }
 
     @Override

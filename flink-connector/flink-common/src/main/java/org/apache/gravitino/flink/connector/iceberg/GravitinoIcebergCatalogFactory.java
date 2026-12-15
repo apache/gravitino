@@ -34,6 +34,7 @@ import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalog;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerBinding;
 import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
 import org.apache.gravitino.flink.connector.utils.FactoryUtils;
@@ -43,10 +44,12 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
 
   @Override
   public Catalog createCatalog(Context context) {
+    CatalogManagerBinding managerBinding = CatalogManagerBinding.fromCatalogContext(context);
     final FactoryUtil.CatalogFactoryHelper helper =
         FactoryUtils.createCatalogFactoryHelper(this, context);
-    CatalogManagerSettings storeSettings = CatalogManagerSettings.fromCatalogContext(context);
-    return BaseCatalog.withStoreSettings(
+    CatalogManagerSettings storeSettings =
+        managerBinding == null ? null : managerBinding.settings();
+    return BaseCatalog.withManagerBinding(
         newCatalog(
             context.getName(),
             helper.getOptions().get(GravitinoIcebergCatalogFactoryOptions.DEFAULT_DATABASE),
@@ -54,7 +57,7 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
             partitionConverter(),
             context.getOptions(),
             toIcebergCatalogOptions(context.getOptions(), storeSettings)),
-        storeSettings);
+        managerBinding);
   }
 
   // GravitinoIcebergCatalog is abstract (its inner-catalog construction differs per Flink

@@ -97,13 +97,21 @@ public final class CatalogManagerSettings {
   @Nullable
   public static CatalogManagerSettings fromSessionConfiguration(
       ReadableConfig sessionConfiguration, ClassLoader classLoader) {
-    Configuration configuration = Configuration.fromMap(sessionConfiguration.toMap());
-    if (!GRAVITINO.equals(configuration.get(CommonCatalogOptions.TABLE_CATALOG_STORE_KIND))) {
+    if (!isGravitinoCatalogStore(sessionConfiguration)) {
       return null;
     }
+    Configuration configuration = Configuration.fromMap(sessionConfiguration.toMap());
     Map<String, String> storeOptions =
         TableFactoryUtil.buildCatalogStoreFactoryContext(configuration, classLoader).getOptions();
     return fromStoreOptions(Configuration.fromMap(storeOptions));
+  }
+
+  static boolean isGravitinoCatalogStore(@Nullable ReadableConfig sessionConfiguration) {
+    if (sessionConfiguration == null) {
+      return false;
+    }
+    Configuration configuration = Configuration.fromMap(sessionConfiguration.toMap());
+    return GRAVITINO.equals(configuration.get(CommonCatalogOptions.TABLE_CATALOG_STORE_KIND));
   }
 
   /**

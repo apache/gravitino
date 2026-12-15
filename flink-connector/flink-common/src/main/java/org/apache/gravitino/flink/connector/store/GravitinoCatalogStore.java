@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.apache.flink.configuration.Configuration;
@@ -40,6 +41,7 @@ import org.apache.gravitino.Catalog;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerBinding;
 import org.apache.gravitino.flink.connector.catalog.CatalogManagerHold;
 import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
@@ -53,10 +55,13 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
 
   private final GravitinoCatalogManager gravitinoCatalogManager;
   @Nullable private final CatalogManagerHold managerHold;
+  @Nullable private final CatalogManagerBinding managerBinding;
+  private final AtomicBoolean released = new AtomicBoolean(false);
 
   public GravitinoCatalogStore(GravitinoCatalogManager catalogManager) {
     this.gravitinoCatalogManager = catalogManager;
     this.managerHold = null;
+    this.managerBinding = CatalogManagerBinding.forManager(catalogManager);
   }
 
   /**
@@ -66,10 +71,13 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
   GravitinoCatalogStore(CatalogManagerSettings settings) {
     this.managerHold = CatalogManagerHold.acquire(this, settings);
     this.gravitinoCatalogManager = managerHold.manager();
+    this.managerBinding = CatalogManagerBinding.forManager(gravitinoCatalogManager);
   }
 
   /** Releases the manager hold that this store acquired, if any. Later calls do nothing. */
   void releaseManager() {
+    released.set(true);
+    CatalogManagerBinding.clearPendingStoreBinding(this);
     if (managerHold != null) {
       managerHold.close();
     }
@@ -78,6 +86,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
   @Override
   public void storeCatalog(String catalogName, CatalogDescriptor descriptor)
       throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     Configuration configuration = descriptor.getConfiguration();
     Map<String, String> gravitino = configuration.toMap();
     BaseCatalogFactory catalogFactory = getCatalogFactory(gravitino);
@@ -90,6 +99,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
           null,
           catalogFactory.gravitinoCatalogProvider(),
           gravitinoProperties);
+      recordPendingBinding(catalogName, configuration.toMap());
     } finally {
       CatalogManagerHold.keepAlive(this);
     }
@@ -103,6 +113,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public void removeCatalog(String catalogName, boolean ignoreIfNotExists) throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     try {
       boolean isDropped = gravitinoCatalogManager.dropCatalog(catalogName);
       if (!ignoreIfNotExists && !isDropped) {
@@ -124,6 +135,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public Optional<CatalogDescriptor> getCatalog(String catalogName) throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     try {
       Catalog catalog = gravitinoCatalogManager.getGravitinoCatalogInfo(catalogName);
       BaseCatalogFactory catalogFactory = catalogFactoryForProvider(catalog.provider());
@@ -134,6 +146,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
           catalogPropertiesConverter.toFlinkCatalogProperties(catalogProperties);
       CatalogDescriptor descriptor =
           newCatalogDescriptor(catalogName, Configuration.fromMap(flinkCatalogProperties));
+      recordPendingBinding(catalogName, descriptor.getConfiguration().toMap());
       return Optional.of(descriptor);
     } catch (NoSuchCatalogException noSuchCatalogException) {
       return Optional.empty();
@@ -146,6 +159,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
 
   @Override
   public Set<String> listCatalogs() throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     try {
       return gravitinoCatalogManager.listCatalogs();
     } catch (Exception e) {
@@ -157,8 +171,11 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
 
   @Override
   public boolean contains(String catalogName) throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     try {
-      return gravitinoCatalogManager.contains(catalogName);
+      boolean exists = gravitinoCatalogManager.contains(catalogName);
+      recordPendingBinding(catalogName, null);
+      return exists;
     } finally {
       CatalogManagerHold.keepAlive(this);
     }
@@ -277,6 +294,14 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
         predicate,
         "Failed to correctly match the Flink catalog factory.",
         errorMessage);
+  }
+
+  private void recordPendingBinding(
+      String catalogName, @Nullable Map<String, String> descriptorOptions) {
+    if (managerBinding != null && !released.get()) {
+      CatalogManagerBinding.recordPendingStoreBinding(
+          this, released, catalogName, managerBinding, descriptorOptions);
+    }
   }
 
   private static Map<String, String> propsWithSecrets(Catalog catalog) {

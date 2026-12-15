@@ -20,14 +20,23 @@
 package org.apache.gravitino.flink.connector.iceberg;
 
 import com.google.common.collect.ImmutableMap;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.catalog.Catalog;
 import org.apache.flink.table.catalog.CommonCatalogOptions;
+import org.apache.flink.table.catalog.GenericInMemoryCatalog;
+import org.apache.flink.table.factories.CatalogFactory;
+import org.apache.flink.table.factories.FactoryUtil;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerBinding;
 import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.iceberg.rest.auth.AuthProperties;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +55,11 @@ class TestGravitinoIcebergCatalogFactory {
           throw new UnsupportedOperationException("not exercised by this test");
         }
       };
+
+  @AfterEach
+  void tearDown() {
+    CatalogManagerBinding.clearPendingStoreBinding();
+  }
 
   @Test
   void testJdbcBackendTranslatedToCatalogImpl() {
@@ -185,5 +199,71 @@ class TestGravitinoIcebergCatalogFactory {
     Map<String, String> result = factory.toIcebergCatalogOptions(options, storeSettings);
 
     Assertions.assertEquals(AuthProperties.AUTH_TYPE_BASIC, result.get(AuthProperties.AUTH_TYPE));
+  }
+
+  @Test
+  void testRestAuthPrefersStoreBindingOverMutatedSessionConfiguration() {
+    AtomicReference<Map<String, String>> capturedIcebergProps = new AtomicReference<>();
+    GravitinoIcebergCatalogFactory capturingFactory =
+        new GravitinoIcebergCatalogFactory() {
+          @Override
+          protected Catalog newCatalog(
+              String catalogName,
+              String defaultDatabase,
+              SchemaAndTablePropertiesConverter schemaAndTablePropertiesConverter,
+              PartitionConverter partitionConverter,
+              Map<String, String> catalogOptions,
+              Map<String, String> icebergCatalogProperties) {
+            capturedIcebergProps.set(icebergCatalogProperties);
+            return new GenericInMemoryCatalog(catalogName, defaultDatabase);
+          }
+        };
+
+    CatalogManagerSettings storeSettings =
+        CatalogManagerSettings.of(
+            "http://127.0.0.1:8090",
+            "metalake_a",
+            ImmutableMap.of(
+                GravitinoCatalogStoreFactoryOptions.AUTH_TYPE,
+                GravitinoCatalogStoreFactoryOptions.BASIC,
+                GravitinoCatalogStoreFactoryOptions.BASIC_USERNAME,
+                "alice",
+                GravitinoCatalogStoreFactoryOptions.BASIC_PASSWORD,
+                "alice-password"));
+    Map<String, String> options = new HashMap<>();
+    options.put(
+        IcebergPropertiesConstants.ICEBERG_CATALOG_TYPE,
+        IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST);
+    options.put(IcebergPropertiesConstants.ICEBERG_CATALOG_URI, "http://localhost:9001/iceberg/");
+
+    Map<String, String> descriptorOptions = new HashMap<>(options);
+    descriptorOptions.put(
+        CommonCatalogOptions.CATALOG_TYPE.key(), GravitinoIcebergCatalogFactoryOptions.IDENTIFIER);
+    CatalogManagerBinding.recordPendingStoreBinding(
+        new Object(),
+        new AtomicBoolean(false),
+        "iceberg_cat",
+        CatalogManagerBinding.fromSettings(storeSettings),
+        descriptorOptions);
+
+    // Mutate session configuration to point to metalake_b and bob.
+    Configuration mutatedSession = new Configuration();
+    String prefix = "table.catalog-store.gravitino.gravitino.";
+    mutatedSession.setString("table.catalog-store.kind", "gravitino");
+    mutatedSession.setString(prefix + "uri", "http://127.0.0.1:8090");
+    mutatedSession.setString(prefix + "metalake", "metalake_b");
+    mutatedSession.setString(prefix + "client.auth.type", "basic");
+    mutatedSession.setString(prefix + "client.basic.username", "bob");
+    mutatedSession.setString(prefix + "client.basic.password", "bob-password");
+
+    CatalogFactory.Context context =
+        new FactoryUtil.DefaultCatalogContext(
+            "iceberg_cat", options, mutatedSession, getClass().getClassLoader());
+    capturingFactory.createCatalog(context);
+
+    Map<String, String> result = capturedIcebergProps.get();
+    Assertions.assertNotNull(result);
+    Assertions.assertEquals(AuthProperties.AUTH_TYPE_BASIC, result.get(AuthProperties.AUTH_TYPE));
+    Assertions.assertEquals("alice", result.get("rest.auth.basic.username"));
   }
 }

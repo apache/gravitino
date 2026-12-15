@@ -39,6 +39,7 @@ import org.apache.flink.table.catalog.CommonCatalogOptions;
 import org.apache.flink.table.catalog.GenericInMemoryCatalogStore;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
 import org.apache.flink.util.Preconditions;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerBinding;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -227,6 +228,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
   @Override
   public void storeCatalog(String catalogName, CatalogDescriptor descriptor)
       throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     boolean shadowing = isShadowedGravitinoCatalog(catalogName);
     SHADOWED_GRAVITINO_CATALOG.remove();
     String catalogType = descriptor.getConfiguration().get(CommonCatalogOptions.CATALOG_TYPE);
@@ -278,6 +280,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public void removeCatalog(String catalogName, boolean ignoreIfNotExists) throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     SHADOWED_GRAVITINO_CATALOG.remove();
     if (isExcluded(catalogName) || memoryCatalogStore.contains(catalogName)) {
       memoryCatalogStore.removeCatalog(catalogName, ignoreIfNotExists);
@@ -296,6 +299,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public Optional<CatalogDescriptor> getCatalog(String catalogName) throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     SHADOWED_GRAVITINO_CATALOG.remove();
     Optional<CatalogDescriptor> descriptor = memoryCatalogStore.getCatalog(catalogName);
     if (descriptor.isPresent() || isExcluded(catalogName)) {
@@ -316,6 +320,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public Set<String> listCatalogs() throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     SHADOWED_GRAVITINO_CATALOG.remove();
     Set<String> catalogs = new HashSet<>();
     catalogs.addAll(memoryCatalogStore.listCatalogs());
@@ -347,6 +352,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public boolean contains(String catalogName) throws CatalogException {
+    CatalogManagerBinding.clearPendingStoreBinding();
     SHADOWED_GRAVITINO_CATALOG.remove();
     if (memoryCatalogStore.contains(catalogName)) {
       // Flink also checks the store before it replaces a catalog in ALTER CATALOG. Record a
@@ -357,6 +363,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
           && gravitinoCatalogStore.contains(catalogName)) {
         SHADOWED_GRAVITINO_CATALOG.set(new ShadowedCatalog(this, catalogName));
       }
+      CatalogManagerBinding.clearPendingStoreBinding();
       return true;
     }
     if (isExcluded(catalogName)) {
