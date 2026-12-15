@@ -251,6 +251,7 @@ Supports using google credential file to access GCS data.
 |----------------------------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|----------|
 | `io-impl`                  | The IO implementation for `FileIO` in Iceberg. Set it to `org.apache.iceberg.gcp.gcs.GCSFileIO` to explicitly use GCSFileIO. | `org.apache.iceberg.io.ResolvingFileIO` | No       |
 | `gcs-service-account-file` | Path of the GCS service account JSON file. Used for server-side FileIO and for `gcs-token` credential vending.               | GCS Application default credential.     | No       |
+| `gcs-impersonate-service-account` | Email of the service account to impersonate for `gcs-token` vending. See [GCS credential vending](./security/credential-vending.md#gcs-token) for the IAM setup. | (none) | No |
 
 For other Iceberg GCS properties not managed by Gravitino like `gcs.project-id`, you could config it directly by `gravitino.bypass.gcs.project-id`.
 

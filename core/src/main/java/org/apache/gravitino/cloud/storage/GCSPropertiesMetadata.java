@@ -38,6 +38,14 @@ public class GCSPropertiesMetadata {
                   false /* immutable */,
                   null /* defaultValue */,
                   false /* hidden */))
+          .put(
+              GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT,
+              stringOptionalPropertyEntry(
+                  GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT,
+                  "Email of the service account to impersonate when vending GCS tokens",
+                  false /* immutable */,
+                  null /* defaultValue */,
+                  false /* hidden */))
           .build();
 
   private GCSPropertiesMetadata() {}

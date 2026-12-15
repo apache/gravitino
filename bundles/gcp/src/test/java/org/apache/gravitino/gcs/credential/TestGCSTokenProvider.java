@@ -19,14 +19,59 @@
 
 package org.apache.gravitino.gcs.credential;
 
+import com.google.auth.oauth2.GoogleCredentials;
+import com.google.auth.oauth2.ImpersonatedCredentials;
+import com.google.auth.oauth2.UserCredentials;
 import com.google.common.collect.ImmutableMap;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.apache.gravitino.credential.config.GCSCredentialConfig;
+import org.apache.gravitino.storage.GCSProperties;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class TestGCSTokenProvider {
+
+  @Test
+  void testSourceCredentials(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("credentials.json");
+    Files.write(
+        file,
+        ("{\"type\":\"authorized_user\",\"client_id\":\"test-client\","
+                + "\"client_secret\":\"test-secret\",\"refresh_token\":\"test-refresh\"}")
+            .getBytes(StandardCharsets.UTF_8));
+    Map<String, String> properties = new HashMap<>();
+    properties.put(GCSProperties.GRAVITINO_GCS_SERVICE_ACCOUNT_FILE, file.toString());
+    GoogleCredentials base =
+        GCSTokenGenerator.getSourceCredentials(new GCSCredentialConfig(properties));
+    Assertions.assertInstanceOf(UserCredentials.class, base);
+
+    String target = "data@example.iam.gserviceaccount.com";
+    properties.put(GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT, target);
+    GoogleCredentials impersonated =
+        GCSTokenGenerator.getSourceCredentials(new GCSCredentialConfig(properties));
+    Assertions.assertEquals(
+        ImpersonatedCredentials.create(
+            base,
+            target,
+            Collections.emptyList(),
+            Collections.singletonList("https://www.googleapis.com/auth/cloud-platform"),
+            3600),
+        impersonated);
+
+    properties.put(GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT, " ");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> GCSTokenGenerator.getSourceCredentials(new GCSCredentialConfig(properties)));
+  }
 
   @Test
   void testGetAllResources() {

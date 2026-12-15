@@ -430,15 +430,23 @@ A storage account key grants full access to every container in the storage accou
 
 ### `gcs-token`
 
-Gravitino downscopes its own credentials using GCS [credential access boundaries](https://cloud.google.com/iam/docs/downscoping-short-lived-credentials) and returns a token scoped to the table path.
+Gravitino returns a token scoped to the requested storage paths using a [Credential Access Boundary](https://cloud.google.com/iam/docs/downscoping-short-lived-credentials).
 
-There is no role to assume. The identity is the service account in `gcs-service-account-file`, or the application default credentials when that is unset. Grant that service account **Storage Object User** (`roles/storage.objectUser`) on the warehouse bucket, or **Storage Object Viewer** for read-only access. Downscoping narrows from those permissions, so the vended token can never exceed what the service account itself holds.
+By default, Gravitino downscopes the base credential from `gcs-service-account-file` or Application Default Credentials (ADC). To vend tokens as a dedicated service account, configure the catalog as follows:
 
-| Property                   | Description                              | Default value                       | Required |
-|----------------------------|------------------------------------------|-------------------------------------|----------|
-| `gcs-service-account-file` | The location of the GCS credential file. | GCS Application default credential. | No       |
+```properties
+credential-providers=gcs-token
+gcs-impersonate-service-account=warehouse-data@my-project.iam.gserviceaccount.com
+```
 
-`gcs-service-account-file` is used both to vend downscoped tokens and to authenticate Iceberg `GCSFileIO` on the server (Gravitino injects `gcs.oauth2.token` at catalog load because Iceberg has no service-account-file property). Ensure the file is readable by the server process. If the property is unset, FileIO and token vending fall back to Application Default Credentials (for example GCE metadata or `GOOGLE_APPLICATION_CREDENTIALS`).
+Enable the IAM Service Account Credentials API and grant the base identity **Service Account Token Creator** (`roles/iam.serviceAccountTokenCreator`) on the target service account. Grant the target account **Storage Object User** (`roles/storage.objectUser`) on the warehouse bucket, or **Storage Object Viewer** (`roles/storage.objectViewer`) for read-only access. Gravitino impersonates that account before applying the access boundary. See Google's [service account impersonation setup](https://cloud.google.com/iam/docs/create-short-lived-credentials-direct).
+
+Iceberg server-side FileIO uses the base credential, so grant that identity the permissions its own operations require, such as reading and writing table metadata. When vending directly with the base identity, grant the required storage permissions to that identity.
+
+| Property                          | Description                                              | Default value                   | Required |
+|-----------------------------------|----------------------------------------------------------|---------------------------------|----------|
+| `gcs-service-account-file`        | Path to a credential JSON file readable by the server.   | Application Default Credentials | No       |
+| `gcs-impersonate-service-account` | Email of the service account used to vend scoped tokens. | (none)                          | No       |
 
 ## Requesting Vended Credentials
 
