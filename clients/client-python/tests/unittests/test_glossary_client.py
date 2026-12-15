@@ -333,7 +333,8 @@ class TestGlossaryClient(unittest.TestCase):
 
         # Request DTOs convert back to the API changes they were built from.
         updates = TermUpdatesRequest.from_changes(changes, "opaque")
-        for change, update in zip(changes, updates._updates):  # pylint: disable=protected-access
+        requests = updates._updates  # pylint: disable=protected-access
+        for change, update in zip(changes, requests):
             self.assertEqual(change, update.term_change())
 
     def test_drop_term(self):
