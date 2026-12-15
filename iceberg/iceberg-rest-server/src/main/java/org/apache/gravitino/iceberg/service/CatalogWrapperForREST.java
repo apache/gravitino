@@ -683,12 +683,11 @@ public class CatalogWrapperForREST extends IcebergCatalogWrapper {
           "Plan %s not found for table %s. It may have expired or already been cancelled.",
           planId, tableIdentifier);
     }
-    return FetchPlanningResultResponse.builder()
+    return IcebergRESTUtils.withScanResponseSpecs(
+            FetchPlanningResultResponse.builder(), IcebergRESTUtils.scanResponseSpecs(plan))
         .withPlanStatus(PlanStatus.COMPLETED)
         .withPlanTasks(plan.planTasks())
         .withFileScanTasks(plan.fileScanTasks())
-        .withDeleteFiles(plan.deleteFiles())
-        .withSpecsById(plan.specsById())
         .withCredentials(plan.credentials())
         .build();
   }
@@ -716,20 +715,10 @@ public class CatalogWrapperForREST extends IcebergCatalogWrapper {
    * Registers a completed scan plan under a freshly generated plan id and returns a copy of the
    * response carrying that plan id, enabling the async fetch/cancel lifecycle.
    */
-  @SuppressWarnings("deprecation")
   private PlanTableScanResponse registerPlan(PlanTableScanResponse response) {
     String planId = UUID.randomUUID().toString();
     PlanTableScanResponse withPlanId =
-        PlanTableScanResponse.builder()
-            .withPlanStatus(response.planStatus())
-            .withPlanId(planId)
-            .withPlanTasks(response.planTasks())
-            .withFileScanTasks(response.fileScanTasks())
-            .withDeleteFiles(response.deleteFiles())
-            .withSpecsById(response.specsById())
-            .withErrorResponse(response.errorResponse())
-            .withCredentials(response.credentials())
-            .build();
+        IcebergRESTUtils.copyScanPlanResponse(response, planId, response.credentials());
     planIdRegistry.put(planId, withPlanId);
     return withPlanId;
   }
