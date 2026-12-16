@@ -43,6 +43,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.commons.lang3.StringUtils;
@@ -282,16 +283,6 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
       validateExistingDatasetLocation(ident, location, properties);
     }
 
-    // Handle OVERWRITE mode - drop existing table if present
-    if (mode == CreationMode.OVERWRITE) {
-      if (register) {
-        dropExternalTableForRegistration(ident);
-      } else {
-        purgeTable(ident);
-      }
-    }
-
-    // Now create the table (for all modes after handling above)
     return createTableInternal(
         ident,
         columns,
@@ -301,6 +292,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         distribution,
         sortOrders,
         indexes,
+        mode,
         register,
         location);
   }
@@ -447,8 +439,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     }
   }
 
-  // Package-private for testing
-  Table createTableInternal(
+  private Table createTableInternal(
       NameIdentifier ident,
       Column[] columns,
       String comment,
@@ -457,24 +448,26 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
       Distribution distribution,
       SortOrder[] sortOrders,
       Index[] indexes,
+      CreationMode mode,
       boolean register,
       String location)
       throws NoSuchSchemaException, TableAlreadyExistsException {
 
     if (register) {
       properties = LancePropertiesUtils.normalizeTableProperties(properties);
+      if (mode == CreationMode.OVERWRITE) {
+        dropExternalTableForRegistration(ident);
+      }
       // Currently, register operation does not read the schema from the underlying Lance dataset.
       // So we can't get the version of the dataset here.
       return super.createTable(
           ident, columns, comment, properties, partitions, distribution, sortOrders, indexes);
     }
 
-    // Check whether it's a metadata-only declare table operation.
-    boolean declaredOnly =
-        Optional.ofNullable(properties.get(LanceConstants.LANCE_TABLE_DECLARED))
-            .map(Boolean::parseBoolean)
-            .orElse(false);
-    if (declaredOnly) {
+    if (isDeclaredOnly(properties)) {
+      if (mode == CreationMode.OVERWRITE) {
+        purgeTable(ident);
+      }
       // For declare table, we just create the table metadata in Gravitino without creating the
       // underlying Lance dataset.
       return super.createTable(
@@ -483,7 +476,17 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
 
     Map<String, String> storageProps =
         LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
-    try (Dataset ignored = createDataset(location, columns, storageProps)) {
+    // Prepare the schema, file format and storage options before removing the current table.
+    // The native write and metadata registration are still separate operations.
+    WriteDatasetBuilder replacement = null;
+    if (mode == CreationMode.OVERWRITE) {
+      replacement = prepareDataset(location, columns, storageProps);
+      purgeTable(ident);
+    }
+    try (Dataset ignored =
+        replacement == null
+            ? createDataset(location, columns, storageProps)
+            : replacement.execute()) {
       // Only create the table metadata in Gravitino after the Lance dataset is successfully
       // created.
       long datasetVersion = ignored.version();
@@ -533,6 +536,11 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
    * the blob columns, because blob v2 and legacy blob each require a different version.
    */
   Dataset createDataset(String location, Column[] columns, Map<String, String> storageOptions) {
+    return prepareDataset(location, columns, storageOptions).execute();
+  }
+
+  private WriteDatasetBuilder prepareDataset(
+      String location, Column[] columns, Map<String, String> storageOptions) {
     Schema schema = convertColumnsToArrowSchema(columns);
     WriteDatasetBuilder builder =
         Dataset.write()
@@ -542,18 +550,33 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
             .storageOptions(storageOptions);
     LanceDataTypeConverter.requiredFileFormatVersion(schema.getFields())
         .ifPresent(builder::dataStorageVersion);
-    return builder.execute();
+    return builder;
   }
 
   private Schema convertColumnsToArrowSchema(Column[] columns) {
-    List<Field> fields =
-        Arrays.stream(columns)
-            .map(
-                col ->
-                    LanceDataTypeConverter.CONVERTER.toArrowField(
-                        col.name(), col.dataType(), col.nullable()))
-            .collect(Collectors.toList());
+    List<Field> fields = new ArrayList<>(columns.length);
+    for (Column column : columns) {
+      try {
+        Field field =
+            LanceDataTypeConverter.CONVERTER.toArrowField(
+                column.name(), column.dataType(), column.nullable());
+        validateLanceField(field);
+        fields.add(field);
+      } catch (UnsupportedOperationException e) {
+        throw new IllegalArgumentException(
+            "Unsupported Lance type for column " + column.name() + ": " + e.getMessage(), e);
+      }
+    }
     return new Schema(fields);
+  }
+
+  private static void validateLanceField(Field field) {
+    // Arrow can represent year-month intervals, but Lance rejects them on write.
+    if (field.getType() instanceof ArrowType.Interval) {
+      throw new IllegalArgumentException(
+          "Lance does not support interval_year for field " + field.getName());
+    }
+    field.getChildren().forEach(LanceTableOperations::validateLanceField);
   }
 
   private Table loadTableInternal(NameIdentifier ident, boolean forAlter) {

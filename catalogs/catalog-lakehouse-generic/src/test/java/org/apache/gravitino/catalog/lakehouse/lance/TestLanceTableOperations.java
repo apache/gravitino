@@ -334,6 +334,47 @@ public class TestLanceTableOperations {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"CREATE", "OVERWRITE"})
+  void testInvalidSchemaRejectedBeforeDatasetMutation(String mode) throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "orders");
+    String location = tempDir.resolve("orders").toString();
+    Column[] original = {Column.of("id", Types.IntegerType.get())};
+    Map<String, String> properties =
+        Map.of(Table.PROPERTY_TABLE_FORMAT, "lance", Table.PROPERTY_LOCATION, location);
+    try (Dataset ignored = lanceTableOps.createDataset(location, original, Map.of())) {
+      // The existing managed data must survive a rejected replacement.
+    }
+    when(store.get(ident, Entity.EntityType.TABLE, TableEntity.class))
+        .thenReturn(tableEntity(ident, List.of(), properties));
+    Map<String, String> replacement = Maps.newHashMap(properties);
+    replacement.put(LANCE_CREATION_MODE, mode);
+    for (Column invalid :
+        List.of(
+            Column.of("c", Types.VarCharType.of(64)),
+            Column.of("c", Types.IntervalYearType.get()),
+            Column.of("c", Types.ListType.of(Types.IntervalYearType.get(), false)),
+            Column.of("c", Types.TimestampType.withoutTimeZone(2)))) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              lanceTableOps.createTable(
+                  ident,
+                  new Column[] {invalid},
+                  null,
+                  replacement,
+                  new Transform[0],
+                  null,
+                  new SortOrder[0],
+                  new Index[0]));
+    }
+    verify(lanceTableOps, never()).purgeTable(ident);
+    verify(store, never()).delete(any(), any());
+    try (Dataset dataset = Dataset.open().uri(location).build()) {
+      Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
+    }
+  }
+
   @Test
   void testOverwriteCannotPurgeExternalDataWithoutCatalogPermission() throws Exception {
     NameIdentifier ident = NameIdentifier.of("schema", "protected_table");
