@@ -57,11 +57,11 @@ public class HiveContainer extends BaseContainer {
   /** Enables HMS schema resolution and metadata alters for the SerDe schema test fixtures. */
   public static final String ENABLE_SERDE_SCHEMA_TESTS = "ENABLE_SERDE_SCHEMA_TESTS";
 
-  /** Test JVM setting that starts Hive containers without HiveServer2 when set to "true". */
-  public static final String SKIP_HIVESERVER2_ENV = "GRAVITINO_IT_SKIP_HIVESERVER2";
-
   /** Container setting that starts Hive without HiveServer2. */
   static final String SKIP_HIVESERVER2 = "SKIP_HIVESERVER2";
+
+  // Written in the container after its full status check passed.
+  private static final String STATUS_CHECKED_MARKER = "/tmp/.gravitino-status-checked";
 
   // Delay before the first status check, shorter than the poll interval it used to wait.
   private static final int FIRST_STATUS_CHECK_DELAY_SECONDS = 3;
@@ -110,7 +110,19 @@ public class HiveContainer extends BaseContainer {
   @Override
   public void start() {
     super.start();
+    // Only a container configured for reuse can come from an earlier test task.
+    boolean reusable = container.isShouldBeReused();
+    if (reusable && statusChecked()) {
+      // Testcontainers reused a container whose full check already passed in an earlier test
+      // task, so only check that the metastore still accepts connections.
+      LOG.info("Skip the full status check of the reused Hive container {}", hostName);
+      waitForMetastorePort();
+      return;
+    }
     Preconditions.check("Hive container startup failed!", checkContainerStatus(15));
+    if (reusable) {
+      markStatusChecked();
+    }
   }
 
   @Override
@@ -119,7 +131,7 @@ public class HiveContainer extends BaseContainer {
     super.close();
   }
 
-  private void copyHiveLog() {
+  void copyHiveLog() {
     try {
       String destPath = System.getenv("IT_PROJECT_DIR");
       LOG.info("Copy Hive log file to {}", destPath);
@@ -228,6 +240,53 @@ public class HiveContainer extends BaseContainer {
               return false;
             });
 
+    waitForMetastorePort();
+    return true;
+  }
+
+  /**
+   * Returns whether a Hive container is started without HiveServer2. Ranger and SQL standard
+   * authorization containers keep it, because their plugins live in HiveServer2.
+   *
+   * @param jvmEnv the environment of the test JVM
+   * @param containerEnv the environment variables of the container
+   * @return true if HiveServer2 is skipped
+   */
+  @VisibleForTesting
+  static boolean skipsHiveServer2(Map<String, String> jvmEnv, Map<String, String> containerEnv) {
+    return SharedContainers.skipHiveServer2(jvmEnv)
+        && !containerEnv.containsKey(ENABLE_SQL_BASE_AUTHORIZATION)
+        && containerEnv.keySet().stream().noneMatch(key -> key.contains("RANGER"));
+  }
+
+  // Whether the full status check already passed in this container. The marker is written after
+  // the check, so a container whose check failed or was interrupted is checked again.
+  private boolean statusChecked() {
+    try {
+      return executeInContainer("test", "-f", STATUS_CHECKED_MARKER).getExitCode() == 0;
+    } catch (RuntimeException e) {
+      LOG.warn("Can't check the status marker of {}, running the full check", hostName, e);
+      return false;
+    }
+  }
+
+  // A failed write only means that the next test task runs the full check again.
+  private void markStatusChecked() {
+    try {
+      Container.ExecResult result = executeInContainer("touch", STATUS_CHECKED_MARKER);
+      if (result.getExitCode() != 0) {
+        LOG.warn(
+            "Can't write the status marker of {}, exit code {}: {}",
+            hostName,
+            result.getExitCode(),
+            result.getStderr());
+      }
+    } catch (RuntimeException e) {
+      LOG.warn("Can't write the status marker of {}", hostName, e);
+    }
+  }
+
+  private void waitForMetastorePort() {
     String containerIp = getContainerIpAddress();
     await()
         .atMost(10, TimeUnit.SECONDS)
@@ -246,23 +305,6 @@ public class HiveContainer extends BaseContainer {
               }
               return false;
             });
-
-    return true;
-  }
-
-  /**
-   * Returns whether a Hive container is started without HiveServer2. Ranger and SQL standard
-   * authorization containers keep it, because their plugins live in HiveServer2.
-   *
-   * @param jvmEnv the environment of the test JVM
-   * @param containerEnv the environment variables of the container
-   * @return true if HiveServer2 is skipped
-   */
-  @VisibleForTesting
-  static boolean skipsHiveServer2(Map<String, String> jvmEnv, Map<String, String> containerEnv) {
-    return "true".equalsIgnoreCase(jvmEnv.get(SKIP_HIVESERVER2_ENV))
-        && !containerEnv.containsKey(ENABLE_SQL_BASE_AUTHORIZATION)
-        && containerEnv.keySet().stream().noneMatch(key -> key.contains("RANGER"));
   }
 
   public static class Builder extends BaseContainer.Builder<Builder, HiveContainer> {
