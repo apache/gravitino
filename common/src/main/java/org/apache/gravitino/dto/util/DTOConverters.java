@@ -727,6 +727,7 @@ public class DTOConverters {
       IcebergRewriteManifestsContent content = (IcebergRewriteManifestsContent) policyContent;
       return PolicyContentDTO.IcebergRewriteManifestsContentDTO.builder()
           .withManifestCountThreshold(content.manifestCountThreshold())
+          .withManifestTargetSizeBytes(content.manifestTargetSizeBytes())
           .withSpecId(content.specId())
           .withUseCaching(content.useCaching())
           .withExecutionSpec(executionSpec)

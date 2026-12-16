@@ -445,6 +445,9 @@ class IcebergRewriteManifestsContentDTO(
     _manifest_count_threshold: int | None = field(
         default=None, metadata=config(field_name="manifest_count_threshold")
     )
+    _manifest_target_size_bytes: int | None = field(
+        default=None, metadata=config(field_name="manifest_target_size_bytes")
+    )
     _spec_id: int | None = field(default=None, metadata=config(field_name="spec_id"))
     _use_caching: bool | None = field(
         default=None, metadata=config(field_name="use_caching")
@@ -470,6 +473,13 @@ class IcebergRewriteManifestsContentDTO(
             self._manifest_count_threshold
             if self._manifest_count_threshold is not None
             else IcebergRewriteManifestsContent.DEFAULT_MANIFEST_COUNT_THRESHOLD
+        )
+
+    def manifest_target_size_bytes(self) -> int:
+        return (
+            self._manifest_target_size_bytes
+            if self._manifest_target_size_bytes is not None
+            else IcebergRewriteManifestsContent.DEFAULT_MANIFEST_TARGET_SIZE_BYTES
         )
 
     def spec_id(self) -> int | None:
@@ -506,6 +516,7 @@ class IcebergRewriteManifestsContentDTO(
             self.manifest_count_threshold(),
             self.spec_id(),
             self.use_caching(),
+            self.manifest_target_size_bytes(),
             self.execution_spec(),
         )
 

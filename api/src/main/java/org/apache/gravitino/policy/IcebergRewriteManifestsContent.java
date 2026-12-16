@@ -46,8 +46,17 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
    * commit.manifest.min-count-to-merge} default.
    */
   public static final String MANIFEST_COUNT_THRESHOLD = "manifest_count_threshold";
+  /** Rule key for maintenance priority scoring. */
+  public static final String SCORE_EXPR_KEY = "score-expr";
+  /**
+   * Rule key for the target manifest size in bytes. Defaults to Iceberg {@code
+   * commit.manifest.target-size-bytes} (8 MiB).
+   */
+  public static final String MANIFEST_TARGET_SIZE_BYTES = "manifest_target_size_bytes";
   /** Default inclusive manifest-count trigger ({@code commit.manifest.min-count-to-merge}). */
   public static final long DEFAULT_MANIFEST_COUNT_THRESHOLD = 100L;
+  /** Default target manifest size ({@code commit.manifest.target-size-bytes}). */
+  public static final long DEFAULT_MANIFEST_TARGET_SIZE_BYTES = 8L * 1024 * 1024;
   /** S0 metric: total manifest count (TMS / in-job gate). */
   public static final String MANIFEST_NUMBER_METRIC = "custom-manifest-number";
   /** S0 metric: average manifest size in bytes (collected for observability). */
@@ -75,21 +84,33 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
    */
   private static final String TRIGGER_EXPR =
       MANIFEST_NUMBER_METRIC + " >= " + MANIFEST_COUNT_THRESHOLD;
+  /**
+   * Default score: estimated manifests removed by a rewrite, using the sampled average manifest
+   * size against {@link #MANIFEST_TARGET_SIZE_BYTES}.
+   */
+  private static final String SCORE_EXPR =
+      MANIFEST_NUMBER_METRIC
+          + " * (1 - "
+          + AVG_MANIFEST_SIZE_METRIC
+          + " / "
+          + MANIFEST_TARGET_SIZE_BYTES
+          + ")";
 
   private final Long manifestCountThreshold;
+  private final Long manifestTargetSizeBytes;
   private final Integer specId;
   private final Boolean useCaching;
 
   /** Creates default thresholds targeting Iceberg's current default partition spec. */
   public IcebergRewriteManifestsContent() {
-    this(null, null, null, PolicyExecutionSpec.empty());
+    this(null, null, null, null, PolicyExecutionSpec.empty());
   }
 
   IcebergRewriteManifestsContent(
       @Nullable Long manifestCountThreshold,
       @Nullable Integer specId,
       @Nullable Boolean useCaching) {
-    this(manifestCountThreshold, specId, useCaching, PolicyExecutionSpec.empty());
+    this(manifestCountThreshold, specId, useCaching, null, PolicyExecutionSpec.empty());
   }
 
   IcebergRewriteManifestsContent(
@@ -97,9 +118,22 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
       @Nullable Integer specId,
       @Nullable Boolean useCaching,
       @Nullable PolicyExecutionSpec executionSpec) {
+    this(manifestCountThreshold, specId, useCaching, null, executionSpec);
+  }
+
+  IcebergRewriteManifestsContent(
+      @Nullable Long manifestCountThreshold,
+      @Nullable Integer specId,
+      @Nullable Boolean useCaching,
+      @Nullable Long manifestTargetSizeBytes,
+      @Nullable PolicyExecutionSpec executionSpec) {
     super(executionSpec);
     this.manifestCountThreshold =
         manifestCountThreshold == null ? DEFAULT_MANIFEST_COUNT_THRESHOLD : manifestCountThreshold;
+    this.manifestTargetSizeBytes =
+        manifestTargetSizeBytes == null
+            ? DEFAULT_MANIFEST_TARGET_SIZE_BYTES
+            : manifestTargetSizeBytes;
     this.specId = specId;
     this.useCaching = useCaching;
   }
@@ -111,6 +145,15 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
    */
   public Long manifestCountThreshold() {
     return manifestCountThreshold;
+  }
+
+  /**
+   * Returns the target manifest size in bytes used by the default score expression.
+   *
+   * @return target manifest size in bytes
+   */
+  public Long manifestTargetSizeBytes() {
+    return manifestTargetSizeBytes;
   }
 
   /**
@@ -150,7 +193,9 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
   public Map<String, Object> rules() {
     Map<String, Object> rules = new LinkedHashMap<>();
     rules.put(MANIFEST_COUNT_THRESHOLD, manifestCountThreshold);
+    rules.put(MANIFEST_TARGET_SIZE_BYTES, manifestTargetSizeBytes);
     rules.put(TRIGGER_EXPR_KEY, TRIGGER_EXPR);
+    rules.put(SCORE_EXPR_KEY, SCORE_EXPR);
     if (specId != null) {
       rules.put(SPEC_ID, specId);
     }
@@ -164,6 +209,8 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
   public void validate() {
     super.validate();
     Preconditions.checkArgument(manifestCountThreshold > 0, "manifest_count_threshold must be > 0");
+    Preconditions.checkArgument(
+        manifestTargetSizeBytes > 0, "manifest_target_size_bytes must be > 0");
     Preconditions.checkArgument(specId == null || specId >= 0, "spec_id must be >= 0");
   }
 
@@ -175,13 +222,19 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
     IcebergRewriteManifestsContent that = (IcebergRewriteManifestsContent) other;
     return executionFieldsEqual(that)
         && Objects.equals(manifestCountThreshold, that.manifestCountThreshold)
+        && Objects.equals(manifestTargetSizeBytes, that.manifestTargetSizeBytes)
         && Objects.equals(specId, that.specId)
         && Objects.equals(useCaching, that.useCaching);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(executionFieldsHashCode(), manifestCountThreshold, specId, useCaching);
+    return Objects.hash(
+        executionFieldsHashCode(),
+        manifestCountThreshold,
+        manifestTargetSizeBytes,
+        specId,
+        useCaching);
   }
 
   @Override
@@ -189,6 +242,8 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
     StringBuilder sb = new StringBuilder("IcebergRewriteManifestsContent{");
     sb.append("manifestCountThreshold=")
         .append(manifestCountThreshold)
+        .append(", manifestTargetSizeBytes=")
+        .append(manifestTargetSizeBytes)
         .append(", specId=")
         .append(specId)
         .append(", useCaching=")

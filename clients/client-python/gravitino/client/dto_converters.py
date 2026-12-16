@@ -457,6 +457,7 @@ class DTOConverters:
             spec = content.execution_spec()
             return IcebergRewriteManifestsContentDTO(
                 _manifest_count_threshold=content.manifest_count_threshold(),
+                _manifest_target_size_bytes=content.manifest_target_size_bytes(),
                 _spec_id=content.spec_id(),
                 _use_caching=content.use_caching(),
                 _time_trigger=spec.time_trigger(),

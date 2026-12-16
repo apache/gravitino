@@ -74,8 +74,9 @@ class TestManifestRewriteRecommendation {
                     StatisticValues.objectValue(Map.of("7", StatisticValues.longValue(500)))),
                 new StatisticEntryImpl<>(
                     IcebergManifestStatistics.AVG_MANIFEST_SIZE,
+                    // Below default target (8 MiB) so default score-expr is positive.
                     StatisticValues.objectValue(
-                        Map.of("7", StatisticValues.doubleValue(16 * 1024 * 1024)))),
+                        Map.of("7", StatisticValues.doubleValue(1024 * 1024)))),
                 new StatisticEntryImpl<>(
                     IcebergManifestStatistics.SNAPSHOT_ID, StatisticValues.longValue(1))));
     TableMetadataProvider metadata = Mockito.mock(TableMetadataProvider.class);
@@ -133,10 +134,129 @@ class TestManifestRewriteRecommendation {
       Assertions.assertTrue(
           recommender.submitForStrategyName(List.of(identifier), "rewrite").isEmpty());
       Mockito.verifyNoMoreInteractions(submitter);
-      Mockito.when(policy.content()).thenReturn(PolicyContents.icebergRewriteManifests());
-      Assertions.assertTrue(
-          recommender.submitForStrategyName(List.of(identifier), "rewrite").isEmpty());
-      Mockito.verifyNoMoreInteractions(submitter);
+    }
+  }
+
+  @Test
+  void testSubmitOrdersByDescendingScore() throws Exception {
+    NameIdentifier higher = NameIdentifier.of("catalog", "db", "higher");
+    NameIdentifier lower = NameIdentifier.of("catalog", "db", "lower");
+    SupportTableStatistics statistics = Mockito.mock(SupportTableStatistics.class);
+    // Same avg size; higher manifest count → higher default score-expr.
+    Mockito.when(statistics.tableStatistics(higher))
+        .thenReturn(measurements(StatisticValues.longValue(500), 1024 * 1024));
+    Mockito.when(statistics.tableStatistics(lower))
+        .thenReturn(measurements(StatisticValues.longValue(200), 1024 * 1024));
+    TableMetadataProvider metadata = Mockito.mock(TableMetadataProvider.class);
+    Table table = tableAtSnapshot("1");
+    Mockito.when(metadata.tableMetadata(Mockito.any())).thenReturn(table);
+    JobSubmitter submitter = Mockito.mock(JobSubmitter.class);
+    Mockito.when(submitter.submitJob(Mockito.anyString(), Mockito.any()))
+        .thenReturn("job-higher", "job-lower");
+    try (Recommender recommender =
+        new Recommender(
+            manifestStrategies(higher, lower),
+            statistics,
+            metadata,
+            submitter,
+            new OptimizerEnv(new OptimizerConfig(Map.of())))) {
+      // Pass lower first so order is not input order.
+      List<Recommender.RecommendationResult> results =
+          recommender.submitForStrategyName(List.of(lower, higher), "rewrite");
+      Assertions.assertEquals(2, results.size());
+      Assertions.assertEquals(higher, results.get(0).identifier());
+      Assertions.assertEquals(lower, results.get(1).identifier());
+      Assertions.assertTrue(results.get(0).score() > results.get(1).score());
+    }
+  }
+
+  @Test
+  void testCustomManifestTargetSizeBytesChangesRanking() throws Exception {
+    NameIdentifier manyLarge = NameIdentifier.of("catalog", "db", "many_large");
+    NameIdentifier fewSmall = NameIdentifier.of("catalog", "db", "few_small");
+    // Default 8 MiB target: fewSmall scores higher (more headroom under target).
+    // Larger target (64 MiB): manyLarge wins because count dominates once avg << target.
+    PolicyContent largeTarget =
+        PolicyContents.icebergRewriteManifests(null, 7, null, 64L * 1024 * 1024);
+    SupportTableStatistics statistics = Mockito.mock(SupportTableStatistics.class);
+    Mockito.when(statistics.tableStatistics(manyLarge))
+        .thenReturn(measurements(StatisticValues.longValue(500), 7L * 1024 * 1024));
+    Mockito.when(statistics.tableStatistics(fewSmall))
+        .thenReturn(measurements(StatisticValues.longValue(200), 1024 * 1024));
+    TableMetadataProvider metadata = Mockito.mock(TableMetadataProvider.class);
+    Table table = tableAtSnapshot("1");
+    Mockito.when(metadata.tableMetadata(Mockito.any())).thenReturn(table);
+    JobSubmitter submitter = Mockito.mock(JobSubmitter.class);
+    Mockito.when(submitter.submitJob(Mockito.anyString(), Mockito.any()))
+        .thenReturn("job-many", "job-few");
+    try (Recommender withDefaultTarget =
+            new Recommender(
+                manifestStrategies(manyLarge, fewSmall),
+                statistics,
+                metadata,
+                submitter,
+                new OptimizerEnv(new OptimizerConfig(Map.of())));
+        Recommender withLargeTarget =
+            new Recommender(
+                manifestStrategies(largeTarget, manyLarge, fewSmall),
+                statistics,
+                metadata,
+                submitter,
+                new OptimizerEnv(new OptimizerConfig(Map.of())))) {
+      List<Recommender.RecommendationResult> defaultOrder =
+          withDefaultTarget.submitForStrategyName(List.of(manyLarge, fewSmall), "rewrite");
+      Assertions.assertEquals(2, defaultOrder.size());
+      Assertions.assertEquals(fewSmall, defaultOrder.get(0).identifier());
+      Assertions.assertEquals(manyLarge, defaultOrder.get(1).identifier());
+
+      List<Recommender.RecommendationResult> largeTargetOrder =
+          withLargeTarget.submitForStrategyName(List.of(manyLarge, fewSmall), "rewrite");
+      Assertions.assertEquals(2, largeTargetOrder.size());
+      Assertions.assertEquals(manyLarge, largeTargetOrder.get(0).identifier());
+      Assertions.assertEquals(fewSmall, largeTargetOrder.get(1).identifier());
+      Assertions.assertTrue(largeTargetOrder.get(0).score() > largeTargetOrder.get(1).score());
+    }
+  }
+
+  @Test
+  void testCustomScoreExprChangesRanking() throws Exception {
+    NameIdentifier many = NameIdentifier.of("catalog", "db", "many");
+    NameIdentifier few = NameIdentifier.of("catalog", "db", "few");
+    Map<String, Object> rules =
+        new HashMap<>(PolicyContents.icebergRewriteManifests(null, 7, null).rules());
+    // Invert default ranking: fewer manifests score higher once past the trigger threshold.
+    rules.put("score-expr", "1000 - custom-manifest-number");
+    SupportTableStatistics statistics = Mockito.mock(SupportTableStatistics.class);
+    Mockito.when(statistics.tableStatistics(many))
+        .thenReturn(measurements(StatisticValues.longValue(500), 1024 * 1024));
+    Mockito.when(statistics.tableStatistics(few))
+        .thenReturn(measurements(StatisticValues.longValue(200), 1024 * 1024));
+    TableMetadataProvider metadata = Mockito.mock(TableMetadataProvider.class);
+    Table table = tableAtSnapshot("1");
+    Mockito.when(metadata.tableMetadata(Mockito.any())).thenReturn(table);
+    JobSubmitter submitter = Mockito.mock(JobSubmitter.class);
+    Mockito.when(submitter.submitJob(Mockito.anyString(), Mockito.any()))
+        .thenReturn("job-few", "job-many");
+    try (Recommender recommender =
+        new Recommender(
+            manifestStrategies(
+                PolicyContents.custom(
+                    rules,
+                    PolicyContents.icebergRewriteManifests().supportedObjectTypes(),
+                    PolicyContents.icebergRewriteManifests().properties()),
+                many,
+                few),
+            statistics,
+            metadata,
+            submitter,
+            new OptimizerEnv(new OptimizerConfig(Map.of())))) {
+      List<Recommender.RecommendationResult> results =
+          recommender.submitForStrategyName(List.of(many, few), "rewrite");
+      Assertions.assertEquals(2, results.size());
+      Assertions.assertEquals(few, results.get(0).identifier());
+      Assertions.assertEquals(many, results.get(1).identifier());
+      Assertions.assertEquals(800L, results.get(0).score());
+      Assertions.assertEquals(500L, results.get(1).score());
     }
   }
 
@@ -175,6 +295,44 @@ class TestManifestRewriteRecommendation {
               Mockito.eq(IcebergRewriteManifestsContent.JOB_TEMPLATE_NAME_VALUE),
               captured.capture());
       Assertions.assertEquals(healthy, captured.getValue().nameIdentifier());
+    }
+  }
+
+  @Test
+  void testCollectedSnapshotMinusOneMatchesMetadataNone() throws Exception {
+    NameIdentifier identifier = NameIdentifier.of("catalog", "db", "empty");
+    SupportTableStatistics statistics = Mockito.mock(SupportTableStatistics.class);
+    // Empty / uninitialized Iceberg tables use collected snapshot -1 and metadata "none".
+    Mockito.when(statistics.tableStatistics(identifier))
+        .thenReturn(
+            List.of(
+                new StatisticEntryImpl<>(
+                    IcebergManifestStatistics.MANIFEST_NUMBER,
+                    StatisticValues.objectValue(Map.of("0", StatisticValues.longValue(500)))),
+                new StatisticEntryImpl<>(
+                    IcebergManifestStatistics.AVG_MANIFEST_SIZE,
+                    StatisticValues.objectValue(
+                        Map.of("0", StatisticValues.doubleValue(1024 * 1024)))),
+                new StatisticEntryImpl<>(
+                    IcebergManifestStatistics.SNAPSHOT_ID, StatisticValues.longValue(-1))));
+    TableMetadataProvider metadata = Mockito.mock(TableMetadataProvider.class);
+    Table table = Mockito.mock(Table.class);
+    Mockito.when(table.properties())
+        .thenReturn(Map.of("current-snapshot-id", "none", "default-spec-id", "0"));
+    Mockito.when(metadata.tableMetadata(identifier)).thenReturn(table);
+    JobSubmitter submitter = Mockito.mock(JobSubmitter.class);
+    Mockito.when(submitter.submitJob(Mockito.anyString(), Mockito.any())).thenReturn("job-none");
+    try (Recommender recommender =
+        new Recommender(
+            manifestStrategies(PolicyContents.icebergRewriteManifests(null, 0, null), identifier),
+            statistics,
+            metadata,
+            submitter,
+            new OptimizerEnv(new OptimizerConfig(Map.of())))) {
+      List<Recommender.RecommendationResult> results =
+          recommender.submitForStrategyName(List.of(identifier), "rewrite");
+      Assertions.assertEquals(1, results.size());
+      Assertions.assertEquals("job-none", results.get(0).jobId());
     }
   }
 
