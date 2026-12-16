@@ -173,4 +173,6 @@ tasks.named<Test>("test") {
     "junit.jupiter.testclass.order.default",
     "org.junit.jupiter.api.ClassOrderer\$OrderAnnotation"
   )
+  // These tests only use the metastore and HDFS of the Hive containers, so skip HiveServer2.
+  environment("GRAVITINO_IT_SKIP_HIVESERVER2", "true")
 }
