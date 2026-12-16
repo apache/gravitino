@@ -22,12 +22,13 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
@@ -63,7 +64,8 @@ public class TestStarRocksTableOperationsLookup {
     ResultSet tables = Mockito.mock(ResultSet.class);
     Mockito.when(source.getConnection()).thenReturn(connection);
     Mockito.when(connection.getMetaData()).thenReturn(metadata);
-    Mockito.when(metadata.getTables(null, null, "source_view", null)).thenReturn(tables);
+    Mockito.when(connection.getCatalog()).thenReturn("shop");
+    Mockito.when(metadata.getTables("shop", null, "source_view", null)).thenReturn(tables);
     Mockito.when(tables.next()).thenReturn(true, false);
     Mockito.when(tables.getString("TABLE_NAME")).thenReturn("source_view");
     Mockito.when(tables.getString("TABLE_TYPE")).thenReturn(tableType);
@@ -71,22 +73,38 @@ public class TestStarRocksTableOperationsLookup {
     operations.initialize(source, null, null, null, Map.of());
     Assertions.assertThrows(
         NoSuchTableException.class, () -> operations.load("shop", "source_view"));
-    Mockito.verify(metadata).getTables(null, null, "source_view", null);
+    Mockito.verify(connection).setCatalog("shop");
+    Mockito.verify(metadata).getTables("shop", null, "source_view", null);
     Mockito.verify(connection, Mockito.never()).createStatement();
     Mockito.verify(metadata, Mockito.never())
         .getColumns(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
     Mockito.verify(connection).close();
   }
 
-  @Test
-  void testWildcardViewIsIgnoredBeforeExactTableMatch() throws SQLException {
+  @ParameterizedTest
+  @ValueSource(strings = {"TABLE", "VIEW"})
+  void testWildcardMatchIsIgnoredBeforeExactNameMatch(String exactType) throws SQLException {
     ResultSet tables = Mockito.mock(ResultSet.class);
-    Mockito.when(tables.next()).thenReturn(true, true, false);
-    Mockito.when(tables.getString("TABLE_NAME"))
-        .thenReturn("ordersX2026", "orders_2026", "orders_2026");
-    Mockito.when(tables.getString("TABLE_TYPE")).thenReturn("TABLE");
-    Assertions.assertEquals(
-        "orders_2026", new LookupOperations().build(tables, "orders_2026").build().name());
+    List<Map<String, String>> rows =
+        List.of(
+            Map.of(
+                "TABLE_NAME",
+                "ordersX2026",
+                "TABLE_TYPE",
+                "TABLE".equals(exactType) ? "VIEW" : "TABLE"),
+            Map.of("TABLE_NAME", "orders_2026", "TABLE_TYPE", exactType));
+    AtomicInteger cursor = new AtomicInteger(-1);
+    Mockito.when(tables.next()).thenAnswer(invocation -> cursor.incrementAndGet() < rows.size());
+    Mockito.when(tables.getString(Mockito.anyString()))
+        .thenAnswer(invocation -> rows.get(cursor.get()).get(invocation.getArgument(0)));
+    LookupOperations operations = new LookupOperations();
+    if ("TABLE".equals(exactType)) {
+      Assertions.assertEquals(
+          "orders_2026", operations.build(tables, "orders_2026").build().name());
+    } else {
+      Assertions.assertThrows(
+          NoSuchTableException.class, () -> operations.build(tables, "orders_2026"));
+    }
     Mockito.verify(tables, Mockito.times(1)).getString("TABLE_TYPE");
   }
 
