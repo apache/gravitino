@@ -126,38 +126,6 @@ public class TestJdbcTableOperations {
   }
 
   @Test
-  void testLoadRejectsViewBeforeEnrichingTableMetadata() throws Exception {
-    String tableName = "view_source_table";
-    String viewName = "view_source_view";
-    JdbcTableOperations operations = Mockito.spy(JDBC_TABLE_OPERATIONS);
-    try (Connection connection = DATA_SOURCE.getConnection();
-        Statement statement = connection.createStatement()) {
-      statement.executeUpdate("CREATE TABLE " + tableName + " (id INTEGER)");
-      try {
-        statement.executeUpdate("CREATE VIEW " + viewName + " AS SELECT id FROM " + tableName);
-        try {
-          Assertions.assertEquals(tableName, operations.load(DATABASE_NAME, tableName).name());
-          Mockito.clearInvocations(operations);
-          Assertions.assertThrows(
-              NoSuchTableException.class, () -> operations.load(DATABASE_NAME, viewName));
-          Mockito.verify(operations, Mockito.never())
-              .getColumns(Mockito.any(), Mockito.anyString(), Mockito.anyString());
-          Mockito.verify(operations, Mockito.never())
-              .getTablePartitioning(Mockito.any(), Mockito.anyString(), Mockito.anyString());
-          Mockito.verify(operations, Mockito.never())
-              .getDistributionInfo(Mockito.any(), Mockito.anyString(), Mockito.anyString());
-          Mockito.verify(operations, Mockito.never())
-              .getTableProperties(Mockito.any(), Mockito.anyString());
-        } finally {
-          statement.executeUpdate("DROP VIEW " + viewName);
-        }
-      } finally {
-        statement.executeUpdate("DROP TABLE " + tableName);
-      }
-    }
-  }
-
-  @Test
   void testRequestLocalMetadataEnrichment() throws Exception {
     String tableName = "snapshot_hooks";
     JdbcTableOperations operations = Mockito.spy(JDBC_TABLE_OPERATIONS);

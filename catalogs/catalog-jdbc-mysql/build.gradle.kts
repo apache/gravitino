@@ -53,6 +53,7 @@ dependencies {
   testImplementation(libs.awaitility)
   testImplementation(libs.commons.dbcp2)
   testImplementation(libs.junit.jupiter.api)
+  testImplementation(libs.mockito.core)
   testImplementation(libs.junit.jupiter.params)
   testImplementation(libs.mysql.driver)
   testImplementation(libs.postgresql.driver)

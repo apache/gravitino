@@ -23,6 +23,7 @@ import static org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils.escapeS
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -46,6 +47,7 @@ import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTablePartitionOperations;
+import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.catalog.starrocks.utils.StarRocksUtils;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -82,6 +84,19 @@ public class StarRocksTableOperations extends JdbcTableOperations {
   private static final String SUPPORTED_MODIFY_PROPERTIES_PREFIX_DYNAMIC_PARTITION =
       "dynamic_partition.";
   private static final String SUPPORTED_MODIFY_PROPERTIES_PREFIX_BINLOG = "binlog.";
+
+  /** {@inheritDoc} */
+  @Override
+  protected ResultSet getTable(Connection connection, String databaseName, String tableName)
+      throws SQLException {
+    DatabaseMetaData metadata = connection.getMetaData();
+    // Views expose "Create View", not the "Create Table" column used by table metadata loading.
+    return metadata.getTables(
+        connection.getCatalog(),
+        connection.getSchema(),
+        tableName,
+        JdbcConnectorUtils.getTableTypes());
+  }
 
   @Override
   public JdbcTablePartitionOperations createJdbcTablePartitionOperations(JdbcTable loadedTable) {

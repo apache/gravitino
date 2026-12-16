@@ -485,11 +485,7 @@ public abstract class JdbcTableOperations implements TableOperation {
   protected ResultSet getTable(Connection connection, String databaseName, String tableName)
       throws SQLException {
     final DatabaseMetaData metaData = connection.getMetaData();
-    return metaData.getTables(
-        connection.getCatalog(),
-        connection.getSchema(),
-        tableName,
-        JdbcConnectorUtils.getTableTypes());
+    return metaData.getTables(connection.getCatalog(), connection.getSchema(), tableName, null);
   }
 
   protected ResultSet getColumns(Connection connection, String databaseName, String tableName)
