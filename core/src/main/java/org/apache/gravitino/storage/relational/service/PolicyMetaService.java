@@ -174,6 +174,10 @@ public class PolicyMetaService {
     PolicyPO oldPolicyPO = getPolicyPOByMetalakeAndName(metalakeName, ident.name());
     PolicyEntity oldPolicyEntity = POConverters.fromPolicyPO(oldPolicyPO, ident.namespace());
     PolicyEntity updatedPolicyEntity = (PolicyEntity) updater.apply((E) oldPolicyEntity);
+    // Returning the original snapshot signals a no-op. Preserve its version and skip write hooks.
+    if (oldPolicyEntity.equals(updatedPolicyEntity)) {
+      return oldPolicyEntity;
+    }
     Preconditions.checkArgument(
         Objects.equals(oldPolicyEntity.id(), updatedPolicyEntity.id()),
         "The updated policy entity id: %s must have the same id as the old entity id %s",

@@ -1195,6 +1195,33 @@ public class TestPolicyManager {
   }
 
   @Test
+  void testEnableAndDisableIgnoreStalePolicyCache() throws IOException {
+    String name = "policy_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyEntity enabled =
+        createCustomPolicy(
+            METALAKE,
+            name,
+            PolicyContents.custom(ImmutableMap.of("rule", "value"), SUPPORTS_OBJECT_TYPES, null));
+    policyManager.disablePolicy(METALAKE, name);
+    PolicyEntity disabled = policyManager.getPolicy(METALAKE, name);
+    EntityStore peer = Mockito.spy(entityStore);
+    NameIdentifier ident = NameIdentifierUtil.ofPolicy(METALAKE, name);
+    PolicyManager peerManager = new PolicyManager(new RandomIdGenerator(), peer);
+
+    Mockito.doReturn(enabled).when(peer).get(ident, Entity.EntityType.POLICY, PolicyEntity.class);
+    peerManager.enablePolicy(METALAKE, name);
+    Assertions.assertTrue(policyManager.getPolicy(METALAKE, name).enabled());
+
+    Mockito.doReturn(disabled).when(peer).get(ident, Entity.EntityType.POLICY, PolicyEntity.class);
+    peerManager.disablePolicy(METALAKE, name);
+    PolicyEntity stored = policyManager.getPolicy(METALAKE, name);
+    Assertions.assertFalse(stored.enabled());
+    peerManager.disablePolicy(METALAKE, name);
+    Assertions.assertEquals(
+        stored.auditInfo(), policyManager.getPolicy(METALAKE, name).auditInfo());
+  }
+
+  @Test
   public void testChangePolicyEnabledStateReportsPolicyDroppedBeforeUpdate() throws IOException {
     String policyName = "policy_" + UUID.randomUUID().toString().replace("-", "");
     createCustomPolicy(
@@ -1204,7 +1231,6 @@ public class TestPolicyManager {
     EntityStore racingStore = Mockito.spy(entityStore);
     NoSuchEntityException dropped =
         new NoSuchEntityException("policy %s was dropped concurrently", policyName);
-    // The policy is still enabled when its state is checked, then dropped before the update.
     Mockito.doThrow(dropped)
         .when(racingStore)
         .update(
