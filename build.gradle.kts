@@ -2000,6 +2000,20 @@ tasks {
   }
 }
 
+/**
+ * Whether [task] runs Docker-tagged tests: a test source of [project] that its excludes keep
+ * mentions the `gravitino-docker-test` tag. Exclude patterns match class paths, which follow the
+ * source paths below each source root; a pattern that only matches class files keeps the source,
+ * so the answer errs towards taking the lock.
+ */
+fun runsDockerTaggedTests(project: Project, task: Test): Boolean =
+  listOf("java", "kotlin", "scala").any { language ->
+    project.fileTree("src/test/$language") {
+      include("**/*.java", "**/*.kt", "**/*.scala")
+      exclude(task.excludes)
+    }.any { it.readText().contains("gravitino-docker-test") }
+  }
+
 gradle.projectsEvaluated {
   val cleanDistributionPackageTask = rootProject.tasks.named("cleanDistributionPackage")
   val distributionPackagePaths =
@@ -2018,7 +2032,7 @@ gradle.projectsEvaluated {
     // Integration tests in different projects share the same Gravitino server, database,
     // containers, and configuration files. Running them together lets one test stop or reset
     // resources while another test is still using them. Normal builds keep independent unit tests
-    // parallel and serialize only projects that contain Docker-tagged tests.
+    // parallel and serialize only test tasks that run Docker-tagged tests.
     // The settings that setTestEnvironment applies in doFirst change which tests run and against
     // what, so declare them as inputs: a result from another backend, mode or test selection must
     // not count as up to date or be taken from the build cache.
@@ -2044,9 +2058,14 @@ gradle.projectsEvaluated {
           }.isEmpty
           )
 
+    // Only a test task that runs Docker-tagged tests holds the lock. Under -PskipITs most projects
+    // exclude their integration tests, and when those hold every Docker-tagged test, the project's
+    // unit tests run next to other test tasks instead of waiting for the lock.
     if (runsIntegrationTestsOnly || hasDockerTests) {
       tasks.withType<Test>().configureEach {
-        usesService(sharedTestEnvironmentLock)
+        if (runsIntegrationTestsOnly || runsDockerTaggedTests(project, this)) {
+          usesService(sharedTestEnvironmentLock)
+        }
       }
     }
 
