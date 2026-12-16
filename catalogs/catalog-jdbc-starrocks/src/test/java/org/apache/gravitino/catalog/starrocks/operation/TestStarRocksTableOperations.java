@@ -44,6 +44,7 @@ import org.apache.gravitino.catalog.jdbc.operation.JdbcTablePartitionOperations;
 import org.apache.gravitino.catalog.starrocks.converter.StarRocksTypeConverter;
 import org.apache.gravitino.catalog.starrocks.operations.StarRocksTablePartitionOperations;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
@@ -104,6 +105,22 @@ public class TestStarRocksTableOperations extends TestStarRocks {
   private static Map<String, String> createProperties() {
     Map<String, String> properties = Maps.newHashMap();
     return properties;
+  }
+
+  @Test
+  void testLoadViewAsTable() throws SQLException {
+    String viewName = GravitinoITUtils.genRandomName("starrocks_source_view");
+    try (Connection connection = DATA_SOURCE.getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.executeUpdate(
+          "CREATE VIEW " + databaseName + "." + viewName + " AS SELECT 1 AS id");
+      try {
+        Assertions.assertThrows(
+            NoSuchTableException.class, () -> TABLE_OPERATIONS.load(databaseName, viewName));
+      } finally {
+        statement.executeUpdate("DROP VIEW " + databaseName + "." + viewName);
+      }
+    }
   }
 
   @Test
