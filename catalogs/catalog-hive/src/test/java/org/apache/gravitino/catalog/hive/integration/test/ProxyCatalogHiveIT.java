@@ -27,6 +27,8 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.time.LocalDate;
 import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import org.apache.gravitino.Catalog;
@@ -82,6 +84,7 @@ public class ProxyCatalogHiveIT extends BaseIT {
   private static final String EXPECT_USER = "gravitino";
   private static final String HADOOP_USER_NAME = "HADOOP_USER_NAME";
   private static final String HMS_CATALOG = "";
+  private static final String NEW_SCHEMA = "new_schema";
 
   private static final ContainerSuite containerSuite = ContainerSuite.getInstance();
   private static GravitinoMetalake metalake;
@@ -154,13 +157,18 @@ public class ProxyCatalogHiveIT extends BaseIT {
   }
 
   @AfterAll
-  public void stop() {
-    setEnv(HADOOP_USER_NAME, originHadoopUser);
-    anotherClient.close();
-    anotherClientWithUsername.close();
-    anotherClientWithNotExistingName.close();
+  public void stop() throws InterruptedException {
+    try {
+      dropCreatedDatabases();
+    } finally {
+      setEnv(HADOOP_USER_NAME, originHadoopUser);
+      anotherClient.close();
+      anotherClientWithUsername.close();
+      anotherClientWithNotExistingName.close();
+      hiveClientPool.close();
 
-    client = null;
+      client = null;
+    }
   }
 
   @Test
@@ -207,14 +215,14 @@ public class ProxyCatalogHiveIT extends BaseIT {
             "hdfs://%s:%d/user/hive/warehouse/%s.db",
             containerSuite.getHiveContainer().getContainerIpAddress(),
             HiveContainer.HDFS_DEFAULTFS_PORT,
-            "new_schema"));
+            NEW_SCHEMA));
     e =
         Assertions.assertThrows(
             RuntimeException.class,
             () ->
                 anotherCatalogWithNotExistingName
                     .asSchemas()
-                    .createSchema("new_schema", comment, properties));
+                    .createSchema(NEW_SCHEMA, comment, properties));
     Assertions.assertTrue(e.getMessage().contains("AccessControlException Permission denied"));
   }
 
@@ -281,6 +289,22 @@ public class ProxyCatalogHiveIT extends BaseIT {
                       Partitioning.EMPTY_PARTITIONING);
             });
     Assertions.assertTrue(e.getMessage().contains("AccessControlException Permission denied"));
+  }
+
+  // In CI the Hive container is shared with later test tasks, where other catalogs over the same
+  // metastore would list these databases as their schemas, so drop them without their data.
+  private static void dropCreatedDatabases() throws InterruptedException {
+    String prefix = SCHEMA_PREFIX.toLowerCase(Locale.ROOT);
+    List<String> databases = hiveClientPool.run(c -> c.getAllDatabases(HMS_CATALOG));
+    for (String database : databases) {
+      if (database.startsWith(prefix) || database.equals(NEW_SCHEMA)) {
+        hiveClientPool.run(
+            c -> {
+              c.dropDatabase(HMS_CATALOG, database, true);
+              return null;
+            });
+      }
+    }
   }
 
   private static void createSchema(String schemaName, String comment) {
