@@ -101,6 +101,9 @@ public class HudiCatalogHMSIT extends BaseIT {
   @AfterAll
   public void close() {
     if (sparkSession != null) {
+      // In CI the Hive container is shared with later test tasks, so drop the database this class
+      // created.
+      sparkSession.sql(String.format("DROP DATABASE IF EXISTS %s CASCADE", DB_NAME));
       sparkSession.close();
       sparkSession = null;
     }
