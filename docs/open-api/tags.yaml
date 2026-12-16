@@ -462,8 +462,8 @@ paths:
       summary: Remove a policy association from a tag
       operationId: removePolicyFromTag
       responses:
-        "204":
-          description: The policy-tag association was removed
+        "200":
+          $ref: "./openapi.yaml#/components/responses/BaseResponse"
         "404":
           description: Not Found - The specified metalake, tag, or policy does not exist
           content:
