@@ -63,6 +63,9 @@ public class HiveContainer extends BaseContainer {
   /** Container setting that starts Hive without HiveServer2. */
   static final String SKIP_HIVESERVER2 = "SKIP_HIVESERVER2";
 
+  // Delay before the first status check, shorter than the poll interval it used to wait.
+  private static final int FIRST_STATUS_CHECK_DELAY_SECONDS = 3;
+
   private static final int MYSQL_PORT = 3306;
   public static final int HDFS_DEFAULTFS_PORT = 9000;
   public static final int HIVE_METASTORE_PORT = 9083;
@@ -128,8 +131,12 @@ public class HiveContainer extends BaseContainer {
       container.execInContainer("tar", "cf", hiveLogJarPath, HIVE_LOG_PATH);
       container.execInContainer("tar", "cf", HdfsLogJarPath, HDFS_LOG_PATH);
 
-      container.copyFileFromContainer(hiveLogJarPath, destPath + File.separator + "hive.tar");
-      container.copyFileFromContainer(HdfsLogJarPath, destPath + File.separator + "hdfs.tar");
+      // Include the host name, so a task with both the Hive and the Kerberos Hive container keeps
+      // the logs of both.
+      container.copyFileFromContainer(
+          hiveLogJarPath, destPath + File.separator + "hive-" + hostName + ".tar");
+      container.copyFileFromContainer(
+          HdfsLogJarPath, destPath + File.separator + "hdfs-" + hostName + ".tar");
     } catch (Exception e) {
       LOG.warn("Can't copy Hive log for:", e);
     }
@@ -145,9 +152,11 @@ public class HiveContainer extends BaseContainer {
 
   @Override
   protected boolean checkContainerStatus(int retryLimit) {
+    // A failed check also runs `hdfs dfsadmin` and a Hive CLI for diagnostics, which compete with
+    // the services still starting, so give them a moment before the first check.
     await()
         .atMost(150, TimeUnit.SECONDS)
-        .pollDelay(0, TimeUnit.SECONDS)
+        .pollDelay(FIRST_STATUS_CHECK_DELAY_SECONDS, TimeUnit.SECONDS)
         .pollInterval(150 / retryLimit, TimeUnit.SECONDS)
         .until(
             () -> {

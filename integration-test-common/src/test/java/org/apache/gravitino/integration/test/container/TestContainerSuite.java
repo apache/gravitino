@@ -101,4 +101,25 @@ class TestContainerSuite {
                 "HADOOP_USER_NAME",
                 "anonymous")));
   }
+
+  @Test
+  void testKerberosHiveContainerReuseFollowsHiveVersion() {
+    // startKerberosHiveContainer() passes no settings; TestHive3HMSWithKerberos asks for Hive 3.
+    Map<String, String> kerberosDefault = ImmutableMap.of();
+    Map<String, String> kerberosHive2 =
+        ImmutableMap.of(HiveContainer.HIVE_RUNTIME_VERSION, HiveContainer.HIVE2);
+    Map<String, String> kerberosHive3 =
+        ImmutableMap.of(HiveContainer.HIVE_RUNTIME_VERSION, HiveContainer.HIVE3);
+
+    Assertions.assertTrue(
+        ContainerSuite.canReuseHiveContainer(true, kerberosDefault, kerberosDefault));
+    Assertions.assertTrue(
+        ContainerSuite.canReuseHiveContainer(true, kerberosDefault, kerberosHive2));
+    Assertions.assertFalse(
+        ContainerSuite.canReuseHiveContainer(true, kerberosDefault, kerberosHive3));
+    Assertions.assertFalse(
+        ContainerSuite.canReuseHiveContainer(true, kerberosHive3, kerberosDefault));
+    Assertions.assertFalse(
+        ContainerSuite.canReuseHiveContainer(false, kerberosHive3, kerberosHive3));
+  }
 }

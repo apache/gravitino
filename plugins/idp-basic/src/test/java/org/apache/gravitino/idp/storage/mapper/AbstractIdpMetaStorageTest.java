@@ -66,6 +66,9 @@ public abstract class AbstractIdpMetaStorageTest {
 
   private Config config;
   private Path h2Path;
+  // The PostgreSQL schema of the current case, dropped after it so the shared container stays
+  // small.
+  private String postgreSQLSchema;
 
   public static Stream<String> storageProvider() {
     return Stream.of(H2_BACKEND, MYSQL_BACKEND, POSTGRESQL_BACKEND);
@@ -81,6 +84,7 @@ public abstract class AbstractIdpMetaStorageTest {
 
     SqlSessionFactoryHelper.getInstance().close();
     IdpSQLExceptionConverterFactory.close();
+    dropPostgreSQLSchema();
 
     if (h2Path != null && Files.exists(h2Path)) {
       deleteDirectory(h2Path);
@@ -180,6 +184,7 @@ public abstract class AbstractIdpMetaStorageTest {
     containerSuite.startPostgreSQLContainer(POSTGRESQL_TEST_DATABASE);
     PostgreSQLContainer postgreSQLContainer = containerSuite.getPostgreSQLContainer();
     String schemaName = "idp_user_" + UUID.randomUUID().toString().replace("-", "");
+    postgreSQLSchema = schemaName;
     String jdbcUrl = postgreSQLContainer.getJdbcUrl(POSTGRESQL_TEST_DATABASE);
 
     backendConfig.set(
@@ -200,6 +205,26 @@ public abstract class AbstractIdpMetaStorageTest {
       executeSqlStatements(statement, loadSchemaStatements(POSTGRESQL_BACKEND));
     } catch (SQLException e) {
       throw new RuntimeException("Failed to initialize PostgreSQL backend for IdP user tests", e);
+    }
+  }
+
+  private void dropPostgreSQLSchema() {
+    if (postgreSQLSchema == null) {
+      return;
+    }
+
+    String schemaName = postgreSQLSchema;
+    postgreSQLSchema = null;
+    PostgreSQLContainer postgreSQLContainer = ContainerSuite.getInstance().getPostgreSQLContainer();
+    try (Connection connection =
+            DriverManager.getConnection(
+                postgreSQLContainer.getJdbcUrl(POSTGRESQL_TEST_DATABASE),
+                postgreSQLContainer.getUsername(),
+                postgreSQLContainer.getPassword());
+        Statement statement = connection.createStatement()) {
+      statement.execute("DROP SCHEMA IF EXISTS " + schemaName + " CASCADE");
+    } catch (SQLException e) {
+      throw new RuntimeException("Failed to drop PostgreSQL schema " + schemaName, e);
     }
   }
 

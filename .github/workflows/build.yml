@@ -274,7 +274,9 @@ jobs:
 
           gradle_args=(
             build
-            # At most two test JVMs at once; other tasks use every worker.
+            # At most two test JVMs at once. The third worker runs compile, jar and Javadoc tasks
+            # next to them; four workers leave too little CPU and memory for the test JVMs.
+            --max-workers=3
             -PmaxParallelTestTasks=2
             -PskipWeb=true
             -PskipITs

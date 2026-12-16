@@ -93,9 +93,11 @@ val sharedTestEnvironmentLock = gradle.sharedServices.registerIfAbsent(
 // -PmaxParallelTestTasks=N caps how many test tasks run at once, each in its own test JVM, while
 // compile, jar, Javadoc and publish tasks still use every Gradle worker. Unlike --max-workers, it
 // does not slow down the rest of the build to keep the test JVMs from competing for CPU and memory.
-val testTaskSlots = (findProperty("maxParallelTestTasks") as String?)?.let { slots ->
+val testTaskSlots = (findProperty("maxParallelTestTasks") as String?)?.let { value ->
+  val slots = value.trim().toIntOrNull()?.takeIf { it >= 1 }
+    ?: throw GradleException("maxParallelTestTasks must be a positive integer, but was '$value'")
   gradle.sharedServices.registerIfAbsent("testTaskSlots", TestTaskSlots::class) {
-    maxParallelUsages.set(slots.toInt())
+    maxParallelUsages.set(slots)
   }
 }
 
