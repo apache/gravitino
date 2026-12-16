@@ -21,13 +21,11 @@ package org.apache.gravitino.hive.client;
 
 import org.apache.gravitino.integration.test.container.HiveContainer;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestInstance;
 
 /** Hive3 HMS tests with an explicitly created catalog to validate catalog operations in Hive3. */
 @Tag("gravitino-docker-test")
-@Order(Order.DEFAULT + 3)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class TestHive3HMSWithCatalog extends TestHive3HMS {
 

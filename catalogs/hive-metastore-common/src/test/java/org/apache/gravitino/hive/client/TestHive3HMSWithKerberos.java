@@ -21,8 +21,8 @@ package org.apache.gravitino.hive.client;
 
 import com.google.common.collect.ImmutableMap;
 import org.apache.gravitino.integration.test.container.HiveContainer;
+import org.apache.gravitino.integration.test.util.ContainerGroup;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestInstance;
 
@@ -31,7 +31,7 @@ import org.junit.jupiter.api.TestInstance;
  * starts the Hive3 container and uses the default Hive3 catalog name "hive".
  */
 @Tag("gravitino-docker-test")
-@Order(Order.DEFAULT + 6)
+@ContainerGroup(4)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class TestHive3HMSWithKerberos extends TestHive2HMSWithKerberos {
 

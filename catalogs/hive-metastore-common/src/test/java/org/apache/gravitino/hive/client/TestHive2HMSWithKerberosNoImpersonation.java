@@ -20,7 +20,6 @@
 package org.apache.gravitino.hive.client;
 
 import java.util.Properties;
-import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestInstance;
 
@@ -41,7 +40,6 @@ import org.junit.jupiter.api.TestInstance;
  * <p>Requires Docker; run with {@code -PskipDockerTests=false}.
  */
 @Tag("gravitino-docker-test")
-@Order(Order.DEFAULT + 5)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class TestHive2HMSWithKerberosNoImpersonation extends TestHive2HMSWithKerberos {
 
