@@ -147,7 +147,7 @@ public class DorisTypeConverter extends JdbcTypeConverter {
     String baseType = parenIndex > 0 ? typeName.substring(0, parenIndex) : typeName;
     switch (baseType) {
       case DECIMAL:
-        return Types.DecimalType.of(p1, p2);
+        return decimalOrExternal(DECIMAL, p1, p2);
       case CHAR:
         // 1 = minimum valid length for CHAR; fallback when JDBC metadata and type string
         // both lack length info (unlikely in practice)
