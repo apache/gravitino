@@ -28,6 +28,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.NoSuchElementException;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
@@ -56,6 +57,10 @@ public abstract class AbstractIdpMetaStorageTest {
   private static final String POSTGRESQL_BACKEND = "postgresql";
   private static final TestDatabaseName MYSQL_TEST_DATABASE = TestDatabaseName.MYSQL_JDBC_BACKEND;
   private static final TestDatabaseName POSTGRESQL_TEST_DATABASE = TestDatabaseName.PG_JDBC_BACKEND;
+
+  // The PostgreSQL container the test database was created in. The cases share the container, so
+  // the database is created once per container and each case only adds its own schema.
+  private static PostgreSQLContainer postgreSQLContainerWithDatabase;
 
   protected JDBCBackend backend;
   public SqlSession sharedSession;
@@ -180,9 +185,7 @@ public abstract class AbstractIdpMetaStorageTest {
   }
 
   private void initializePostgreSQLBackend(Config backendConfig) throws IOException {
-    ContainerSuite containerSuite = ContainerSuite.getInstance();
-    containerSuite.startPostgreSQLContainer(POSTGRESQL_TEST_DATABASE);
-    PostgreSQLContainer postgreSQLContainer = containerSuite.getPostgreSQLContainer();
+    PostgreSQLContainer postgreSQLContainer = postgreSQLContainerWithDatabase();
     String schemaName = "idp_user_" + UUID.randomUUID().toString().replace("-", "");
     postgreSQLSchema = schemaName;
     String jdbcUrl = postgreSQLContainer.getJdbcUrl(POSTGRESQL_TEST_DATABASE);
@@ -206,6 +209,21 @@ public abstract class AbstractIdpMetaStorageTest {
     } catch (SQLException e) {
       throw new RuntimeException("Failed to initialize PostgreSQL backend for IdP user tests", e);
     }
+  }
+
+  private static PostgreSQLContainer postgreSQLContainerWithDatabase() {
+    ContainerSuite containerSuite = ContainerSuite.getInstance();
+    PostgreSQLContainer running;
+    try {
+      running = containerSuite.getPostgreSQLContainer();
+    } catch (NoSuchElementException e) {
+      running = null;
+    }
+    if (running == null || running != postgreSQLContainerWithDatabase) {
+      containerSuite.startPostgreSQLContainer(POSTGRESQL_TEST_DATABASE);
+      postgreSQLContainerWithDatabase = containerSuite.getPostgreSQLContainer();
+    }
+    return postgreSQLContainerWithDatabase;
   }
 
   private void dropPostgreSQLSchema() {

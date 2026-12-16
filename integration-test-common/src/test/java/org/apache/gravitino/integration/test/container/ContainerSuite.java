@@ -131,9 +131,6 @@ public class ContainerSuite implements Closeable {
   // The environment variables the running `hiveContainerWithS3` was started with.
   private static volatile Map<String, String> hiveContainerWithS3Env = ImmutableMap.of();
 
-  // The environment variables the running `kerberosHiveContainer` was started with.
-  private static volatile Map<String, String> kerberosHiveContainerEnv = ImmutableMap.of();
-
   protected static final CloseableGroup closer = CloseableGroup.create();
 
   private static void initIfNecessary() {
@@ -304,44 +301,27 @@ public class ContainerSuite implements Closeable {
     }
   }
 
-  /**
-   * Starts the Kerberos Hive container, or reuses the running one when it is still running with the
-   * same settings, omitted settings counting as their defaults. A running container with other
-   * settings, for example another Hive version, is stopped and replaced, so test classes do not
-   * have to close the whole suite to switch versions.
-   *
-   * @param envVars the environment variables the Kerberos Hive container needs
-   */
   public void startKerberosHiveContainer(Map<String, String> envVars) {
-    Map<String, String> env = ImmutableMap.copyOf(envVars);
     ITUtils.cleanDisk();
-    synchronized (ContainerSuite.class) {
-      if (kerberosHiveContainer != null
-          && !canReuseHiveContainer(
-              kerberosHiveContainer.getContainer().isRunning(), kerberosHiveContainerEnv, env)) {
-        LOG.info(
-            "Replacing the Kerberos Hive container started with {} by one with {}",
-            kerberosHiveContainerEnv,
-            env);
-        stopKerberosHiveContainer();
-      }
-
-      if (kerberosHiveContainer == null) {
-        initIfNecessary();
-        HiveContainer.Builder hiveBuilder =
-            HiveContainer.builder()
-                .withHostName("gravitino-ci-kerberos-hive")
-                .withKerberosEnabled(true)
-                .withEnvVars(env)
-                .withNetwork(network);
-        // Only the default settings are shared: every module that shares the container must ask
-        // for the same one.
-        boolean shared = env.isEmpty() && SharedContainers.enabled(System.getenv(), network);
-        HiveContainer container =
-            startMaybeShared(hiveBuilder.build(), shared, SharedContainers.KERBEROS_HIVE_SLOT);
-        kerberosHiveContainer = container;
-        kerberosHiveContainerEnv = env;
-        kerberosHiveContainerShared = shared;
+    if (kerberosHiveContainer == null) {
+      synchronized (ContainerSuite.class) {
+        if (kerberosHiveContainer == null) {
+          initIfNecessary();
+          // Start Hive container
+          HiveContainer.Builder hiveBuilder =
+              HiveContainer.builder()
+                  .withHostName("gravitino-ci-kerberos-hive")
+                  .withKerberosEnabled(true)
+                  .withEnvVars(envVars)
+                  .withNetwork(network);
+          // Only the default settings are shared: every module that shares the container must
+          // ask for the same one.
+          boolean shared = envVars.isEmpty() && SharedContainers.enabled(System.getenv(), network);
+          HiveContainer container =
+              startMaybeShared(hiveBuilder.build(), shared, SharedContainers.KERBEROS_HIVE_SLOT);
+          kerberosHiveContainer = container;
+          kerberosHiveContainerShared = shared;
+        }
       }
     }
   }
@@ -1143,16 +1123,6 @@ public class ContainerSuite implements Closeable {
     }
   }
 
-  private static void stopKerberosHiveContainer() {
-    if (kerberosHiveContainer != null) {
-      closer.unregister(kerberosHiveContainer);
-      kerberosHiveContainer.close();
-      kerberosHiveContainer = null;
-      kerberosHiveContainerEnv = ImmutableMap.of();
-      kerberosHiveContainerShared = false;
-    }
-  }
-
   private static void stopHiveContainerWithS3() {
     if (hiveContainerWithS3 != null) {
       closer.unregister(hiveContainerWithS3);
@@ -1232,7 +1202,6 @@ public class ContainerSuite implements Closeable {
     dorisContainer = null;
     dorisContainerMap.clear();
     kerberosHiveContainer = null;
-    kerberosHiveContainerEnv = ImmutableMap.of();
     kerberosHiveContainerShared = false;
     sqlBaseHiveContainer = null;
     pgContainerMap.clear();

@@ -46,10 +46,10 @@ public class TestHive2HMSWithKerberos extends TestHive2HMS {
   private File tempDir;
   private String keytabPath;
   private String krb5ConfPath;
-  // The JVM-wide values before this class set them, restored after it, so the test classes that run
-  // later in the same JVM do not inherit its Kerberos settings.
-  private String previousKrb5Conf;
-  private String previousHadoopAuthentication;
+  // The JVM-wide Kerberos properties before this class set them, restored after it, so the test
+  // classes that run later in the same JVM do not inherit them. Null until right before the first
+  // change, so a setup that fails earlier restores nothing.
+  private SystemPropertySnapshot kerberosProperties;
 
   @BeforeAll
   @Override
@@ -71,7 +71,7 @@ public class TestHive2HMSWithKerberos extends TestHive2HMS {
     prepareKerberosConfig();
 
     // Initialize client with Kerberos-aware properties.
-    hiveClient = new HiveClientFactory(createHiveProperties(), testPrefix).createHiveClient();
+    hiveClient = connectHiveClient();
   }
 
   protected void prepareKerberosConfig() {
@@ -94,8 +94,8 @@ public class TestHive2HMSWithKerberos extends TestHive2HMS {
       content = content.replace("admin_server = localhost", "admin_server = " + ip + ":749");
       FileUtils.write(new File(krb5ConfPath), content, StandardCharsets.UTF_8);
 
-      previousKrb5Conf = System.getProperty(KRB5_CONF_PROPERTY);
-      previousHadoopAuthentication = System.getProperty(HADOOP_AUTHENTICATION_PROPERTY);
+      kerberosProperties =
+          SystemPropertySnapshot.capture(KRB5_CONF_PROPERTY, HADOOP_AUTHENTICATION_PROPERTY);
       System.setProperty(KRB5_CONF_PROPERTY, krb5ConfPath);
       System.setProperty(HADOOP_AUTHENTICATION_PROPERTY, "kerberos");
 
@@ -107,18 +107,13 @@ public class TestHive2HMSWithKerberos extends TestHive2HMS {
   }
 
   private void restoreKerberosConfig() {
-    restoreProperty(KRB5_CONF_PROPERTY, previousKrb5Conf);
-    restoreProperty(HADOOP_AUTHENTICATION_PROPERTY, previousHadoopAuthentication);
+    if (kerberosProperties == null) {
+      return;
+    }
+    kerberosProperties.restore();
+    kerberosProperties = null;
     refreshKerberosConfig();
     KerberosName.resetDefaultRealm();
-  }
-
-  private static void restoreProperty(String key, String previousValue) {
-    if (previousValue == null) {
-      System.clearProperty(key);
-    } else {
-      System.setProperty(key, previousValue);
-    }
   }
 
   private static void refreshKerberosConfig() {
@@ -154,8 +149,19 @@ public class TestHive2HMSWithKerberos extends TestHive2HMS {
   @AfterAll
   @Override
   public void stopHiveContainer() throws Exception {
-    super.stopHiveContainer();
-    restoreKerberosConfig();
+    // Each step runs even if an earlier one fails.
+    try {
+      super.stopHiveContainer();
+    } finally {
+      try {
+        restoreKerberosConfig();
+      } finally {
+        deleteTempDir();
+      }
+    }
+  }
+
+  private void deleteTempDir() {
     try {
       if (tempDir != null && tempDir.exists()) {
         FileUtils.deleteDirectory(tempDir);

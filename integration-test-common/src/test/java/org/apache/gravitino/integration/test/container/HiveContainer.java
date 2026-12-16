@@ -63,9 +63,6 @@ public class HiveContainer extends BaseContainer {
   // Written in the container after its full status check passed.
   private static final String STATUS_CHECKED_MARKER = "/tmp/.gravitino-status-checked";
 
-  // Delay before the first status check, shorter than the poll interval it used to wait.
-  private static final int FIRST_STATUS_CHECK_DELAY_SECONDS = 3;
-
   private static final int MYSQL_PORT = 3306;
   public static final int HDFS_DEFAULTFS_PORT = 9000;
   public static final int HIVE_METASTORE_PORT = 9083;
@@ -164,11 +161,9 @@ public class HiveContainer extends BaseContainer {
 
   @Override
   protected boolean checkContainerStatus(int retryLimit) {
-    // A failed check also runs `hdfs dfsadmin` and a Hive CLI for diagnostics, which compete with
-    // the services still starting, so give them a moment before the first check.
     await()
         .atMost(150, TimeUnit.SECONDS)
-        .pollDelay(FIRST_STATUS_CHECK_DELAY_SECONDS, TimeUnit.SECONDS)
+        .pollDelay(0, TimeUnit.SECONDS)
         .pollInterval(150 / retryLimit, TimeUnit.SECONDS)
         .until(
             () -> {

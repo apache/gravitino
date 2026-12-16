@@ -61,8 +61,8 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 // This class is used for testing against Hive 2.x Metastore instances using Docker containers.
-// The Hive classes are grouped by the container they use (Hive 2, Hive 3, Kerberos Hive 2,
-// Kerberos Hive 3); subclasses inherit the group. A group's classes run one after another, so
+// The Hive classes are grouped by the container they use (Hive 2, Hive 3, Kerberos Hive);
+// subclasses inherit the group. A group's classes run one after another, so
 // ContainerSuite reuses its container. CloseContainerExtension closes the containers when the
 // test task ends.
 @Tag("gravitino-docker-test")
@@ -79,6 +79,9 @@ public class TestHive2HMS {
   protected String hdfsBasePath;
   protected String catalogName = ""; // Hive2 doesn't support catalog
   protected HiveClient hiveClient;
+  // Owns the Kerberos refresh scheduler and the backend class loader, so it is closed with the
+  // client.
+  protected HiveClientFactory hiveClientFactory;
 
   @BeforeAll
   public void startHiveContainer() {
@@ -94,14 +97,32 @@ public class TestHive2HMS {
             "hdfs://%s:%d/tmp/gravitino_test",
             hiveContainer.getContainerIpAddress(), HiveContainer.HDFS_DEFAULTFS_PORT);
 
-    hiveClient = new HiveClientFactory(createHiveProperties(), testPrefix).createHiveClient();
+    hiveClient = connectHiveClient();
+  }
+
+  /**
+   * Creates the factory for {@link #createHiveProperties()} and returns a client from it. The
+   * factory is kept in {@link #hiveClientFactory} and closed in {@link #stopHiveContainer()}.
+   *
+   * @return the Hive client
+   */
+  protected HiveClient connectHiveClient() {
+    hiveClientFactory = new HiveClientFactory(createHiveProperties(), testPrefix);
+    return hiveClientFactory.createHiveClient();
   }
 
   @AfterAll
   public void stopHiveContainer() throws Exception {
-    if (hiveClient != null) {
-      hiveClient.close();
-      hiveClient = null;
+    try {
+      if (hiveClient != null) {
+        hiveClient.close();
+        hiveClient = null;
+      }
+    } finally {
+      if (hiveClientFactory != null) {
+        hiveClientFactory.close();
+        hiveClientFactory = null;
+      }
     }
   }
 
@@ -322,8 +343,12 @@ public class TestHive2HMS {
         Assertions.assertThrows(
             Exception.class,
             () -> {
-              HiveClient client = new HiveClientFactory(properties, testPrefix).createHiveClient();
-              client.getAllDatabases(catalogName);
+              HiveClientFactory factory = new HiveClientFactory(properties, testPrefix);
+              try {
+                factory.createHiveClient().getAllDatabases(catalogName);
+              } finally {
+                factory.close();
+              }
             });
 
     // Verify the exception is converted to ConnectionFailedException
