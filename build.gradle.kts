@@ -53,6 +53,8 @@ Locale.setDefault(Locale.US)
 
 abstract class SharedTestEnvironmentLock : BuildService<BuildServiceParameters.None>
 
+abstract class TestTaskSlots : BuildService<BuildServiceParameters.None>
+
 plugins {
   `maven-publish`
   id("java")
@@ -86,6 +88,17 @@ val sharedTestEnvironmentLock = gradle.sharedServices.registerIfAbsent(
   SharedTestEnvironmentLock::class
 ) {
   maxParallelUsages.set(1)
+}
+
+// -PmaxParallelTestTasks=N caps how many test tasks run at once, each in its own test JVM, while
+// compile, jar, Javadoc and publish tasks still use every Gradle worker. Unlike --max-workers, it
+// does not slow down the rest of the build to keep the test JVMs from competing for CPU and memory.
+val testTaskSlots = (findProperty("maxParallelTestTasks") as String?)?.let { value ->
+  val slots = value.trim().toIntOrNull()?.takeIf { it >= 1 }
+    ?: throw GradleException("maxParallelTestTasks must be a positive integer, but was '$value'")
+  gradle.sharedServices.registerIfAbsent("testTaskSlots", TestTaskSlots::class) {
+    maxParallelUsages.set(slots)
+  }
 }
 
 /** Packages the legal documents for one Maven artifact, retaining dependency provenance. */
@@ -2026,6 +2039,12 @@ gradle.projectsEvaluated {
     if (runsIntegrationTestsOnly || hasDockerTests) {
       tasks.withType<Test>().configureEach {
         usesService(sharedTestEnvironmentLock)
+      }
+    }
+
+    if (testTaskSlots != null) {
+      tasks.withType<Test>().configureEach {
+        usesService(testTaskSlots)
       }
     }
 
