@@ -26,6 +26,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
@@ -34,6 +35,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
@@ -56,9 +58,11 @@ import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.iceberg.MetadataUpdate;
 import org.apache.iceberg.Schema;
+import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.UpdateRequirement;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.CommitFailedException;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
 import org.apache.iceberg.rest.requests.RenameTableRequest;
 import org.apache.iceberg.rest.requests.UpdateTableRequest;
@@ -634,6 +638,97 @@ public class TestIcebergTableHookDispatcher {
                     TEST_METALAKE, TEST_CATALOG, tableId, ":")),
             any());
     verify(mockInternalOwnerDispatcher, never()).setOwner(any(), any(), any(), any());
+  }
+
+  @Test
+  void testColumnRenameUsesLastCommitAttemptWithoutAuthorization() throws IOException {
+    IcebergTableHookDispatcher hooks =
+        new IcebergTableHookDispatcher(mockDispatcher, mockNamespaceDispatcher, true);
+    TableIdentifier table = TableIdentifier.of("db", "t");
+    NameIdentifier ident = NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "t");
+    when(mockEntityStore.exists(ident, Entity.EntityType.TABLE)).thenReturn(true);
+    UpdateTableRequest request =
+        UpdateTableRequest.create(
+            table, List.of(), List.of(new MetadataUpdate.SetCurrentSchema(2)));
+    TableMetadata first = mock(TableMetadata.class);
+    when(first.schema()).thenReturn(TABLE_SCHEMA);
+    TableMetadata retry = mock(TableMetadata.class);
+    when(retry.schema())
+        .thenReturn(new Schema(1, NestedField.required(1, "before", StringType.get())));
+    TableMetadata committed = mock(TableMetadata.class);
+    when(committed.currentSchemaId()).thenReturn(2);
+    when(committed.schema())
+        .thenReturn(new Schema(2, NestedField.required(1, "after", StringType.get())));
+    LoadTableResponse response = mock(LoadTableResponse.class);
+    when(response.tableMetadata()).thenReturn(committed);
+    when(mockDispatcher.updateTable(eq(mockContext), eq(table), any()))
+        .thenAnswer(
+            call -> {
+              UpdateTableRequest tracked = call.getArgument(2);
+              Assertions.assertEquals(table, tracked.identifier());
+              tracked.requirements().forEach(r -> r.validate(first));
+              tracked.requirements().forEach(r -> r.validate(retry));
+              return response;
+            });
+
+    Assertions.assertSame(response, hooks.updateTable(mockContext, table, request));
+    Assertions.assertTrue(request.requirements().isEmpty());
+    InOrder order = inOrder(mockTreeLock, mockDispatcher, mockInternalTableDispatcher);
+    order.verify(mockTreeLock).lock(LockType.WRITE);
+    order.verify(mockDispatcher).updateTable(eq(mockContext), eq(table), any());
+    order
+        .verify(mockInternalTableDispatcher)
+        .importTable(ident, AuditInfo.EMPTY, Map.of("before", "after"));
+    order.verify(mockTreeLock).unlock();
+  }
+
+  @Test
+  void testFailedSchemaCommitDoesNotChangeColumns() throws IOException {
+    TableIdentifier table = TableIdentifier.of("db", "t");
+    when(mockEntityStore.exists(any(), eq(Entity.EntityType.TABLE))).thenReturn(true);
+    UpdateTableRequest request =
+        new UpdateTableRequest(List.of(), List.of(new MetadataUpdate.SetCurrentSchema(1)));
+    when(mockDispatcher.updateTable(eq(mockContext), eq(table), any()))
+        .thenThrow(new CommitFailedException("conflict"));
+
+    Assertions.assertThrows(
+        CommitFailedException.class, () -> hookDispatcher.updateTable(mockContext, table, request));
+    verifyNoInteractions(mockInternalTableDispatcher);
+    verify(mockTreeLock).unlock();
+  }
+
+  @Test
+  void testSchemaOnlyHooksLeaveUnregisteredTablesAndOwnershipAlone() {
+    IcebergTableHookDispatcher hooks =
+        new IcebergTableHookDispatcher(mockDispatcher, mockNamespaceDispatcher, true);
+    TableIdentifier table = TableIdentifier.of("db", "t");
+    CreateTableRequest create =
+        CreateTableRequest.builder().withName("t").withSchema(TABLE_SCHEMA).build();
+    UpdateTableRequest staged =
+        new UpdateTableRequest(
+            List.of(new UpdateRequirement.AssertTableDoesNotExist()),
+            List.of(new MetadataUpdate.AddSchema(TABLE_SCHEMA)));
+    UpdateTableRequest update =
+        new UpdateTableRequest(List.of(), List.of(new MetadataUpdate.SetCurrentSchema(1)));
+    RenameTableRequest rename =
+        RenameTableRequest.builder()
+            .withSource(table)
+            .withDestination(TableIdentifier.of("db", "t2"))
+            .build();
+
+    hooks.createTable(mockContext, table.namespace(), create);
+    hooks.updateTable(mockContext, table, staged);
+    hooks.updateTable(mockContext, table, update);
+    hooks.renameTable(mockContext, rename);
+    hooks.dropTable(mockContext, rename.destination(), false);
+
+    verify(mockDispatcher).createTable(mockContext, table.namespace(), create);
+    verify(mockDispatcher).updateTable(mockContext, table, staged);
+    verify(mockDispatcher).updateTable(mockContext, table, update);
+    verify(mockDispatcher).renameTable(mockContext, rename);
+    verify(mockDispatcher).dropTable(mockContext, rename.destination(), false);
+    verifyNoInteractions(
+        mockInternalTableDispatcher, mockInternalOwnerDispatcher, mockNamespaceDispatcher);
   }
 
   @Test

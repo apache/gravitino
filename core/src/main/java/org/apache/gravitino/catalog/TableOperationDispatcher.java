@@ -196,14 +196,16 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     if (!supportsTables(ident)) {
       throw new NoSuchTableException("Catalog for table %s does not support tables", ident);
     }
-    return loadAndImportTable(ident, AuditInfo.EMPTY);
+    return loadAndImportTable(ident, AuditInfo.EMPTY, Map.of());
   }
 
   /** {@inheritDoc} */
   @Override
-  public Table importTable(NameIdentifier ident, AuditInfo auditInfo) throws NoSuchTableException {
+  public Table importTable(
+      NameIdentifier ident, AuditInfo auditInfo, Map<String, String> columnNameChanges)
+      throws NoSuchTableException {
     Preconditions.checkArgument(auditInfo != null, "auditInfo must not be null");
-    return loadAndImportTable(ident, auditInfo);
+    return loadAndImportTable(ident, auditInfo, columnNameChanges);
   }
 
   /**
@@ -626,7 +628,8 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
         NoSuchSchemaException.class);
   }
 
-  private Table loadAndImportTable(NameIdentifier ident, AuditInfo importAudit)
+  private Table loadAndImportTable(
+      NameIdentifier ident, AuditInfo importAudit, Map<String, String> columnNameChanges)
       throws NoSuchTableException {
     EntityCombinedTable entityCombinedTable =
         TreeLockUtils.doWithTreeLock(
@@ -644,6 +647,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
             });
 
     if (entityCombinedTable == null || !entityCombinedTable.imported()) {
+      // A first import already uses the committed schema. Replaying a swap or a drop on it
+      // would assign the new columns the wrong identities.
+      columnNameChanges = Map.of();
       // Load the schema to make sure the schema is imported.
       SchemaDispatcher schemaDispatcher = getSchemaDispatcher();
       NameIdentifier schemaIdent = NameIdentifier.of(ident.namespace().levels());
@@ -674,7 +680,8 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
 
     // Update the column entities in Gravitino store if the columns are different from the ones
     // fetching from the underlying source.
-    TableEntity updatedEntity = updateColumnsIfNecessaryWhenLoad(ident, entityCombinedTable);
+    TableEntity updatedEntity =
+        updateColumnsIfNecessaryWhenLoad(ident, entityCombinedTable, columnNameChanges);
     updatedEntity =
         fillMissingCreationAudit(
             updatedEntity,
@@ -1440,12 +1447,14 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
   }
 
   private TableEntity updateColumnsIfNecessaryWhenLoad(
-      NameIdentifier tableIdent, EntityCombinedTable combinedTable) {
+      NameIdentifier tableIdent,
+      EntityCombinedTable combinedTable,
+      Map<String, String> columnNameChanges) {
     Pair<Boolean, List<ColumnEntity>> columnsUpdateResult =
         updateColumnsIfNecessary(
             combinedTable.tableFromCatalog(),
             combinedTable.tableFromGravitino(),
-            Collections.emptyMap());
+            columnNameChanges);
 
     // No need to update the columns
     if (!columnsUpdateResult.getLeft()) {
@@ -1487,7 +1496,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                                 .withProperties(entity.properties())
                                 .withColumns(
                                     updateColumnsIfNecessary(
-                                            tableFromCatalog, entity, Collections.emptyMap())
+                                            tableFromCatalog, entity, columnNameChanges)
                                         .getRight())
                                 .withPartitioning(entity.partitioning())
                                 .withDistribution(entity.distribution())

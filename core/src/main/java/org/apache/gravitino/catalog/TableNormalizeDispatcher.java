@@ -57,9 +57,13 @@ public class TableNormalizeDispatcher implements TableDispatcher {
 
   /** {@inheritDoc} */
   @Override
-  public Table importTable(NameIdentifier ident, AuditInfo auditInfo) throws NoSuchTableException {
+  public Table importTable(
+      NameIdentifier ident, AuditInfo auditInfo, Map<String, String> columnNameChanges)
+      throws NoSuchTableException {
     return dispatcher.importTable(
-        resolvePhysicalTableName(normalizeCaseSensitive(ident), catalogManager), auditInfo);
+        resolvePhysicalTableName(normalizeCaseSensitive(ident), catalogManager),
+        auditInfo,
+        columnNameChanges);
   }
 
   @Override

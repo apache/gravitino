@@ -28,6 +28,7 @@ import static org.mockito.Mockito.when;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -38,6 +39,8 @@ import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
+import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.TestCatalog;
 import org.apache.gravitino.authorization.OwnerDispatcher;
@@ -48,6 +51,7 @@ import org.apache.gravitino.catalog.SchemaOperationDispatcher;
 import org.apache.gravitino.catalog.TableOperationDispatcher;
 import org.apache.gravitino.catalog.ViewOperationDispatcher;
 import org.apache.gravitino.connector.TestCatalogOperations;
+import org.apache.gravitino.iceberg.service.IcebergCommitValidation;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.iceberg.service.provider.IcebergConfigProvider;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
@@ -60,6 +64,7 @@ import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.SQLRepresentation;
+import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.View;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
@@ -72,13 +77,22 @@ import org.apache.gravitino.storage.relational.EntityChangeLogPoller;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.service.EntityIdService;
+import org.apache.gravitino.tag.TagManager;
+import org.apache.iceberg.MetadataUpdate;
+import org.apache.iceberg.Schema;
 import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.inmemory.InMemoryCatalog;
+import org.apache.iceberg.rest.CatalogHandlers;
 import org.apache.iceberg.rest.requests.CreateNamespaceRequest;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
 import org.apache.iceberg.rest.requests.CreateViewRequest;
+import org.apache.iceberg.rest.requests.UpdateTableRequest;
 import org.apache.iceberg.rest.responses.CreateNamespaceResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.responses.LoadViewResponse;
+import org.apache.iceberg.types.Types.NestedField;
+import org.apache.iceberg.types.Types.StringType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -153,6 +167,96 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
           stored.auditInfo().creator(), stored.columns().get(0).auditInfo().creator());
       Assertions.assertEquals(
           stored.auditInfo().createTime(), stored.columns().get(0).auditInfo().createTime());
+    }
+  }
+
+  @TestTemplate
+  void testSchemaCommitKeepsTagsWithIcebergFields() throws Exception {
+    try (Fixture f = new Fixture();
+        InMemoryCatalog iceberg = new InMemoryCatalog()) {
+      NameIdentifier schema = f.ident("tag_schema");
+      f.schemas.createSchema(schema, "", Map.of("k1", "v1", "k2", "v2"));
+      NameIdentifier table = NameIdentifier.of(METALAKE, CATALOG, schema.name(), "t");
+      TableIdentifier id = TableIdentifier.of(schema.name(), table.name());
+      iceberg.initialize("memory", Map.of());
+      iceberg.createNamespace(id.namespace());
+      Schema before =
+          new Schema(
+              NestedField.optional(1, "a", StringType.get()),
+              NestedField.optional(2, "b", StringType.get()),
+              NestedField.optional(3, "c", StringType.get()),
+              NestedField.optional(4, "d", StringType.get()));
+      iceberg.createTable(id, before);
+      Column[] columns =
+          before.columns().stream()
+              .map(field -> Column.of(field.name(), Types.StringType.get()))
+              .toArray(Column[]::new);
+      f.tables.createTable(table, columns, "", Map.of("k1", "v1"), new Transform[0]);
+      TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, f.store);
+      String parent = CATALOG + "." + schema.name() + ".t";
+      for (Column column : columns) {
+        String tag = "tag_" + column.name();
+        tags.createTag(METALAKE, tag, "", Map.of());
+        tags.associateTagsForMetadataObject(
+            METALAKE,
+            MetadataObjects.of(parent, column.name(), MetadataObject.Type.COLUMN),
+            new String[] {tag},
+            new String[0]);
+      }
+
+      // Mirror the committed schema in the fixture's external catalog. The name and type of
+      // d stay the same, so only the change of field ID reveals the replacement.
+      IcebergTableOperationDispatcher backendDispatcher =
+          mock(IcebergTableOperationDispatcher.class);
+      when(backendDispatcher.updateTable(eq(f.context), eq(id), any()))
+          .thenAnswer(
+              call -> {
+                UpdateTableRequest tracked = call.getArgument(2);
+                LoadTableResponse response =
+                    CatalogHandlers.updateTable(
+                        iceberg, id, IcebergCommitValidation.withValidation(tracked));
+                f.source.alterTable(
+                    table,
+                    TableChange.renameColumn(new String[] {"a"}, "renamed"),
+                    TableChange.renameColumn(new String[] {"b"}, "tmp"),
+                    TableChange.renameColumn(new String[] {"c"}, "b"),
+                    TableChange.renameColumn(new String[] {"tmp"}, "c"));
+                return response;
+              });
+      Schema after =
+          new Schema(
+              1,
+              NestedField.optional(1, "renamed", StringType.get()),
+              NestedField.optional(2, "c", StringType.get()),
+              NestedField.optional(3, "b", StringType.get()),
+              NestedField.optional(5, "d", StringType.get()));
+      new IcebergTableHookDispatcher(
+              backendDispatcher, mock(IcebergNamespaceOperationDispatcher.class))
+          .updateTable(
+              f.context,
+              id,
+              new UpdateTableRequest(
+                  List.of(),
+                  List.of(
+                      new MetadataUpdate.AddSchema(after),
+                      new MetadataUpdate.SetCurrentSchema(-1))));
+
+      for (Map.Entry<String, String> entry :
+          Map.of("renamed", "tag_a", "c", "tag_b", "b", "tag_c").entrySet()) {
+        MetadataObject column =
+            MetadataObjects.of(parent, entry.getKey(), MetadataObject.Type.COLUMN);
+        Assertions.assertArrayEquals(
+            new String[] {entry.getValue()}, tags.listTagsForMetadataObject(METALAKE, column));
+        Assertions.assertArrayEquals(
+            new MetadataObject[] {column},
+            tags.listMetadataObjectsForTag(METALAKE, entry.getValue()));
+      }
+      Assertions.assertEquals(
+          0,
+          tags.listTagsForMetadataObject(
+                  METALAKE, MetadataObjects.of(parent, "d", MetadataObject.Type.COLUMN))
+              .length);
+      Assertions.assertEquals(0, tags.listMetadataObjectsForTag(METALAKE, "tag_d").length);
     }
   }
 

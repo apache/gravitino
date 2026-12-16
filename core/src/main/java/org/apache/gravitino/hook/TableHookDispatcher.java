@@ -74,8 +74,10 @@ public class TableHookDispatcher implements TableDispatcher {
 
   /** {@inheritDoc} */
   @Override
-  public Table importTable(NameIdentifier ident, AuditInfo auditInfo) throws NoSuchTableException {
-    return dispatcher.importTable(ident, auditInfo);
+  public Table importTable(
+      NameIdentifier ident, AuditInfo auditInfo, Map<String, String> columnNameChanges)
+      throws NoSuchTableException {
+    return dispatcher.importTable(ident, auditInfo, columnNameChanges);
   }
 
   @Override
