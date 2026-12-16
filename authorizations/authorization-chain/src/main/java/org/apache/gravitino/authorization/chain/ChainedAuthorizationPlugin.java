@@ -34,13 +34,17 @@ import org.apache.gravitino.authorization.Role;
 import org.apache.gravitino.authorization.RoleChange;
 import org.apache.gravitino.authorization.User;
 import org.apache.gravitino.authorization.common.ChainedAuthorizationProperties;
+import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.connector.authorization.BaseAuthorization;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.apache.gravitino.utils.IsolatedClassLoader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Chained authorization operations plugin class. <br> */
-public class ChainedAuthorizationPlugin implements AuthorizationPlugin {
+public class ChainedAuthorizationPlugin implements AuthorizationPlugin, CatalogDropAware {
+  private static final Logger LOG = LoggerFactory.getLogger(ChainedAuthorizationPlugin.class);
   private List<AuthorizationPlugin> plugins = Lists.newArrayList();
   private final String metalake;
 
@@ -48,6 +52,11 @@ public class ChainedAuthorizationPlugin implements AuthorizationPlugin {
       String metalake, String catalogProvider, Map<String, String> config) {
     this.metalake = metalake;
     initPlugins(catalogProvider, config);
+  }
+
+  ChainedAuthorizationPlugin(String metalake, List<AuthorizationPlugin> plugins) {
+    this.metalake = metalake;
+    this.plugins = plugins;
   }
 
   private void initPlugins(String catalogProvider, Map<String, String> properties) {
@@ -88,6 +97,24 @@ public class ChainedAuthorizationPlugin implements AuthorizationPlugin {
                 throw new RuntimeException(e);
               }
             });
+  }
+
+  /** Forwards a committed catalog drop to every interested plugin, even if one fails. */
+  @Override
+  public void onCatalogDropped() {
+    for (AuthorizationPlugin plugin : plugins) {
+      if (plugin instanceof CatalogDropAware) {
+        try {
+          ((CatalogDropAware) plugin).onCatalogDropped();
+        } catch (RuntimeException | LinkageError e) {
+          LOG.warn(
+              "Failed to notify authorization plugin {} of catalog drop in {}",
+              plugin.getClass().getName(),
+              metalake,
+              e);
+        }
+      }
+    }
   }
 
   @Override

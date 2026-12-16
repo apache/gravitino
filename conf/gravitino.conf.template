@@ -75,7 +75,7 @@ gravitino.entity.store.relational.jdbcPassword = gravitino
 # gravitino.entity.store.relational.maxIdleConnections = 10
 
 # THE CONFIGURATION FOR Gravitino CATALOG
-# The interval in milliseconds to evict the catalog cache
+# Idle timeout in milliseconds for cached catalogs. Catalogs with an authorization-provider stay loaded.
 gravitino.catalog.cache.evictionIntervalMs = 3600000
 # Whether to share a ClassLoader across catalogs that have identical isolation-relevant properties.
 # When true (default), such catalogs reuse one ClassLoader, reducing Metaspace usage. Set to false

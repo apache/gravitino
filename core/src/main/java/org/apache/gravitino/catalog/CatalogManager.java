@@ -28,6 +28,7 @@ import static org.apache.gravitino.metalake.MetalakeManager.checkMetalake;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import com.github.benmanes.caffeine.cache.Scheduler;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -87,6 +88,7 @@ import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.connector.authorization.BaseAuthorization;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.credential.CredentialConstants;
@@ -199,6 +201,9 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
 
     /** Guards {@link #activeOps}, {@link #retired} and {@link #cleanupStarted}. */
     private final Object leaseLock = new Object();
+
+    private final AtomicBoolean dropNotified = new AtomicBoolean();
+    private boolean hasAuthorizationProvider;
 
     /** Number of leases currently held by in-flight operations. */
     private int activeOps = 0;
@@ -520,6 +525,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
   @Getter private final Cache<NameIdentifier, CatalogWrapper> catalogCache;
 
   private final EntityStore store;
+  private final AuthorizationCatalogLoader authorizationLoader;
 
   @Nullable private final CatalogChangeLogListener catalogChangeLogListener;
 
@@ -551,6 +557,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       Config config, EntityStore store, IdGenerator idGenerator, SecretManager secretManager) {
     this.config = config;
     this.store = store;
+    this.authorizationLoader = new AuthorizationCatalogLoader(store, this);
     this.idGenerator = idGenerator;
     this.secretManager = secretManager;
     this.classLoaderSharingEnabled = config.get(Configs.CATALOG_CLASSLOADER_SHARING_ENABLED);
@@ -558,14 +565,36 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     long cacheEvictionIntervalInMs = config.get(Configs.CATALOG_CACHE_EVICTION_INTERVAL_MS);
     this.catalogCache =
         Caffeine.newBuilder()
-            .expireAfterAccess(cacheEvictionIntervalInMs, TimeUnit.MILLISECONDS)
+            .expireAfter(
+                new Expiry<NameIdentifier, CatalogWrapper>() {
+                  // An idle catalog can still enforce permissions in the background.
+                  @Override
+                  public long expireAfterCreate(
+                      NameIdentifier key, CatalogWrapper wrapper, long now) {
+                    return wrapper.hasAuthorizationProvider
+                        ? Long.MAX_VALUE
+                        : TimeUnit.MILLISECONDS.toNanos(cacheEvictionIntervalInMs);
+                  }
+
+                  @Override
+                  public long expireAfterUpdate(
+                      NameIdentifier key, CatalogWrapper wrapper, long now, long duration) {
+                    return expireAfterCreate(key, wrapper, now);
+                  }
+
+                  @Override
+                  public long expireAfterRead(
+                      NameIdentifier key, CatalogWrapper wrapper, long now, long duration) {
+                    return expireAfterCreate(key, wrapper, now);
+                  }
+                })
             .removalListener(
                 (k, v, c) -> {
                   LOG.debug("Removed catalog cache entry, identifier={}, cause={}", k, c);
                   try {
                     for (Consumer<NameIdentifier> listener : removalListeners) {
                       if (k != null) {
-                        listener.accept((NameIdentifier) k);
+                        listener.accept(k);
                       }
                     }
                   } finally {
@@ -573,7 +602,10 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
                     // keeps it alive, and the actual catalog/ClassLoader cleanup runs when the
                     // last lease is released. Keep this in finally so a faulty external listener
                     // cannot skip resource cleanup.
-                    ((CatalogWrapper) v).retire();
+                    v.retire();
+                    if (k != null && v.hasAuthorizationProvider && !v.dropNotified.get()) {
+                      authorizationLoader.refresh(k.namespace());
+                    }
                   }
                 })
             .scheduler(
@@ -613,12 +645,71 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       // Holding the write lock prevents new cache loads and publications until shutdown has
       // finished. Existing operations only hold CatalogLeases, so retiring their wrappers here is
       // non-blocking and their cleanup remains deferred until the last lease is released.
+      authorizationLoader.close();
       unregisterChangeLogListener();
       retireCachedWrappers();
       classLoaderPool.closeWhenIdle();
       closed = true;
     } finally {
       lifecycleLock.writeLock().unlock();
+    }
+  }
+
+  /** Starts loading catalogs with background authorization work after server initialization. */
+  public void startAuthorizationPlugins() {
+    lifecycleLock.readLock().lock();
+    try {
+      checkOpen();
+      authorizationLoader.start();
+    } finally {
+      lifecycleLock.readLock().unlock();
+    }
+  }
+
+  void refreshAuthorizationPlugins(Namespace namespace) {
+    authorizationLoader.refresh(namespace);
+  }
+
+  void notifyReplayedDrop(NameIdentifier ident) {
+    CatalogWrapper wrapper = catalogCache.getIfPresent(ident);
+    if (wrapper == null
+        || !wrapper.hasAuthorizationProvider
+        || wrapper.dropNotified.get()
+        || !wrapper.tryAcquire()) {
+      return;
+    }
+    try (CatalogLease lease = new CatalogLease(wrapper)) {
+      if (!(lease.catalog().getAuthorizationPlugin() instanceof CatalogDropAware)) {
+        return;
+      }
+      // DROP records carry a name, which a new catalog may already have reused. Never clean up
+      // a live catalog, even when it has since been renamed. list() bypasses the entity cache.
+      Long id = lease.catalog().entity().id();
+      if (store.list(ident.namespace(), CatalogEntity.class, EntityType.CATALOG).stream()
+          .noneMatch(entity -> id.equals(entity.id()))) {
+        notifyAuthorizationPluginDropped(ident, wrapper);
+      }
+    } catch (Exception | LinkageError e) {
+      LOG.warn("Failed to handle replayed catalog drop for {}", ident, e);
+    }
+  }
+
+  private void notifyAuthorizationPluginDropped(NameIdentifier ident, CatalogWrapper wrapper) {
+    // The originating server also consumes its own DROP row, possibly before delete() returns.
+    if (!wrapper.hasAuthorizationProvider || !wrapper.dropNotified.compareAndSet(false, true)) {
+      return;
+    }
+    try {
+      wrapper.doWithCatalog(
+          catalog -> {
+            AuthorizationPlugin plugin = catalog.getAuthorizationPlugin();
+            if (plugin instanceof CatalogDropAware) {
+              ((CatalogDropAware) plugin).onCatalogDropped();
+            }
+            return null;
+          });
+    } catch (Exception | LinkageError e) {
+      LOG.warn("Failed to notify authorization plugin for dropped catalog {}", ident, e);
     }
   }
 
@@ -1353,6 +1444,11 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
                     convertedCatalog.nameIdentifier(),
                     () -> createCatalogWrapper(convertedCatalog, null))) {
               return toCatalogInfo(lease.wrapper());
+            } catch (RuntimeException e) {
+              if (updatedCatalog.hasAuthorizationProvider()) {
+                authorizationLoader.refresh(ident.namespace());
+              }
+              throw e;
             }
 
           } catch (NoSuchCatalogException e) {
@@ -1511,6 +1607,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
                 copyProperties(catalogWrapper.catalog().entity().getProperties());
             boolean deleted = store.delete(ident, EntityType.CATALOG, true);
             if (deleted) {
+              notifyAuthorizationPluginDropped(ident, catalogWrapper);
               try {
                 catalogWrapper.doWithCatalogOps(
                     operations -> {
@@ -2033,6 +2130,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       @Nullable Map<String, String> resolvedConf) {
     BaseCatalog<?> catalog = createBaseCatalog(wrapper.classLoader, entity, resolvedConf);
     wrapper.catalog = catalog;
+    wrapper.hasAuthorizationProvider = entity.hasAuthorizationProvider();
     try {
       wrapper.classLoader.withClassLoader(
           cl -> {

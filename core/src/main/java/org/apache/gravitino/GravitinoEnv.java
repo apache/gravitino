@@ -853,6 +853,7 @@ public class GravitinoEnv {
       eventListenerManager.start();
     }
     if (manageFullComponents) {
+      catalogManager.startAuthorizationPlugins();
       auxServiceManager.serviceStart();
     }
   }

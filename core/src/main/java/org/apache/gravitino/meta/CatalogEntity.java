@@ -103,6 +103,15 @@ public class CatalogEntity implements Entity, Auditable, HasIdentifier {
   }
 
   /**
+   * Checks whether this catalog has an authorization provider.
+   *
+   * @return true if the catalog needs its authorization plugin loaded
+   */
+  public boolean hasAuthorizationProvider() {
+    return properties != null && properties.get(Catalog.AUTHORIZATION_PROVIDER) != null;
+  }
+
+  /**
    * The name of the catalog entity.
    *
    * @return The name of the catalog entity.

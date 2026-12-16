@@ -276,7 +276,11 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   @Override
   public <E extends Entity & HasIdentifier> void insert(E e, boolean overwritten)
       throws EntityAlreadyExistsException, IOException {
-    if (!overwritten || !BaseEntityCache.isCacheable(e.type())) {
+    // A new catalog with an authorization provider needs to be discovered on idle peers.
+    // Reuse the catalog refresh signal so older readers can consume it as well.
+    boolean notifyPeers =
+        e instanceof CatalogEntity && ((CatalogEntity) e).hasAuthorizationProvider();
+    if (!notifyPeers && (!overwritten || !BaseEntityCache.isCacheable(e.type()))) {
       insertEntity(e, overwritten);
       return;
     }
@@ -287,7 +291,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     }
     boolean committed = false;
     try {
-      insertEntity(e, true);
+      insertEntity(e, overwritten);
       EntityChangeLogWriter.append(e.nameIdentifier(), e.type(), OperateType.ALTER);
       if (transactionOwner) {
         SessionUtils.commitTransaction();

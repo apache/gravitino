@@ -19,11 +19,17 @@
 package org.apache.gravitino.connector.authorization;
 
 import java.io.Closeable;
+import org.apache.gravitino.connector.CatalogDropAware;
 
 /**
  * Authorization operations plugin interfaces. <br>
  * Notice: Because each interface function needs to perform multiple steps in the underlying
  * permission system, the implementation method of these function interface must be idempotent.
+ *
+ * <p>Plugins that need to clean up external state after a committed catalog deletion can implement
+ * {@link CatalogDropAware}. The catalog removal passed to {@code onMetadataUpdated} is a pre-drop
+ * notification and the drop may still fail. Closing the plugin can also mean reload or shutdown.
+ * Drop callbacks should be quick and idempotent since each server can have its own plugin.
  */
 public interface AuthorizationPlugin
     extends UserGroupAuthorizationPlugin,

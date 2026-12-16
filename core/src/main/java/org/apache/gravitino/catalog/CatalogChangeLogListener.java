@@ -19,22 +19,26 @@
 package org.apache.gravitino.catalog;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.Namespace;
 import org.apache.gravitino.storage.relational.EntityChangeLogListener;
 import org.apache.gravitino.storage.relational.EntityChangeLogNameIdentifierCodec;
 import org.apache.gravitino.storage.relational.po.cache.EntityChangeRecord;
+import org.apache.gravitino.storage.relational.po.cache.OperateType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
  * Invalidates {@link CatalogManager}'s local catalog cache from {@code entity_change_log}.
  *
- * <p>This listener is called <em>synchronously</em> in the poller thread. Implementations must not
- * block or perform expensive I/O; only fast, in-memory cache invalidations are permitted.
+ * <p>Reloads run outside the poller. A committed drop is delivered synchronously while its
+ * authorization plugin is still leased.
  *
  * <p>The poller does not retry a failed callback, so a listener has to clean up after itself when
  * it fails. This one does what {@code EntityCacheChangeLogListener} and {@code
@@ -80,6 +84,7 @@ public class CatalogChangeLogListener implements EntityChangeLogListener {
   @Override
   public void onEntityChange(List<EntityChangeRecord> changes) {
     List<CatalogInvalidation> invalidations = new ArrayList<>();
+    Set<Namespace> refresh = new HashSet<>();
     for (EntityChangeRecord change : changes) {
       if (!isCatalogChange(change)) {
         continue;
@@ -96,6 +101,13 @@ public class CatalogChangeLogListener implements EntityChangeLogListener {
       invalidations.add(new CatalogInvalidation(change, ident));
     }
 
+    // A preceding ALTER in the same batch must not retire the plugin before its DROP.
+    for (CatalogInvalidation invalidation : invalidations) {
+      if (invalidation.change.getOperateType() == OperateType.DROP) {
+        catalogManager.notifyReplayedDrop(invalidation.ident);
+      }
+    }
+
     for (CatalogInvalidation invalidation : invalidations) {
       EntityChangeRecord change = invalidation.change;
       NameIdentifier ident = invalidation.ident;
@@ -110,6 +122,9 @@ public class CatalogChangeLogListener implements EntityChangeLogListener {
 
       try {
         catalogManager.getCatalogCache().invalidate(ident);
+        if (change.getOperateType() == OperateType.ALTER) {
+          refresh.add(ident.namespace());
+        }
       } catch (RuntimeException e) {
         // Failed callbacks have no guaranteed retry; bounded replay may not redeliver this row.
         // Clear the whole cache instead of serving an old catalog until expiry; active operation
@@ -121,9 +136,11 @@ public class CatalogChangeLogListener implements EntityChangeLogListener {
             change.getId(),
             e);
         catalogManager.getCatalogCache().invalidateAll();
+        catalogManager.refreshAuthorizationPlugins(Namespace.empty());
         return;
       }
     }
+    refresh.forEach(catalogManager::refreshAuthorizationPlugins);
   }
 
   private static class CatalogInvalidation {

@@ -129,6 +129,29 @@ public class TestEntityChangeLogService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testCatalogWithAuthorizationProviderSignalsPeersOnCreate() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog =
+        CatalogEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withNamespace(Namespace.of(METALAKE_NAME))
+            .withName(CATALOG_NAME)
+            .withType(Catalog.Type.RELATIONAL)
+            .withProvider("test")
+            .withProperties(Map.of(Catalog.AUTHORIZATION_PROVIDER, "test-ranger"))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    long before = maxEntityChangeId();
+    backend.insert(catalog, false);
+    assertEntityChange(
+        before,
+        METALAKE_NAME,
+        Entity.EntityType.CATALOG,
+        catalog.nameIdentifier().toString(),
+        OperateType.ALTER);
+  }
+
+  @TestTemplate
   void testCatalogAndSchemaChangeLogOnRenameAndDrop() throws IOException {
     createAndInsertMakeLake(METALAKE_NAME);
 

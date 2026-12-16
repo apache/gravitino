@@ -32,22 +32,29 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
+import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.catalog.CatalogManager.CatalogWrapper;
 import org.apache.gravitino.connector.BaseCatalog;
+import org.apache.gravitino.connector.CatalogDropAware;
+import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
+import org.apache.gravitino.exceptions.CatalogInUseException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.SchemaVersion;
+import org.apache.gravitino.metalake.MetalakeManager;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.storage.RandomIdGenerator;
@@ -126,6 +133,120 @@ public class TestCatalogWrapperLease {
     }
     entityStore.clear();
     entityStore.put(METALAKE_ENTITY, true);
+  }
+
+  @Test
+  void testBackgroundAuthorizationSurvivesLocalAndReplayedChanges() throws Exception {
+    NameIdentifier ident = storeAuthorizationCatalog("managed");
+    NameIdentifier plain = createCatalog("plain");
+    catalogManager.getCatalogCache().invalidate(plain);
+    catalogManager.startAuthorizationPlugins();
+    CatalogWrapper first = awaitLoaded(ident, null);
+    Assertions.assertNotNull(first.catalog().getAuthorizationPlugin());
+    Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(plain));
+
+    catalogManager.alterCatalog(ident, CatalogChange.updateComment("updated"));
+    CatalogWrapper updated = awaitLoaded(ident, first);
+    new CatalogChangeLogListener(catalogManager)
+        .onEntityChange(List.of(record(ident, OperateType.ALTER)));
+    CatalogWrapper reloaded = awaitLoaded(ident, updated);
+    Assertions.assertEquals("updated", reloaded.catalog().entity().getComment());
+    catalogManager.disableCatalog(ident);
+    Assertions.assertFalse(awaitLoaded(ident, reloaded).catalog().catalogInUse());
+  }
+
+  @Test
+  void testRetryFailedAuthorizationLoad() throws Exception {
+    NameIdentifier ident = storeAuthorizationCatalog("retry");
+    InMemoryEntityStore failing = Mockito.spy(entityStore);
+    Mockito.doThrow(new IOException("unavailable"))
+        .doCallRealMethod()
+        .when(failing)
+        .list(ident.namespace(), CatalogEntity.class, EntityType.CATALOG);
+    CatalogManager manager = Mockito.spy(catalogManager);
+    Mockito.doThrow(new IllegalStateException("plugin unavailable"))
+        .doCallRealMethod()
+        .when(manager)
+        .acquireCatalogLease(ident);
+    try (AuthorizationCatalogLoader loader = new AuthorizationCatalogLoader(failing, manager, 0)) {
+      loader.start();
+      awaitLoaded(ident, null);
+      Mockito.verify(manager, Mockito.times(2)).acquireCatalogLease(ident);
+      Mockito.verify(failing, Mockito.times(3))
+          .list(ident.namespace(), CatalogEntity.class, EntityType.CATALOG);
+    }
+  }
+
+  @Test
+  void testAuthorizationCatalogSurvivesIdleExpiry() throws Exception {
+    Config shortLived = new Config(false) {};
+    shortLived.set(Configs.CATALOG_LOAD_ISOLATED, false);
+    shortLived.set(Configs.CATALOG_CACHE_EVICTION_INTERVAL_MS, 1L);
+    NameIdentifier ident = storeAuthorizationCatalog("idle");
+    NameIdentifier plain = createCatalog("also_idle");
+    try (CatalogManager manager =
+        new CatalogManager(
+            shortLived, entityStore, new RandomIdGenerator(), new SecretManager(shortLived))) {
+      CatalogWrapper managed = manager.loadCatalogAndWrap(ident);
+      CatalogWrapper ordinary = manager.loadCatalogAndWrap(plain);
+      await().atMost(Duration.ofSeconds(10)).until(ordinary::isRetired);
+      Assertions.assertSame(managed, manager.getCatalogCache().getIfPresent(ident));
+      Assertions.assertNotNull(managed.catalog().getAuthorizationPlugin());
+    }
+  }
+
+  @Test
+  void testRefusedAndCommittedDrops() throws Exception {
+    NameIdentifier ident = storeAuthorizationCatalog("refused");
+    catalogManager.startAuthorizationPlugins();
+    CatalogWrapper first = awaitLoaded(ident, null);
+    CatalogDropAware refused = installDropListener(first);
+    Assertions.assertThrows(
+        CatalogInUseException.class, () -> catalogManager.dropCatalog(ident, false));
+    Mockito.verify(refused, Mockito.never()).onCatalogDropped();
+
+    CatalogDropAware committed = installDropListener(awaitLoaded(ident, first));
+    Mockito.doAnswer(
+            invocation -> {
+              Assertions.assertFalse(entityStore.exists(ident, EntityType.CATALOG));
+              throw new IllegalStateException("cleanup failed");
+            })
+        .when(committed)
+        .onCatalogDropped();
+    Assertions.assertTrue(catalogManager.dropCatalog(ident, true));
+    new CatalogChangeLogListener(catalogManager)
+        .onEntityChange(List.of(record(ident, OperateType.DROP)));
+    Mockito.verify(committed).onCatalogDropped();
+  }
+
+  @Test
+  void testRemoteDropBeforeInvalidationAndNameReuse() throws Exception {
+    NameIdentifier ident = storeAuthorizationCatalog("reused");
+    CatalogDropAware original = installDropListener(catalogManager.loadCatalogAndWrap(ident));
+    entityStore.delete(ident, EntityType.CATALOG, true);
+    CatalogChangeLogListener listener = new CatalogChangeLogListener(catalogManager);
+    EntityChangeRecord drop = record(ident, OperateType.DROP);
+    listener.onEntityChange(List.of(record(ident, OperateType.ALTER), drop, drop));
+    Mockito.verify(original).onCatalogDropped();
+    Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(ident));
+
+    storeAuthorizationCatalog(ident.name());
+    CatalogDropAware replacement = installDropListener(catalogManager.loadCatalogAndWrap(ident));
+    listener.onEntityChange(List.of(drop));
+    Mockito.verify(replacement, Mockito.never()).onCatalogDropped();
+  }
+
+  @Test
+  void testForcedMetalakeDropNotifiesEveryPlugin() throws Exception {
+    CatalogDropAware first =
+        installDropListener(catalogManager.loadCatalogAndWrap(storeAuthorizationCatalog("one")));
+    CatalogDropAware second =
+        installDropListener(catalogManager.loadCatalogAndWrap(storeAuthorizationCatalog("two")));
+    MetalakeManager metalakes =
+        new MetalakeManager(entityStore, new RandomIdGenerator(), catalogManager);
+    Assertions.assertTrue(metalakes.dropMetalake(NameIdentifier.of(METALAKE), true));
+    Mockito.verify(first).onCatalogDropped();
+    Mockito.verify(second).onCatalogDropped();
   }
 
   @Test
@@ -769,5 +890,53 @@ public class TestCatalogWrapperLease {
     NameIdentifier ident = NameIdentifier.of(METALAKE, name);
     catalogManager.createCatalog(ident, Catalog.Type.RELATIONAL, PROVIDER, "comment", PROPS);
     return ident;
+  }
+
+  private NameIdentifier storeAuthorizationCatalog(String name) throws IOException {
+    CatalogEntity entity =
+        CatalogEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName(name)
+            .withNamespace(Namespace.of(METALAKE))
+            .withType(Catalog.Type.RELATIONAL)
+            .withProvider(PROVIDER)
+            .withAuditInfo(METALAKE_ENTITY.auditInfo())
+            .withProperties(
+                ImmutableMap.<String, String>builder()
+                    .putAll(PROPS)
+                    .put(Catalog.AUTHORIZATION_PROVIDER, "test-ranger")
+                    .put("authorization.ranger.service.type", "HadoopSQL")
+                    .build())
+            .build();
+    entityStore.put(entity, false);
+    return entity.nameIdentifier();
+  }
+
+  private CatalogDropAware installDropListener(CatalogWrapper wrapper)
+      throws IllegalAccessException {
+    AuthorizationPlugin plugin =
+        Mockito.mock(
+            AuthorizationPlugin.class,
+            Mockito.withSettings().extraInterfaces(CatalogDropAware.class));
+    FieldUtils.writeField(wrapper.catalog(), "authorizationPlugin", plugin, true);
+    return (CatalogDropAware) plugin;
+  }
+
+  private CatalogWrapper awaitLoaded(NameIdentifier ident, @Nullable CatalogWrapper previous) {
+    return await()
+        .atMost(Duration.ofSeconds(10))
+        .until(
+            () -> catalogManager.getCatalogCache().getIfPresent(ident),
+            wrapper -> wrapper != null && wrapper != previous);
+  }
+
+  private EntityChangeRecord record(NameIdentifier ident, OperateType operation) {
+    return new EntityChangeRecord(
+        operation.getCode(),
+        METALAKE,
+        "CATALOG",
+        EntityChangeLogNameIdentifierCodec.encode(ident),
+        operation,
+        0L);
   }
 }

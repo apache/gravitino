@@ -14,6 +14,8 @@ Authorization pushdown applies a grant made in Gravitino to Apache Ranger, so th
 
 Pushdown is configured per catalog with the `authorization-provider` property. Set it to `ranger` when the catalog's permissions live in a single Ranger service, or to `chain` when one catalog needs its grants applied in more than one. A catalog without the property manages access in Gravitino alone.
 
+Each server loads catalogs with an `authorization-provider` in the background at startup and after catalog changes. The server retries failed loads after 30 seconds. These catalogs stay loaded even when idle, so plan for the resources each plugin and catalog uses on every server.
+
 Gravitino resolves which catalog holds the object being granted on, hands the operation to that catalog's plugin, and the plugin maps the Gravitino privilege onto Ranger's model and writes it through the Ranger admin REST API. The plugin interface is not specific to Ranger, so other permission systems can be added, and Ranger is what ships today.
 
 Once a catalog is configured, grants are made through the ordinary [authorization REST API](https://gravitino.apache.org/docs/latest/api/rest/grant-role-to-user). No separate pushdown call exists.
