@@ -155,7 +155,8 @@ public interface SemanticModelCatalog {
       @Nullable String comment,
       SemanticModelDefinition definition,
       Map<String, String> properties)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException;
 
   /**
@@ -188,7 +189,8 @@ public interface SemanticModelCatalog {
    *     unapproved term.
    */
   default SemanticModel importOssieDocument(Namespace namespace, OssieDocument document)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     throw new UnsupportedOperationException("Ossie import is not supported");
   }
@@ -257,7 +259,8 @@ public interface SemanticModelCatalog {
    *     unapproved term.
    */
   SemanticModel alterSemanticModel(NameIdentifier ident, SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException;
 
   /**

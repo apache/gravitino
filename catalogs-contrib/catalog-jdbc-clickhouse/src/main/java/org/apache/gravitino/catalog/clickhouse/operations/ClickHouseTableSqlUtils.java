@@ -393,24 +393,25 @@ final class ClickHouseTableSqlUtils {
     String name = transform.name().toLowerCase(Locale.ROOT);
     return switch (name) {
       case Transforms.NAME_OF_IDENTITY -> quoteIdentifier(partitionFieldName(transform));
-      case Transforms.NAME_OF_YEAR -> "toYear(%s)"
-          .formatted(quoteIdentifier(partitionFieldName(transform)));
-      case Transforms.NAME_OF_MONTH -> "toYYYYMM(%s)"
-          .formatted(quoteIdentifier(partitionFieldName(transform)));
-        // Day transforms use the integer form; legacy toDate keys remain readable but are
-        // canonicalized to toYYYYMMDD when creating another table from the loaded transform.
-      case Transforms.NAME_OF_DAY -> "toYYYYMMDD(%s)"
-          .formatted(quoteIdentifier(partitionFieldName(transform)));
-      case "tostartofweek" -> "toStartOfWeek(%s)"
-          .formatted(quoteIdentifier(partitionFieldName(transform)));
-      case "tostartofmonth" -> "toStartOfMonth(%s)"
-          .formatted(quoteIdentifier(partitionFieldName(transform)));
-      case "tostartofquarter" -> "toStartOfQuarter(%s)"
-          .formatted(quoteIdentifier(partitionFieldName(transform)));
-      case "tostartofyear" -> "toStartOfYear(%s)"
-          .formatted(quoteIdentifier(partitionFieldName(transform)));
-      default -> throw new IllegalArgumentException(
-          "Unsupported partition transform: " + transform.name());
+      case Transforms.NAME_OF_YEAR ->
+          "toYear(%s)".formatted(quoteIdentifier(partitionFieldName(transform)));
+      case Transforms.NAME_OF_MONTH ->
+          "toYYYYMM(%s)".formatted(quoteIdentifier(partitionFieldName(transform)));
+      // Day transforms use the integer form; legacy toDate keys remain readable but are
+      // canonicalized to toYYYYMMDD when creating another table from the loaded transform.
+      case Transforms.NAME_OF_DAY ->
+          "toYYYYMMDD(%s)".formatted(quoteIdentifier(partitionFieldName(transform)));
+      case "tostartofweek" ->
+          "toStartOfWeek(%s)".formatted(quoteIdentifier(partitionFieldName(transform)));
+      case "tostartofmonth" ->
+          "toStartOfMonth(%s)".formatted(quoteIdentifier(partitionFieldName(transform)));
+      case "tostartofquarter" ->
+          "toStartOfQuarter(%s)".formatted(quoteIdentifier(partitionFieldName(transform)));
+      case "tostartofyear" ->
+          "toStartOfYear(%s)".formatted(quoteIdentifier(partitionFieldName(transform)));
+      default ->
+          throw new IllegalArgumentException(
+              "Unsupported partition transform: " + transform.name());
     };
   }
 

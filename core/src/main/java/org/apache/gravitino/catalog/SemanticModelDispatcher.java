@@ -153,7 +153,8 @@ public interface SemanticModelDispatcher {
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException;
 
   /**

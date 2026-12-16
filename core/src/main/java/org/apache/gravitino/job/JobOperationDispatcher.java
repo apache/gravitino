@@ -87,7 +87,8 @@ public interface JobOperationDispatcher extends Closeable {
    */
   JobTemplateEntity alterJobTemplate(
       String metalake, String jobTemplateName, JobTemplateChange... changes)
-      throws NoSuchJobTemplateException, JobTemplateAlreadyExistsException,
+      throws NoSuchJobTemplateException,
+          JobTemplateAlreadyExistsException,
           IllegalArgumentException;
 
   /**

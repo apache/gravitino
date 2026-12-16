@@ -235,8 +235,11 @@ public interface Domain extends Auditable {
    *     an allowed-values list.
    */
   Domain updateBackingTag(@Nullable String backingTag)
-      throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,
-          ForbiddenException, IllegalArgumentException;
+      throws NoSuchDomainException,
+          NoSuchTagException,
+          BackingTagAlreadyBoundException,
+          ForbiddenException,
+          IllegalArgumentException;
 
   /**
    * Creates a sub-domain under this domain. The new sub-domain is in {@link Status#DRAFT} status.
@@ -274,8 +277,12 @@ public interface Domain extends Auditable {
       @Nullable Map<String, String> properties,
       String backingTag,
       boolean createBackingTag)
-      throws NoSuchDomainException, DomainAlreadyExistsException, NoSuchTagException,
-          TagAlreadyExistsException, BackingTagAlreadyBoundException, ForbiddenException,
+      throws NoSuchDomainException,
+          DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          ForbiddenException,
           IllegalArgumentException;
 
   /**
