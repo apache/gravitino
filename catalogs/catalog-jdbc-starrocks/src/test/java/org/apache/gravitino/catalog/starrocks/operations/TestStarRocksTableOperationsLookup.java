@@ -21,44 +21,82 @@ package org.apache.gravitino.catalog.starrocks.operations;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.Map;
 import javax.sql.DataSource;
-import org.apache.gravitino.catalog.jdbc.operation.TestJdbcTableLookup;
+import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
-/** Metadata lookup compatibility tests for StarRocksTableOperations. */
-public class TestStarRocksTableOperationsLookup extends TestJdbcTableLookup {
-  /** Creates the compatibility tests using the connector's actual operations. */
-  public TestStarRocksTableOperationsLookup() {
-    super(new StarRocksTableOperations(), new String[] {"TABLE"});
+/** StarRocks table and view metadata lookup regression tests. */
+public class TestStarRocksTableOperationsLookup {
+  @ParameterizedTest
+  @ValueSource(strings = {"TABLE", "BASE TABLE"})
+  void testPhysicalTableIsNotFiltered(String tableType) throws SQLException {
+    LookupOperations operations = new LookupOperations();
+    Connection connection = Mockito.mock(Connection.class);
+    DatabaseMetaData metadata = Mockito.mock(DatabaseMetaData.class);
+    ResultSet tables = Mockito.mock(ResultSet.class);
+    Mockito.when(connection.getMetaData()).thenReturn(metadata);
+    Mockito.when(connection.getCatalog()).thenReturn("shop");
+    Mockito.when(metadata.getTables("shop", null, "orders", null)).thenReturn(tables);
+    Mockito.when(tables.next()).thenReturn(true, false);
+    Mockito.when(tables.getString("TABLE_NAME")).thenReturn("orders");
+    Mockito.when(tables.getString("TABLE_TYPE")).thenReturn(tableType);
+    Assertions.assertSame(tables, operations.lookup(connection, "orders"));
+    JdbcTable loaded = operations.build(tables, "orders").build();
+    Assertions.assertEquals("orders", loaded.name());
+    Assertions.assertEquals("shop", loaded.databaseName());
+    Mockito.verify(metadata).getTables("shop", null, "orders", null);
   }
 
-  @Test
-  void testViewIsRejectedBeforeShowCreateTable() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"VIEW", "view"})
+  void testViewIsRejectedBeforeShowCreateTable(String tableType) throws Exception {
     DataSource source = Mockito.mock(DataSource.class);
     Connection connection = Mockito.mock(Connection.class);
     DatabaseMetaData metadata = Mockito.mock(DatabaseMetaData.class);
     ResultSet tables = Mockito.mock(ResultSet.class);
     Mockito.when(source.getConnection()).thenReturn(connection);
     Mockito.when(connection.getMetaData()).thenReturn(metadata);
-    Mockito.when(
-            metadata.getTables(
-                Mockito.any(),
-                Mockito.any(),
-                Mockito.eq("source_view"),
-                Mockito.any(String[].class)))
-        .thenReturn(tables);
+    Mockito.when(metadata.getTables(null, null, "source_view", null)).thenReturn(tables);
+    Mockito.when(tables.next()).thenReturn(true, false);
+    Mockito.when(tables.getString("TABLE_NAME")).thenReturn("source_view");
+    Mockito.when(tables.getString("TABLE_TYPE")).thenReturn(tableType);
     StarRocksTableOperations operations = new StarRocksTableOperations();
     operations.initialize(source, null, null, null, Map.of());
-
     Assertions.assertThrows(
-        NoSuchTableException.class, () -> operations.load("schema", "source_view"));
+        NoSuchTableException.class, () -> operations.load("shop", "source_view"));
+    Mockito.verify(metadata).getTables(null, null, "source_view", null);
     Mockito.verify(connection, Mockito.never()).createStatement();
     Mockito.verify(metadata, Mockito.never())
         .getColumns(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
     Mockito.verify(connection).close();
+  }
+
+  @Test
+  void testWildcardViewIsIgnoredBeforeExactTableMatch() throws SQLException {
+    ResultSet tables = Mockito.mock(ResultSet.class);
+    Mockito.when(tables.next()).thenReturn(true, true, false);
+    Mockito.when(tables.getString("TABLE_NAME"))
+        .thenReturn("ordersX2026", "orders_2026", "orders_2026");
+    Mockito.when(tables.getString("TABLE_TYPE")).thenReturn("TABLE");
+    Assertions.assertEquals(
+        "orders_2026", new LookupOperations().build(tables, "orders_2026").build().name());
+    Mockito.verify(tables, Mockito.times(1)).getString("TABLE_TYPE");
+  }
+
+  private static class LookupOperations extends StarRocksTableOperations {
+    ResultSet lookup(Connection connection, String name) throws SQLException {
+      return getTable(connection, "shop", name);
+    }
+
+    JdbcTable.Builder build(ResultSet tables, String name) throws SQLException {
+      return getTableBuilder(tables, "shop", name);
+    }
   }
 }

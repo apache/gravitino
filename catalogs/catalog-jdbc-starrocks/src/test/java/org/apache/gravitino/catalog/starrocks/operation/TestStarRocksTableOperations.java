@@ -35,16 +35,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import javax.sql.DataSource;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
+import org.apache.gravitino.catalog.jdbc.config.JdbcConfig;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTablePartitionOperations;
+import org.apache.gravitino.catalog.jdbc.utils.DataSourceUtils;
+import org.apache.gravitino.catalog.starrocks.converter.StarRocksColumnDefaultValueConverter;
+import org.apache.gravitino.catalog.starrocks.converter.StarRocksExceptionConverter;
 import org.apache.gravitino.catalog.starrocks.converter.StarRocksTypeConverter;
+import org.apache.gravitino.catalog.starrocks.operations.StarRocksTableOperations;
 import org.apache.gravitino.catalog.starrocks.operations.StarRocksTablePartitionOperations;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
+import org.apache.gravitino.integration.test.container.StarRocksContainer;
 import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
@@ -107,19 +114,65 @@ public class TestStarRocksTableOperations extends TestStarRocks {
     return properties;
   }
 
-  @Test
-  void testLoadViewAsTable() throws SQLException {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testLoadPhysicalTableAndRejectView(boolean useInformationSchema) throws SQLException {
+    String tableName = GravitinoITUtils.genRandomName("starrocks_source_table");
     String viewName = GravitinoITUtils.genRandomName("starrocks_source_view");
-    try (Connection connection = DATA_SOURCE.getConnection();
+    Map<String, String> properties = new HashMap<>();
+    try (Connection connection = DATA_SOURCE.getConnection()) {
+      String url = connection.getMetaData().getURL();
+      // false exercises the default URL, without any metadata-mode parameter.
+      properties.put(
+          JdbcConfig.JDBC_URL.getKey(),
+          useInformationSchema
+              ? url + (url.contains("?") ? "&" : "?") + "useInformationSchema=true"
+              : url);
+    }
+    properties.put(JdbcConfig.JDBC_DRIVER.getKey(), DRIVER_CLASS_NAME);
+    properties.put(JdbcConfig.USERNAME.getKey(), StarRocksContainer.USER_NAME);
+    properties.put(JdbcConfig.PASSWORD.getKey(), StarRocksContainer.PASSWORD);
+    DataSource source = DataSourceUtils.createDataSource(properties);
+    StarRocksTableOperations operations = new StarRocksTableOperations();
+    operations.initialize(
+        source,
+        new StarRocksExceptionConverter(),
+        new StarRocksTypeConverter(),
+        new StarRocksColumnDefaultValueConverter(),
+        Collections.emptyMap());
+    try (Connection connection = source.getConnection();
         Statement statement = connection.createStatement()) {
       statement.executeUpdate(
-          "CREATE VIEW " + databaseName + "." + viewName + " AS SELECT 1 AS id");
+          "CREATE TABLE "
+              + databaseName
+              + "."
+              + tableName
+              + " (id INT) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1"
+              + " PROPERTIES (\"replication_num\"=\"1\")");
       try {
-        Assertions.assertThrows(
-            NoSuchTableException.class, () -> TABLE_OPERATIONS.load(databaseName, viewName));
+        statement.executeUpdate(
+            "CREATE VIEW "
+                + databaseName
+                + "."
+                + viewName
+                + " AS SELECT id FROM "
+                + databaseName
+                + "."
+                + tableName);
+        try {
+          JdbcTable table = operations.load(databaseName, tableName);
+          Assertions.assertEquals(tableName, table.name());
+          Assertions.assertEquals("id", table.columns()[0].name());
+          Assertions.assertThrows(
+              NoSuchTableException.class, () -> operations.load(databaseName, viewName));
+        } finally {
+          statement.executeUpdate("DROP VIEW " + databaseName + "." + viewName);
+        }
       } finally {
-        statement.executeUpdate("DROP VIEW " + databaseName + "." + viewName);
+        statement.executeUpdate("DROP TABLE " + databaseName + "." + tableName);
       }
+    } finally {
+      DataSourceUtils.closeDataSource(source);
     }
   }
 

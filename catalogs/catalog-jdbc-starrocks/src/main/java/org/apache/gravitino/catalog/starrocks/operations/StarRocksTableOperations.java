@@ -23,7 +23,6 @@ import static org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils.escapeS
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.sql.Connection;
-import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -47,7 +46,6 @@ import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTablePartitionOperations;
-import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.catalog.starrocks.utils.StarRocksUtils;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -87,15 +85,13 @@ public class StarRocksTableOperations extends JdbcTableOperations {
 
   /** {@inheritDoc} */
   @Override
-  protected ResultSet getTable(Connection connection, String databaseName, String tableName)
-      throws SQLException {
-    DatabaseMetaData metadata = connection.getMetaData();
-    // Views expose "Create View", not the "Create Table" column used by table metadata loading.
-    return metadata.getTables(
-        connection.getCatalog(),
-        connection.getSchema(),
-        tableName,
-        JdbcConnectorUtils.getTableTypes());
+  protected JdbcTable.Builder getBasicJdbcTableInfo(ResultSet table) throws SQLException {
+    // Filter after the exact name match: Connector/J's TABLE filter can hide BASE TABLE rows
+    // when StarRocks evaluates information_schema queries with useInformationSchema=true.
+    if ("VIEW".equalsIgnoreCase(table.getString("TABLE_TYPE"))) {
+      throw new NoSuchTableException("Table %s is a view.", table.getString("TABLE_NAME"));
+    }
+    return super.getBasicJdbcTableInfo(table);
   }
 
   @Override
