@@ -46,6 +46,7 @@ import org.apache.gravitino.dto.responses.MetadataObjectTagListResponse;
 import org.apache.gravitino.dto.tag.TagDTO;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.metrics.MetricNames;
+import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
@@ -104,6 +105,7 @@ public class BulkMetadataObjectTagOperations {
                     (i, tags) -> {
                       TagDTO[] allTags =
                           Arrays.stream(tags)
+                              .filter(tag -> !HiddenPolicyTag.isReservedName(tag.name()))
                               .map(
                                   tag ->
                                       DTOConverters.toDTO(

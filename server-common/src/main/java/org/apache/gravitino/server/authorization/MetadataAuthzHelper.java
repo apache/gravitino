@@ -28,6 +28,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
@@ -284,12 +285,38 @@ public class MetadataAuthzHelper {
    */
   public static MetadataObjectDTO[] filterMetadataObject(
       String metalake, MetadataObjectDTO[] metadataObjects) {
+    return filterMetadataObject(metalake, metadataObjects, new AuthorizationRequestContext());
+  }
+
+  /**
+   * Filters objects for a stored metadata read using the ordinary access expression and exact
+   * stored names for authorization target lookups.
+   *
+   * @param metalake the metalake name
+   * @param metadataObjects the objects to filter
+   * @return the objects accessible to the current user
+   */
+  public static MetadataObjectDTO[] filterStoredMetadataObjects(
+      String metalake, MetadataObjectDTO[] metadataObjects) {
+    Map<MetadataObject, Optional<Long>> ids = new ConcurrentHashMap<>();
+    return filterMetadataObject(
+        metalake,
+        metadataObjects,
+        new AuthorizationRequestContext(
+            metalake,
+            object ->
+                ids.computeIfAbsent(
+                    object, key -> MetadataIdConverter.getIdForNormalizedObject(key, metalake))));
+  }
+
+  private static MetadataObjectDTO[] filterMetadataObject(
+      String metalake, MetadataObjectDTO[] metadataObjects, AuthorizationRequestContext context) {
     return doFilter(
         AuthorizationExpressionConstants.CAN_ACCESS_METADATA,
         metadataObjects,
         PrincipalUtils.getCurrentPrincipal(),
         GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer(),
-        new AuthorizationRequestContext(),
+        context,
         metadataObject ->
             NameIdentifierUtil.splitNameIdentifier(
                 metalake,

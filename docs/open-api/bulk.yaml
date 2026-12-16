@@ -40,7 +40,8 @@ paths:
         zero-based request index and full object name. Successful objects remain in results,
         in request order. An accepted request returns HTTP 200 even if every object fails.
         The maximum request size is controlled by gravitino.server.bulk.maxItems,
-        which defaults to 100. This operation does not modify tag assignments.
+        which defaults to 100. This read-only operation uses POST to carry the list of
+        object types and names in a JSON body.
       requestBody:
         required: true
         content:
@@ -341,7 +342,7 @@ components:
             properties:
               type:
                 type: string
-                enum: [CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, FUNCTION, SEMANTIC_MODEL]
+                enum: [CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, FUNCTION, SEMANTIC_MODEL, ONTOLOGY]
               fullName:
                 type: string
                 minLength: 1

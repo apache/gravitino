@@ -64,6 +64,7 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.TagEntity;
+import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.rest.RESTUtils;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
@@ -132,7 +133,15 @@ public class TestBulkMetadataObjectOperations extends BaseOperationsTest {
             .build()
             .copyWithInherited(true);
     Map<MetadataObject, Tag[]> tags = new LinkedHashMap<>();
-    tags.put(ONE, new Tag[] {inherited});
+    Tag reserved =
+        TagEntity.builder()
+            .withId(2L)
+            .withName(HiddenPolicyTag.name(2L))
+            .withAuditInfo(audit)
+            .withProperties(Collections.emptyMap())
+            .build()
+            .copyWithInherited(true);
+    tags.put(ONE, new Tag[] {inherited, reserved});
     tags.put(TWO, new Tag[0]);
     when(TAGS.listEffectiveTagsForDisplay(eq("demo"), any())).thenReturn(tags);
   }
@@ -151,6 +160,7 @@ public class TestBulkMetadataObjectOperations extends BaseOperationsTest {
       Assertions.assertTrue(first.path("tags").path("tags").get(0).path("inherited").asBoolean());
       Assertions.assertEquals(
           "inherited", first.path("tags").path("tags").get(0).path("name").asText());
+      Assertions.assertFalse(first.path("tags").path("hasInaccessibleTags").asBoolean());
       Assertions.assertEquals(0, body.path("results").get(1).path("tags").path("tags").size());
     }
     verify(TAGS).listEffectiveTagsForDisplay("demo", List.of(ONE, TWO));
@@ -192,7 +202,7 @@ public class TestBulkMetadataObjectOperations extends BaseOperationsTest {
         mockStatic(MetadataAuthzHelper.class, CALLS_REAL_METHODS)) {
       auth.when(
               () ->
-                  MetadataAuthzHelper.filterMetadataObject(
+                  MetadataAuthzHelper.filterStoredMetadataObjects(
                       eq("demo"), any(MetadataObjectDTO[].class)))
           .thenAnswer(
               invocation ->
@@ -323,7 +333,7 @@ public class TestBulkMetadataObjectOperations extends BaseOperationsTest {
         mockStatic(MetadataAuthzHelper.class, CALLS_REAL_METHODS)) {
       auth.when(
               () ->
-                  MetadataAuthzHelper.filterMetadataObject(
+                  MetadataAuthzHelper.filterStoredMetadataObjects(
                       eq("demo"), any(MetadataObjectDTO[].class)))
           .thenReturn(new MetadataObjectDTO[0]);
       try (Response response = directPost()) {

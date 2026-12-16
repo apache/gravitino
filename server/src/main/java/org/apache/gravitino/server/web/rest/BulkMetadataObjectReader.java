@@ -53,7 +53,7 @@ final class BulkMetadataObjectReader {
             .map(object -> MetadataObjects.parse(object.fullName(), object.type()))
             .collect(Collectors.toList());
     Set<MetadataObject> permitted =
-        Arrays.stream(MetadataAuthzHelper.filterMetadataObject(metalake, requested))
+        Arrays.stream(MetadataAuthzHelper.filterStoredMetadataObjects(metalake, requested))
             .map(object -> MetadataObjects.parse(object.fullName(), object.type()))
             .collect(Collectors.toSet());
     List<MetadataObject> readable =

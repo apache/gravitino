@@ -29,6 +29,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -251,7 +252,7 @@ public class EffectiveTagResolver {
 
     Map<MetadataObject, List<TagEntity>> directTags = new LinkedHashMap<>();
     // Stored column names per table, so many columns of one table load that table only once.
-    Map<NameIdentifier, Set<String>> tableColumns = new HashMap<>();
+    Map<NameIdentifier, Optional<Set<String>>> tableColumns = new HashMap<>();
     for (Map.Entry<Entity.EntityType, Set<MetadataObject>> entry : objectsByType.entrySet()) {
       List<NameIdentifier> identifiers = new ArrayList<>();
       Map<NameIdentifier, MetadataObject> objectsByIdentifier = new LinkedHashMap<>();
@@ -310,29 +311,34 @@ public class EffectiveTagResolver {
   private boolean existsInStore(
       NameIdentifier identifier,
       Entity.EntityType type,
-      Map<NameIdentifier, Set<String>> tableColumns)
+      Map<NameIdentifier, Optional<Set<String>>> tableColumns)
       throws IOException {
-    if (type != Entity.EntityType.COLUMN) {
+    if (type != Entity.EntityType.TABLE && type != Entity.EntityType.COLUMN) {
       return entityStore.exists(identifier, type);
     }
     // Columns are stored with their table rather than as standalone entities.
-    NameIdentifier tableIdentifier = NameIdentifier.of(identifier.namespace().levels());
-    Set<String> columns = tableColumns.get(tableIdentifier);
+    NameIdentifier tableIdentifier =
+        type == Entity.EntityType.TABLE
+            ? identifier
+            : NameIdentifier.of(identifier.namespace().levels());
+    Optional<Set<String>> columns = tableColumns.get(tableIdentifier);
     if (columns == null) {
       try {
         columns =
-            entityStore
-                .get(tableIdentifier, Entity.EntityType.TABLE, TableEntity.class)
-                .columns()
-                .stream()
-                .map(column -> column.name())
-                .collect(Collectors.toSet());
+            Optional.of(
+                entityStore
+                    .get(tableIdentifier, Entity.EntityType.TABLE, TableEntity.class)
+                    .columns()
+                    .stream()
+                    .map(column -> column.name())
+                    .collect(Collectors.toSet()));
       } catch (NoSuchEntityException e) {
-        columns = Collections.emptySet();
+        columns = Optional.empty();
       }
       tableColumns.put(tableIdentifier, columns);
     }
-    return columns.contains(identifier.name());
+    return columns.isPresent()
+        && (type == Entity.EntityType.TABLE || columns.get().contains(identifier.name()));
   }
 
   /**

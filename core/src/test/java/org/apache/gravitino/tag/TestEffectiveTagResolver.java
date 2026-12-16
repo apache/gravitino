@@ -22,6 +22,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -175,9 +177,10 @@ public class TestEffectiveTagResolver {
   @Test
   void testDisplayReadDoesNotHideStoreFailure() throws Exception {
     IOException failure = new IOException("store unavailable");
-    when(entityStore.exists(
-            MetadataObjectUtil.toEntityIdent(METALAKE, TABLE), Entity.EntityType.TABLE))
-        .thenThrow(failure);
+    NameIdentifier tableIdentifier = MetadataObjectUtil.toEntityIdent(METALAKE, TABLE);
+    doThrow(failure)
+        .when(entityStore)
+        .get(tableIdentifier, Entity.EntityType.TABLE, TableEntity.class);
 
     RuntimeException actual =
         Assertions.assertThrows(
@@ -342,14 +345,22 @@ public class TestEffectiveTagResolver {
     when(secondColumn.name()).thenReturn("second");
     TableEntity stored = mock(TableEntity.class);
     when(stored.columns()).thenReturn(List.of(firstColumn, secondColumn));
-    when(entityStore.get(any(), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
-        .thenReturn(stored);
+    doReturn(stored)
+        .when(entityStore)
+        .get(any(), eq(Entity.EntityType.TABLE), eq(TableEntity.class));
     when(relationOperations.batchListEntitiesByRelation(any(), any(), any()))
         .thenReturn(Collections.emptyList());
 
-    resolver.resolveWithSourcesForDisplay(METALAKE, List.of(first, second));
+    resolver.resolveWithSourcesForDisplay(METALAKE, List.of(TABLE, first, second));
 
     verify(entityStore, times(1)).get(any(), eq(Entity.EntityType.TABLE), eq(TableEntity.class));
+    verify(entityStore, never()).exists(any(), eq(Entity.EntityType.TABLE));
+    NameIdentifier tableIdentifier = MetadataObjectUtil.toEntityIdent(METALAKE, TABLE);
+    verify(relationOperations)
+        .batchListEntitiesByRelation(
+            eq(SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL),
+            eq(List.of(tableIdentifier)),
+            eq(Entity.EntityType.TABLE));
   }
 
   @Test
