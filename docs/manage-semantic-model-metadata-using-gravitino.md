@@ -50,6 +50,7 @@ finished; Java file operations also require the calling method to handle or decl
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.function.Function;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
@@ -70,6 +71,7 @@ import org.apache.gravitino.semantic.SemanticModelCatalog;
 import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
+import org.apache.gravitino.semantic.SemanticModelRevision;
 
 try (GravitinoClient client = GravitinoClient.builder("http://localhost:8090")
     .withMetalake("example").build()) {
@@ -220,21 +222,20 @@ Expression amountExpression = Expression.builder()
 Field amount = Field.builder().withName("order_amount")
     .withExpression(amountExpression).withDatatype(DataType.DECIMAL).build();
 // Key and join fields only need a name and an expression over the source columns.
-private static Expression keyExpression(String column) {
-  return Expression.builder()
-      .withDialects(new DialectExpression[] {
-          DialectExpression.builder().withDialect(Dialects.ANSI_SQL)
-              .withExpression(column).build()
-      }).build();
-}
+Function<String, Expression> keyExpression = column ->
+    Expression.builder()
+        .withDialects(new DialectExpression[] {
+            DialectExpression.builder().withDialect(Dialects.ANSI_SQL)
+                .withExpression(column).build()
+        }).build();
 Field orderId = Field.builder().withName("order_id")
-    .withExpression(keyExpression("order_id")).build();
+    .withExpression(keyExpression.apply("order_id")).build();
 Field orderCustomer = Field.builder().withName("customer_id")
-    .withExpression(keyExpression("customer_id")).build();
+    .withExpression(keyExpression.apply("customer_id")).build();
 Field customerId = Field.builder().withName("customer_id")
-    .withExpression(keyExpression("customer_id")).build();
+    .withExpression(keyExpression.apply("customer_id")).build();
 Field customerCode = Field.builder().withName("customer_code")
-    .withExpression(keyExpression("customer_code")).build();
+    .withExpression(keyExpression.apply("customer_code")).build();
 Dataset orders = Dataset.builder().withName("orders")
     .withSource(NameIdentifier.of("sales", "mart", "orders"))
     .withPrimaryKey(new String[] {"order_id"})
@@ -460,6 +461,33 @@ loaded = models.load_semantic_model(ident)
 </TabItem>
 </Tabs>
 
+### Save glossary terms with a metric
+
+Set `"glossaryTerms": ["Revenue", "Sales"]` on a metric in a native model definition.
+Use `glossary_terms: [Revenue, Sales]` in an Ossie document. The Java builder accepts
+`withGlossaryTerms(new String[] {"Revenue", "Sales"})` and Python accepts
+`glossary_terms=["Revenue", "Sales"]`.
+
+A draft stores the selected names. Reading or exporting that revision returns the saved
+names even if the live bindings change. For example, changing a metric from `Sales` to
+`Revenue` in a draft leaves the live `USED_BY` lookup on `Sales` until publication.
+The server resolves the names in the model's metalake and checks permissions again at
+publication. A missing term or a denied change rolls back the publication. Names are
+matched without regard to case or extra whitespace. Each term may appear only once per
+metric. When glossary publication requires approval, you can save a draft, but you cannot
+activate a selection that changes live bindings.
+
+Publishing a revision, including publishing on save, replaces the live bindings of each
+metric with an explicit list. An empty list removes all bindings. Omitting the field
+preserves existing bindings for a retained metric. The named metric binding endpoint
+updates live bindings immediately without changing saved revisions. Publishing a later
+explicit list replaces those edits. This also applies when a comment or property change
+publishes a new revision that copies the previous definition.
+
+Saved names are part of the model definition. Anyone who can read or export that revision
+can see the names, even if they cannot read the corresponding glossary definitions.
+Live binding lookups still filter terms by the caller's glossary permissions.
+
 ### Discover Metrics in a Schema
 
 Use schema-level metric discovery to find metrics across the current definitions of Semantic
@@ -512,10 +540,10 @@ metric_identifiers = models.list_metrics(Namespace.of("mart"))
 Metric names are unique within a model. Two models can both define `total_revenue`; use the
 namespace together with the metric name to distinguish them.
 
-| Interface | Namespace in each result | Metric name |
-|-----------|--------------------------|-------------|
-| REST | `["example", "sales", "mart", "sales_model"]` | `total_revenue` |
-| Java / Python, using the loaded `sales` catalog | `["mart", "sales_model"]` | `total_revenue` |
+| Interface                                       | Namespace in each result                      | Metric name     |
+| ----------------------------------------------- | --------------------------------------------- | --------------- |
+| REST                                            | `["example", "sales", "mart", "sales_model"]` | `total_revenue` |
+| Java / Python, using the loaded `sales` catalog | `["mart", "sales_model"]`                     | `total_revenue` |
 
 The SDK methods accept a schema namespace, such as `Namespace.of("mart")`. Do not include the
 metalake, catalog, or model in that argument.
@@ -601,16 +629,30 @@ for response and error details.
 ### Alter a Semantic Model
 
 Changes apply in order to the latest saved revision. A rename must be sent on its own, updates the
-model name immediately, and creates no revision. Comment, property, and definition changes save a
-new revision.
+model name immediately, and creates no revision. A rename with `newSchemaName` also moves the model
+to another schema in the same catalog. Like any rename, the move takes effect immediately and
+creates no revision: revisions, publication state, metrics, ontology mappings, ownership, and
+directly attached tags and policies stay with the model, and the publication policy is not
+consulted. Whatever is resolved by location follows the model to its new schema, including
+inherited tags and policies and who can see draft revisions. The target schema must exist and must
+not already contain a model with the new name. In Java, use
+`SemanticModelChange.rename(newName, newSchemaName)`; in Python, use
+`SemanticModelChange.rename(new_name, new_schema_name)`. Comment, property, and
+definition changes save a new revision.
 
-| Change | REST update |
-|--------|-------------|
-| Rename within the schema | `{"@type":"rename","newName":"renamed_model"}` |
-| Update or clear the comment | `{"@type":"updateComment","newComment":"Reviewed sales definitions"}`; use `null` to clear it. |
-| Set a property | `{"@type":"setProperty","property":"domain","value":"finance"}` |
-| Remove a property | `{"@type":"removeProperty","property":"domain"}` |
-| Replace the definition | Set `@type` to `replaceDefinition` and supply the complete native definition in `definition`. |
+:::note
+Moving a model to another schema requires a Gravitino server that supports it. Older servers ignore
+`newSchemaName` and only rename the model.
+:::
+
+| Change                                     | REST update                                                                                    |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| Rename within the schema                   | `{"@type":"rename","newName":"renamed_model"}`                                                 |
+| Move to another schema in the same catalog | `{"@type":"rename","newName":"renamed_model","newSchemaName":"curated"}`                       |
+| Update or clear the comment                | `{"@type":"updateComment","newComment":"Reviewed sales definitions"}`; use `null` to clear it. |
+| Set a property                             | `{"@type":"setProperty","property":"domain","value":"finance"}`                                |
+| Remove a property                          | `{"@type":"removeProperty","property":"domain"}`                                               |
+| Replace the definition                     | Set `@type` to `replaceDefinition` and supply the complete native definition in `definition`.  |
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -845,18 +887,25 @@ model through the native API; the reserved extension is for Ossie exchange.
 When authorization is enabled, a model's creator becomes its owner. For callers using explicit
 privilege grants, access also requires `USE_CATALOG` and `USE_SCHEMA` on the parent objects:
 
-| Operation | Required model privilege or ownership |
-|-----------|---------------------------------------|
-| Create or import | `CREATE_SEMANTIC_MODEL` on the containing schema or an ancestor. |
-| Discover, load, or export | `USE_SEMANTIC_MODEL`, `MODIFY_SEMANTIC_MODEL`, or ownership. |
-| Alter or rename | `MODIFY_SEMANTIC_MODEL` or ownership. |
-| Drop | Ownership; `MODIFY_SEMANTIC_MODEL` alone is insufficient. |
+| Operation                 | Required model privilege or ownership                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Create or import          | `CREATE_SEMANTIC_MODEL` on the containing schema or an ancestor.                                        |
+| Discover, load, or export | `USE_SEMANTIC_MODEL`, `MODIFY_SEMANTIC_MODEL`, or ownership.                                            |
+| Alter or rename           | `MODIFY_SEMANTIC_MODEL` or ownership.                                                                   |
+| Move to another schema    | `MODIFY_SEMANTIC_MODEL` or ownership, plus `CREATE_SEMANTIC_MODEL` on the target schema or an ancestor. |
+| Drop                      | Ownership; `MODIFY_SEMANTIC_MODEL` alone is insufficient.                                               |
 
 Parent owners can also operate on contained models under the
 [access-control rules](./security/access-control.md#required-privileges). A schema owner still
 needs access to the catalog. Create, import, and definition replacement additionally check the
 caller's access to every source table or view. Permission to load a Semantic Model does not itself
 grant permission to read its source data.
+
+To create or import a model with nonempty metric term lists, you also need model access
+before ownership is assigned. The same binding rules apply as for an existing metric.
+You can administer the model and bind visible approved terms, or read the model and edit
+the terms. If you only have creation privileges, omit the lists or use empty lists, then
+add terms after creation.
 
 Ownership and role grants use metadata object type `SEMANTIC_MODEL` and a name such as
 `sales.mart.sales_model` within the selected metalake. See

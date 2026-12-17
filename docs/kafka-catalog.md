@@ -50,6 +50,72 @@ supports versioned writes, or `CatalogChange.setSecretReference` (REST update ty
 See [Kafka catalog client upgrade](./migration-guide.md#kafka-catalog-client-upgrade) for how to
 migrate catalogs that used config providers or `LdapLoginModule`.
 
+
+### Kafka Client JVM Settings
+
+When Gravitino first initializes Kafka catalog operations, it sets the Kafka client JVM properties
+`org.apache.kafka.automatic.config.providers=none` and an empty
+`org.apache.kafka.sasl.oauthbearer.allowed.urls`, unless they are already set. Both properties are
+JVM-wide, so they apply to the whole server, not to one catalog.
+
+#### OAUTHBEARER token endpoint allowlist
+
+Kafka's OAUTHBEARER login callback handler,
+`org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginCallbackHandler`, fetches a token from
+`sasl.oauthbearer.token.endpoint.url` and refuses any URL that is not in the allowlist. The legacy
+class name `org.apache.kafka.common.security.oauthbearer.secured.OAuthBearerLoginCallbackHandler`
+is a subclass and behaves the same. With the empty allowlist, a Kafka catalog cannot make the server
+read a `file://` URL or call an internal HTTP endpoint through that property. A catalog that uses
+either class needs its token endpoint URL in the allowlist. Login handlers that create the token
+themselves, such as the AWS MSK IAM handler, do not read the token endpoint and work with the empty
+allowlist.
+
+Kafka compares each entry of the allowlist, after trimming spaces, with the value of
+`sasl.oauthbearer.token.endpoint.url` as an exact string. It does not accept a prefix or a missing
+or extra trailing slash, so list the URL exactly as the catalog configures it.
+
+Set the allowlist with `-D` in `JAVA_OPTS`, for example in `conf/gravitino-env.sh`:
+
+```shell
+JAVA_OPTS+=" -Dorg.apache.kafka.sasl.oauthbearer.allowed.urls=https://idp.example.com/oauth2/token"
+```
+
+All Kafka catalogs in the server share this one property. List every token endpoint in a single
+comma-separated value, because a repeated `-D` for the same property keeps only the last one:
+
+```shell
+JAVA_OPTS+=" -Dorg.apache.kafka.sasl.oauthbearer.allowed.urls=https://idp-a.example.com/oauth2/token,https://idp-b.example.com/oauth2/token"
+```
+
+Any other Java process that receives the same option also gets the allowlist. This includes Java
+jobs that the server starts, such as local Shell and Spark jobs, when the option reaches them
+through an environment variable that they inherit. `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` are
+inherited this way, and the JVM applies them itself. `JAVA_OPTS` is inherited only when it is
+exported, as the Docker image entrypoint does before it starts the server. A child process applies
+the options in `JAVA_OPTS` only if its launcher passes them to its JVM, as `gravitino-optimizer.sh`
+does. A plain `java -jar` child inherits the variable but ignores it. This matters when a job and a
+catalog use different token endpoints. The defaults that the server sets exist only in the server
+JVM, so those processes do not inherit them.
+
+#### Config providers
+
+With `org.apache.kafka.automatic.config.providers=none`, the Kafka client rejects every
+`config.providers` class, even one that a client config names, unless the class is listed in that
+property with `-D`. Listing a class can enable it for a server plugin, but a Kafka catalog still
+rejects `gravitino.bypass.config.providers` and its subkeys, so remove them from every catalog even
+when the class is allowed in the JVM.
+
+#### Scope of the defaults
+
+Every Kafka client in the server JVM reads these properties if its Kafka version supports them,
+whether the client belongs to a catalog or to a server plugin that uses a config provider or
+OAUTHBEARER, whichever classloader it comes from. A plugin that ships Kafka 3.4.0 reads neither
+property and keeps its previous behavior. Gravitino sets the defaults when it first initializes
+Kafka catalog operations, not when the server starts. That includes a connection test before a
+catalog is created, even if the test fails. If a plugin's Kafka client supports either property and
+needs a different value, set that property on the server JVM at startup with `-D`, so that the
+result does not depend on when Kafka catalog operations are first initialized.
+
 ### Catalog Operations
 
 Refer to [Catalog operations](./manage-messaging-metadata-using-gravitino.md#catalog-operations) for more details.

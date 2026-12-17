@@ -166,9 +166,18 @@ public class SemanticModelHookDispatcher implements SemanticModelDispatcher {
         dispatcher.alterSemanticModel(ident, expectedRevision, sourceUpdate, changes);
     for (SemanticModelChange change : changes) {
       if (change instanceof SemanticModelChange.RenameSemanticModel) {
+        // A rename may also move the model to another schema in the same catalog.
+        Namespace newNamespace =
+            ((SemanticModelChange.RenameSemanticModel) change)
+                .getNewSchemaName()
+                .map(
+                    schema ->
+                        Namespace.of(
+                            ident.namespace().level(0), ident.namespace().level(1), schema))
+                .orElse(ident.namespace());
         AuthorizationUtils.notifyEntityNameIdMappingChange(ident, Entity.EntityType.SEMANTIC_MODEL);
         AuthorizationUtils.notifyEntityNameIdMappingChange(
-            NameIdentifier.of(ident.namespace(), model.name()), Entity.EntityType.SEMANTIC_MODEL);
+            NameIdentifier.of(newNamespace, model.name()), Entity.EntityType.SEMANTIC_MODEL);
         break;
       }
     }

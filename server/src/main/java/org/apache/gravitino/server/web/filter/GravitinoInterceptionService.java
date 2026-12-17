@@ -50,6 +50,7 @@ import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
 import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
+import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.NoSuchViewException;
@@ -63,6 +64,7 @@ import org.apache.gravitino.server.authorization.annotations.ExpressionCondition
 import org.apache.gravitino.server.web.Utils;
 import org.apache.gravitino.server.web.filter.authorization.AuthorizationExecutor;
 import org.apache.gravitino.server.web.filter.authorization.AuthorizeExecutorFactory;
+import org.apache.gravitino.server.web.rest.ArticleOperations;
 import org.apache.gravitino.server.web.rest.BulkOperations;
 import org.apache.gravitino.server.web.rest.CatalogOperations;
 import org.apache.gravitino.server.web.rest.DomainMembershipOperations;
@@ -78,8 +80,11 @@ import org.apache.gravitino.server.web.rest.MetadataObjectPolicyOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectSecretOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectSemanticModelOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
+import org.apache.gravitino.server.web.rest.MetadataObjectTermOperations;
 import org.apache.gravitino.server.web.rest.MetalakeOperations;
 import org.apache.gravitino.server.web.rest.ModelOperations;
+import org.apache.gravitino.server.web.rest.OntologyMappingOperations;
+import org.apache.gravitino.server.web.rest.OntologyOperations;
 import org.apache.gravitino.server.web.rest.OperationType;
 import org.apache.gravitino.server.web.rest.OwnerOperations;
 import org.apache.gravitino.server.web.rest.PartitionOperations;
@@ -93,6 +98,7 @@ import org.apache.gravitino.server.web.rest.SemanticModelOperations;
 import org.apache.gravitino.server.web.rest.StatisticOperations;
 import org.apache.gravitino.server.web.rest.TableOperations;
 import org.apache.gravitino.server.web.rest.TagOperations;
+import org.apache.gravitino.server.web.rest.TermOperations;
 import org.apache.gravitino.server.web.rest.TopicOperations;
 import org.apache.gravitino.server.web.rest.UserOperations;
 import org.apache.gravitino.server.web.rest.ViewOperations;
@@ -124,6 +130,8 @@ public class GravitinoInterceptionService implements InterceptionService {
             ModelOperations.class.getName(),
             FunctionOperations.class.getName(),
             SemanticModelOperations.class.getName(),
+            OntologyOperations.class.getName(),
+            OntologyMappingOperations.class.getName(),
             SemanticModelMetricOperations.class.getName(),
             MetadataObjectSemanticModelOperations.class.getName(),
             TopicOperations.class.getName(),
@@ -139,6 +147,9 @@ public class GravitinoInterceptionService implements InterceptionService {
             MetadataObjectTagOperations.class.getName(),
             TagOperations.class.getName(),
             DomainOperations.class.getName(),
+            TermOperations.class.getName(),
+            MetadataObjectTermOperations.class.getName(),
+            ArticleOperations.class.getName(),
             DomainMembershipOperations.class.getName(),
             MetadataObjectDomainOperations.class.getName(),
             PolicyOperations.class.getName(),
@@ -273,6 +284,12 @@ public class GravitinoInterceptionService implements InterceptionService {
               authorizeResult = executor.execute(authorizationRequestContext);
             } catch (NoSuchTagException exception) {
               return ExceptionHandlers.handleTagException(
+                  OperationType.ASSOCIATE,
+                  "",
+                  metalakeIdent == null ? "" : metalakeIdent.name(),
+                  exception);
+            } catch (NoSuchPolicyException exception) {
+              return ExceptionHandlers.handlePolicyException(
                   OperationType.ASSOCIATE,
                   "",
                   metalakeIdent == null ? "" : metalakeIdent.name(),

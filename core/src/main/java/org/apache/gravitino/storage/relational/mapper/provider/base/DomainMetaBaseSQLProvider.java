@@ -48,7 +48,8 @@ public class DomainMetaBaseSQLProvider {
   // Locking reads do not join: they must lock the domain row only, and PostgreSQL rejects FOR
   // UPDATE on the nullable side of an outer join.
   private static final String DOMAIN_COLUMNS_WITH_RESOLVED_NAMES =
-      DOMAIN_COLUMNS + ", bt.tag_name as backingTagName, pd.domain_name as parentName";
+      DOMAIN_COLUMNS
+          + ", bt.tag_name as backingTagName, pd.domain_name as parentName, pd.domain_id as parentId";
 
   private static final String BACKING_TAG_JOIN =
       " LEFT JOIN "
@@ -232,7 +233,7 @@ public class DomainMetaBaseSQLProvider {
       @Param("metalakeName") String metalakeName, @Param("parentName") String parentName) {
     return "SELECT "
         + DOMAIN_COLUMNS
-        + ", bt.tag_name as backingTagName, lp.domain_name as parentName"
+        + ", bt.tag_name as backingTagName, lp.domain_name as parentName, lp.domain_id as parentId"
         + " FROM "
         + DOMAIN_TABLE_NAME
         + " lp JOIN "

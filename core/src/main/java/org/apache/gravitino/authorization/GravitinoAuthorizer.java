@@ -20,8 +20,10 @@ package org.apache.gravitino.authorization;
 import java.io.Closeable;
 import java.security.Principal;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
@@ -31,7 +33,14 @@ import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 
-/** Used for metadata authorization. */
+/**
+ * Used for metadata authorization.
+ *
+ * <p>When evaluating glossary privileges or ownership on a domain, an implementation that stores
+ * grants by ID must use the domain ID supplied by {@link
+ * AuthorizationRequestContext#observedTargetId(String, MetadataObject)} when present. The operation
+ * reads a member domain and its parent by identity. Their names may subsequently change.
+ */
 public interface GravitinoAuthorizer extends Closeable {
 
   /**
@@ -41,7 +50,23 @@ public interface GravitinoAuthorizer extends Closeable {
   void initialize();
 
   /**
-   * Perform authorization and return the authorization result.
+   * Whether target privilege and ownership checks honor the identities supplied by {@link
+   * AuthorizationRequestContext#targetIdResolver(String)}. Implementations that opt in must use
+   * those identities for the target and its ancestors whenever a resolver is present, including
+   * when a name has been reused. An authorizer granting unconditional access can also opt in.
+   * Glossary Term and Article asset binding operations require this capability.
+   *
+   * @return whether this provider can authorize a resolved binding target
+   */
+  default boolean supportsResolvedTargetAuthorization() {
+    return false;
+  }
+
+  /**
+   * Perform authorization and return the authorization result. For metalake and domain glossary
+   * privileges, expand allowed MANAGE_DEFINITIONS into CREATE_DEFINITION and VIEW_DEFINITION, and
+   * allowed CREATE_DEFINITION into VIEW_DEFINITION, before applying explicit denies to each
+   * capability.
    *
    * @param principal the user principal
    * @param metalake the metalake
@@ -104,6 +129,82 @@ public interface GravitinoAuthorizer extends Closeable {
     return false;
   }
 
+  /**
+   * Returns whether the caller may read this glossary term through a generic metadata endpoint.
+   * Implementations must check visibility against the observed term and its current owner, using
+   * the caller's snapshot when present. A term that does not exist is not accessible, so callers
+   * cannot tell a missing term from a hidden one. The default denies access.
+   */
+  default boolean canAccessGlossaryTerm(
+      Principal principal,
+      String metalake,
+      MetadataObject object,
+      AuthorizationRequestContext context) {
+    return false;
+  }
+
+  /**
+   * Checks Article visibility for generic metadata endpoints in the caller's read snapshot. Missing
+   * and hidden Articles both deny access. The default denies access.
+   */
+  default boolean canAccessArticle(
+      Principal principal,
+      String metalake,
+      MetadataObject object,
+      AuthorizationRequestContext context) {
+    return false;
+  }
+
+  /**
+   * Checks whether the caller or one of their groups owns the stable Article ID in the caller's
+   * transaction. The default denies ownership.
+   */
+  default boolean isArticleOwner(
+      Principal principal, String metalake, long articleId, AuthorizationRequestContext context) {
+    return false;
+  }
+
+  /** Stable user and group IDs whose direct Article ownership the caller can exercise. */
+  record ArticleOwnerIds(@Nullable Long userId, Set<Long> groupIds) {
+    /** An ownership scope that grants no access to drafts. */
+    public static final ArticleOwnerIds NONE = new ArticleOwnerIds(null, Set.of());
+
+    /** Creates an immutable ownership scope. */
+    public ArticleOwnerIds {
+      groupIds = Set.copyOf(groupIds);
+    }
+  }
+
+  /**
+   * Resolves the direct owner identities used to filter readable drafts before list pagination. IDs
+   * must identify the same user and groups as {@link #isArticleOwner} for this request. Providers
+   * that do not supply identities grant no ownership-based access through Article lists.
+   */
+  default ArticleOwnerIds articleOwnerIds(
+      Principal principal, String metalake, AuthorizationRequestContext context) {
+    return ArticleOwnerIds.NONE;
+  }
+
+  /**
+   * Filters Article IDs using the same ownership rules as {@link #isArticleOwner}. Providers may
+   * batch the lookup in the caller's snapshot. The default delegates to the single-ID check.
+   *
+   * @param principal the caller
+   * @param metalake the metalake containing the Articles
+   * @param articleIds stable IDs of candidate Articles
+   * @param context the current request context
+   * @return the candidate IDs owned by the caller or their groups
+   */
+  default Set<Long> ownedArticleIds(
+      Principal principal,
+      String metalake,
+      List<Long> articleIds,
+      AuthorizationRequestContext context) {
+    return articleIds.stream()
+        .filter(id -> isArticleOwner(principal, metalake, id, context))
+        .collect(Collectors.toSet());
+  }
+
   boolean deny(
       Principal principal,
       String metalake,
@@ -125,6 +226,16 @@ public interface GravitinoAuthorizer extends Closeable {
       String metalake,
       MetadataObject metadataObject,
       AuthorizationRequestContext requestContext);
+
+  /**
+   * Checks ownership of the observed live glossary term identity, including group owners. The
+   * default grants no owner access. Implementations must read current ownership without shared
+   * owner caches and must participate in the caller's transaction when one is active.
+   */
+  default boolean isGlossaryTermOwner(
+      Principal principal, String metalake, long termId, AuthorizationRequestContext context) {
+    return false;
+  }
 
   /**
    * Determine whether the user is the service admin.
@@ -298,6 +409,19 @@ public interface GravitinoAuthorizer extends Closeable {
       @Nullable Long oldOwnerId,
       NameIdentifier nameIdentifier,
       Entity.EntityType type);
+
+  /**
+   * Notifies an owner change with the stable object ID observed during the mutation. Providers that
+   * only implement the name-based hook receive the same notification as before.
+   */
+  default void handleMetadataOwnerChange(
+      String metalake,
+      @Nullable Long oldOwnerId,
+      NameIdentifier nameIdentifier,
+      Entity.EntityType type,
+      long metadataId) {
+    handleMetadataOwnerChange(metalake, oldOwnerId, nameIdentifier, type);
+  }
 
   /**
    * Called when an entity name-to-id mapping may have changed because of a rename or drop.

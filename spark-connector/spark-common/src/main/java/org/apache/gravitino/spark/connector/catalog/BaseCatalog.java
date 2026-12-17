@@ -488,7 +488,7 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
       return gravitinoCatalog()
           .asViewCatalog()
           .viewExists(NameIdentifier.of(getDatabase(ident), ident.name()));
-    } catch (UnsupportedOperationException e) {
+    } catch (UnsupportedOperationException | NoSuchSchemaException e) {
       return false;
     } catch (ForbiddenException e) {
       // Same rationale as the table check above: lacking LOAD_VIEW privilege is treated as
@@ -637,7 +637,7 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
           String.format("%s.%s.%s", catalogName, getDatabase(ident), ident.name()),
           Sets.newHashSet(Privilege.Name.SELECT_VIEW),
           e);
-    } catch (NoSuchViewException | UnsupportedOperationException e) {
+    } catch (NoSuchViewException | NoSuchSchemaException | UnsupportedOperationException e) {
       throw new NoSuchTableException(ident);
     }
     // Call sparkCatalog.loadTable directly to surface NoSuchTableException as checked,
@@ -681,7 +681,9 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
           .loadTable(
               NameIdentifier.of(database, ident.name()),
               Sets.newHashSet(Privilege.Name.SELECT_TABLE));
-    } catch (org.apache.gravitino.exceptions.NoSuchTableException e) {
+    } catch (org.apache.gravitino.exceptions.NoSuchTableException | NoSuchSchemaException e) {
+      // The server also raises NoSuchSchemaException when the schema is absent. Report it as a
+      // missing table so that Spark's IF EXISTS handling (for example DROP TABLE IF EXISTS) works.
       throw new NoSuchTableException(ident);
     } catch (IllegalArgumentException e) {
       if (looksLikeDataSourceReference(ident)) {
@@ -700,7 +702,9 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
           .loadTable(
               NameIdentifier.of(database, ident.name()),
               Sets.newHashSet(Privilege.Name.MODIFY_TABLE));
-    } catch (org.apache.gravitino.exceptions.NoSuchTableException e) {
+    } catch (org.apache.gravitino.exceptions.NoSuchTableException | NoSuchSchemaException e) {
+      // The server also raises NoSuchSchemaException when the schema is absent. Report it as a
+      // missing table so that Spark's IF EXISTS handling (for example DROP TABLE IF EXISTS) works.
       throw new NoSuchTableException(ident);
     } catch (IllegalArgumentException e) {
       if (looksLikeDataSourceReference(ident)) {

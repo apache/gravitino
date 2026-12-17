@@ -36,6 +36,12 @@ import org.apache.gravitino.utils.PrincipalUtils;
  */
 public class PassThroughAuthorizer implements GravitinoAuthorizer {
 
+  /** {@inheritDoc} */
+  @Override
+  public boolean supportsResolvedTargetAuthorization() {
+    return true;
+  }
+
   @Override
   public void initialize() {}
 
@@ -55,6 +61,36 @@ public class PassThroughAuthorizer implements GravitinoAuthorizer {
       String metalake,
       MetadataObject object,
       AuthorizationRequestContext requestContext) {
+    return true;
+  }
+
+  @Override
+  public boolean canAccessArticle(
+      Principal principal,
+      String metalake,
+      MetadataObject object,
+      AuthorizationRequestContext context) {
+    return true;
+  }
+
+  @Override
+  public boolean isArticleOwner(
+      Principal principal, String metalake, long articleId, AuthorizationRequestContext context) {
+    return true;
+  }
+
+  @Override
+  public boolean canAccessGlossaryTerm(
+      Principal principal,
+      String metalake,
+      MetadataObject object,
+      AuthorizationRequestContext context) {
+    return true;
+  }
+
+  @Override
+  public boolean isGlossaryTermOwner(
+      Principal principal, String metalake, long termId, AuthorizationRequestContext context) {
     return true;
   }
 

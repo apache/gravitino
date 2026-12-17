@@ -29,16 +29,13 @@ on:
         required: false
         default: 'apache'
         type: string
+      source_ref:
+        description: 'Git tag or branch to build (default is the branch the workflow runs from)'
+        required: false
+        default: ''
+        type: string
       version:
         description: 'Docker version to apply to this image'
-        required: true
-        type: string
-      username:
-        description: 'Docker username'
-        required: true
-        type: string
-      token:
-        description: 'Publish Docker token'
         required: true
         type: string
       publish-latest-tag:
@@ -51,9 +48,6 @@ jobs:
   publish-docker-image:
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    env:
-      input_token: ${{ github.event.inputs.token }}
-      secrets_token: ${{ secrets.PUBLISH_DOCKER_TOKEN }}
     steps:
       - name: Set environment variables
         run: |
@@ -119,26 +113,21 @@ jobs:
             echo "publish_latest=false" >> $GITHUB_ENV
           fi
 
-      - name: Check publish Docker token
-        run: |
-          if [[ "${secrets_token}" != "${input_token}" ]]; then
-            echo "You have entered an incorrect token. Please re-enter it."
-            exit 1
-          fi
-
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Login to Docker Hub
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
-          username: ${{ github.event.inputs.username }}
-          password: ${{ secrets.DOCKER_REPOSITORY_PASSWORD }}
+          username: ${{ secrets.DOCKERHUB_USER }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_ref }}
 
       - uses: actions/setup-java@v4
         with:

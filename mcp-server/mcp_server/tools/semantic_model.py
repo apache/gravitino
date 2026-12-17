@@ -262,7 +262,9 @@ def load_semantic_model_tools(mcp: FastMCP):
             schema_name: Name of the schema.
             semantic_model_name: Current name of the Semantic Model.
             updates: Native REST operations selected by @type:
-                rename (newName), updateComment (newComment, null to clear),
+                rename (newName, plus optional newSchemaName to move the model
+                to another schema in the same catalog), updateComment
+                (newComment, null to clear),
                 setProperty (property, value), removeProperty (property),
                 or replaceDefinition (definition). Example:
                 [{"@type": "setProperty", "property": "domain",

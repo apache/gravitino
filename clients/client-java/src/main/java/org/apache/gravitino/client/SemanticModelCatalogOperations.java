@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.gravitino.NameIdentifier;
@@ -339,7 +340,17 @@ class SemanticModelCatalogOperations implements SemanticModelCatalog {
             ErrorHandlers.semanticModelErrorHandler());
     response.validate();
 
-    return new GenericSemanticModel(response.getSemanticModel(), restClient, fullNamespace);
+    // A rename that moves the model returns it under the target schema.
+    Namespace resultNamespace =
+        Arrays.stream(changes)
+            .filter(SemanticModelChange.RenameSemanticModel.class::isInstance)
+            .map(change -> ((SemanticModelChange.RenameSemanticModel) change).getNewSchemaName())
+            .filter(Optional::isPresent)
+            .map(Optional::get)
+            .reduce((first, last) -> last)
+            .map(schema -> Namespace.of(fullNamespace.level(0), fullNamespace.level(1), schema))
+            .orElse(fullNamespace);
+    return new GenericSemanticModel(response.getSemanticModel(), restClient, resultNamespace);
   }
 
   private Namespace getSemanticModelFullNamespace(Namespace semanticModelNamespace) {
@@ -373,7 +384,7 @@ class SemanticModelCatalogOperations implements SemanticModelCatalog {
     return Namespace.of(namespace.level(2), namespace.level(3));
   }
 
-  private static String ossieMediaType(OssieFormat format) {
+  static String ossieMediaType(OssieFormat format) {
     return format == OssieFormat.JSON ? OSSIE_JSON_MEDIA_TYPE : OSSIE_YAML_MEDIA_TYPE;
   }
 }

@@ -35,8 +35,6 @@ import org.apache.gravitino.tag.TagValue;
 /** Represents a request to associate tags with optional values. */
 public class TagValuesAssociateRequest implements RESTRequest {
 
-  private static final int MAX_TAG_VALUE_LENGTH = 256;
-
   @JsonProperty("tagsToAdd")
   @JsonSetter(nulls = Nulls.AS_EMPTY)
   private final RequestTagValue[] tagsToAdd;
@@ -108,8 +106,8 @@ public class TagValuesAssociateRequest implements RESTRequest {
         tagsToAdd.length > 0 || tagsToRemove.length > 0,
         "tagsToAdd and tagsToRemove cannot both be empty");
 
-    validateTagValues(tagsToAdd, "tagsToAdd");
-    validateTagValues(tagsToRemove, "tagsToRemove");
+    validateTagValues(tagsToAdd, "tagsToAdd", true);
+    validateTagValues(tagsToRemove, "tagsToRemove", false);
     validateNoIntersection(tagsToAdd, tagsToRemove);
   }
 
@@ -137,7 +135,8 @@ public class TagValuesAssociateRequest implements RESTRequest {
         .toArray(String[]::new);
   }
 
-  private static void validateTagValues(RequestTagValue[] tagValues, String fieldName) {
+  private static void validateTagValues(
+      RequestTagValue[] tagValues, String fieldName, boolean forAdd) {
     for (RequestTagValue tagValue : tagValues) {
       Preconditions.checkArgument(
           tagValue != null, "%s must not contain null tag values", fieldName);
@@ -150,11 +149,9 @@ public class TagValuesAssociateRequest implements RESTRequest {
             StringUtils.isNotBlank(tagValue.value),
             "%s must not contain null or empty tag values",
             fieldName);
-        Preconditions.checkArgument(
-            tagValue.value.length() <= MAX_TAG_VALUE_LENGTH,
-            "%s tag values must not exceed %s characters",
-            fieldName,
-            MAX_TAG_VALUE_LENGTH);
+        if (forAdd) {
+          TagValue.validateValue(tagValue.value);
+        }
       }
     }
   }

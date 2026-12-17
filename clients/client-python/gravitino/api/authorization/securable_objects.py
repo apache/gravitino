@@ -23,6 +23,7 @@ from collections.abc import Collection
 from gravitino.api.authorization.privileges import Privilege
 from gravitino.api.metadata_object import MetadataObject
 from gravitino.api.metadata_objects import MetadataObjects
+from gravitino.utils.precondition import Precondition
 
 
 class SecurableObject(MetadataObject, ABC):
@@ -129,6 +130,10 @@ class SecurableObjects:
             type_: MetadataObject.Type,
             privileges: list[Privilege],
         ) -> None:
+            Precondition.check_argument(
+                type_ != MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
+                "Grant Article privileges on the governing domain or the metalake",
+            )
             super().__init__(name, type_, parent)
             self._privileges = list(set(privileges))
 
@@ -352,6 +357,11 @@ class SecurableObjects:
             names,
             privileges,
         )
+
+    @staticmethod
+    def of_ontology(name: str, privileges: list[Privilege]) -> SecurableObject:
+        """Binds privileges to the named ontology."""
+        return SecurableObjects.of(MetadataObject.Type.ONTOLOGY, [name], privileges)
 
     @staticmethod
     def of_semantic_model(

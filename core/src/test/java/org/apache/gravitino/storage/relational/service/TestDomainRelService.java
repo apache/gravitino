@@ -138,21 +138,30 @@ public class TestDomainRelService extends TestJDBCBackend {
         trading.nameIdentifier(), finance.nameIdentifier(), AUDIT_INFO);
     DomainEntity tradingWithParent = trading.toBuilder().withParent("Finance").build();
 
-    Assertions.assertEquals(
-        tradingWithParent, domainMetaService.getDomainByIdentifier(trading.nameIdentifier()));
+    DomainEntity loaded = domainMetaService.getDomainByIdentifier(trading.nameIdentifier());
+    Assertions.assertEquals(tradingWithParent, loaded);
+    Assertions.assertEquals(finance.id(), loaded.parentId());
     Assertions.assertEquals(
         tradingWithParent, backend.get(trading.nameIdentifier(), Entity.EntityType.DOMAIN));
-    Assertions.assertEquals(
-        finance, domainMetaService.getDomainByIdentifier(finance.nameIdentifier()));
+    DomainEntity topLevel = domainMetaService.getDomainByIdentifier(finance.nameIdentifier());
+    Assertions.assertEquals(finance, topLevel);
+    Assertions.assertNull(topLevel.parentId());
 
     List<DomainEntity> domains =
         domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME));
-    Assertions.assertEquals(2, domains.size());
+    DomainEntity general =
+        domainMetaService.getDomainByIdentifier(
+            NameIdentifierUtil.ofDomain(METALAKE_NAME, Domain.GENERAL));
+    Assertions.assertEquals(3, domains.size());
+    Assertions.assertTrue(domains.contains(general));
     Assertions.assertTrue(domains.contains(finance));
     Assertions.assertTrue(domains.contains(tradingWithParent));
+    List<DomainEntity> batch =
+        domainMetaService.batchGetDomainByIdentifier(List.of(trading.nameIdentifier()));
+    Assertions.assertEquals(List.of(tradingWithParent), batch);
+    Assertions.assertEquals(finance.id(), batch.get(0).parentId());
     Assertions.assertEquals(
-        Lists.newArrayList(tradingWithParent),
-        domainMetaService.batchGetDomainByIdentifier(Lists.newArrayList(trading.nameIdentifier())));
+        finance.id(), domainRelService.listSubDomains(finance.nameIdentifier()).get(0).parentId());
 
     // An update keeps the parent, which only the relation changes.
     DomainEntity updated =

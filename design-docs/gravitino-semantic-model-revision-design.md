@@ -338,6 +338,7 @@ Every current reader of Semantic Model state, and the selector it uses after thi
 | REST alter preflight for `ReplaceDefinition`             | `SemanticModelOperations` alter handler → load                                                               | `current_version`                              | `LATEST`                                                                                                                         |
 | Internal existence check                                 | `MetadataObjectUtil.checkMetadataObject` → `SemanticModelDispatcher.semanticModelExists` (default: load)     | `current_version`                              | Identity: override the load-based default with an identity-row lookup                                                            |
 | ID resolution                                            | `RelationalEntityStoreIdResolver`                                                                            | Identity row                                   | Identity (unchanged)                                                                                                             |
+| Authorization ID lookup on a cache miss                  | `MetadataIdConverter.loadId` → `EntityStore.getSemanticModelId`                                              | `current_version`                              | Identity: override the load-based default with an identity-row lookup                                                            |
 | Full-name resolution for tag, policy, and owner listings | `MetadataObjectService.getSemanticModelObjectsFullName`                                                      | Identity row                                   | Identity (unchanged)                                                                                                             |
 | Alter, rename, drop                                      | `SemanticModelMetaService` update and delete                                                                 | Identity + `current_version`                   | Identity + `LATEST`                                                                                                              |
 
@@ -363,7 +364,8 @@ relations follow identity and content follows the active revision:
   Metric-level relations are the exception: publishing a revision that removes a metric retires its
   identity and the relations attached to it, as an alter does under the default policy. The
   affected metrics are the names in active but not in the revision being published, so an entry
-  point can show them before publishing.
+  point can show them before publishing. For a retained metric, an explicit glossary term list
+  replaces live bindings on activation. An empty list clears them and omission preserves them.
 
 ### Guarding new read paths
 
@@ -730,7 +732,9 @@ A deferred policy needs a way to publish. `SemanticModelDispatcher` gains an int
   so an entry point maps them to `409` and `404` through the existing exception handlers.
 - It runs through the event dispatcher, emitting `PublishSemanticModelRevisionPreEvent`,
   `PublishSemanticModelRevisionEvent`, and `PublishSemanticModelRevisionFailureEvent`.
-- Authorization is the caller's responsibility; the operation records the principal it is given.
+- The caller verifies model modification rights and runs publication under the same authenticated
+  subject whose name it passes for auditing. A deferred worker must propagate that subject.
+  Glossary authorization and binding audits use the subject on the publishing thread.
 
 Gravitino itself has no caller of this method, because the default policy never leaves a draft. A
 deployment that registers a deferred policy also provides the entry point, such as a server-side
@@ -739,7 +743,10 @@ REST resource, that authorizes the request and calls this method.
 ### Contract for deferred deployments
 
 - Consumers never read drafts, and a model with `active_version = 0` is invisible to them.
-- A publication changes only the active revision and the published snapshot's publication columns.
+- Publication updates the active revision, records publication metadata and reconciles metric
+  identities and glossary bindings in one transaction. A missing or hidden selected term, denied
+  change or binding failure rolls back the publication. Repeating an already completed publication
+  does not reapply the saved term lists.
 - Drafts are readable only through explicit revision reads by callers with modify authorization.
 - A caller publishing a revision it inspected passes the revision number from the response it read,
   so it publishes exactly that snapshot or gets `409`.
@@ -881,7 +888,7 @@ a test policy that returns `false` and exercises publication end to end.
 | Scenario                                 | Expected result                                                                                                                                      |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Create under a deferred policy           | r1 is `DRAFT`; every consumer surface omits the model (`404` on load and export, absent from list, metrics, and lookup).                             |
-| Draft-only model and identity operations | The internal existence check succeeds; tag, owner, grant, policy, Domain, alter, and drop work.                                                      |
+| Draft-only model and identity operations | The internal existence check succeeds; tag, owner, grant, policy, Domain, alter, and drop work, and model-level grants and denies are enforced.      |
 | Draft-only model in a Domain             | Tagged directly or through its schema, it is a Domain member on both paths; membership and tag listings are unchanged when it is published.          |
 | Tags on a model with a newer draft       | Tags and Domain membership stay on the model; saving or publishing the draft changes neither.                                                        |
 | Editor prepares the next draft           | Default load returns `404` even for the editor; the editor loads `latest` and uses its revision as `expectedRevision`.                               |

@@ -497,7 +497,11 @@ returns `409 Conflict` regardless of whether the existing selector matches the r
 
 **Request:** No body.
 
-**Response:** `204 No Content`
+**Response:** `200 OK`
+
+```json
+{"code": 0}
+```
 
 **Behavior:** Removes one policy-to-tag relation. Removing a missing relation is an idempotent
 no-op. Returns `404 Not Found` if the policy or tag does not exist.

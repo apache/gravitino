@@ -418,20 +418,33 @@ public final class MaintenanceJobConfBuilder {
       this.sparkConf = sparkConf;
     }
 
+    /**
+     * @return job parameters
+     */
     public Map<String, String> parameters() {
       return parameters;
     }
 
+    /**
+     * @return updater options as a JSON string
+     */
     public String updaterOptions() {
       return updaterOptions;
     }
 
+    /**
+     * @return Spark conf as a JSON string, or null when not set
+     */
     @Nullable
     public String sparkConf() {
       return sparkConf;
     }
 
-    /** Flat map for tests / {@link #resolveForSubmit}. */
+    /**
+     * Flat map for tests / {@link #resolveForSubmit}.
+     *
+     * @return parameters, updater options and Spark conf merged into one map
+     */
     public Map<String, String> asMap() {
       Map<String, String> out = new LinkedHashMap<>(parameters);
       out.put(MaintenanceJobTemplates.UPDATER_OPTIONS_JOB_CONF_KEY, updaterOptions);
