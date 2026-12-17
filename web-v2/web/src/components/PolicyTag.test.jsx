@@ -155,10 +155,10 @@ it.each(['Finance', 'all', 'custom'])('adds and displays the exact allowed value
   )
   await selectPolicy('masking')
   expect(defHttp.post).not.toHaveBeenCalled()
-  await selectPolicy(value)
+  await selectPolicy(`classification.sensitive = ${value}`)
 
   expect(defHttp.post).toHaveBeenCalledExactlyOnceWith({ url: `${tagPoliciesUrl}/masking`, data: { selector } })
-  expect(container.textContent).toContain(`masking · ${value}`)
+  expect(container.textContent).toContain(`classification.sensitive = ${value} → masking`)
   expect(onBindingsChange).toHaveBeenCalledExactlyOnceWith('classification.sensitive')
 })
 
@@ -169,7 +169,7 @@ it('offers an all-values mapping for a tag with allowed values', async () => {
   await renderTagPolicies(undefined, ['Finance'])
   await act(async () => container.querySelector('.ant-tag').click())
   await selectPolicy('masking')
-  await selectPolicy('All values')
+  await selectPolicy('All assignments of classification.sensitive')
 
   expect(defHttp.post).toHaveBeenCalledExactlyOnceWith({
     url: `${tagPoliciesUrl}/masking`,
@@ -184,9 +184,10 @@ it('trims a custom selector for an unrestricted tag', async () => {
   await renderTagPolicies(undefined, null)
   await act(async () => container.querySelector('.ant-tag').click())
   await selectPolicy('masking')
-  await selectPolicy('Enter a value')
-  const input = container.querySelector('input[aria-label="Tag value for masking"]')
-  const associate = [...container.querySelectorAll('button')].find(button => button.textContent === 'Associate')
+  await selectPolicy('Enter a value for classification.sensitive')
+  expect(container.textContent).toContain('Bind masking when classification.sensitive equals')
+  const input = container.querySelector('input[aria-label="Value for classification.sensitive"]')
+  const associate = [...container.querySelectorAll('button')].find(button => button.textContent === 'Bind')
   await act(async () => associate.click())
   expect(defHttp.post).not.toHaveBeenCalled()
   await act(async () => {
@@ -212,7 +213,7 @@ it('lists policies associated with a tag using the association response mapping'
   expect(container.textContent).not.toContain('No Policies')
 })
 
-it('binds a no-value tag directly and displays only the policy name', async () => {
+it('binds a no-value tag directly and displays the tag and policy', async () => {
   defHttp.get.mockResolvedValueOnce({ associations: [] }).mockResolvedValueOnce({
     associations: [{ policy: { name: 'masking', enabled: true }, selector: { type: 'ALL_VALUES' } }]
   })
@@ -228,7 +229,7 @@ it('binds a no-value tag directly and displays only the policy name', async () =
     url: `${tagPoliciesUrl}/masking`,
     data: { selector: { type: 'ALL_VALUES' } }
   })
-  expect(container.querySelector('.ant-tag').textContent).toBe('masking')
+  expect(container.querySelector('.ant-tag').textContent).toBe('classification.sensitive → masking')
 })
 
 it('removes a tag policy when DELETE returns an empty 204 response', async () => {
@@ -298,13 +299,13 @@ it('refreshes an existing row after another editor changes its bindings', async 
     associations: [{ policy: { name: 'masking', enabled: true }, selector: { type: 'ALL_VALUES' } }]
   })
   await renderRow(0)
-  expect(container.textContent).toContain('masking · All values')
+  expect(container.textContent).toContain('classification.sensitive (all assignments) → masking')
 
   defHttp.get.mockResolvedValueOnce({
     associations: [{ policy: { name: 'masking', enabled: true }, selector: { type: 'TAG_VALUE', value: 'Finance' } }]
   })
   await renderRow(1)
-  expect(container.textContent).toContain('masking · Finance')
+  expect(container.textContent).toContain('classification.sensitive = Finance → masking')
   expect(defHttp.get).toHaveBeenCalledTimes(2)
 })
 

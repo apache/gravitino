@@ -27,7 +27,7 @@ import { getCurrentEntityPolicies } from '@/lib/store/metalakes'
 import { useSearchParams } from 'next/navigation'
 
 const tagInputStyle = {
-  width: 130,
+  width: 154,
   height: 22,
   marginInlineEnd: 8,
   verticalAlign: 'top'
@@ -150,10 +150,13 @@ export default function PolicyTag({ ...props }) {
 
   const selectorOptions = hasValues
     ? [
-        { label: 'All values', value: 'all' },
+        { label: `All assignments of ${metadataObjectFullName}`, value: 'all' },
         ...(allowedValues == null
-          ? [{ label: 'Enter a value', value: 'custom' }]
-          : allowedValues.map(value => ({ label: value, value: `${tagValuePrefix}${value}` })))
+          ? [{ label: `Enter a value for ${metadataObjectFullName}`, value: 'custom' }]
+          : allowedValues.map(value => ({
+              label: `${metadataObjectFullName} = ${value}`,
+              value: `${tagValuePrefix}${value}`
+            })))
       ]
     : undefined
 
@@ -165,9 +168,17 @@ export default function PolicyTag({ ...props }) {
   return (
     <Flex ref={containerRef} gap='4px 0' wrap>
       {policiesForObject?.map((policy, index) => {
-        const selectorLabel = policy.selector?.type === 'TAG_VALUE' ? policy.selector.value : 'All values'
-        const label = isTag && hasValues ? `${policy.name} · ${selectorLabel}` : policy.name
-        const isLongPolicy = label.length > 20
+        const tagCondition =
+          policy.selector?.type === 'TAG_VALUE'
+            ? `${metadataObjectFullName} = ${policy.selector.value}`
+            : hasValues
+              ? `${metadataObjectFullName} (all assignments)`
+              : metadataObjectFullName
+
+        const description =
+          policy.selector?.type === 'TAG_VALUE'
+            ? `Policy ${policy.name} applies when ${metadataObjectFullName} equals ${policy.selector.value}`
+            : `Policy ${policy.name} applies to all assignments of ${metadataObjectFullName}`
         const color = policy.enabled ? token.colorPrimary : token.colorTextDisabled
 
         const policyElem = (
@@ -177,16 +188,22 @@ export default function PolicyTag({ ...props }) {
             closable={isTag && !readOnly && !policy.inherited}
             icon={policy.inherited ? <LockOutlined /> : null}
             onClick={isTag ? undefined : handleClick(policy.name)}
-            className={isTag ? undefined : 'cursor-pointer'}
+            className={isTag ? 'max-w-full whitespace-normal' : 'cursor-pointer'}
             style={{ userSelect: 'none' }}
             onClose={event => handleClose(policy.name, event)}
           >
-            <span className='inline-block max-w-[190px] truncate align-bottom'>{label}</span>
+            {isTag ? (
+              <span className='[overflow-wrap:anywhere]'>
+                {tagCondition} → <strong className='font-semibold'>{policy.name}</strong>
+              </span>
+            ) : (
+              <span className='inline-block max-w-[190px] truncate align-bottom'>{policy.name}</span>
+            )}
           </Tag>
         )
 
-        return isLongPolicy ? (
-          <Tooltip title={label} key={policy.name}>
+        return isTag || policy.name.length > 20 ? (
+          <Tooltip title={isTag ? description : policy.name} key={policy.name}>
             {policyElem}
           </Tooltip>
         ) : (
@@ -198,7 +215,7 @@ export default function PolicyTag({ ...props }) {
         <Cascader
           size='small'
           aria-label='Associate Policy'
-          placeholder='Policy'
+          placeholder='Choose a policy'
           style={tagInputStyle}
           autoFocus
           open
@@ -221,23 +238,28 @@ export default function PolicyTag({ ...props }) {
         />
       )}
       {customPolicy && (
-        <Space size={4} wrap>
-          <Input.Search
-            size='small'
-            aria-label={`Tag value for ${customPolicy}`}
-            placeholder='Tag value'
-            enterButton='Associate'
-            autoFocus
-            onPressEnter={event => event.preventDefault()}
-            onSearch={value => {
-              const trimmed = value.trim()
-              if (trimmed) associatePolicy(customPolicy, { type: 'TAG_VALUE', value: trimmed })
-            }}
-          />
-          <Button size='small' onClick={() => setCustomPolicy(null)}>
-            Cancel
-          </Button>
-        </Space>
+        <Flex vertical gap={4} className='max-w-full'>
+          <span className='[overflow-wrap:anywhere]'>
+            Bind <strong>{customPolicy}</strong> when <strong>{metadataObjectFullName}</strong> equals
+          </span>
+          <Space size={4} wrap>
+            <Input.Search
+              size='small'
+              aria-label={`Value for ${metadataObjectFullName}`}
+              placeholder='Tag value'
+              enterButton='Bind'
+              autoFocus
+              onPressEnter={event => event.preventDefault()}
+              onSearch={value => {
+                const trimmed = value.trim()
+                if (trimmed) associatePolicy(customPolicy, { type: 'TAG_VALUE', value: trimmed })
+              }}
+            />
+            <Button size='small' onClick={() => setCustomPolicy(null)}>
+              Cancel
+            </Button>
+          </Space>
+        </Flex>
       )}
       {!inputVisible && !customPolicy && isTag && !readOnly && (
         <Tag style={tagPlusStyle} icon={<PlusOutlined />} onClick={() => setInputVisible(true)}>

@@ -230,7 +230,7 @@ export default function CreateTagDialog({ ...props }) {
             </>
           )}
           {open && editTag && cacheData?.name === editTag && (
-            <Form.Item label='Policies' extra='Policy mapping changes save immediately.'>
+            <Form.Item label='Policy bindings' extra='Binding changes save immediately.'>
               <PolicyTag
                 metadataObjectType='tag'
                 metadataObjectFullName={editTag}

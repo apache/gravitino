@@ -181,7 +181,7 @@ export default function TagsPage() {
         render: comment => <span>{comment || '-'}</span>
       },
       {
-        title: 'Policies',
+        title: 'Policy bindings',
         dataIndex: 'policies',
         key: 'policies',
         width: 260,
