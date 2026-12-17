@@ -76,6 +76,7 @@ public class MaintenanceJobManager {
   private final JobOperationDispatcher jobOperationDispatcher;
   private final boolean authorizationEnabled;
   @Nullable private final String jobSubmitter;
+
   /** Required when {@link #authorizationEnabled}; otherwise {@code null}. */
   @Nullable private final GravitinoAuthorizer authorizer;
 

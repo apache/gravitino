@@ -32,6 +32,7 @@ public class RoleDetails extends Command {
 
   /** The name of the metalake. */
   protected String metalake;
+
   /** The name of the role. */
   protected String role;
 

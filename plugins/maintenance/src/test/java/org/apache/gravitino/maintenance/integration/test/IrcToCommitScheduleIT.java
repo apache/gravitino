@@ -125,8 +125,8 @@ public class IrcToCommitScheduleIT extends BaseIT {
         MaintenanceSchedulerITSupport.seedTaggedCompactionTable(
             client.loadMetalake(metalake),
             metalake,
-            /*timeTrigger=*/ null,
-            /*commitTrigger=*/ true);
+            /* timeTrigger= */ null,
+            /* commitTrigger= */ true);
 
     NameIdentifier tableId =
         NameIdentifier.of(metalake, seeded.catalogName, seeded.schemaName, seeded.tableName);

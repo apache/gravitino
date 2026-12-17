@@ -390,8 +390,8 @@ allprojects {
   plugins.withType<com.diffplug.gradle.spotless.SpotlessPlugin>().configureEach {
     configure<com.diffplug.gradle.spotless.SpotlessExtension> {
       java {
-        // 1.15.0 supports both JDK8 and JDK17.
-        googleJavaFormat("1.15.0")
+        // 1.28.0 is the last release that runs on JDK 17. Later releases need JDK 21 to run.
+        googleJavaFormat("1.28.0")
         removeUnusedImports()
         trimTrailingWhitespace()
         replaceRegex(

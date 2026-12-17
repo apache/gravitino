@@ -32,6 +32,7 @@ public class ListSchema extends Command {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the catalog. */
   protected final String catalog;
 

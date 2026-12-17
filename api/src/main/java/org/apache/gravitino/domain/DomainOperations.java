@@ -112,8 +112,12 @@ public interface DomainOperations {
       @Nullable Map<String, String> properties,
       String backingTag,
       boolean createBackingTag)
-      throws DomainAlreadyExistsException, NoSuchTagException, TagAlreadyExistsException,
-          BackingTagAlreadyBoundException, ForbiddenException, IllegalArgumentException;
+      throws DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          ForbiddenException,
+          IllegalArgumentException;
 
   /**
    * Alters a domain. Renaming a domain does not rename its backing tag.
