@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.apache.gravitino.integration.test.container.GravitinoLocalStackContainer;
 import org.apache.gravitino.integration.test.container.HiveContainer;
+import org.apache.gravitino.integration.test.util.ContainerGroup;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.spark.sql.SparkSession;
@@ -36,6 +37,7 @@ import org.slf4j.LoggerFactory;
 import org.testcontainers.containers.Container;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@ContainerGroup(2)
 public class CatalogHiveS3IT extends CatalogHive3IT {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(CatalogHiveS3IT.class);
