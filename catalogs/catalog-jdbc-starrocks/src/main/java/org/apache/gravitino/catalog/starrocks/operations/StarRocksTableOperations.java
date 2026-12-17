@@ -22,6 +22,7 @@ import static org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils.escapeS
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -51,6 +52,7 @@ import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.distributions.Strategy;
@@ -61,6 +63,7 @@ import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.partitions.ListPartition;
 import org.apache.gravitino.rel.partitions.RangePartition;
+import org.apache.gravitino.rel.types.Types;
 
 /** Table operations for StarRocks. */
 public class StarRocksTableOperations extends JdbcTableOperations {
@@ -364,8 +367,23 @@ public class StarRocksTableOperations extends JdbcTableOperations {
   }
 
   public StringBuilder appendColumnDefinition(JdbcColumn column, StringBuilder sqlBuilder) {
-    // Add data type
-    sqlBuilder.append(SPACE).append(typeConverter.fromGravitino(column.dataType())).append(SPACE);
+    return appendColumnDefinition(column, sqlBuilder, false);
+  }
+
+  private StringBuilder appendColumnDefinition(
+      JdbcColumn column, StringBuilder sqlBuilder, boolean reposition) {
+    // MODIFY COLUMN must restate the loaded definition. Only reuse a sized decimal,
+    // never arbitrary external type text or a user-supplied type change.
+    String nativeDecimal =
+        reposition && column.dataType() instanceof Types.ExternalType external
+            ? external.catalogString()
+            : null;
+    boolean preserveDecimal =
+        nativeDecimal != null && nativeDecimal.matches("decimal\\([1-9][0-9]*,[0-9]+\\)");
+    sqlBuilder
+        .append(SPACE)
+        .append(preserveDecimal ? nativeDecimal : typeConverter.fromGravitino(column.dataType()))
+        .append(SPACE);
 
     // Add NOT NULL if the column is marked as such
     if (column.nullable()) {
@@ -374,8 +392,15 @@ public class StarRocksTableOperations extends JdbcTableOperations {
       sqlBuilder.append("NOT NULL ");
     }
 
-    // Add DEFAULT value if specified
-    appendDefaultValue(column, sqlBuilder);
+    if (preserveDecimal && column.defaultValue() instanceof UnparsedExpression value) {
+      // BigDecimal validates the numeric literal without Gravitino's precision limit.
+      sqlBuilder
+          .append("DEFAULT ")
+          .append(new BigDecimal(value.unparsedExpression()))
+          .append(SPACE);
+    } else {
+      appendDefaultValue(column, sqlBuilder);
+    }
 
     // Add column auto_increment if specified
     if (column.autoIncrement()) {
@@ -615,7 +640,7 @@ public class StarRocksTableOperations extends JdbcTableOperations {
     JdbcColumn column = getJdbcColumnFromTable(jdbcTable, col);
     StringBuilder columnDefinition = new StringBuilder();
     columnDefinition.append("MODIFY COLUMN ").append(quote(col));
-    appendColumnDefinition(column, columnDefinition);
+    appendColumnDefinition(column, columnDefinition, true);
     if (updateColumnPosition.getPosition() instanceof TableChange.First) {
       columnDefinition.append("FIRST");
     } else if (updateColumnPosition.getPosition() instanceof TableChange.After) {

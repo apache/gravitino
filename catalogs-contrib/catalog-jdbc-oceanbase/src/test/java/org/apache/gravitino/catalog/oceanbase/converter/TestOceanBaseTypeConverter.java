@@ -34,10 +34,15 @@ import static org.apache.gravitino.catalog.oceanbase.converter.OceanBaseTypeConv
 import static org.apache.gravitino.catalog.oceanbase.converter.OceanBaseTypeConverter.TINYINT;
 
 import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
+import org.apache.gravitino.rel.expressions.UnparsedExpression;
+import org.apache.gravitino.rel.expressions.literals.Literals;
+import org.apache.gravitino.rel.types.Decimal;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Test class for {@link org.apache.gravitino.catalog.oceanbase.converter.OceanBaseTypeConverter}
@@ -47,6 +52,22 @@ public class TestOceanBaseTypeConverter {
   private static final OceanBaseTypeConverter OCEANBASE_TYPE_CONVERTER =
       new OceanBaseTypeConverter();
   private static final String USER_DEFINED_TYPE = "user-defined";
+
+  @ParameterizedTest
+  @ValueSource(strings = {"decimal", "numeric", "number"})
+  void testDecimalDefaultPrecisionBoundary(String name) {
+    OceanBaseColumnDefaultValueConverter converter = new OceanBaseColumnDefaultValueConverter();
+    JdbcTypeConverter.JdbcTypeBean type = new JdbcTypeConverter.JdbcTypeBean(name);
+    type.setScale(4);
+    type.setColumnSize(38);
+    Assertions.assertEquals(
+        Literals.decimalLiteral(Decimal.of("0", 38, 4)),
+        converter.toGravitino(type, "0", false, false));
+    type.setColumnSize(39);
+    Assertions.assertEquals(
+        UnparsedExpression.of("0"), converter.toGravitino(type, "0", false, false));
+    Assertions.assertEquals(Literals.NULL, converter.toGravitino(type, null, false, true));
+  }
 
   @Test
   public void testToGravitinoType() {
