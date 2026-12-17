@@ -149,7 +149,10 @@ public interface GlossaryOperations {
    *     allowed.
    */
   GlossaryTerm createTerm(TermSpec spec)
-      throws TermAlreadyExistsException, NoSuchTermException, NotFoundException, ForbiddenException,
+      throws TermAlreadyExistsException,
+          NoSuchTermException,
+          NotFoundException,
+          ForbiddenException,
           IllegalArgumentException;
 
   /**
@@ -188,7 +191,10 @@ public interface GlossaryOperations {
    *     the depth limit.
    */
   GlossaryTerm alterTerm(String name, TermChange... changes)
-      throws NoSuchTermException, TermAlreadyExistsException, NotFoundException, ForbiddenException,
+      throws NoSuchTermException,
+          TermAlreadyExistsException,
+          NotFoundException,
+          ForbiddenException,
           IllegalArgumentException;
 
   /**
@@ -232,8 +238,12 @@ public interface GlossaryOperations {
    * @throws UnsupportedOperationException If conditional editing is not supported.
    */
   default GlossaryTerm alterTerm(String name, String expectedRevision, TermChange... changes)
-      throws NoSuchTermException, TermAlreadyExistsException, NotFoundException, ForbiddenException,
-          IllegalArgumentException, TermVersionConflictException {
+      throws NoSuchTermException,
+          TermAlreadyExistsException,
+          NotFoundException,
+          ForbiddenException,
+          IllegalArgumentException,
+          TermVersionConflictException {
     throw new UnsupportedOperationException("Conditional term editing is not supported.");
   }
 

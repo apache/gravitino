@@ -159,7 +159,8 @@ public class ModelHookDispatcher implements ModelDispatcher {
       String[] aliases,
       String comment,
       Map<String, String> properties)
-      throws NoSuchSchemaException, ModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          ModelAlreadyExistsException,
           ModelVersionAliasesAlreadyExistException {
     Model model = dispatcher.registerModel(ident, uris, aliases, comment, properties);
 

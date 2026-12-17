@@ -56,6 +56,7 @@ public class GravitinoConnectorFactory implements ConnectorFactory {
   private static final Pattern TRINO_SPI_VERSION_PATTERN = Pattern.compile("^(\\d+)");
   private static final Set<String> SECURITY_SENSITIVE_PROPERTY_SUFFIXES =
       Set.of("password", "secret", "token", "credential", "accesskey", "secretkey", "privatekey");
+
   /** The default connector name. */
   public static final String DEFAULT_CONNECTOR_NAME = "gravitino";
 
