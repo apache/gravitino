@@ -57,6 +57,7 @@ import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
@@ -884,13 +885,15 @@ public class TagMetaService {
 
     // The version-checked delete of the tag row must stay first: it is what decides whether this
     // delete wins, and a losing delete throws there and rolls the transaction back before any
-    // dependent row is touched. The cleanups that follow are blanket soft deletes for this tag ID,
-    // so their row counts carry no information -- a tag with no assignments, no policies, no owner
-    // and no securable object legitimately clears zero rows -- and only the delete above is
-    // checked.
+    // dependent row is touched. The read-restriction check runs next, while the tag row lock is
+    // held, and throwing there rolls the soft delete back. The cleanups that follow are blanket
+    // soft deletes for this tag ID, so their row counts carry no information -- a tag with no
+    // assignments, no policies, no owner and no securable object legitimately clears zero rows --
+    // and only the delete and the read-restriction check above are checked.
     try {
       SessionUtils.doMultipleWithCommit(
           () -> deleteTagWithVersion(identifier, tagPO),
+          () -> checkNoReadRestrictionPolicy(identifier, tagId),
           () ->
               SessionUtils.doWithoutCommit(
                   TagMetadataObjectRelMapper.class,
@@ -915,6 +918,27 @@ public class TagMetaService {
     }
 
     return true;
+  }
+
+  /**
+   * Rejects deletion while a read-restriction policy references the tag. This runs after the
+   * versioned tag update in the same transaction: that update holds the tag row lock that policy
+   * binding also takes, so a concurrent bind either commits first and is seen here or waits and
+   * then finds the tag gone. Throwing rolls the soft delete back. Policy names are not included,
+   * since the caller may not be allowed to see the policies.
+   */
+  private void checkNoReadRestrictionPolicy(NameIdentifier identifier, long tagId) {
+    SessionUtils.clearSessionCache();
+    List<String> policyTypes =
+        SessionUtils.getWithoutCommit(
+            PolicyTagRelMapper.class,
+            mapper -> mapper.listReadRestrictionPolicyTypesByTagId(tagId));
+    if (!policyTypes.isEmpty()) {
+      throw new InUseException(
+          "Tag %s in metalake %s is referenced by %s policies; unbind those policies before"
+              + " deleting it",
+          identifier.name(), identifier.namespace().level(0), String.join(", ", policyTypes));
+    }
   }
 
   private static Map<String, String> tagProperties(TagPO tagPO) {

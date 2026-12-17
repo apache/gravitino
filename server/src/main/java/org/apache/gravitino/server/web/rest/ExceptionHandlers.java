@@ -900,6 +900,9 @@ public class ExceptionHandlers {
       } else if (e instanceof NotInUseException) {
         return Utils.notInUse(errorMsg, e);
 
+      } else if (e instanceof InUseException) {
+        return Utils.inUse(errorMsg, e);
+
       } else if (e instanceof ForbiddenException) {
         return Utils.forbidden(errorMsg, e);
       } else {

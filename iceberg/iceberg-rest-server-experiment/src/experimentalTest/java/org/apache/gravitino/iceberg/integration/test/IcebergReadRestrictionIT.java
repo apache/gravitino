@@ -39,6 +39,7 @@ import org.apache.gravitino.authorization.Privileges;
 import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SecurableObjects;
 import org.apache.gravitino.client.GravitinoAdminClient;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.iceberg.integration.test.auth.ReadRestrictionGroupAuthenticator;
 import org.apache.gravitino.integration.test.util.TestDatabaseName;
 import org.apache.gravitino.policy.Policy;
@@ -218,6 +219,13 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
     assertNoReadRestrictions(SCHEMA_NAME, tableName);
     table.supportsTags().associateTags(new String[] {tag}, null);
     assertRows(tableName, new Object[] {1, 10});
+    InUseException deleteError =
+        Assertions.assertThrows(
+            InUseException.class, () -> metalakeClientWithAllPrivilege.deleteTag(tag));
+    Assertions.assertTrue(deleteError.getMessage().contains(tag));
+    Assertions.assertTrue(deleteError.getMessage().contains("unbind"));
+    assertRows(tableName, new Object[] {1, 10});
+    metalakeClientWithAllPrivilege.removePolicyFromTag(tag, policy);
     Assertions.assertTrue(metalakeClientWithAllPrivilege.deleteTag(tag));
     assertRows(tableName, new Object[] {1, 10}, new Object[] {2, 20});
     assertNoReadRestrictions(SCHEMA_NAME, tableName);

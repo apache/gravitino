@@ -65,6 +65,17 @@ public interface PolicyTagRelMapper {
       @Param("policyId") Long policyId, @Param("tagId") Long tagId);
 
   /**
+   * Lists distinct read-restriction policy types actively referencing a tag.
+   *
+   * @param tagId The tag ID.
+   * @return The policy types, including types of disabled policies.
+   */
+  @SelectProvider(
+      type = PolicyTagRelSQLProviderFactory.class,
+      method = "listReadRestrictionPolicyTypesByTagId")
+  List<String> listReadRestrictionPolicyTypesByTagId(@Param("tagId") Long tagId);
+
+  /**
    * Inserts a policy-to-tag relation if the active pair does not exist.
    *
    * @param relation The relation to insert.

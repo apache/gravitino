@@ -244,6 +244,7 @@ class TestCodeMappingErrorHandler(unittest.TestCase):
                     "AnyType",
                     MetalakeNotInUseException,
                 ),
+                (ErrorConstants.IN_USE_CODE, "AnyType", InUseException),
                 (ErrorConstants.INTERNAL_ERROR_CODE, "AnyType", RuntimeError),
             ],
         )

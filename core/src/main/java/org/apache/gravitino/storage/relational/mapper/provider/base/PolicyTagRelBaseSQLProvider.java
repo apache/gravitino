@@ -52,6 +52,18 @@ public class PolicyTagRelBaseSQLProvider {
         + activePredicates();
   }
 
+  /** Returns SQL for listing read-restriction policy types referencing a tag. */
+  public String listReadRestrictionPolicyTypesByTagId(@Param("tagId") Long tagId) {
+    return "SELECT DISTINCT LOWER(pm.policy_type) FROM "
+        + POLICY_TAG_RELATION_TABLE_NAME
+        + " ptr JOIN "
+        + PolicyMetaMapper.POLICY_META_TABLE_NAME
+        + " pm ON ptr.policy_id = pm.policy_id"
+        + " WHERE ptr.tag_id = #{tagId} AND ptr.deleted_at = 0 AND pm.deleted_at = 0"
+        + " AND LOWER(pm.policy_type) IN ('system_row_filter', 'system_column_mask')"
+        + " ORDER BY LOWER(pm.policy_type)";
+  }
+
   /** Returns SQL for inserting one relation if the active pair does not exist. */
   public String insertIfAbsent(@Param("relation") PolicyTagRelPO relation) {
     return "INSERT IGNORE INTO "

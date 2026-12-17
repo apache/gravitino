@@ -271,7 +271,9 @@ tag = client.alter_tag(
 
 ### Delete a Tag
 
-Deleting a tag also removes it from every object it was attached to.
+Deleting a tag also removes it from every object it was attached to. Deletion is refused while a
+row-filter or column-mask policy is bound to the tag, including a disabled policy, so unbind
+those policies first.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

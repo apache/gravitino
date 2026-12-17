@@ -159,7 +159,8 @@ searched. A tag can be renamed and its comment and properties edited from there.
 
 Deleting a tag removes it from every object it was attached to. There is no warning about how many
 objects that affects and no way to recover the attachments, so check where a tag is used before
-deleting one.
+deleting one. Deletion is refused while a row-filter or column-mask policy is bound to the tag,
+including a disabled policy, so unbind those policies first.
 
 ### Attaching and Detaching
 

@@ -46,12 +46,15 @@ import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationUpdate;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.policy.HiddenPolicyTag;
+import org.apache.gravitino.policy.Policy;
+import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
@@ -104,6 +107,101 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
               new RelationEdgeTarget[0]));
       Mockito.verify(mapper, Mockito.times(1))
           .readValue(Mockito.eq("[\"finance\",\"risk\",\"east\"]"), Mockito.eq(String[].class));
+    }
+  }
+
+  /** Read-restriction policies must be unbound before their tag can be deleted. */
+  @TestTemplate
+  public void testDeleteTagReferencedByReadRestrictionPolicy() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    for (Policy.BuiltInType type :
+        new Policy.BuiltInType[] {Policy.BuiltInType.ROW_FILTER, Policy.BuiltInType.COLUMN_MASK}) {
+      String suffix = type.name().toLowerCase();
+      RelationEndpoints endpoints =
+          createReadRestrictionEndpoints(METALAKE, "tag_" + suffix, "policy_" + suffix, type);
+      backend.updateEntityRelations(relationUpdate(endpoints, null, true));
+
+      InUseException error =
+          Assertions.assertThrows(
+              InUseException.class,
+              () -> TagMetaService.getInstance().deleteTag(endpoints.tag.nameIdentifier()));
+      Assertions.assertTrue(error.getMessage().contains(endpoints.tag.name()));
+      Assertions.assertTrue(error.getMessage().contains(type.policyType()));
+      Assertions.assertNotNull(getRelation(endpoints));
+      Assertions.assertEquals(
+          endpoints.tag.name(),
+          TagMetaService.getInstance().getTagByIdentifier(endpoints.tag.nameIdentifier()).name());
+
+      backend.updateEntityRelations(relationUpdate(endpoints, null, false));
+      Assertions.assertTrue(TagMetaService.getInstance().deleteTag(endpoints.tag.nameIdentifier()));
+    }
+
+    RelationEndpoints custom = createEndpoints(METALAKE, "custom_tag", "custom_policy");
+    backend.updateEntityRelations(relationUpdate(custom, null, true));
+    Assertions.assertTrue(TagMetaService.getInstance().deleteTag(custom.tag.nameIdentifier()));
+    Assertions.assertNull(getRelation(custom));
+  }
+
+  /** Concurrent binding and deletion serialize on the tag row; exactly one can win. */
+  @TestTemplate
+  public void testConcurrentReadRestrictionBindAndTagDelete() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints =
+        createReadRestrictionEndpoints(
+            METALAKE, "concurrent_tag", "concurrent_policy", Policy.BuiltInType.ROW_FILTER);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    boolean deleted;
+    boolean bound;
+    RuntimeException deleteError;
+    RuntimeException bindError;
+    try {
+      Future<RuntimeException> delete =
+          executor.submit(
+              () -> {
+                start.await();
+                try {
+                  TagMetaService.getInstance().deleteTag(endpoints.tag.nameIdentifier());
+                  return null;
+                } catch (RuntimeException e) {
+                  return e;
+                }
+              });
+      Future<RuntimeException> bind =
+          executor.submit(
+              () -> {
+                start.await();
+                try {
+                  backend.updateEntityRelations(relationUpdate(endpoints, null, true));
+                  return null;
+                } catch (RuntimeException e) {
+                  return e;
+                }
+              });
+      start.countDown();
+      deleteError = delete.get(20, TimeUnit.SECONDS);
+      bindError = bind.get(20, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+
+    deleted = deleteError == null;
+    bound = bindError == null;
+    Assertions.assertTrue(
+        deleted ^ bound,
+        () -> "deleteError=" + deleteError + ", bindError=" + bindError);
+    if (bound) {
+      Assertions.assertInstanceOf(InUseException.class, deleteError);
+    } else {
+      Assertions.assertInstanceOf(NoSuchEntityException.class, bindError);
+    }
+    if (bound) {
+      Assertions.assertNotNull(getRelation(endpoints));
+      Assertions.assertThrows(
+          InUseException.class,
+          () -> TagMetaService.getInstance().deleteTag(endpoints.tag.nameIdentifier()));
+    } else {
+      Assertions.assertNull(getRelation(endpoints));
     }
   }
 
@@ -777,6 +875,37 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
             NamespaceUtil.ofPolicy(metalake),
             policyName,
             AUDIT_INFO);
+    backend.insert(tag, false);
+    backend.insert(policy, false);
+    return new RelationEndpoints(tag, policy);
+  }
+
+  private RelationEndpoints createReadRestrictionEndpoints(
+      String metalake, String tagName, String policyName, Policy.BuiltInType type)
+      throws IOException {
+    TagEntity tag =
+        TagEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName(tagName)
+            .withNamespace(NamespaceUtil.ofTag(metalake))
+            .withProperties(Collections.emptyMap())
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName(policyName)
+            .withNamespace(NamespaceUtil.ofPolicy(metalake))
+            .withPolicyType(type)
+            .withComment("")
+            .withEnabled(type != Policy.BuiltInType.COLUMN_MASK)
+            .withContent(
+                type == Policy.BuiltInType.ROW_FILTER
+                    ? PolicyContents.rowFilter("(region STRING) RETURNS BOOLEAN -> region = 'US'")
+                    : PolicyContents.columnMask(
+                        "(value STRING) RETURNS STRING -> replace_with_null(value)"))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
     backend.insert(tag, false);
     backend.insert(policy, false);
     return new RelationEndpoints(tag, policy);

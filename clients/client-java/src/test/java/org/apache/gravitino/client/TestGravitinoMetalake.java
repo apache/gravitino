@@ -70,6 +70,7 @@ import org.apache.gravitino.dto.responses.TagResponse;
 import org.apache.gravitino.dto.tag.TagDTO;
 import org.apache.gravitino.dto.tag.TagForPolicyAssociationDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
@@ -795,6 +796,17 @@ public class TestGravitinoMetalake extends TestBase {
     Throwable ex1 =
         Assertions.assertThrows(RuntimeException.class, () -> gravitinoClient.deleteTag(tagName));
     Assertions.assertTrue(ex1.getMessage().contains("mock error"));
+
+    // Test InUseException, for a tag a read-restriction policy references
+    ErrorResponse inUseResp =
+        ErrorResponse.inUse(
+            InUseException.class.getSimpleName(),
+            "tag tag1 is referenced by system_row_filter policies",
+            null);
+    buildMockResource(Method.DELETE, path, null, inUseResp, HttpStatus.SC_CONFLICT);
+    Throwable ex2 =
+        Assertions.assertThrows(InUseException.class, () -> gravitinoClient.deleteTag(tagName));
+    Assertions.assertTrue(ex2.getMessage().contains("system_row_filter"));
   }
 
   @Test

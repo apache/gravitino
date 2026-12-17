@@ -67,6 +67,11 @@ public class PolicyTagRelSQLProviderFactory {
     return getProvider().getByPolicyIdAndTagId(policyId, tagId);
   }
 
+  /** Delegates a read-restriction dependency query. */
+  public static String listReadRestrictionPolicyTypesByTagId(@Param("tagId") Long tagId) {
+    return getProvider().listReadRestrictionPolicyTypesByTagId(tagId);
+  }
+
   /** Delegates an insert-if-absent operation. */
   public static String insertIfAbsent(@Param("relation") PolicyTagRelPO relation) {
     return getProvider().insertIfAbsent(relation);
