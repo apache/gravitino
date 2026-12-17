@@ -193,7 +193,8 @@ public class PolicyMetaService {
           () -> updatePolicyRootWithVersion(ident, oldPolicyPO, newPolicyPO),
           () -> insertPolicyVersionIfAllocated(oldPolicyPO, newPolicyPO),
           () -> updateRoleRelationsWithoutCommit(newPolicyPO.getPolicyId(), updatedPolicyEntity),
-          () -> afterUpdate(updatedPolicyEntity));
+          () -> afterUpdate(updatedPolicyEntity),
+          () -> EntityChangeLogWriter.append(ident, Entity.EntityType.POLICY, OperateType.ALTER));
     } catch (RuntimeException re) {
       ExceptionUtils.checkSQLException(
           re, Entity.EntityType.POLICY, updatedPolicyEntity.nameIdentifier().toString());
