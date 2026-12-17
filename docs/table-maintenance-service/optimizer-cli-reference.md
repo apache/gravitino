@@ -727,8 +727,10 @@ Retain the three-day default unless a longer interval is needed. Iceberg 1.11's 
 rejects explicit cutoffs less than 24 hours old, including for dry runs. A custom location must be
 the table's own location or a descendant, on the same storage scheme and authority. Relative paths,
 ambiguous percent-encoded paths, query strings, fragments, and symlinks in the scan directory are
-rejected. When `prefix_listing` is omitted, the job enables Iceberg's FileIO prefix listing for
-FileIOs that implement `SupportsPrefixOperations` (for example `S3FileIO`).
+rejected.
+
+When `prefix_listing` is omitted, the job enables Iceberg's FileIO prefix listing for FileIOs that
+implement `SupportsPrefixOperations` (for example `S3FileIO`).
 
 ### Submitting the Job
 
