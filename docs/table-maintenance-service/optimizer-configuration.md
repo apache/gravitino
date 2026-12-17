@@ -451,15 +451,15 @@ scheduler. See [Expire Snapshots](./optimizer-cli-reference.md#expire-snapshots)
 
 Submit `builtin-iceberg-remove-orphan-files` with the shared Spark and catalog keys plus:
 
-| Key                | Meaning                                                                               | Default                                       |
-| ------------------ | ------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `catalog_name`     | Iceberg catalog registered in Spark                                                   | Required                                      |
-| `table_identifier` | Table identifier within the catalog, such as `db.sample`                              | Required                                      |
-| `older_than`       | Timestamp; explicit values must be at least 24 hours old                              | Three days ago (Iceberg default)              |
-| `location`         | Scan only this directory within the table's storage location                          | Table location                                |
-| `dry_run`          | `true` logs candidate paths without deleting; `false` deletes                         | `false`                                       |
-| `prefix_listing`   | Force Iceberg `prefix_listing`; omit to auto-enable when `table.io()` supports it     | Auto (`true` when FileIO supports prefix ops) |
-| `spark_conf`       | JSON string containing custom Spark settings, including the Iceberg runtime if needed | None                                          |
+| Key                | Meaning                                                                               | Default                          |
+| ------------------ | ------------------------------------------------------------------------------------- | -------------------------------- |
+| `catalog_name`     | Iceberg catalog registered in Spark                                                   | Required                         |
+| `table_identifier` | Table identifier within the catalog, such as `db.sample`                              | Required                         |
+| `older_than`       | Timestamp; explicit values must be at least 24 hours old                              | Three days ago (Iceberg default) |
+| `location`         | Scan only this directory within the table's storage location                          | Table location                   |
+| `dry_run`          | `true` logs candidate paths without deleting; `false` deletes                         | `false`                          |
+| `prefix_listing`   | Force Iceberg `prefix_listing`; omit to auto-enable when `table.io()` supports it     | `false`                          |
+| `spark_conf`       | JSON string containing custom Spark settings, including the Iceberg runtime if needed | None                             |
 
 For direct template submission, supply `older_than: ""` and `location: ""` to use the defaults,
 `dry_run: "false"` (or `"true"` to preview), and `spark_conf: "{}"` when no overrides are needed.

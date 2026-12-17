@@ -720,7 +720,7 @@ for `dry_run`, and `{}` for `spark_conf` when no overrides are needed.
 | `older_than`       | Cutoff timestamp in the Spark session time zone; explicit values must be at least 24 hours old | Three days ago (Iceberg default) |
 | `location`         | Scan only this directory within the table's storage location                                   | Table location                   |
 | `dry_run`          | `true` logs candidate paths without deleting; `false` deletes                                  | `false`                          |
-| `prefix_listing`   | Force Iceberg `prefix_listing`; omit to auto-enable when `table.io()` supports prefix ops      | Auto                             |
+| `prefix_listing`   | Force Iceberg `prefix_listing`; omit to auto-enable when `table.io()` supports prefix ops      | `false`                          |
 | `spark_conf`       | JSON map of custom Spark configuration                                                         | None                             |
 
 Retain the three-day default unless a longer interval is needed. Iceberg 1.11's SQL procedure
