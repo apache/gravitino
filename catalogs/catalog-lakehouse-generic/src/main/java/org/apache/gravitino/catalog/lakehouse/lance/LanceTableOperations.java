@@ -478,18 +478,15 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
     // Prepare the schema, file format and storage options before removing the current table.
     // The native write and metadata registration are still separate operations.
-    WriteDatasetBuilder replacement = null;
+    WriteDatasetBuilder builder = prepareDataset(location, columns, storageProps);
     if (mode == CreationMode.OVERWRITE) {
-      replacement = prepareDataset(location, columns, storageProps);
       purgeTable(ident);
     }
-    try (Dataset ignored =
-        replacement == null
-            ? createDataset(location, columns, storageProps)
-            : replacement.execute()) {
-      // Only create the table metadata in Gravitino after the Lance dataset is successfully
-      // created.
-      long datasetVersion = ignored.version();
+
+    // Only registration conflicts should trigger cleanup of a dataset we created.
+    Dataset dataset = writeDataset(location, builder);
+    try (dataset) {
+      long datasetVersion = dataset.version();
       Map<String, String> updatedProperties =
           ImmutableMap.<String, String>builder()
               .putAll(properties)
@@ -504,7 +501,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
           distribution,
           sortOrders,
           indexes);
-    } catch (NoSuchSchemaException e) {
+    } catch (NoSuchSchemaException | IllegalArgumentException e) {
       throw e;
     } catch (TableAlreadyExistsException | OptimisticLockException e) {
       // Metadata registration failed after creating the dataset. Attempt to remove it so a retry
@@ -520,8 +517,18 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         e.addSuppressed(dropFailure);
       }
       throw e;
+    } catch (Exception e) {
+      throw ExceptionMessages.wrap("Failed to create Lance dataset at location " + location, e);
+    }
+  }
+
+  @VisibleForTesting
+  Dataset writeDataset(String location, WriteDatasetBuilder builder) {
+    try {
+      return builder.execute();
     } catch (IllegalArgumentException e) {
-      if (e.getMessage().contains("Dataset already exists")) {
+      // Only the native writer signals a dataset conflict through this message.
+      if (e.getMessage() != null && e.getMessage().contains("Dataset already exists")) {
         throw new TableAlreadyExistsException(
             e, "Lance dataset already exists at location %s", location);
       }
@@ -535,8 +542,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
    * Creates an empty Lance dataset for the columns. The Lance file format version is chosen from
    * the blob columns, because blob v2 and legacy blob each require a different version.
    */
+  @VisibleForTesting
   Dataset createDataset(String location, Column[] columns, Map<String, String> storageOptions) {
-    return prepareDataset(location, columns, storageOptions).execute();
+    return writeDataset(location, prepareDataset(location, columns, storageOptions));
   }
 
   private WriteDatasetBuilder prepareDataset(
