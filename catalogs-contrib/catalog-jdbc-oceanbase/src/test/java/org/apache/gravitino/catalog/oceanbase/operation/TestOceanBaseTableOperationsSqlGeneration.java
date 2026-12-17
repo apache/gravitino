@@ -65,6 +65,21 @@ public class TestOceanBaseTableOperationsSqlGeneration {
     }
   }
 
+  @Test
+  void testBinaryColumnDeclarations() {
+    TestableOceanBaseTableOperations ops = operationsWithTable();
+    JdbcColumn column =
+        JdbcColumn.builder().withName("payload").withType(Types.BinaryType.get()).build();
+    String create = ops.createTableSql("test_table", new JdbcColumn[] {column});
+    String alter =
+        ops.generateAlterTableSql(
+            "database",
+            "test_table",
+            TableChange.addColumn(new String[] {"payload"}, Types.BinaryType.get()));
+    Assertions.assertTrue(create.contains("`payload` longblob"), create);
+    Assertions.assertTrue(alter.contains("`payload` longblob"), alter);
+  }
+
   @ParameterizedTest
   @MethodSource("comments")
   void testCreateEscapesTableAndColumnComments(String comment, String escaped) {
