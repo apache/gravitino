@@ -92,8 +92,9 @@ public final class GlossaryTermBindingService {
         case TOPIC -> TOPIC;
         case MODEL -> MODEL;
         case SEMANTIC_MODEL -> SEMANTIC_MODEL;
-        default -> throw new IllegalArgumentException(
-            "Glossary terms cannot be bound to metadata object type: " + type);
+        default ->
+            throw new IllegalArgumentException(
+                "Glossary terms cannot be bound to metadata object type: " + type);
       };
     }
 
