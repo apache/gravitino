@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Assertions;
 /** Checks the T2 storage invariants directly, independently of entity decoding. */
 public final class GlossaryInvariants {
   private GlossaryInvariants() {}
+
   /** Checks normalized unique names and live synonym endpoints. */
   public static void assertDefinitions() throws Exception {
     try (SqlSession session =

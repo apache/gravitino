@@ -40,6 +40,7 @@ public class LineageConfig extends Config {
 
   public static final String LINEAGE_CONFIG_PREFIX = "gravitino.lineage.";
   public static final String LINEAGE_CONFIG_SINKS = "sinks";
+
   /** The total capacity shared by the isolated lineage sink queues. */
   public static final String LINEAGE_QUEUE_CAPACITY = "queueCapacity";
 

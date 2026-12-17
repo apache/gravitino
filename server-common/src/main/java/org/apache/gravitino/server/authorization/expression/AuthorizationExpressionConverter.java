@@ -454,8 +454,8 @@ public class AuthorizationExpressionConverter {
             case EXECUTE_FUNCTION -> schemaScopes + "FUNCTION";
             case USE_SEMANTIC_MODEL -> schemaScopes + "SEMANTIC_MODEL";
             case USE_ONTOLOGY -> "METALAKE,ONTOLOGY";
-            default -> throw new IllegalArgumentException(
-                "Missing tag privilege scope: " + privilege);
+            default ->
+                throw new IllegalArgumentException("Missing tag privilege scope: " + privilege);
           };
       expression =
           expression.replace(

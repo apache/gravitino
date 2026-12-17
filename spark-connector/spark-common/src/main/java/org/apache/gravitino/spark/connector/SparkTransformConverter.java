@@ -313,7 +313,7 @@ public class SparkTransformConverter {
                   .toArray(String[]::new);
           return createSortBucketTransform(bucketNum, bucketFields, sortOrderFields);
         }
-        // Spark doesn't support EVEN or RANGE distribution
+      // Spark doesn't support EVEN or RANGE distribution
       default:
         throw new UnsupportedOperationException(
             "Doesn't support distribution strategy: " + distribution.strategy());

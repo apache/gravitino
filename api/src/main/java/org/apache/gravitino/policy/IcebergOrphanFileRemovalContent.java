@@ -35,32 +35,46 @@ import org.apache.gravitino.MetadataObject;
 public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyContent {
   /** Property key for strategy type. */
   public static final String STRATEGY_TYPE_KEY = "strategy.type";
+
   /** Property key for the job template. */
   public static final String JOB_TEMPLATE_NAME_KEY = "job.template-name";
+
   /** Rule key for the trigger expression. */
   public static final String TRIGGER_EXPR_KEY = "trigger-expr";
+
   /** Rule key for the score expression. */
   public static final String SCORE_EXPR_KEY = "score-expr";
+
   /** Prefix for policy rules forwarded as job options. */
   public static final String JOB_OPTIONS_PREFIX = "job.options.";
+
   /** Retention option key shared with the job adapter. */
   public static final String OLDER_THAN_DAYS_KEY = "olderThanDays";
+
   /** Scan location option key shared with the job adapter. */
   public static final String LOCATION_KEY = "location";
+
   /** Preview mode option key shared with the job adapter. */
   public static final String DRY_RUN_KEY = "dryRun";
+
   /** Maximum retention, approximately 100 years, to keep cleanup timestamps practical. */
   public static final long MAX_OLDER_THAN_DAYS = 36500;
+
   /** Strategy type for orphan cleanup. */
   public static final String STRATEGY_TYPE_VALUE = "iceberg-orphan-file-removal";
+
   /** Existing Spark job template used for cleanup. */
   public static final String JOB_TEMPLATE_NAME_VALUE = "builtin-iceberg-remove-orphan-files";
+
   /** Default retention in days. */
   public static final long DEFAULT_OLDER_THAN_DAYS = 3;
+
   /** Default execution mode. */
   public static final boolean DEFAULT_DRY_RUN = false;
+
   /** TMS S1 metric: orphan files removed (or found in dry-run). */
   public static final String REMOVED_FILE_NUMBER_METRIC = "custom-removed-file-number";
+
   /** TMS S1 metric: bytes of orphan files removed. */
   public static final String REMOVED_FILE_SIZE_METRIC = "custom-removed-file-size";
 

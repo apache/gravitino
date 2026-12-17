@@ -23,6 +23,7 @@ package org.apache.gravitino.cli;
 public class KerberosData {
   /** The Kerberos principal (e.g. a user or service identity). */
   protected final String principal;
+
   /** The path to the keytab file. */
   protected final String keytabFile;
 

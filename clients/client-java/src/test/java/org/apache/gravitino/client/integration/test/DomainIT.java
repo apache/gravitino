@@ -84,6 +84,7 @@ import org.junit.jupiter.api.io.TempDir;
  */
 public class DomainIT extends BaseIT {
   private String metalakeName;
+
   /** The test metalake, owned by the explicitly authenticated service admin. */
   protected GravitinoMetalake metalake;
 

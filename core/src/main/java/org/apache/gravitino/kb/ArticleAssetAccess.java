@@ -123,8 +123,9 @@ final class ArticleAssetAccess {
       case FILESET -> effective(Name.READ_FILESET, scopes) || effective(Name.WRITE_FILESET, scopes);
       case TOPIC -> effective(Name.CONSUME_TOPIC, scopes) || effective(Name.PRODUCE_TOPIC, scopes);
       case MODEL -> effective(Name.USE_MODEL, scopes);
-      case SEMANTIC_MODEL -> effective(Name.USE_SEMANTIC_MODEL, scopes)
-          || effective(Name.MODIFY_SEMANTIC_MODEL, scopes);
+      case SEMANTIC_MODEL ->
+          effective(Name.USE_SEMANTIC_MODEL, scopes)
+              || effective(Name.MODIFY_SEMANTIC_MODEL, scopes);
       default -> throw new IllegalStateException("Unexpected asset scope " + scopes.get(3).type());
     };
   }

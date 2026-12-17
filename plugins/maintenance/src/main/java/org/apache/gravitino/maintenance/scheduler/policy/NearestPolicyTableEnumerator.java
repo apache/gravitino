@@ -259,7 +259,7 @@ public final class NearestPolicyTableEnumerator {
         break;
       case SCHEMA:
         // Parent schema tags also cover hierarchical children (e.g. a → a:b).
-        expandSchema(metadataObject, scan, /*includeChildSchemas=*/ true);
+        expandSchema(metadataObject, scan, /* includeChildSchemas= */ true);
         break;
       case CATALOG:
         expandCatalog(metadataObject, scan);

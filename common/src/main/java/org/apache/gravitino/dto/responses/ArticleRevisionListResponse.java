@@ -35,6 +35,7 @@ import org.apache.gravitino.kb.ArticleRevisionPage;
 public class ArticleRevisionListResponse extends BaseResponse {
   private final List<ArticleRevisionSummaryDTO> revisions;
   private final boolean hasMore;
+
   /**
    * Creates a revision page response.
    *
