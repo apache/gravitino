@@ -167,4 +167,12 @@ tasks.named<Test>("test") {
     ":catalogs:hive-metastore2-libs:jar",
     ":catalogs:hive-metastore3-libs:jar"
   )
+  // Run the classes that need the same Hive container one after another (@ContainerGroup), so each
+  // container starts once.
+  systemProperty(
+    "junit.jupiter.testclass.order.default",
+    "org.apache.gravitino.integration.test.util.ContainerGroupOrderer"
+  )
+  // These tests only use the metastore and HDFS of the Hive containers, so skip HiveServer2.
+  environment("GRAVITINO_IT_SKIP_HIVESERVER2", "true")
 }

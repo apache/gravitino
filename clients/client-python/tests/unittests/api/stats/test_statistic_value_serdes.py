@@ -99,6 +99,15 @@ class TestStatisticValueJsonSerdes(unittest.TestCase):
 
         self.assertEqual(deserialized_value, expected_value)
 
+    def test_deserialize_out_of_range_longs(self):
+        for value in (-(2**63) - 1, 2**63):
+            for data in (value, {"counts": [0, value]}):
+                with (
+                    self.subTest(data=data),
+                    self.assertRaises(IllegalArgumentException),
+                ):
+                    StatisticValueSerdes.deserialize(data)
+
     def test_deserialize_unsupported_type(self):
         with self.assertRaises(IllegalArgumentException):
             StatisticValueSerdes.deserialize(None)

@@ -100,7 +100,7 @@ public class PolicyExpandToCronIT extends BaseIT {
 
     SeededTable seeded =
         MaintenanceSchedulerITSupport.seedTaggedCompactionTable(
-            client.loadMetalake(metalake), metalake, TIME_TRIGGER, /*commitTrigger=*/ null);
+            client.loadMetalake(metalake), metalake, TIME_TRIGGER, /* commitTrigger= */ null);
 
     DataSource ds = dataSource();
     assertTrue(

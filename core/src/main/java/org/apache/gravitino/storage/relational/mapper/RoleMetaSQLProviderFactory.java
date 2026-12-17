@@ -127,6 +127,7 @@ public class RoleMetaSQLProviderFactory {
   public static String batchGetRoleUpdatedAt(@Param("roleIds") List<Long> roleIds) {
     return getProvider().batchGetRoleUpdatedAt(roleIds);
   }
+
   /**
    * Returns SQL for a role and privilege snapshot by name.
    *
@@ -152,6 +153,7 @@ public class RoleMetaSQLProviderFactory {
     return getProvider()
         .listRolesWithPrivilegesByMetadataObjectIdAndType(metadataObjectId, metadataObjectType);
   }
+
   /**
    * Returns SQL for role snapshots scoped to a resource.
    *
@@ -164,6 +166,7 @@ public class RoleMetaSQLProviderFactory {
       @Param("metadataObjectType") String metadataObjectType) {
     return getProvider().listRolesWithResourcePrivileges(metadataObjectId, metadataObjectType);
   }
+
   /**
    * Returns the version-checked batch update for changed role privileges.
    *
