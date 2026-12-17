@@ -137,19 +137,19 @@ public class Privileges {
    */
   public static Privilege allow(Privilege.Name name) {
     switch (name) {
-        // Catalog
+      // Catalog
       case CREATE_CATALOG:
         return CreateCatalog.allow();
       case USE_CATALOG:
         return UseCatalog.allow();
 
-        // Schema
+      // Schema
       case CREATE_SCHEMA:
         return CreateSchema.allow();
       case USE_SCHEMA:
         return UseSchema.allow();
 
-        // Table
+      // Table
       case CREATE_TABLE:
         return CreateTable.allow();
       case MODIFY_TABLE:
@@ -159,7 +159,7 @@ public class Privileges {
       case PROBE_TABLE_LIKE:
         return ProbeTableLike.allow();
 
-        // Fileset
+      // Fileset
       case CREATE_FILESET:
         return CreateFileset.allow();
       case WRITE_FILESET:
@@ -167,7 +167,7 @@ public class Privileges {
       case READ_FILESET:
         return ReadFileset.allow();
 
-        // Topic
+      // Topic
       case CREATE_TOPIC:
         return CreateTopic.allow();
       case PRODUCE_TOPIC:
@@ -175,21 +175,21 @@ public class Privileges {
       case CONSUME_TOPIC:
         return ConsumeTopic.allow();
 
-        // User
+      // User
       case MANAGE_USERS:
         return ManageUsers.allow();
 
-        // Group
+      // Group
       case MANAGE_GROUPS:
         return ManageGroups.allow();
 
-        // Role
+      // Role
       case CREATE_ROLE:
         return CreateRole.allow();
       case MANAGE_GRANTS:
         return ManageGrants.allow();
 
-        //  Model
+      //  Model
       case REGISTER_MODEL:
         return RegisterModel.allow();
       case CREATE_MODEL:
@@ -201,7 +201,7 @@ public class Privileges {
       case USE_MODEL:
         return UseModel.allow();
 
-        // Tag
+      // Tag
       case CREATE_TAG:
         return CreateTag.allow();
       case APPLY_TAG:
@@ -209,7 +209,7 @@ public class Privileges {
       case VIEW_TAG:
         return ViewTag.allow();
 
-        // Policy
+      // Policy
       case APPLY_POLICY:
         return ApplyPolicy.allow();
       case VIEW_POLICY:
@@ -217,7 +217,7 @@ public class Privileges {
       case CREATE_POLICY:
         return CreatePolicy.allow();
 
-        // Secrets
+      // Secrets
       case VIEW_SECRET_PROVIDERS:
         return ViewSecretProviders.allow();
       case USE_SECRETS:
@@ -225,23 +225,23 @@ public class Privileges {
       case INCLUDE_CREDENTIAL_SECRETS:
         return IncludeCredentialSecrets.allow();
 
-        // Job template
+      // Job template
       case REGISTER_JOB_TEMPLATE:
         return RegisterJobTemplate.allow();
       case USE_JOB_TEMPLATE:
         return UseJobTemplate.allow();
 
-        // Job
+      // Job
       case RUN_JOB:
         return RunJob.allow();
 
-        // View
+      // View
       case CREATE_VIEW:
         return CreateView.allow();
       case SELECT_VIEW:
         return SelectView.allow();
 
-        // Function
+      // Function
       case REGISTER_FUNCTION:
         return RegisterFunction.allow();
       case EXECUTE_FUNCTION:
@@ -249,7 +249,7 @@ public class Privileges {
       case MODIFY_FUNCTION:
         return ModifyFunction.allow();
 
-        // Semantic model
+      // Semantic model
       case CREATE_SEMANTIC_MODEL:
         return CreateSemanticModel.allow();
       case USE_SEMANTIC_MODEL:
@@ -297,19 +297,19 @@ public class Privileges {
    */
   public static Privilege deny(Privilege.Name name) {
     switch (name) {
-        // Catalog
+      // Catalog
       case CREATE_CATALOG:
         return CreateCatalog.deny();
       case USE_CATALOG:
         return UseCatalog.deny();
 
-        // Schema
+      // Schema
       case CREATE_SCHEMA:
         return CreateSchema.deny();
       case USE_SCHEMA:
         return UseSchema.deny();
 
-        // Table
+      // Table
       case CREATE_TABLE:
         return CreateTable.deny();
       case MODIFY_TABLE:
@@ -319,7 +319,7 @@ public class Privileges {
       case PROBE_TABLE_LIKE:
         return ProbeTableLike.deny();
 
-        // Fileset
+      // Fileset
       case CREATE_FILESET:
         return CreateFileset.deny();
       case WRITE_FILESET:
@@ -327,7 +327,7 @@ public class Privileges {
       case READ_FILESET:
         return ReadFileset.deny();
 
-        // Topic
+      // Topic
       case CREATE_TOPIC:
         return CreateTopic.deny();
       case PRODUCE_TOPIC:
@@ -335,21 +335,21 @@ public class Privileges {
       case CONSUME_TOPIC:
         return ConsumeTopic.deny();
 
-        // User
+      // User
       case MANAGE_USERS:
         return ManageUsers.deny();
 
-        // Group
+      // Group
       case MANAGE_GROUPS:
         return ManageGroups.deny();
 
-        // Role
+      // Role
       case CREATE_ROLE:
         return CreateRole.deny();
       case MANAGE_GRANTS:
         return ManageGrants.deny();
 
-        // Model
+      // Model
       case REGISTER_MODEL:
         return RegisterModel.deny();
       case CREATE_MODEL:
@@ -361,7 +361,7 @@ public class Privileges {
       case USE_MODEL:
         return UseModel.deny();
 
-        // Tag
+      // Tag
       case CREATE_TAG:
         return CreateTag.deny();
       case APPLY_TAG:
@@ -369,7 +369,7 @@ public class Privileges {
       case VIEW_TAG:
         return ViewTag.deny();
 
-        // Policy
+      // Policy
       case APPLY_POLICY:
         return ApplyPolicy.deny();
       case VIEW_POLICY:
@@ -377,7 +377,7 @@ public class Privileges {
       case CREATE_POLICY:
         return CreatePolicy.deny();
 
-        // Secrets
+      // Secrets
       case VIEW_SECRET_PROVIDERS:
         return ViewSecretProviders.deny();
       case USE_SECRETS:
@@ -385,23 +385,23 @@ public class Privileges {
       case INCLUDE_CREDENTIAL_SECRETS:
         return IncludeCredentialSecrets.deny();
 
-        // Job template
+      // Job template
       case REGISTER_JOB_TEMPLATE:
         return RegisterJobTemplate.deny();
       case USE_JOB_TEMPLATE:
         return UseJobTemplate.deny();
 
-        // Job
+      // Job
       case RUN_JOB:
         return RunJob.deny();
 
-        // View
+      // View
       case CREATE_VIEW:
         return CreateView.deny();
       case SELECT_VIEW:
         return SelectView.deny();
 
-        // Function
+      // Function
       case REGISTER_FUNCTION:
         return RegisterFunction.deny();
       case EXECUTE_FUNCTION:
@@ -409,7 +409,7 @@ public class Privileges {
       case MODIFY_FUNCTION:
         return ModifyFunction.deny();
 
-        // Semantic model
+      // Semantic model
       case CREATE_SEMANTIC_MODEL:
         return CreateSemanticModel.deny();
       case USE_SEMANTIC_MODEL:
@@ -1323,6 +1323,7 @@ public class Privileges {
     protected CreatePolicy(Condition condition, Name name) {
       super(condition, name);
     }
+
     /**
      * @return The instance with allow condition of the privilege.
      */

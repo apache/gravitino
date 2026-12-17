@@ -498,8 +498,12 @@ components:
           description: Iceberg rewrite_data_files top-level sort_order. Required when rewriteStrategy is sort; must be empty for binpack.
         rewriteOptions:
           type: object
-          default: {}
-          description: Rewrite options with nonempty values and keys matching [A-Za-z0-9._-]+, without the job.options. prefix.
+          default:
+            delete-file-threshold: "1"
+          description: >
+            Rewrite options with nonempty values and keys matching [A-Za-z0-9._-]+, without the
+            job.options. prefix. When delete-file-threshold is omitted, Gravitino defaults it to
+            "1" so delete-based compaction triggers rewrite data files that have matching deletes.
           additionalProperties:
             type: string
             minLength: 1

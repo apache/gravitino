@@ -108,9 +108,9 @@ public class DorisTypeConverter extends JdbcTypeConverter {
       case BINARY:
       case VARBINARY:
         return Types.BinaryType.get();
-        // Explicitly enumerate known Doris-specific types to signal intentional coverage,
-        // even though the behaviour is the same as default. BIGINT_UNSIGNED is reachable
-        // from SHOW CREATE TABLE parsing; JDBC getColumns() returns "BIGINT" for this type.
+      // Explicitly enumerate known Doris-specific types to signal intentional coverage,
+      // even though the behaviour is the same as default. BIGINT_UNSIGNED is reachable
+      // from SHOW CREATE TABLE parsing; JDBC getColumns() returns "BIGINT" for this type.
       case BIGINT_UNSIGNED:
       case JSON:
       case VARIANT:

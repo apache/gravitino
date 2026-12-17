@@ -207,6 +207,7 @@ public final class MaintenanceJobSpec {
     @Nullable private Long actionId;
     private long policyId;
     private String policyType;
+
     /**
      * Commit schedule-time effective cooldown. Set by {@code forCommit}; null for cron tasks and
      * legacy commit rows that predate this field.

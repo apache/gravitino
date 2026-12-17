@@ -1336,24 +1336,27 @@ public class TestLanceTableOperations {
     TableChange rename = TableChange.renameColumn(new String[] {"id"}, "name");
     TableChange[] changes =
         switch (path) {
-          case "addThenRename" -> new TableChange[] {
-            TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()), rename
-          };
-          case "renameThenRename" -> new TableChange[] {
-            TableChange.renameColumn(new String[] {"id"}, "extra"),
-            TableChange.renameColumn(new String[] {"extra"}, "name")
-          };
-          case "addThenDeleteMissing" -> new TableChange[] {
-            TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
-            TableChange.deleteColumn(new String[] {"missing"}, false)
-          };
-          case "deleteTwice" -> new TableChange[] {
-            TableChange.deleteColumn(new String[] {"id"}, false),
-            TableChange.deleteColumn(new String[] {"id"}, false)
-          };
-          case "deleteMissingDefault" -> new TableChange[] {
-            TableChange.deleteColumn(new String[] {"missing"}, null)
-          };
+          case "addThenRename" ->
+              new TableChange[] {
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()), rename
+              };
+          case "renameThenRename" ->
+              new TableChange[] {
+                TableChange.renameColumn(new String[] {"id"}, "extra"),
+                TableChange.renameColumn(new String[] {"extra"}, "name")
+              };
+          case "addThenDeleteMissing" ->
+              new TableChange[] {
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
+                TableChange.deleteColumn(new String[] {"missing"}, false)
+              };
+          case "deleteTwice" ->
+              new TableChange[] {
+                TableChange.deleteColumn(new String[] {"id"}, false),
+                TableChange.deleteColumn(new String[] {"id"}, false)
+              };
+          case "deleteMissingDefault" ->
+              new TableChange[] {TableChange.deleteColumn(new String[] {"missing"}, null)};
           default -> new TableChange[] {rename};
         };
     IllegalArgumentException error =
@@ -1425,18 +1428,21 @@ public class TestLanceTableOperations {
     when(table.properties()).thenReturn(Map.of(Table.PROPERTY_LOCATION, location));
     TableChange[] changes =
         switch (path) {
-          case "twice" -> new TableChange[] {
-            TableChange.deleteColumn(new String[] {"name"}, false),
-            TableChange.deleteColumn(new String[] {"name"}, true)
-          };
-          case "thenAdd" -> new TableChange[] {
-            TableChange.deleteColumn(new String[] {"extra"}, true),
-            TableChange.addColumn(new String[] {"extra"}, Types.StringType.get())
-          };
-          case "addThenDrop" -> new TableChange[] {
-            TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
-            TableChange.deleteColumn(new String[] {"extra"}, true)
-          };
+          case "twice" ->
+              new TableChange[] {
+                TableChange.deleteColumn(new String[] {"name"}, false),
+                TableChange.deleteColumn(new String[] {"name"}, true)
+              };
+          case "thenAdd" ->
+              new TableChange[] {
+                TableChange.deleteColumn(new String[] {"extra"}, true),
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get())
+              };
+          case "addThenDrop" ->
+              new TableChange[] {
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
+                TableChange.deleteColumn(new String[] {"extra"}, true)
+              };
           default -> new TableChange[] {TableChange.deleteColumn(new String[] {"missing"}, true)};
         };
     long result = lanceTableOps.handleLanceTableChange(table, changes);

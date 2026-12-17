@@ -83,6 +83,17 @@ public class StarRocksTableOperations extends JdbcTableOperations {
       "dynamic_partition.";
   private static final String SUPPORTED_MODIFY_PROPERTIES_PREFIX_BINLOG = "binlog.";
 
+  /** {@inheritDoc} */
+  @Override
+  protected JdbcTable.Builder getBasicJdbcTableInfo(ResultSet table) throws SQLException {
+    // Filter after the exact name match: Connector/J's TABLE filter can hide BASE TABLE rows
+    // when StarRocks evaluates information_schema queries with useInformationSchema=true.
+    if ("VIEW".equalsIgnoreCase(table.getString("TABLE_TYPE"))) {
+      throw new NoSuchTableException("Table %s is a view.", table.getString("TABLE_NAME"));
+    }
+    return super.getBasicJdbcTableInfo(table);
+  }
+
   @Override
   public JdbcTablePartitionOperations createJdbcTablePartitionOperations(JdbcTable loadedTable) {
     return new StarRocksTablePartitionOperations(

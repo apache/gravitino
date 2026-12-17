@@ -44,26 +44,35 @@ public class GravitinoConfig {
   // Trino config keys
   /** The Trino discovery URI. */
   private static final String TRINO_DISCOVERY_URI = "discovery.uri";
+
   /** The Trino catalog config directory. */
   private static final String TRINO_CATALOG_CONFIG_DIR = "catalog.config-dir";
+
   /** The Trino plugin bundles. */
   public static final String TRINO_PLUGIN_BUNDLES = "plugin.bundles";
+
   /** The Trino catalog store. */
   public static final String TRINO_CATALOG_STORE = "catalog.store";
+
   /** The Trino catalog management. */
   public static final String TRINO_CATALOG_MANAGEMENT = "catalog.management";
+
   /** The common prefix of all internal Trino JDBC connection configurations. */
   private static final String TRINO_JDBC_CONFIG_PREFIX = "trino.jdbc.";
 
   // Trino config default value
   /** The Trino catalog config directory default value. */
   private static final String TRINO_CATALOG_CONFIG_DIR_DEFAULT_VALUE = "etc/catalog";
+
   /** The Trino catalog store default value. */
   public static final String TRINO_CATALOG_STORE_DEFAULT_VALUE = "file";
+
   /** The Trino catalog management default value. */
   public static final String TRINO_CATALOG_MANAGEMENT_DEFAULT_VALUE = "static";
+
   /** The default port used when the Trino `discovery.uri` omits it and the scheme is http. */
   private static final int HTTP_DEFAULT_PORT = 80;
+
   /** The default port used when the Trino `discovery.uri` omits it and the scheme is https. */
   private static final int HTTPS_DEFAULT_PORT = 443;
 
@@ -74,6 +83,7 @@ public class GravitinoConfig {
   // Gravitino config keys
   /** The Gravitino dynamic connector. */
   public static final String GRAVITINO_DYNAMIC_CONNECTOR = "__gravitino.dynamic.connector";
+
   /** The Gravitino dynamic connector catalog config. */
   public static final String GRAVITINO_DYNAMIC_CONNECTOR_CATALOG_CONFIG =
       "__gravitino.dynamic.connector.catalog.config";

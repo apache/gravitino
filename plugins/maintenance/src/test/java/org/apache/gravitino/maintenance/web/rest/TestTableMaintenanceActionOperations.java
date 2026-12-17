@@ -61,7 +61,7 @@ class TestTableMaintenanceActionOperations {
   void testReportBeforeDelegatesToManager() {
     MaintenanceActionMetricsRequest request =
         new MaintenanceActionMetricsRequest(TABLE_ID, POLICY_ID, 100L, "{\"m\":1}");
-    Response response = ops.reportBeforeMetrics(METALAKE, ACTION_ID, /*finish=*/ false, request);
+    Response response = ops.reportBeforeMetrics(METALAKE, ACTION_ID, /* finish= */ false, request);
     Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
     verify(metricsManager).reportBeforeMetrics(METALAKE, ACTION_ID, false, request);
   }
@@ -70,7 +70,7 @@ class TestTableMaintenanceActionOperations {
   void testReportAfterDelegatesToManager() {
     MaintenanceActionMetricsRequest request =
         new MaintenanceActionMetricsRequest(TABLE_ID, POLICY_ID, 200L, "{\"m\":2}");
-    Response response = ops.reportAfterMetrics(METALAKE, ACTION_ID, /*finish=*/ true, request);
+    Response response = ops.reportAfterMetrics(METALAKE, ACTION_ID, /* finish= */ true, request);
     Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
     verify(metricsManager).reportAfterMetrics(METALAKE, ACTION_ID, true, request);
   }
@@ -96,13 +96,13 @@ class TestTableMaintenanceActionOperations {
         .when(metricsManager)
         .reportBeforeMetrics(METALAKE, ACTION_ID, false, request);
 
-    Response response = ops.reportBeforeMetrics(METALAKE, ACTION_ID, /*finish=*/ false, request);
+    Response response = ops.reportBeforeMetrics(METALAKE, ACTION_ID, /* finish= */ false, request);
     Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
   }
 
   @Test
   void testReportBeforeNullBodyReturns400() {
-    Response response = ops.reportBeforeMetrics(METALAKE, ACTION_ID, /*finish=*/ false, null);
+    Response response = ops.reportBeforeMetrics(METALAKE, ACTION_ID, /* finish= */ false, null);
     Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
   }
 }

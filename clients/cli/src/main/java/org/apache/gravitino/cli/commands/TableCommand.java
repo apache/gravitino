@@ -33,6 +33,7 @@ public class TableCommand extends AuditCommand {
 
   /** The metalake and catalog for the table. */
   protected final String metalake;
+
   /** The catalog for the table. */
   protected final String catalog;
 

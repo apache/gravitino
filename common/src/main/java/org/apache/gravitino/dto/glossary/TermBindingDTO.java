@@ -29,7 +29,7 @@ import org.apache.gravitino.dto.tag.MetadataObjectDTO;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.glossary.TermBinding;
 
-/** A visible glossary binding. A metric binding identifies its containing semantic model. */
+/** A visible glossary binding. Metrics and view outputs identify their parents separately. */
 public final class TermBindingDTO {
   @JsonProperty("kind")
   private final TermBinding.Kind kind;
@@ -42,32 +42,54 @@ public final class TermBindingDTO {
   @Nullable
   private final String metric;
 
+  @JsonProperty("viewColumn")
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @Nullable
+  private final String viewColumn;
+
   /**
    * Converts an authorized binding to its REST representation.
    *
    * @param binding The binding to expose.
-   * @return Its kind, metadata object and optional metric.
+   * @return Its kind, metadata object and optional metric or view output name.
    */
   public static TermBindingDTO from(TermBinding binding) {
     return new TermBindingDTO(
-        binding.kind(), DTOConverters.toDTO(binding.object()), binding.metric().orElse(null));
+        binding.kind(),
+        DTOConverters.toDTO(binding.object()),
+        binding.metric().orElse(null),
+        binding.viewColumn().orElse(null));
   }
 
   /**
    * Creates the wire representation of a metadata object or metric binding.
    *
    * @param kind The relationship between the term and its target.
-   * @param object The bound metadata object, or the containing semantic model for a metric.
+   * @param object The bound metadata object, or the containing model or view for a child binding.
    * @param metric The metric name for a metric binding, or {@code null} for an object binding.
+   */
+  public TermBindingDTO(TermBinding.Kind kind, MetadataObjectDTO object, @Nullable String metric) {
+    this(kind, object, metric, null);
+  }
+
+  /**
+   * Creates a binding with the exact child name separate from the parent identity.
+   *
+   * @param kind The relationship between the term and its target.
+   * @param object The bound object or containing view or semantic model.
+   * @param metric The metric name for a metric binding, otherwise null.
+   * @param viewColumn The exact output name for a view column binding, otherwise null.
    */
   @JsonCreator
   public TermBindingDTO(
       @JsonProperty("kind") TermBinding.Kind kind,
       @JsonProperty("object") MetadataObjectDTO object,
-      @JsonProperty("metric") @Nullable String metric) {
+      @JsonProperty("metric") @Nullable String metric,
+      @JsonProperty("viewColumn") @Nullable String viewColumn) {
     this.kind = kind;
     this.object = object;
     this.metric = metric;
+    this.viewColumn = viewColumn;
   }
 
   /**
@@ -78,7 +100,7 @@ public final class TermBindingDTO {
   }
 
   /**
-   * @return The bound metadata object, or the containing semantic model for a metric.
+   * @return The bound metadata object, or the containing model or view for a child binding.
    */
   public MetadataObjectDTO getObject() {
     return object;
@@ -92,12 +114,26 @@ public final class TermBindingDTO {
     return metric;
   }
 
-  /** Validates the object and metric for the declared binding kind. */
+  /**
+   * @return The exact output name for a view column binding, or null for other bindings.
+   */
+  @Nullable
+  public String getViewColumn() {
+    return viewColumn;
+  }
+
+  /** Validates the object and child name for the declared binding kind. */
   public void validate() {
     Preconditions.checkArgument(kind != null, "Binding kind is required");
     Preconditions.checkArgument(
         object != null && object.type() != null && StringUtils.isNotBlank(object.name()),
         "Binding object must have a type and name");
+    Preconditions.checkArgument(
+        viewColumn == null
+            || (kind == TermBinding.Kind.IMPLEMENTED_BY
+                && object.type() == MetadataObject.Type.VIEW
+                && StringUtils.isNotBlank(viewColumn)),
+        "A view column requires an IMPLEMENTED_BY view binding and a nonblank output name");
     if (kind == TermBinding.Kind.IMPLEMENTED_BY) {
       Preconditions.checkArgument(
           TermBinding.IMPLEMENTED_BY_TYPES.contains(object.type()) && metric == null,

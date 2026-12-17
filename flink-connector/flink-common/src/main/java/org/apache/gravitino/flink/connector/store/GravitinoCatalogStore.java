@@ -130,6 +130,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
       CatalogManagerHold.keepAlive(this);
     }
   }
+
   /**
    * Removes the specified catalog.
    *

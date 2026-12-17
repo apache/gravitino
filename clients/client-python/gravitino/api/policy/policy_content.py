@@ -486,7 +486,13 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     DEFAULT_MAX_PARTITION_NUM: ClassVar[int] = 50
     DEFAULT_REWRITE_STRATEGY: ClassVar[str] = REWRITE_STRATEGY_BINPACK
     DEFAULT_SORT_ORDER: ClassVar[str] = ""
-    DEFAULT_REWRITE_OPTIONS: ClassVar[dict] = {}
+    DELETE_FILE_THRESHOLD_OPTION: ClassVar[str] = "delete-file-threshold"
+    DEFAULT_DELETE_FILE_THRESHOLD: ClassVar[str] = "1"
+    # Align with Java: rewrite deletes that triggered the policy instead of
+    # falling through to Iceberg's procedure default.
+    DEFAULT_REWRITE_OPTIONS: ClassVar[dict] = {
+        DELETE_FILE_THRESHOLD_OPTION: DEFAULT_DELETE_FILE_THRESHOLD
+    }
 
     STRATEGY_TYPE_VALUE: ClassVar[str] = "iceberg-data-compaction"
     JOB_TEMPLATE_NAME_VALUE: ClassVar[str] = "builtin-iceberg-rewrite-data-files"
@@ -595,11 +601,26 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         self._sort_order = (
             sort_order.strip() if sort_order is not None else self.DEFAULT_SORT_ORDER
         )
-        self._rewrite_options = (
-            dict(rewrite_options)
-            if rewrite_options is not None
-            else dict(self.DEFAULT_REWRITE_OPTIONS)
+        self._rewrite_options = self._normalize_rewrite_options(rewrite_options)
+
+    @classmethod
+    def _normalize_rewrite_options(
+        cls, rewrite_options: dict[str, str] | None
+    ) -> dict[str, str]:
+        """Merge caller options with built-in defaults.
+
+        Caller entries win. ``delete-file-threshold`` defaults to ``1`` when
+        absent (including empty maps) so rewrite jobs clear sparse deletes.
+        """
+        options = (
+            dict(cls.DEFAULT_REWRITE_OPTIONS)
+            if rewrite_options is None
+            else dict(rewrite_options)
         )
+        options.setdefault(
+            cls.DELETE_FILE_THRESHOLD_OPTION, cls.DEFAULT_DELETE_FILE_THRESHOLD
+        )
+        return options
 
     def min_data_file_mse(self) -> int:
         return self._min_data_file_mse

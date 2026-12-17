@@ -250,8 +250,10 @@ business revision, and `publishedRevisionId` and `candidateRevisionId` identify 
 published and pending revisions. Under an approval policy, a saved draft has state `DRAFT` and a
 submitted candidate has state `SUBMITTED`. Both have term status `DRAFT`. Clients that only read the
 legacy fields can fetch the term after writing to see the published definition, if one exists.
-Use `revisionToken` for conditional edits. While a rename awaits approval, edit a published
-term by its live name. For a term awaiting first publication, use its current candidate name.
+Use the draft's `revisionToken` to continue editing it. A submitted candidate is frozen.
+A reviewer can return it to draft, after which you can edit with the new draft token.
+Use the live term's token to start a separate proposal. While a rename awaits approval, edit a
+published term by its live name. For a term awaiting first publication, use its current candidate name.
 
 ### Edit and read directional relationships
 
@@ -336,14 +338,39 @@ request "$term_url/objects?kind=USED_BY&types=SEMANTIC_MODEL" | jq -c '.bindings
 </TabItem>
 </Tabs>
 
-`IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table columns, filesets, topics,
+`IMPLEMENTED_BY` supports catalogs, schemas, tables, views, table and view columns, filesets, topics,
 models and semantic models. To bind the semantic model `dw.s.metrics` itself, send the same
 POST request to `$api/objects/semantic_model/dw.s.metrics/terms`. When listing bindings with
 `types=SEMANTIC_MODEL`, use `kind=IMPLEMENTED_BY` for the model or `kind=USED_BY` for its
-metrics. Bind a view at the view level. A binding grants no access to its target.
+metrics. A binding grants no access to its target.
 
-Java applications can use GET and POST on the same model endpoint to list, add or remove terms.
-The Java client's `SemanticModel.supportsTerms()` currently throws `UnsupportedOperationException`.
+Use GET or POST on `$api/objects/view/dw.s.active_orders/column-terms?viewColumn=net.usd` to read or
+change terms on the registered view output `net.usd`. Encode the exact output name as one
+query parameter value. Dots in the output name are literal. Names are case-sensitive and may
+contain up to 300 Unicode code points. The view and its outputs have independent bindings.
+Access follows the parent view. Read both with `$api/objects/view/dw.s.active_orders/terms?children=true`.
+
+When listing bindings for a term, `types=COLUMN` includes table columns and view outputs.
+A view output binding includes the parent view and exact output name.
+
+```json
+{"kind":"implemented_by","object":{"type":"view","fullName":"dw.s.active_orders"},"viewColumn":"net.usd"}
+```
+
+Use `object.fullName` and `viewColumn` in the view output URL above, even if a table has
+the same name. GET on `$api/objects/column/dw.s.active_orders.amount/terms` accepts simple
+column names and prefers a registered table, even if it lacks that column. POST on that URL
+targets table columns only. If a view replaces the table, retrying a table column write cannot
+change the view's bindings. Always use `column-terms?viewColumn=...` to write view outputs.
+
+Gravitino retires bindings when it persists a view version that removes or renames an
+output. Reusing the old name after that does not restore its bindings. External changes
+that do not update the registered view, including replacements through Iceberg REST, do
+not trigger cleanup.
+
+Java applications can use the REST endpoints above to list, add or remove terms.
+In the Java client, `View.supportsTerms()`, `Column.supportsTerms()` and
+`SemanticModel.supportsTerms()` currently throw `UnsupportedOperationException`.
 Java client support is tracked in [#15549](https://github.com/apache/gravitino/issues/15549).
 
 ## Find a term or start from an object
@@ -450,8 +477,8 @@ If the destination is deleted before approval, publication fails. A steward with
 `MANAGE_DEFINITIONS` on the published term can still reject the proposal.
 
 A caller who can edit the term can bind it to a readable target. A caller with administrative
-authority on a target can bind a readable approved term. For a column, Gravitino checks the table.
-For a metric, it checks the semantic model. An empty binding list means the caller has no visible
+authority on a target can bind a readable approved term. For a column, Gravitino checks
+the parent table or view. For a metric, it checks the semantic model. An empty binding list means the caller has no visible
 matches. Binding a term to another domain's assets preserves the term's governing domain and
 permissions.
 
