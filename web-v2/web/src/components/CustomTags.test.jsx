@@ -88,6 +88,20 @@ it('closes the Associate Tag dropdown when dismissed without a selection', async
   expect(container.textContent).toContain('Associate Tag')
 })
 
+it('displays the prefetched read-only tags without asking for another list', async () => {
+  mocks.list = { data: { tags: [] } }
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+
+  await act(async () =>
+    root.render(<Tags readOnly tags={[{ name: 'classification', assignmentValues: ['low'], properties: {} }]} />)
+  )
+
+  expect(container.textContent).toContain('classification=low')
+  expect(mocks.dispatch).not.toHaveBeenCalled()
+})
+
 it('keeps the dropdown open when focusing a tag custom-value input', async () => {
   mocks.dispatch.mockResolvedValue({ payload: { tags: [] } })
   container = document.createElement('div')

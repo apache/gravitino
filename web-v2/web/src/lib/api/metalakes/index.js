@@ -123,8 +123,11 @@ export const getMetadataObjectsForPolicyApi = (metalake, policy) => {
 }
 
 export const getMetadataObjectTagsApi = (metalake, metadataObjects) => {
-  return defHttp.post({
-    url: Apis.BULK_OBJECT_TAGS_PATH({ metalake }),
-    data: { metadataObjects }
-  })
+  return defHttp.post(
+    {
+      url: Apis.BULK_OBJECT_TAGS_PATH({ metalake }),
+      data: { metadataObjects }
+    },
+    { errorMessageMode: 'none' }
+  )
 }

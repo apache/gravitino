@@ -22,7 +22,7 @@ import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import reducer, { getTableDetails } from '@/lib/store/metalakes'
+import reducer, { getCurrentEntityTags, getTableDetails } from '@/lib/store/metalakes'
 import { defHttp } from '@/lib/utils/axios'
 import TableDetailsPage from './TableDetailsPage'
 
@@ -33,7 +33,18 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() })
 }))
 vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn() } }))
-vi.mock('@/components/CustomTags', () => ({ default: () => null }))
+vi.mock('@/components/CustomTags', () => ({
+  default: ({ readOnly, tags }) => readOnly && <span data-test='table-tags'>{tags?.map(tag => tag.name)}</span>
+}))
+vi.mock('antd', async importOriginal => ({
+  ...(await importOriginal()),
+  Popover: ({ children, content }) => (
+    <>
+      {children}
+      {content}
+    </>
+  )
+}))
 vi.mock('@/components/PolicyTag', () => ({ default: () => null }))
 vi.mock('../CreateTableDialog', () => ({ default: () => null }))
 
@@ -70,20 +81,46 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function renderTable(columns) {
+async function renderTable(columns, route = namespaces, tags = []) {
   const table = { name: 'orders', columns, distribution: { strategy: 'none', funcArgs: [] } }
   defHttp.get.mockImplementation(({ url }) =>
-    Promise.resolve(url.endsWith('/tables/orders') ? { table } : { catalog: { name: 'sales' } })
+    Promise.resolve(
+      url.endsWith(`/tables/${route.table}`)
+        ? { table }
+        : url.endsWith('/tags')
+          ? { tags }
+          : { catalog: { name: 'sales' } }
+    )
   )
-  await store.dispatch(getTableDetails({ ...namespaces, init: true })).unwrap()
+  await store.dispatch(getTableDetails({ ...route, init: true })).unwrap()
+  if (tags.length) {
+    await store
+      .dispatch(
+        getCurrentEntityTags({
+          init: true,
+          metalake: route.metalake,
+          metadataObjectType: 'table',
+          metadataObjectFullName: `${route.catalog}.${route.schema}.${route.table}`,
+          details: true
+        })
+      )
+      .unwrap()
+  }
   await act(async () =>
     root.render(
       <Provider store={store}>
-        <TableDetailsPage namespaces={namespaces} />
+        <TableDetailsPage namespaces={route} />
       </Provider>
     )
   )
 }
+
+it('shows the same tag in the count and popover for a mixed-case table link', async () => {
+  await renderTable([], { ...namespaces, table: 'Orders' }, [{ name: 'tier' }])
+
+  expect([...container.querySelectorAll('a')].some(link => link.textContent === '1')).toBe(true)
+  expect(container.querySelector('[data-test="table-tags"]').textContent).toBe('tier')
+})
 
 function columnHeaders() {
   return [...container.querySelectorAll('[data-refer="table-grid"] thead th')].map(header => header.textContent.trim())

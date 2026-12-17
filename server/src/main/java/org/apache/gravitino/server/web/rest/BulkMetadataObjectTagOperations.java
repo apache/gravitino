@@ -112,7 +112,7 @@ public class BulkMetadataObjectTagOperations {
                                           tag, Optional.of(tag.inherited().orElse(false))))
                               .toArray(TagDTO[]::new);
                       TagDTO[] visibleTags =
-                          MetadataAuthzHelper.filterByExpression(
+                          MetadataAuthzHelper.filterStoredByExpression(
                               metalake,
                               LOAD_TAG_AUTHORIZATION_EXPRESSION,
                               Entity.EntityType.TAG,

@@ -298,15 +298,16 @@ public class MetadataAuthzHelper {
    */
   public static MetadataObjectDTO[] filterStoredMetadataObjects(
       String metalake, MetadataObjectDTO[] metadataObjects) {
+    return filterMetadataObject(metalake, metadataObjects, storedMetadataContext(metalake));
+  }
+
+  private static AuthorizationRequestContext storedMetadataContext(String metalake) {
     Map<MetadataObject, Optional<Long>> ids = new ConcurrentHashMap<>();
-    return filterMetadataObject(
+    return AuthorizationRequestContext.forStoredMetadata(
         metalake,
-        metadataObjects,
-        new AuthorizationRequestContext(
-            metalake,
-            object ->
-                ids.computeIfAbsent(
-                    object, key -> MetadataIdConverter.getIdForNormalizedObject(key, metalake))));
+        object ->
+            ids.computeIfAbsent(
+                object, key -> MetadataIdConverter.getIdForNormalizedObject(key, metalake)));
   }
 
   private static MetadataObjectDTO[] filterMetadataObject(
@@ -513,6 +514,36 @@ public class MetadataAuthzHelper {
       Entity.EntityType entityType,
       E[] entities,
       Function<E, NameIdentifier> toNameIdentifier) {
+    return filterByExpression(metalake, expression, entityType, entities, toNameIdentifier, false);
+  }
+
+  /**
+   * Filters stored entities by the given authorization expression without connector normalization.
+   *
+   * @param metalake the metalake containing the entities
+   * @param expression the authorization expression
+   * @param entityType the type of the entities
+   * @param entities the entities to filter
+   * @param toNameIdentifier the stored identifier of each entity
+   * @param <E> the entity representation
+   * @return the entities accessible to the current user
+   */
+  public static <E> E[] filterStoredByExpression(
+      String metalake,
+      String expression,
+      Entity.EntityType entityType,
+      E[] entities,
+      Function<E, NameIdentifier> toNameIdentifier) {
+    return filterByExpression(metalake, expression, entityType, entities, toNameIdentifier, true);
+  }
+
+  private static <E> E[] filterByExpression(
+      String metalake,
+      String expression,
+      Entity.EntityType entityType,
+      E[] entities,
+      Function<E, NameIdentifier> toNameIdentifier,
+      boolean storedOnly) {
     // Every list endpoint funnels through here, whichever shape it holds its results in, so the
     // short-circuit and the preloads live at this one point. Keeping them in the NameIdentifier[]
     // overload alone let the verbose catalog listing, which carries Catalog objects, run the
@@ -536,7 +567,9 @@ public class MetadataAuthzHelper {
     GravitinoAuthorizer authorizer =
         GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer();
     AuthorizationRequestContext authorizationRequestContext =
-        AuthorizationRequestScope.getOrCreate(metalake);
+        storedOnly
+            ? storedMetadataContext(metalake)
+            : AuthorizationRequestScope.getOrCreate(metalake);
     if (allVisibleViaParentScope(
         metalake,
         expression,

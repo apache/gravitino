@@ -37,7 +37,7 @@ const tagInputStyle = {
 }
 
 export default function Tags({ ...props }) {
-  const { readOnly, metadataObjectType, metadataObjectFullName } = props
+  const { readOnly, metadataObjectType, metadataObjectFullName, tags } = props
   const { token } = theme.useToken()
   const [inputVisible, setInputVisible] = useState(false)
   const [optionList, setOptionList] = useState([])
@@ -49,9 +49,10 @@ export default function Tags({ ...props }) {
   const store = useAppSelector(state => state.tags)
   const dispatch = useAppDispatch()
   const [loadedTags, setTagsForEntity] = useState([])
-  const list = useMetadataObjectList('tags', metadataObjectType, metadataObjectFullName)
+  const prefetched = readOnly && tags !== undefined
+  const list = useMetadataObjectList('tags', metadataObjectType, prefetched ? undefined : metadataObjectFullName)
   const bulk = list !== null
-  const tagsForEntity = list?.data?.tags || loadedTags
+  const tagsForEntity = prefetched ? tags : list?.data?.tags || loadedTags
   const searchParams = useSearchParams()
   const currentMetalake = searchParams.get('metalake')
 
@@ -68,10 +69,10 @@ export default function Tags({ ...props }) {
       const tags = await getTagsForEntity()
       setTagsForEntity(tags)
     }
-    if (!bulk && currentMetalake && metadataObjectType && metadataObjectFullName) {
+    if (!prefetched && !bulk && currentMetalake && metadataObjectType && metadataObjectFullName) {
       initLoad()
     }
-  }, [bulk, currentMetalake, metadataObjectType, metadataObjectFullName])
+  }, [prefetched, bulk, currentMetalake, metadataObjectType, metadataObjectFullName])
 
   useEffect(() => {
     if (inputVisible) {

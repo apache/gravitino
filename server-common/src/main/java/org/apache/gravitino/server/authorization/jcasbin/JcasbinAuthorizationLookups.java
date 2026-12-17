@@ -126,6 +126,18 @@ public class JcasbinAuthorizationLookups {
         : new MetadataIdResolution(Optional.of(observed), false);
   }
 
+  MetadataIdResolution resolveRoleScopeId(
+      MetadataObject scope, String metalake, AuthorizationRequestContext context) {
+    if (!context.usesStoredMetadata(metalake)) {
+      return resolveMetadataIdResult(scope, metalake, context);
+    }
+    // Persisted relational roles reconstruct scope names from the stored object IDs.
+    Optional<Long> id = MetadataIdConverter.getIdForNormalizedObject(scope, metalake);
+    boolean unresolvedCatalogScope =
+        !id.isPresent() && MetadataIdConverter.catalogScopedTypes().contains(scope.type());
+    return new MetadataIdResolution(id, unresolvedCatalogScope);
+  }
+
   // Preserve normalization failures as distinct from missing objects for DENY-policy consumers.
   MetadataIdResolution resolveMetadataIdResult(
       MetadataObject metadataObject, String metalake, AuthorizationRequestContext requestContext) {

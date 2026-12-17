@@ -99,15 +99,18 @@ it('batches tag lookups into one request', async () => {
   await renderRows(['one', 'two'])
   expect(defHttp.get).not.toHaveBeenCalled()
   expect(defHttp.post).toHaveBeenCalledTimes(1)
-  expect(defHttp.post).toHaveBeenCalledWith({
-    url: endpoint(),
-    data: {
-      metadataObjects: [
-        { type: 'SCHEMA', fullName: 'catalog.one' },
-        { type: 'SCHEMA', fullName: 'catalog.two' }
-      ]
-    }
-  })
+  expect(defHttp.post).toHaveBeenCalledWith(
+    {
+      url: endpoint(),
+      data: {
+        metadataObjects: [
+          { type: 'SCHEMA', fullName: 'catalog.one' },
+          { type: 'SCHEMA', fullName: 'catalog.two' }
+        ]
+      }
+    },
+    { errorMessageMode: 'none' }
+  )
   await act(async () => finish(response(['one', 'two'])))
   expect(container.textContent).toContain('tag-one')
   expect(container.textContent).toContain('tag-two')
@@ -190,7 +193,9 @@ it('does not reuse results across metalakes', async () => {
   )
   await renderRows(['one'], 'other')
   expect(container.textContent).not.toContain('tag-one')
-  expect(defHttp.post).toHaveBeenCalledWith(expect.objectContaining({ url: endpoint('other') }))
+  expect(defHttp.post).toHaveBeenCalledWith(expect.objectContaining({ url: endpoint('other') }), {
+    errorMessageMode: 'none'
+  })
   await act(async () => finish(response(['one'])))
   expect(container.textContent).toContain('tag-one')
 })
@@ -255,6 +260,7 @@ it.each([1, 2])('loads all rows when the server bulk limit is %s', async limit =
   )
   await renderRows(['one', 'two', 'three', 'four', 'five'])
 
+  expect(defHttp.post.mock.calls.every(([, options]) => options?.errorMessageMode === 'none')).toBe(true)
   for (const name of ['one', 'two', 'three', 'four', 'five']) {
     expect(container.querySelector(`[data-row="${name}"]`).textContent).toContain(`tag-${name}`)
   }

@@ -49,6 +49,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.UserGroup;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.auth.ActiveRoles;
@@ -996,13 +997,14 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testBulkTagsUseStoredTableOwnershipWhenConnectorIsUnavailable() throws Exception {
+  void testBulkTagsAuthorizeStoredScopesWhenConnectorIsUnavailable() throws Exception {
     String metalake = "bulk_table_auth_h2";
     createAndInsertMakeLake(metalake);
     createAndInsertCatalog(metalake, "catalog");
     createAndInsertSchema(metalake, "catalog", "schema");
     TableEntity table =
         createAndInsertTableEntity(Namespace.of(metalake, "catalog", "schema"), "table");
+    createAndInsertTagEntity("visible", "", metalake);
     RelationalEntityStore store = newStore();
     FieldUtils.writeField(store, "entityChangeLogPoller", mock(EntityChangeLogPoller.class), true);
     long roleId =
@@ -1017,10 +1019,67 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
     for (String user : List.of("tableOwner", "nonOwner")) {
       putUser(store, metalake, user, List.of(roleId), List.of(READER_ROLE));
     }
+    SecurableObject schema =
+        SecurableObjects.ofSchema(
+            SecurableObjects.ofCatalog("catalog", List.of()), "schema", List.of());
+    long tableGrant =
+        putRole(
+            store,
+            metalake,
+            "tableGrant",
+            List.of(
+                SecurableObjects.ofTable(
+                    schema, "table", List.of(Privileges.SelectTable.allow()))));
+    long tableDeny =
+        putRole(
+            store,
+            metalake,
+            "tableDeny",
+            List.of(
+                SecurableObjects.ofTable(schema, "table", List.of(Privileges.SelectTable.deny()))));
+    long tagGrant = putRole(store, metalake, "tagGrant", List.of());
+    putUser(
+        store,
+        metalake,
+        "tableReader",
+        List.of(roleId, tableGrant),
+        List.of(READER_ROLE, "tableGrant"));
+    putUser(
+        store,
+        metalake,
+        "deniedReader",
+        List.of(roleId, tableGrant, tableDeny),
+        List.of(READER_ROLE, "tableGrant", "tableDeny"));
+    putUser(
+        store, metalake, "tagReader", List.of(roleId, tagGrant), List.of(READER_ROLE, "tagGrant"));
+    putUser(
+        store,
+        metalake,
+        "deniedTagReader",
+        List.of(roleId, tagGrant, tableDeny),
+        List.of(READER_ROLE, "tagGrant", "tableDeny"));
     setOwner(metalake, table.nameIdentifier(), Entity.EntityType.TABLE, "tableOwner");
+    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
+    putPolicy(
+        store,
+        metalake,
+        "policy",
+        Policy.BuiltInType.ACCESS_CONTROL,
+        PolicyContents.accessControl(List.of(Privilege.Name.SELECT_TABLE), List.of("tagGrant")));
+    tags.addPolicyForTag(metalake, "visible", "policy", AllValuesSelector.get());
+    store
+        .relationOperations()
+        .updateEntityRelations(
+            SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+            table.nameIdentifier(),
+            Entity.EntityType.TABLE,
+            new NameIdentifier[] {NameIdentifierUtil.ofTag(metalake, "visible")},
+            new NameIdentifier[0]);
+    new PolicyManager(RandomIdGenerator.INSTANCE, store).enablePolicy(metalake, "policy");
 
     Config config = new Config(false) {};
     config.set(Configs.ENABLE_AUTHORIZATION, true);
+    config.set(Configs.ENABLE_TAG_BASED_AUTHORIZATION, true);
     CatalogManager unavailableConnector = mock(CatalogManager.class);
     when(unavailableConnector.doWithCatalog(any(), any()))
         .thenThrow(new IllegalStateException("Connector initialization failed"));
@@ -1037,8 +1096,7 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
       providers.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
       when(provider.getGravitinoAuthorizer()).thenReturn(authorizer);
 
-      BulkMetadataObjectTagOperations operations =
-          new BulkMetadataObjectTagOperations(new TagManager(RandomIdGenerator.INSTANCE, store));
+      BulkMetadataObjectTagOperations operations = new BulkMetadataObjectTagOperations(tags);
       HttpServletRequest httpRequest = mock(HttpServletRequest.class);
       FieldUtils.writeField(operations, "httpRequest", httpRequest, true);
       MetadataObjectDTO target =
@@ -1049,7 +1107,14 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
               .build();
       BulkMetadataObjectsRequest request =
           new BulkMetadataObjectsRequest(new MetadataObjectDTO[] {target});
-      for (String user : List.of("tableOwner", "nonOwner")) {
+      for (String user :
+          List.of(
+              "tableReader",
+              "deniedReader",
+              "tagReader",
+              "deniedTagReader",
+              "tableOwner",
+              "nonOwner")) {
         when(httpRequest.getAttribute(AuthConstants.AUTHENTICATED_PRINCIPAL_ATTRIBUTE_NAME))
             .thenReturn(new UserPrincipal(user));
         try (Response response = operations.listTags(metalake, request)) {
@@ -1057,9 +1122,9 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
           BulkMetadataObjectTagListResponse body =
               (BulkMetadataObjectTagListResponse) response.getEntity();
           body.validate();
-          boolean owner = user.equals("tableOwner");
-          assertEquals(owner ? 1 : 0, body.getResults().length);
-          assertEquals(owner ? 0 : 1, body.getErrors().length);
+          boolean allowed = List.of("tableReader", "tagReader", "tableOwner").contains(user);
+          assertEquals(allowed ? 1 : 0, body.getResults().length, user);
+          assertEquals(allowed ? 0 : 1, body.getErrors().length, user);
         }
       }
       verifyNoInteractions(unavailableConnector);

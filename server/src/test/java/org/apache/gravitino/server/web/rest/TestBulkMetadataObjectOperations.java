@@ -228,7 +228,7 @@ public class TestBulkMetadataObjectOperations extends BaseOperationsTest {
         mockStatic(MetadataAuthzHelper.class, CALLS_REAL_METHODS)) {
       auth.when(
               () ->
-                  MetadataAuthzHelper.filterByExpression(
+                  MetadataAuthzHelper.filterStoredByExpression(
                       eq("demo"),
                       eq(AuthorizationExpressionConstants.LOAD_TAG_AUTHORIZATION_EXPRESSION),
                       eq(EntityType.TAG),
