@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -56,6 +57,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.MaskAndOmitKeys;
+import org.apache.gravitino.connector.SupportsColumnIds;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.dto.rel.expressions.FunctionArg;
 import org.apache.gravitino.dto.util.DTOConverters;
@@ -202,7 +204,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
   /** {@inheritDoc} */
   @Override
   public Table importTable(
-      NameIdentifier ident, AuditInfo auditInfo, Map<Long, String> columnIdChanges)
+      NameIdentifier ident, AuditInfo auditInfo, Map<Long, Integer> columnIdChanges)
       throws NoSuchTableException {
     Preconditions.checkArgument(auditInfo != null, "auditInfo must not be null");
     return loadAndImportTable(ident, auditInfo, columnIdChanges);
@@ -629,8 +631,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
   }
 
   private Table loadAndImportTable(
-      NameIdentifier ident, AuditInfo importAudit, Map<Long, String> columnIdChanges)
+      NameIdentifier ident, AuditInfo importAudit, Map<Long, Integer> columnIdChanges)
       throws NoSuchTableException {
+    Map<Long, String> resolvedNames = columnIdChanges.isEmpty() ? Map.of() : new HashMap<>();
     EntityCombinedTable entityCombinedTable =
         TreeLockUtils.doWithTreeLock(
             ident,
@@ -643,13 +646,16 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                   && !isManagedEntity(getCatalogIdentifier(ident), Capability.Scope.TABLE)) {
                 return null;
               }
-              return internalLoadTable(ident);
+              return internalLoadTable(
+                  ident, table -> resolveColumnNames(table, columnIdChanges, resolvedNames));
             });
 
     if (entityCombinedTable == null || !entityCombinedTable.imported()) {
       // A first import already uses the committed schema. Replaying a swap or a drop on it
       // would assign the new columns the wrong identities.
-      columnIdChanges = Map.of();
+      if (!resolvedNames.isEmpty()) {
+        resolvedNames.clear();
+      }
       // Load the schema to make sure the schema is imported.
       SchemaDispatcher schemaDispatcher = getSchemaDispatcher();
       NameIdentifier schemaIdent = NameIdentifier.of(ident.namespace().levels());
@@ -681,7 +687,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     // Update the column entities in Gravitino store if the columns are different from the ones
     // fetching from the underlying source.
     TableEntity updatedEntity =
-        updateColumnsIfNecessaryWhenLoad(ident, entityCombinedTable, columnIdChanges);
+        updateColumnsIfNecessaryWhenLoad(ident, entityCombinedTable, resolvedNames);
     updatedEntity =
         fillMissingCreationAudit(
             updatedEntity,
@@ -825,13 +831,37 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     return schemaDispatcher;
   }
 
+  // Resolve IDs before detaching the connector snapshot. A later commit may already have
+  // replaced the rename target under the same name. A missing field is a drop in this snapshot.
+  private static void resolveColumnNames(
+      Table table, Map<Long, Integer> columnIdChanges, Map<Long, String> resolvedNames) {
+    columnIdChanges.forEach(
+        (storedId, sourceId) -> {
+          if (sourceId == null) {
+            resolvedNames.put(storedId, null);
+          } else if (table instanceof SupportsColumnIds source) {
+            resolvedNames.put(storedId, source.columnNameById(sourceId));
+          }
+        });
+  }
+
   private EntityCombinedTable internalLoadTable(NameIdentifier ident) {
+    return internalLoadTable(ident, table -> {});
+  }
+
+  private EntityCombinedTable internalLoadTable(NameIdentifier ident, Consumer<Table> onLoad) {
     NameIdentifier catalogIdentifier = getCatalogIdentifier(ident);
     TableCatalogResult catalogResult =
         doWithCatalog(
             catalogIdentifier,
             catalog -> {
-              Table table = catalog.doWithTableOps(tableOps -> tableOps.loadTable(ident));
+              Table table =
+                  catalog.doWithTableOps(
+                      tableOps -> {
+                        Table loaded = tableOps.loadTable(ident);
+                        onLoad.accept(loaded);
+                        return loaded;
+                      });
               return snapshotTable(catalog, table);
             },
             NoSuchTableException.class);
@@ -1453,15 +1483,10 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     if (columnIdChanges.isEmpty() || entity == null) {
       return updateColumnsIfNecessary(table, entity, Map.of());
     }
-    Set<String> catalogNames =
-        Arrays.stream(table.columns()).map(Column::name).collect(Collectors.toSet());
     Map<String, String> changes = new HashMap<>();
     for (ColumnEntity column : entity.columns()) {
       if (columnIdChanges.containsKey(column.id())) {
-        String target = columnIdChanges.get(column.id());
-        if (target == null || catalogNames.contains(target)) {
-          changes.put(column.name(), target);
-        }
+        changes.put(column.name(), columnIdChanges.get(column.id()));
       }
     }
     return updateColumnsIfNecessary(table, entity, changes);

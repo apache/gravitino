@@ -54,11 +54,11 @@ public interface TableDispatcher extends TableCatalog {
    *
    * @param ident the identifier of the existing external table
    * @param auditInfo fallback creation audit
-   * @param columnIdChanges stored top-level column IDs mapped to their final names, or {@code null}
-   *     for dropped columns, even when a new column reuses the name
+   * @param columnIdChanges stored top-level column IDs mapped to their stable source IDs for
+   *     renames, or {@code null} for dropped columns, even when a new column reuses the name
    * @return the imported table
    * @throws NoSuchTableException if the external table does not exist
    */
-  Table importTable(NameIdentifier ident, AuditInfo auditInfo, Map<Long, String> columnIdChanges)
+  Table importTable(NameIdentifier ident, AuditInfo auditInfo, Map<Long, Integer> columnIdChanges)
       throws NoSuchTableException;
 }

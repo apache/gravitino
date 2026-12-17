@@ -39,6 +39,26 @@ class TestIcebergTablePropertiesUtil {
   @TempDir Path temporaryDirectory;
 
   @Test
+  void testColumnIdsBelongToTheLoadedSchema() {
+    Schema initial = new Schema(Types.NestedField.required(1, "a", Types.LongType.get()));
+    TableMetadata metadata =
+        TableMetadata.newTableMetadata(
+            initial,
+            PartitionSpec.unpartitioned(),
+            temporaryDirectory.toUri().toString(),
+            Map.of());
+    Schema renamed = new Schema(Types.NestedField.required(1, "b", Types.LongType.get()));
+    TableMetadata first = TableMetadata.buildFrom(metadata).setCurrentSchema(renamed, 1).build();
+    IcebergTable original = IcebergTable.fromIcebergTable(first, "events");
+    Schema replacement = new Schema(Types.NestedField.required(2, "b", Types.LongType.get()));
+    TableMetadata second = TableMetadata.buildFrom(first).setCurrentSchema(replacement, 2).build();
+    IcebergTable latest = IcebergTable.fromIcebergTable(second, "events");
+    Assertions.assertEquals("b", original.columnNameById(1));
+    Assertions.assertNull(latest.columnNameById(1));
+    Assertions.assertEquals("b", latest.columnNameById(2));
+  }
+
+  @Test
   void testDefaultSpecComesFromMetadataAndTracksEvolution() {
     Schema schema = new Schema(Types.NestedField.required(1, "id", Types.LongType.get()));
     TableMetadata metadata =

@@ -18,14 +18,18 @@
  */
 package org.apache.gravitino.iceberg.service.dispatcher;
 
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -43,14 +47,17 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.TestCatalog;
+import org.apache.gravitino.TestTable;
 import org.apache.gravitino.authorization.OwnerDispatcher;
 import org.apache.gravitino.cache.NoOpsCache;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.EntityCombinedTable;
 import org.apache.gravitino.catalog.SchemaOperationDispatcher;
+import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.catalog.TableNormalizeDispatcher;
 import org.apache.gravitino.catalog.TableOperationDispatcher;
 import org.apache.gravitino.catalog.ViewOperationDispatcher;
+import org.apache.gravitino.connector.SupportsColumnIds;
 import org.apache.gravitino.connector.TestCatalogOperations;
 import org.apache.gravitino.iceberg.service.IcebergCommitValidation;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
@@ -224,6 +231,7 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
                     TableChange.renameColumn(new String[] {"b"}, "tmp"),
                     TableChange.renameColumn(new String[] {"c"}, "b"),
                     TableChange.renameColumn(new String[] {"tmp"}, "c"));
+                f.exposeFieldIds(table, response.tableMetadata().schema());
                 return response;
               });
       Schema after =
@@ -265,6 +273,22 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
 
   @TestTemplate
   void testOverlappingSchemaCommitsDoNotTransferTagsToReplacement() throws Exception {
+    // A replaces a, B renames the replacement to c, then B imports before A.
+    checkOverlappingCommits(schemaChange(1, 2, "a"), schemaChange(2, 2, "c"), "c", List.of(1, 0));
+  }
+
+  @TestTemplate
+  void testRenameThenReplacementDoesNotTransferTags() throws Exception {
+    // A renames a to b, B replaces b, then A imports before B.
+    checkOverlappingCommits(schemaChange(1, 1, "b"), schemaChange(2, 2, "b"), "b", List.of(0, 1));
+  }
+
+  private void checkOverlappingCommits(
+      UpdateTableRequest firstRequest,
+      UpdateTableRequest secondRequest,
+      String finalName,
+      List<Integer> importOrder)
+      throws Exception {
     try (Fixture f = new Fixture();
         InMemoryCatalog iceberg = new InMemoryCatalog()) {
       NameIdentifier schema = f.ident("overlap");
@@ -297,32 +321,41 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
           new IcebergTableHookDispatcher(backendDispatcher, namespaces, true);
       IcebergTableHookDispatcher second =
           new IcebergTableHookDispatcher(backendDispatcher, namespaces, true);
+      // Defer both imports so each replica observes the same stored column at commit time.
+      TableDispatcher queued = mock(TableDispatcher.class);
+      List<Map<Long, Integer>> imports = new ArrayList<>();
+      when(queued.importTable(eq(table), any(), any()))
+          .thenAnswer(
+              call -> {
+                imports.add(call.getArgument(2));
+                return null;
+              });
+      f.install("internalTableDispatcher", queued);
       when(backendDispatcher.updateTable(eq(f.context), eq(id), any()))
           .thenAnswer(
               call -> {
                 UpdateTableRequest tracked = call.getArgument(2);
-                LoadTableResponse response =
-                    CatalogHandlers.updateTable(
-                        iceberg, id, IcebergCommitValidation.withValidation(tracked));
-                if (response.tableMetadata().currentSchemaId() == 1) {
-                  // Pause after the first commit and finish the second replica's import before
-                  // returning to the first hook.
-                  second.updateTable(f.context, id, schemaChange(2, 2, "c"));
-                } else {
-                  f.source.alterTable(table, TableChange.renameColumn(new String[] {"a"}, "c"));
-                }
-                return response;
+                return CatalogHandlers.updateTable(
+                    iceberg, id, IcebergCommitValidation.withValidation(tracked));
               });
-
-      first.updateTable(f.context, id, schemaChange(1, 2, "a"));
+      first.updateTable(f.context, id, firstRequest);
+      second.updateTable(f.context, id, secondRequest);
+      Schema latest = iceberg.loadTable(id).schema();
+      Assertions.assertEquals(2, latest.findField(finalName).fieldId());
+      Assertions.assertEquals(2, imports.size());
+      f.source.alterTable(table, TableChange.renameColumn(new String[] {"a"}, finalName));
+      f.exposeFieldIds(table, latest);
+      f.install("internalTableDispatcher", f.tables);
+      for (int index : importOrder) {
+        f.tables.importTable(table, AuditInfo.EMPTY, imports.get(index));
+      }
       Assertions.assertEquals(
-          "c",
+          finalName,
           f.store.get(table, Entity.EntityType.TABLE, TableEntity.class).columns().get(0).name());
-      Assertions.assertEquals(
-          0,
+      Assertions.assertArrayEquals(
+          new String[0],
           tags.listTagsForMetadataObject(
-                  METALAKE, MetadataObjects.of(parent, "c", MetadataObject.Type.COLUMN))
-              .length);
+              METALAKE, MetadataObjects.of(parent, finalName, MetadataObject.Type.COLUMN)));
       Assertions.assertEquals(0, tags.listMetadataObjectsForTag(METALAKE, "original").length);
     }
   }
@@ -668,6 +701,24 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
       context = mock(IcebergRequestContext.class);
       when(context.catalogName()).thenReturn(CATALOG);
       when(context.userName()).thenReturn("alice");
+    }
+
+    // Give the test catalog the same field lookup as the Iceberg connector's loaded table.
+    private void exposeFieldIds(NameIdentifier table, Schema schema) {
+      TestTable snapshot =
+          mock(
+              TestTable.class,
+              withSettings()
+                  .extraInterfaces(SupportsColumnIds.class)
+                  .defaultAnswer(delegatesTo(source.loadTable(table))));
+      doAnswer(
+              call -> {
+                NestedField field = schema.asStruct().field(call.getArgument(0, Integer.class));
+                return field == null ? null : field.name();
+              })
+          .when((SupportsColumnIds) snapshot)
+          .columnNameById(anyInt());
+      source.replaceTable(table, snapshot);
     }
 
     private void install(String field, Object value) throws IllegalAccessException {

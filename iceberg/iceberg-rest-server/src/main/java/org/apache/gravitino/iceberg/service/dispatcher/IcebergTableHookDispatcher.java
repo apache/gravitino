@@ -371,14 +371,14 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
       schema = base.schema();
     }
 
-    private Map<Long, String> columnIdChanges(TableMetadata committed) {
+    private Map<Long, Integer> columnIdChanges(TableMetadata committed) {
       if (schema == null
           || schema.schemaId() == committed.currentSchemaId()
           || storedColumns.size() != schema.columns().size()) {
         return Map.of();
       }
       StructType current = committed.schema().asStruct();
-      Map<Long, String> changes = new HashMap<>();
+      Map<Long, Integer> changes = new HashMap<>();
       for (ColumnEntity column : storedColumns) {
         // Only bind a field to a Gravitino ID when the stored layout matches the commit base.
         if (column.position() < 0 || column.position() >= storedColumns.size()) {
@@ -389,10 +389,10 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
           return Map.of();
         }
         NestedField updated = current.field(field.fieldId());
-        String name = updated == null ? null : updated.name();
-        if (!field.name().equals(name)) {
-          // A drop follows the original ID even if a later commit already renamed the replacement.
-          changes.put(column.id(), name);
+        if (updated == null || !field.name().equals(updated.name())) {
+          // Resolve renames by field ID when the catalog is loaded for import. The name in
+          // this response may already belong to another field by then.
+          changes.put(column.id(), updated == null ? null : field.fieldId());
         }
       }
       return changes;

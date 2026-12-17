@@ -55,7 +55,7 @@ public class TestImportDispatcherDelegation {
     Table imported = mock(Table.class);
     EventBus events = mock(EventBus.class);
     OwnerDispatcher owner = mock(OwnerDispatcher.class);
-    Map<Long, String> changes = Map.of(1L, "new");
+    Map<Long, Integer> changes = Map.of(1L, 2);
     when(delegate.importTable(IDENTIFIER, AUDIT, changes)).thenReturn(imported);
     TableDispatcher dispatcher =
         new TableHookDispatcher(new TableEventDispatcher(events, delegate), () -> owner);

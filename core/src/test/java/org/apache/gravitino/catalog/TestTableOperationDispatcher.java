@@ -2549,8 +2549,8 @@ public class TestTableOperationDispatcher extends TestOperationDispatcher {
     // A delayed import must not drop the replacement that now owns the same name.
     tableOperationDispatcher.importTable(
         table, AuditInfo.EMPTY, Collections.singletonMap(before.get("replaced"), null));
-    // Nor should a stale rename to a target that has since disappeared remove its source.
-    tableOperationDispatcher.importTable(table, AuditInfo.EMPTY, Map.of(after.get("kept"), "gone"));
+    // A catalog without source IDs cannot verify a rename. Preserve the ordinary name match.
+    tableOperationDispatcher.importTable(table, AuditInfo.EMPTY, Map.of(after.get("kept"), 17));
     tableOperationDispatcher.loadTable(table);
     Assertions.assertEquals(after, columnIds(table));
   }

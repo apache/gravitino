@@ -26,6 +26,7 @@ import com.google.common.collect.Maps;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.ToString;
 import org.apache.commons.lang3.ArrayUtils;
@@ -37,6 +38,7 @@ import org.apache.gravitino.catalog.lakehouse.iceberg.converter.ToIcebergPartiti
 import org.apache.gravitino.catalog.lakehouse.iceberg.converter.ToIcebergSortOrder;
 import org.apache.gravitino.catalog.lakehouse.iceberg.utils.IcebergTablePropertiesUtil;
 import org.apache.gravitino.connector.BaseTable;
+import org.apache.gravitino.connector.SupportsColumnIds;
 import org.apache.gravitino.connector.TableOperations;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
@@ -48,11 +50,12 @@ import org.apache.iceberg.DistributionMode;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
+import org.apache.iceberg.types.Types.NestedField;
+import org.apache.iceberg.types.Types.StructType;
 
 /** Represents an Apache Iceberg Table entity in the Iceberg table. */
 @ToString
-@Getter
-public class IcebergTable extends BaseTable {
+public class IcebergTable extends BaseTable implements SupportsColumnIds {
 
   /**
    * A reserved property to specify the location of the table. The files of the table should be
@@ -77,7 +80,9 @@ public class IcebergTable extends BaseTable {
 
   public static final String ICEBERG_COMMENT_FIELD_NAME = "comment";
 
-  private String location;
+  @Getter private String location;
+
+  @ToString.Exclude @Nullable private StructType sourceColumns;
 
   private IcebergTable() {}
 
@@ -188,6 +193,7 @@ public class IcebergTable extends BaseTable {
     IcebergColumn[] icebergColumns =
         schema.columns().stream().map(ConvertUtil::fromNestedField).toArray(IcebergColumn[]::new);
     return IcebergTable.builder()
+        .withSourceColumns(schema.asStruct())
         .withComment(table.property(IcebergTablePropertiesMetadata.COMMENT, null))
         .withLocation(table.location())
         .withProperties(properties)
@@ -198,6 +204,14 @@ public class IcebergTable extends BaseTable {
         .withSortOrders(sortOrder)
         .withDistribution(getDistribution(properties))
         .build();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  @Nullable
+  public String columnNameById(int id) {
+    NestedField field = sourceColumns == null ? null : sourceColumns.field(id);
+    return field == null ? null : field.name();
   }
 
   @Override
@@ -212,6 +226,8 @@ public class IcebergTable extends BaseTable {
     private Builder() {}
 
     private String location;
+
+    @Nullable private StructType sourceColumns;
 
     public Builder withLocation(String location) {
       this.location = location;
@@ -232,6 +248,7 @@ public class IcebergTable extends BaseTable {
           properties != null ? Maps.newHashMap(properties) : Maps.newHashMap();
       icebergTable.auditInfo = auditInfo;
       icebergTable.columns = columns;
+      icebergTable.sourceColumns = sourceColumns;
       if (null != location) {
         icebergTable.location = location;
       } else {
@@ -247,6 +264,11 @@ public class IcebergTable extends BaseTable {
         icebergTable.properties.putIfAbsent(ICEBERG_COMMENT_FIELD_NAME, comment);
       }
       return icebergTable;
+    }
+
+    private Builder withSourceColumns(StructType sourceColumns) {
+      this.sourceColumns = sourceColumns;
+      return this;
     }
   }
 

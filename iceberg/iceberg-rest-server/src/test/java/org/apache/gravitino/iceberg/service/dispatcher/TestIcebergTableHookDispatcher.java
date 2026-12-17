@@ -702,7 +702,7 @@ public class TestIcebergTableHookDispatcher {
     order.verify(mockDispatcher).updateTable(eq(mockContext), eq(table), any());
     order
         .verify(mockInternalTableDispatcher)
-        .importTable(requested, AuditInfo.EMPTY, Map.of(42L, "after"));
+        .importTable(requested, AuditInfo.EMPTY, Map.of(42L, 1));
     order.verify(mockTreeLock).unlock();
   }
 
