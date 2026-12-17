@@ -129,6 +129,7 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
       "Invalid ClickHouse table SETTINGS metadata";
   private static final int ERROR_CODE_UNKNOWN_TABLE = 60;
   private static final Set<String> REQUIRED_PROJECTION_COLUMNS = Set.of("name", "type", "query");
+
   /** Default GRANULARITY for ordinary data skipping indexes, matching ClickHouse's own default. */
   private static final long DEFAULT_INDEX_GRANULARITY = 1;
 
@@ -167,6 +168,7 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
   private static final Pattern DISTRIBUTED_ENGINE_PATTERN =
       Pattern.compile(
           "(?i)^Distributed\\(([^,]+),\\s*([^,]+),\\s*([^,]+),\\s*(.+)\\)$", Pattern.DOTALL);
+
   /** Matches ClickHouse wide integer type names (Int128/256, UInt128/256, and future variants). */
   private static final Pattern WIDE_INTEGER_PATTERN = Pattern.compile("^U?INT\\d+$");
 

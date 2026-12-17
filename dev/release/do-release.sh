@@ -53,7 +53,7 @@ while getopts ":b:s:p:t:r:nyh" opt; do
       echo "  # Non-interactive full release (use env vars for secrets):"
       echo "  export GPG_PASSPHRASE='my-gpg-pass'"
       echo "  export ASF_PASSWORD='my-asf-pass'"
-      echo "  export PYPI_API_TOKEN='my-pypi-token'"
+      echo "  export PYPI_API_TOKEN='my-pypi-token'  # finalize step only"
       echo "  export ASF_USERNAME='myuser'"
       echo "  $0 -b branch-1.2 -r 1 -y"
       echo ""
@@ -107,7 +107,8 @@ fi
 
 . "$SELF/release-util.sh"
 
-if ! is_dry_run; then
+# Only the finalize step uploads to PyPI; release candidates are staged in the ASF dev dist only.
+if ! is_dry_run && [ "$RELEASE_STEP" = "finalize" ]; then
   if [[ -z "${PYPI_API_TOKEN:-}" ]]; then
     echo 'The environment variable PYPI_API_TOKEN is not set. Exiting.'
     exit 1

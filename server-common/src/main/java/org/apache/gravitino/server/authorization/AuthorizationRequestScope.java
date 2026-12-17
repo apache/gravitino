@@ -26,7 +26,6 @@ import javax.annotation.Nullable;
 import javax.ws.rs.GET;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
-import org.apache.gravitino.tag.TagAssignmentAuthorization;
 import org.apache.gravitino.utils.PrincipalUtils;
 
 /**
@@ -43,8 +42,6 @@ import org.apache.gravitino.utils.PrincipalUtils;
  */
 public final class AuthorizationRequestScope implements AutoCloseable {
   private static final ThreadLocal<AuthorizationRequestScope> CURRENT = new ThreadLocal<>();
-  private final TagAssignmentAuthorization tagAssignmentAuthorization =
-      TagAssignmentAuthorization.open();
 
   @Nullable private Principal principal;
   @Nullable private String metalake;
@@ -115,7 +112,6 @@ public final class AuthorizationRequestScope implements AutoCloseable {
   /** Removes the scope when the invocation completes. */
   @Override
   public void close() {
-    tagAssignmentAuthorization.close();
     CURRENT.remove();
   }
 }

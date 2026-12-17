@@ -206,7 +206,7 @@
    This product bundles various third-party components also under the
    Apache Software License 2.0 from:
 
-   Apache Ossie (ontology schema)
+   Apache Ossie (ontology and mapping schemas)
    NetworkNT JSON Schema Validator
    Ethlo Time ITU
    Apache Hive
@@ -220,30 +220,24 @@
    Apache Submarine
    Apache Zeppelin
    Apache ZooKeeper
-   Java Classmate
    Jackson Annotations
    Jackson Core
    Jackson Databind
-   Jackson Data Mapper
    Jackson Dataformat YAML
-   Jackson Datatype Guava
+   Jackson Dataformat CSV
    Jackson Datatype JDK8
-   Jackson Datatype Joda
    Jackson Datatype JSR310
-   Jackson JAX RS Provider For JSON Content Type
    Jackson Jaxb Annotations
    Jackson JAXRS
    Jackson JAXRS JSON
-   Jackson Parameter Names
-   Jackson Xml Compatibility Extensions
    Caffeine
-   Dropwizard Hadoop Metrics
    Dropwizard Metrics Annotation
    Dropwizard Metrics Core
    Dropwizard Metrics Healthchecks
    Dropwizard Metrics JMX
    Dropwizard Metrics JSON
    Dropwizard Metrics JVM
+   Dropwizard Metrics Jersey2
    Dropwizard Metrics Servlets
    GSON
    Error Prone Annotations
@@ -252,24 +246,20 @@
    Google Guice
    Google Guice Servlet
    J2ObjC Annotations
-   Java XMLBuilder
    BoneCP
-   Open JSON
-   Apache Commons Beanutils
    Apache Commons CLI
    Apache Commons Codec
    Apache Commons Collections
    Apache Commons Configuration
    Apache Commons CSV
-   Apache Commons Daemon
    Apache Commons DBCP
    Apache Jakarta Commons Digester
-   Apache Jakarta HttpClient
    Apache Commons IO
    Apache Commons Lang
    Apache Commons Logging
    Apache Commons Net
    Apache Commons Pool
+   Apache Commons Text
    Air Compressor
    Airlift
    AWS SDK for Java 2.0 Annotations
@@ -285,28 +275,15 @@
    Apache Java Data Objects (JDO)
    Joda Time
    Apache Log4j
-   Byte Buddy
-   Eigenbase Properties
-   JetS3t
    OpenCSV
-   Apache Ant
    Apache Avro
    Apache Commons Compress
    Apache Commons Math
    Apache Curator Client
    Apache Curator Framework
    Apache Curator Recipes
-   Apache Derby
-   Apache Directory API ASN.1 API
-   Apache Directory LDAP API Utilities
-   ApacheDS I18n
-   ApacheDS Protocol Kerberos Codec
    Apache Hadoop
-   Apache Hadoop Aliyun connector
-   Apache Hadoop GCS connector
-   Apache Hadoop AWS connector
-   Apache Hadoop Azure connector
-   Apache Hadoop Annotatations
+   Apache Hadoop Annotations
    Apache Hadoop Auth
    Apache Hadoop Client Aggregator
    Apache Hadoop Common
@@ -316,15 +293,16 @@
    Apache Hadoop MapReduce Core
    Apache Hadoop MapReduce JobClient
    Apache Hadoop Yarn Client
-   Apache Hive
-   Apache HTrace
    Google HTTP Client
    Google HTTP Client GSON
    gRPC API
    gRPC Context
    Apache HttpCore
    Apache HttpClient
-   Apache Iceberg
+   Apache HttpComponents Client5
+   Apache HttpComponents Core5
+   Helger Profiler
+   OpenAPI Tools Jackson Databind Nullable
    Apache Iceberg Aliyun
    Apache Iceberg api
    Apache Iceberg AWS
@@ -332,8 +310,6 @@
    Apache Iceberg core
    Apache Iceberg Hive metastore
    Apache Iceberg GCP
-   Apache Iceberg GCP bundle
-   Apache Ivy
    Apache Log4j 1.x Compatibility API
    Apache Log4j API
    Apache Log4j Core
@@ -342,54 +318,42 @@
    Apache ORC
    Apache Parquet Hadoop Bundle
    Apache Thrift
-   Apache Velocity
-   Apache Groovy
    Apache Yetus
    Apache Yetus - Audience Annotations
    Apache Kerby
-   Apache Kyuubi
    Apache Ranger
    Apache Ranger intg
-   Jackson JSON processor
-   DataNucleus
-   Modernizer Maven Plugin
-   Hibernate Validator
    JBoss Logging
    RoaringBitmap
    cglib
    Objenesis
-   jmxutils
-   SQLite JDBC
    SnakeYAML
    SnakeYAML Engine
-   StAX API
-   Tomcat Jasper Compiler
-   Apache Xerces Java
-   Apache XML Commons XML APIs
-   Jettison
    Woodstox Core
-   JSON Smart v2
-   JSON Small and Fast Parser
    Prometheus instrumentation library for JVM applications
    JSR-330: Dependency Injection for Java
-   Java JWT
-   JSqlParser
    Nimbus JOSE + JWT
-   reload4j
-   JVM CPU Profiler
    Slice
-   Jakarta Oro
-   OkHttp
-   Okio
+   OkHttp (shaded in Apache Paimon API)
+   Okio (shaded in Apache Paimon API)
+   Kotlin Standard Library (shaded in Apache Paimon API)
+   Zero-Allocation Hashing (shaded in Apache Paimon)
+   Hilbert Curve (shaded in Apache Paimon)
+   fastutil (shaded in Apache Paimon)
+   Scala Library, Compiler and Reflect 2.12.15 (bundled in Apache Paimon codegen loader)
+   JCTools (shaded in Netty Common)
+   Jansi and HawtJNI (bundled in JLine 2)
+   AWS Common Runtime (CRT) for Java
+   AWS Analytics Accelerator Library for Amazon S3
+   Amazon S3 Access Grants Plugin for Java
+   Apache Parquet Format
    J2ObjC
-   SQLite JDBC Driver
-   Immutables
    MyBatis
+   OWASP Java HTML Sanitizer
    Javax Inject
    Javax JDO API
    JBoss Threads
-   JCIP Annotations Under Apache License
-   Jetty SSLEngine
+   JCIP Annotations Under Apache License (shaded in Hadoop client runtime and Nimbus JOSE + JWT)
    JJWT
    LZ4 and XxHash
    LZ4 Java (at.yawk.lz4 fork)
@@ -401,17 +365,13 @@
    Apache Arrow
    Rome
    Jettison
-   Awaitility
    npgall concurrent-trees
-   reyerizo jcstress-gradle-plugin
-   melix jmh-gradle-plugin
    Lance
    JCasbin
    Aviator
    OGNL
    Google FlatBuffers
    IPAddress
-   Aliyun SDK OSS
    QLExpress
    Fabric8 Kubernetes Client
    Fabric8 Kubernetes Model
@@ -428,22 +388,18 @@
    QuestDB jar-jni
 
    This product bundles various third-party components also under the
-   Apache Software Foundation License 1.1
-
-   Apache Commons EL
-
-   This product bundles various third-party components also under the
    BSD license
 
-   JSR305
-   LevelDB JNI
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5,
+     see licenses/CC-BY-2.5.txt and NOTICE)
    JCraft
    Javolution
    ANTLR4
-   JAXB
    Jakarta XML Binding
+   Jakarta Activation API (Eclipse Distribution License 1.0)
+   MSV (MSV Core, XML Schema Library, RELAX NG Datatype; shaded in Woodstox Core),
+     see licenses/msv.txt
    JLine
-   XMLenc
    Stax2 API
    String Template 4
    JSch
@@ -451,24 +407,21 @@
    OGNL (shaded in MyBatis 3.5.6)
    bigint
    Protobuf
-   ParaNamer
    RE2/J
    ZSTD JNI
    LZ4 native library and xxHash (bundled in LZ4 Java, see licenses/lz4.txt)
    Zstandard native library (bundled in ZSTD JNI, see licenses/zstd-native.txt)
    Snappy native library (bundled in Snappy Java, see licenses/snappy.txt)
-   fsspec
-   Google auth HTTP
-   Google auth Credentials
-   Apache HttpComponents Client5
-   Apache HttpComponents Core5
-   Helger Profiler
-   OpenAPI Tools Jackson Databind Nullable
-   dnsjava
-   PostgreSQL JDBC Driver
-   SQLLine
-   ThreeTen-Extra
+   Google auth HTTP, see licenses/google-auth.txt
+   Google auth Credentials, see licenses/google-auth.txt
+   dnsjava, see licenses/dnsjava.txt
+   PostgreSQL JDBC Driver, see licenses/postgresql.txt
+   OnGres SCRAM, Stringprep and SASLprep (shaded in PostgreSQL JDBC Driver),
+     see licenses/ongres.txt
+   SQLLine, see licenses/sqlline.txt
+   ThreeTen-Extra, see licenses/threeten-extra.txt
    ANTLR 3 Runtime
+   Janino and Commons Compiler (shaded in Apache Paimon)
    JDOM
 
    This product bundles various third-party components also under the
@@ -480,42 +433,45 @@
    FastDoubleParser
    fast_float
    Schubfach
-   Janino Common Compiler
-   Protocol Buffers
-   Treelayout
-   Kyligence/kylinpy
-   elarivie/pyReaderWriterLock
-   tkem/cachetools
-   gethostname4j
+   gethostname4j, see licenses/gethostname4j.txt
+   ISO RELAX (shaded in Woodstox Core), see licenses/isorelax.txt
+   jQuery 3.6.4, jQuery Mousewheel 3.1.13, jQuery Panzoom 3.2.3 and Modernizr 2.5.3
+     (bundled in the Scala compiler inside Apache Paimon codegen loader), see
+     licenses/jquery.txt, licenses/jquery-mousewheel.txt, licenses/jquery-panzoom.txt
+     and licenses/modernizr.txt
    Bitshuffle (bundled in Snappy Java, see licenses/bitshuffle.txt)
    Reactive Streams (MIT No Attribution)
 
    This product bundles various third-party components also under the
-   Boost Software License 1.0
+   Boost Software License 1.0 (see licenses/FastDoubleParser-thirdparty.txt)
 
    fast_double_parser
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.0
+   Common Development and Distribution License 1.0 (see licenses/CDDL1.0.txt)
 
+   Javax Annotation API 1.3.2 (the published JAR carries the CDDL 1.0 text; the 1.3.2 source
+     is CDDL 1.1 + GPLv2 with Classpath Exception, see
+     https://github.com/javaee/javax.annotation/blob/1.3.2/LICENSE)
    Javax Activation
    Javax Mail
-   Stax API
    Java Servlet API
    JSR311 API
+   JTA 1.1
+   JavaServer Pages API 2.1 (also shaded, with the Expression Language API, in Hadoop
+     client runtime)
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.1
+   Common Development and Distribution License 1.1 (see licenses/CDDL1.1.txt)
 
-   JSR 374 (JSON Processing) Default Provider
-   JavaServlet
-   Eclipse Jersey
+   JAXB API (javax.xml.bind)
+   JavaBeans Activation Framework 1.2.0 (com.sun.activation)
+   Jersey 1.x (Jersey Bundle and Jersey Guice; Jersey Core, Client and Servlet are
+     shaded in Hadoop client runtime)
 
    This product bundles various third-party components also under the
-   Eclipse Public License 1.0
+   Eclipse Public License 1.0 (see licenses/EPL1.0.txt)
 
-   Logback
-   Eclipse Collections
    Eclipse Jetty
    Eclipse Jetty Continuation
    Eclipse Jetty Security
@@ -526,26 +482,21 @@
    Eclipse Jetty Utilities JSON
    Eclipse Jetty Webapp
    Eclipse Jetty XML
-   JTA
-   AOP Alliance Repackaged
-   OSGi Resource Locator
    H2 Database Engine
 
    This product bundles various third-party components also under the
-   Eclipse Public License 2.0
+   Eclipse Public License 2.0 (see licenses/EPL2.0.txt)
 
    Eclipse AspectJ
    Eclipse Jetty
    Eclipse Jersey
    Eclipse GlassFish
-   Jakarta Activation API
+   AOP Alliance Repackaged
+   OSGi Resource Locator
    Jakarta Annotations API
    Jakarta Inject
    Jakarta Transaction API
-   Jakarta Validation API
    Jakarta RESTful WS API
-   Jakarta XML Binding API
-   JavaServer Pages(TM) API
    Javax WS RS API
    HK2 API Module
    HK2 Service Locator
@@ -554,13 +505,28 @@
    This product bundles various third-party components also under the
    Mozilla Public License
 
+   Public Suffix List (data file bundled in Apache HttpClient, Apache HttpClient 5,
+     Hadoop client runtime, and OkHttp shaded in Apache Paimon API;
+     see licenses/MPL.txt). OkHttp embeds a table generated from the list; its
+     source (OkHttp 4.12.0, in Apache Paimon API 1.2.0):
+     https://github.com/square/okhttp/blob/parent-4.12.0/okhttp/src/test/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat
+     Guava embeds a table generated from the list
+     (com.google.thirdparty.publicsuffix.PublicSuffixPatterns); its source for each
+     bundled Guava version is
+     https://github.com/google/guava/tree/v<VERSION>/guava/src/com/google/thirdparty/publicsuffix
+     with <VERSION>:
+     33.8.0 (Guava, also shaded in the Gravitino CLI and jobs JARs)
+     33.4.8 (Hadoop shaded Guava, also in Hadoop client runtime)
+     32.0.1 (shaded in Hadoop client runtime under org.apache.hadoop.shaded)
+     33.3.1 (shaded in Lance core)
+     30.1.1 (Paimon shaded Guava, also in Apache Paimon API)
+     27.0.1 (shaded in Apache Curator client, also in Hadoop client runtime)
    Javassist
 
    This product bundles various third-party components also placed in
    the public domain.
 
    AOP Alliance
-   XZ For Java
    HdrHistogram
    LatencyUtils
 
@@ -580,7 +546,7 @@ For the BSD license of the native Snappy code and the MIT license of the Bitshuf
 For the BSD license of the ZSTD JNI wrapper, see licenses/zstd.txt. For the BSD license of the
    native Zstandard code it bundles, see licenses/zstd-native.txt.
 
-For the license texts of code included in Apache Commons Math 3.1.1,
+For the license texts of code included in Apache Commons Math 3.6.1,
    see licenses/commons-math3.txt.
 
 For the BSD license of the ANTLR 3 runtime, see licenses/antlr3.txt.

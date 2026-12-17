@@ -63,8 +63,9 @@ tag = client.create_tag(
 
 ### Create a Tag With a Value Constraint
 
-A tag can accept any value, no value, or only a fixed set of values. The constraint is set at
-creation time and cannot be altered later. Omitting `allowedValues` over REST or Python creates an
+A tag can accept any value, no value, or only values from an allowed list. The constraint mode is
+set at creation time; an existing allowed list can be extended with the append-only update.
+Omitting `allowedValues` over REST or Python creates an
 unrestricted tag; an empty list creates a tag that can only be assigned without a value.
 
 <Tabs groupId='language' queryString>
@@ -75,6 +76,7 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
   -H "Content-Type: application/json" -d '{
   "name": "data_domain",
   "comment": "Business data domain",
+  "properties": {"multiValue": "true"},
   "allowedValues": ["finance", "risk", "ml"]
 }' http://localhost:8090/api/metalakes/test/tags
 ```
@@ -86,7 +88,7 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
 Tag tag = client.createTag(
     "data_domain",
     "Business data domain",
-    ImmutableMap.of(),
+    ImmutableMap.of(Tag.PROPERTY_MULTI_VALUE, "true"),
     TagValueConstraint.ofAllowedValues("finance", "risk", "ml"));
 ```
 
@@ -100,12 +102,46 @@ Use `TagValueConstraint.anyValue()` for an unrestricted tag and
 tag = client.create_tag(
     tag_name="data_domain",
     comment="Business data domain",
-    properties={},
+    properties={"multiValue": "true"},
     allowed_values=["finance", "risk", "ml"])
 ```
 
 </TabItem>
 </Tabs>
+
+### Single-Value and Multi-Value Assignments
+
+Tags accept one assignment value per object by default. Assigning a new value replaces the old
+value atomically. A request with several distinct values for a single-value tag is rejected unless
+all requested values already exist, which preserves legacy batch replays. Submit only the desired
+value for replacement. Repeating that same request is a no-op; a batch mixing existing and new values
+is rejected without changing the assignment, including when retried.
+
+To opt in to several values, create the tag with `"properties": {"multiValue": "true"}`, or set
+the property on an existing tag. For example, Java uses
+`TagChange.setProperty(Tag.PROPERTY_MULTI_VALUE, "true")`; Python uses
+`TagChange.set_property(Tag.PROPERTY_MULTI_VALUE, "true")`.
+The property accepts the strings `true` and `false` (case-insensitive) and defaults to false.
+Once true, it cannot be set to false or removed. Other tag properties remain editable.
+
+A multi-value tag permits at most **10 distinct values per object**. Additions are incremental;
+duplicates do not consume extra slots. In a combined remove/add request, removals free slots first.
+If the final assignment would exceed the limit, the whole request fails without changing any tag.
+The limit is enforced across concurrent requests. Each object has its own limit, and nearest-ancestor
+inheritance continues to replace the whole assignment rather than merging levels.
+
+Key-only assignments remain supported where the value constraint permits them. Adding a value to a
+key-only assignment converts it to a valued assignment. A key-only add over an existing valued
+assignment preserves its values and succeeds.
+
+Before resuming assignment writes after upgrading from a version that allowed multiple values by
+default, identify tags with existing multi-valued assignments and set `multiValue=true` on those tags
+to retain incremental writes. Existing rows remain readable and are not automatically collapsed.
+Replaying an existing value preserves the other values; adding a different value while the property
+is absent or false replaces them. If any object has more than 10 values, first remove its excess
+pairs explicitly. Enabling multi-value mode is rejected until every object meets the limit. Requests
+that add or replay values must finish within the limit for each affected tag; removal-only requests
+can reduce oversized assignments incrementally.
 
 ### List Tags
 
@@ -170,14 +206,32 @@ tag = client.get_tag("pii")
 
 ### Alter a Tag
 
+Append allowed values using `TagChange.addAllowedValues("risk", "ml")` in Java or
+`TagChange.add_allowed_values("risk", "ml")` in Python. The tag must already have an
+allowed-values list. Existing values and assignments are preserved, and duplicate additions
+are ignored. Removing allowed values is not supported.
+
+The REST update is `{"@type":"addAllowedValues","values":["risk","ml"]}` in `updates`.
+New assignment values, newly added allowed values, and newly supplied policy selector values are
+case-sensitive strings of 1 to 256 UTF-16 code units with no leading or trailing whitespace.
+Both clients use Unicode White_Space plus control separators U+001C through U+001F as whitespace,
+including nonbreaking spaces. Existing definitions, assignments and selectors retain their original
+values when read. Strict validation applies to newly supplied values when creating or adding data.
+Legacy assignment values can be removed by their exact stored value, without trimming or normalizing them.
+
+Object query value filters match exact, case-sensitive, nonblank values of up to 256 UTF-16 code
+units. Leading and trailing whitespace is preserved, so `"finance "` matches a legacy assignment
+with that exact value.
+
 Changes are applied as a list in one request.
 
-| Change             | JSON                                                         | Java                                      | Python                                       |
-|--------------------|--------------------------------------------------------------|-------------------------------------------|----------------------------------------------|
-| Rename             | `{"@type":"rename","newName":"tag_renamed"}`                 | `TagChange.rename("tag_renamed")`         | `TagChange.rename("tag_renamed")`            |
-| Update the comment | `{"@type":"updateComment","newComment":"new_comment"}`       | `TagChange.updateComment("new_comment")`  | `TagChange.update_comment("new_comment")`    |
-| Set a property     | `{"@type":"setProperty","property":"key1","value":"value1"}` | `TagChange.setProperty("key1", "value1")` | `TagChange.set_property("key1", "value1")`   |
-| Remove a property  | `{"@type":"removeProperty","property":"key1"}`               | `TagChange.removeProperty("key1")`        | `TagChange.remove_property("key1")`          |
+| Change             | JSON                                                         | Java                                       | Python                                       |
+| ------------------ | ------------------------------------------------------------ | ------------------------------------------ | -------------------------------------------- |
+| Rename             | `{"@type":"rename","newName":"tag_renamed"}`                 | `TagChange.rename("tag_renamed")`          | `TagChange.rename("tag_renamed")`            |
+| Update the comment | `{"@type":"updateComment","newComment":"new_comment"}`       | `TagChange.updateComment("new_comment")`   | `TagChange.update_comment("new_comment")`    |
+| Set a property     | `{"@type":"setProperty","property":"key1","value":"value1"}` | `TagChange.setProperty("key1", "value1")`  | `TagChange.set_property("key1", "value1")`   |
+| Remove a property  | `{"@type":"removeProperty","property":"key1"}`               | `TagChange.removeProperty("key1")`         | `TagChange.remove_property("key1")`          |
+| Add allowed values | `{"@type":"addAllowedValues","values":["risk","ml"]}`        | `TagChange.addAllowedValues("risk", "ml")` | `TagChange.add_allowed_values("risk", "ml")` |
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -309,9 +363,17 @@ its columns is being renamed, and check the column's tags after the rename.
 
 ### Assign and Remove Tag Values
 
-Tag values are updated as pairs of tag name and value. Adding a pair preserves the tag's other
-values; removing a pair removes only that value. Omit `value` to represent an assignment without a
-value. The REST operation uses the v2 media type for the request body.
+Adding a tag without a value when the object already carries values succeeds and preserves
+those values, even when the tag requires assignment values. This is a successful no-op in both
+the v1 tag-name API and the v2 tag-value API; it bypasses the v1 duplicate-assignment check for this
+case. Duplicate valueless assignments keep their existing v1 conflict behavior. Adding a value
+to an assignment without a value converts it into a valued assignment.
+
+Tag values are updated as pairs of tag name and value. For a tag with `multiValue=true`, adding a
+pair preserves the tag's other values. In default single-value mode, adding a new value replaces the
+old values; replaying an existing pair is a no-op. Removing a pair removes only that value in either
+mode. Omit `value` to represent an assignment without a value. The multi-value examples below assume
+the tag has `multiValue=true`. The REST operation uses the v2 media type for the request body.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

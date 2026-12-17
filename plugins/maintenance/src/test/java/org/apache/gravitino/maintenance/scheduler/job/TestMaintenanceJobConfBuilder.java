@@ -84,6 +84,14 @@ class TestMaintenanceJobConfBuilder {
     Assertions.assertEquals("sort", conf.get("strategy"));
     Assertions.assertEquals("id ASC NULLS LAST", conf.get("sort_order"));
     Assertions.assertTrue(conf.get("options").contains("min-input-files"));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
+                    + "\""));
     Assertions.assertNull(conf.get("where_clause"));
     Assertions.assertFalse(conf.containsKey("catalog_type"));
     Assertions.assertTrue(
@@ -156,6 +164,14 @@ class TestMaintenanceJobConfBuilder {
         conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.type\":\"rest\""));
     Assertions.assertFalse(
         conf.get("spark_conf").contains("spark.sql.catalog.iceberg.spark.executor.memory"));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
+                    + "\""));
   }
 
   @Test

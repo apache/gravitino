@@ -19,9 +19,12 @@
 package org.apache.gravitino.semantic;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Optional;
 import org.apache.gravitino.NameIdentifier;
 import org.junit.jupiter.api.Test;
 
@@ -48,6 +51,24 @@ public class TestSemanticModelChange {
     assertEquals("analytics", setProperty.getValue());
     assertEquals("owner", removeProperty.getProperty());
     assertEquals(definition, replaceDefinition.getDefinition());
+  }
+
+  @Test
+  public void testRenameWithTargetSchema() {
+    SemanticModelChange.RenameSemanticModel plain =
+        (SemanticModelChange.RenameSemanticModel) SemanticModelChange.rename("new_name");
+    SemanticModelChange.RenameSemanticModel move =
+        (SemanticModelChange.RenameSemanticModel) SemanticModelChange.rename("new_name", "curated");
+
+    assertEquals(Optional.empty(), plain.getNewSchemaName());
+    assertEquals(Optional.of("curated"), move.getNewSchemaName());
+    assertEquals(plain, SemanticModelChange.rename("new_name", null));
+    assertNotEquals(plain, move);
+    assertEquals(move, SemanticModelChange.rename("new_name", "curated"));
+    assertEquals(move.hashCode(), SemanticModelChange.rename("new_name", "curated").hashCode());
+    assertTrue(move.toString().contains("curated"));
+    assertThrows(IllegalArgumentException.class, () -> SemanticModelChange.rename("new_name", " "));
+    assertThrows(IllegalArgumentException.class, () -> SemanticModelChange.rename(" ", "curated"));
   }
 
   @Test

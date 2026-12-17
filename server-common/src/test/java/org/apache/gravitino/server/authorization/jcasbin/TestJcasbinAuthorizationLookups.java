@@ -29,10 +29,9 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
-import javax.annotation.Nullable;
-import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -44,13 +43,11 @@ import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
-import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.server.authorization.MetadataIdConverter;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.po.auth.OwnerInfo;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
-import org.apache.gravitino.tag.TagAssignmentAuthorization;
 import org.apache.gravitino.utils.ThrowableFunction;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -95,41 +92,6 @@ public class TestJcasbinAuthorizationLookups {
   }
 
   @Test
-  void testScopedSchemaAncestorIdentity() {
-    MetadataObject schema = MetadataObjects.parse("cat1.outer", MetadataObject.Type.SCHEMA);
-    NameIdentifier schemaIdentifier = NameIdentifier.of("ml1", "cat1", "outer");
-    CountingCache<String, Long> metadataIdCache = new CountingCache<>(100L);
-    JcasbinAuthorizationLookups lookups =
-        new JcasbinAuthorizationLookups(metadataIdCache, new CountingCache<>());
-    CatalogManager catalogs = mock(CatalogManager.class);
-    BaseCatalog<?> catalog = mock(BaseCatalog.class);
-    when(catalog.capability()).thenReturn(Capability.DEFAULT);
-    doAnswer(
-            invocation -> {
-              ThrowableFunction<BaseCatalog<?>, Object> operation = invocation.getArgument(1);
-              return operation.apply(catalog);
-            })
-        .when(catalogs)
-        .doWithCatalog(any(), any());
-    GravitinoEnv env = mock(GravitinoEnv.class);
-    when(env.catalogManager()).thenReturn(catalogs);
-    try (MockedStatic<GravitinoEnv> envMock = mockStatic(GravitinoEnv.class);
-        TagAssignmentAuthorization scope = TagAssignmentAuthorization.open()) {
-      envMock.when(GravitinoEnv::getInstance).thenReturn(env);
-      TagAssignmentAuthorization.recordTarget(
-          NameIdentifier.of("ml1", "cat1", "outer:inner"), Entity.EntityType.SCHEMA, null);
-      TagAssignmentAuthorization.recordSchemaAncestor(
-          schemaIdentifier, new NamespacedEntityId(100L, 1L, 2L));
-      Assertions.assertEquals(
-          Optional.of(100L),
-          lookups.resolveMetadataId(schema, "ml1", new AuthorizationRequestContext()));
-      assertScopedSchemaLookupFails(
-          lookups, schema, schemaIdentifier, new NamespacedEntityId(101L, 1L, 2L));
-      assertScopedSchemaLookupFails(lookups, schema, schemaIdentifier, null);
-    }
-  }
-
-  @Test
   void testResolveMetadataIdUsesAtomicSharedCacheAndRequestDedup() {
     MetadataObject catalog = MetadataObjects.of(Arrays.asList("cat1"), MetadataObject.Type.CATALOG);
     CountingCache<String, Long> metadataIdCache = new CountingCache<>(100L);
@@ -146,6 +108,45 @@ public class TestJcasbinAuthorizationLookups {
     Assertions.assertEquals(1, metadataIdCache.getCount);
     Assertions.assertEquals(0, metadataIdCache.getIfPresentCount);
     Assertions.assertEquals(0, metadataIdCache.putCount);
+  }
+
+  @Test
+  void testFencedTargetUsesItsResolvedIdWithoutChangingSharedNameResolution() {
+    MetadataObject catalog = MetadataObjects.of(null, "cat", MetadataObject.Type.CATALOG);
+    CountingCache<String, Long> sharedIds = new CountingCache<>(100L);
+    JcasbinAuthorizationLookups lookups =
+        new JcasbinAuthorizationLookups(sharedIds, new CountingCache<>());
+    AuthorizationRequestContext fenced =
+        new AuthorizationRequestContext("lake", Map.of(catalog, Optional.of(200L))::get);
+    Assertions.assertEquals(
+        Optional.of(200L), lookups.resolveTargetId(catalog, "lake", fenced).metadataId());
+    Assertions.assertEquals(0, sharedIds.getCount);
+    // Loading role policies resolves the role's own securable objects independently.
+    Assertions.assertEquals(Optional.of(100L), lookups.resolveMetadataId(catalog, "lake", fenced));
+    Assertions.assertEquals(
+        Optional.of(100L), lookups.resolveTargetId(catalog, "other", fenced).metadataId());
+    Assertions.assertEquals(
+        Optional.of(100L),
+        lookups.resolveMetadataId(catalog, "lake", new AuthorizationRequestContext()));
+  }
+
+  @Test
+  void testLoadedDomainIdIsScopedToTheRequestTargetAndMetalake() {
+    MetadataObject domain = MetadataObjects.of(null, "Sales", MetadataObject.Type.DOMAIN);
+    CountingCache<String, Long> sharedIds = new CountingCache<>(100L);
+    JcasbinAuthorizationLookups lookups =
+        new JcasbinAuthorizationLookups(sharedIds, new CountingCache<>());
+    AuthorizationRequestContext context = new AuthorizationRequestContext();
+    context.rememberTargetId("lake", domain, 200L);
+    Assertions.assertEquals(
+        Optional.of(200L), lookups.resolveTargetId(domain, "lake", context).metadataId());
+    Assertions.assertEquals(0, sharedIds.getCount);
+    Assertions.assertEquals(
+        Optional.of(100L), lookups.resolveTargetId(domain, "other", context).metadataId());
+    Assertions.assertEquals(Optional.of(100L), lookups.resolveMetadataId(domain, "lake", context));
+    Assertions.assertEquals(
+        Optional.of(100L),
+        lookups.resolveTargetId(domain, "lake", new AuthorizationRequestContext()).metadataId());
   }
 
   @Test
@@ -287,22 +288,6 @@ public class TestJcasbinAuthorizationLookups {
     }
 
     verify(ownerMetaMapper, times(1)).selectOwnerByMetadataObjectIdAndType(100L, "TABLE");
-  }
-
-  private static void assertScopedSchemaLookupFails(
-      JcasbinAuthorizationLookups lookups,
-      MetadataObject schema,
-      NameIdentifier schemaIdentifier,
-      @Nullable NamespacedEntityId recordedAncestor) {
-    try (TagAssignmentAuthorization nested = TagAssignmentAuthorization.open()) {
-      TagAssignmentAuthorization.recordTarget(
-          NameIdentifier.of("ml1", "cat1", "outer:inner"), Entity.EntityType.SCHEMA, null);
-      TagAssignmentAuthorization.recordSchemaAncestor(schemaIdentifier, recordedAncestor);
-      JcasbinAuthorizationLookups.MetadataIdResolution resolution =
-          lookups.resolveMetadataIdResult(schema, "ml1", new AuthorizationRequestContext());
-      Assertions.assertEquals(Optional.empty(), resolution.metadataId());
-      Assertions.assertTrue(resolution.normalizationFailed());
-    }
   }
 
   private static class CountingCache<K, V> implements GravitinoCache<K, V> {

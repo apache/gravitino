@@ -19,7 +19,6 @@
 package org.apache.gravitino.server.web.filter;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -33,15 +32,10 @@ import java.lang.reflect.Method;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.core.Response;
@@ -78,7 +72,6 @@ import org.apache.gravitino.dto.responses.TagResponse;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.GroupEntity;
-import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.meta.TableEntity;
@@ -100,7 +93,6 @@ import org.apache.gravitino.storage.relational.EntityChangeLogListener;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
-import org.apache.gravitino.tag.TagAssignmentAuthorization;
 import org.apache.gravitino.tag.TagManager;
 import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -114,46 +106,7 @@ import org.mockito.stubbing.Answer;
 /** Verifies tag assignment authorization against persisted H2 metadata. */
 @Tag("server-tag-assignment-h2-test")
 public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
-  @TestTemplate
-  void testCreatedAccessTagInvalidatesMissingTagAuthorization() throws Throwable {
-    String metalake = "missing_tag_auth_h2";
-    createAndInsertMakeLake(metalake);
-    createAndInsertCatalog(metalake, "catalog");
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    putPolicy(store, metalake, "policy", Policy.BuiltInType.ACCESS_CONTROL, selectContent());
-    UserPrincipal principal = new UserPrincipal("tester");
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides
-          .setPolicyAndTagDispatchers(policies, tags)
-          .set("internalCatalogDispatcher", existingCatalogs());
-      security.mockAuthorizer(MetadataObject.Type.TAG, MetadataObject.Type.CATALOG);
-      TagsAssociateRequest request =
-          new TagsAssociateRequest(new String[] {"created"}, new String[0]);
-      MetadataObjectTagOperations operations =
-          withHttpRequest(new MetadataObjectTagOperations(tags));
-      Response response =
-          invokeRealTagRoute(
-              operations,
-              "associateTagsForObject",
-              metalake,
-              "catalog",
-              "catalog",
-              request,
-              () ->
-                  runAsSecondWriter(
-                      principal,
-                      () -> {
-                        createAndInsertTagEntity("created", "", metalake);
-                        tags.addPolicyForTag(
-                            metalake, "created", "policy", AllValuesSelector.get());
-                      }));
-      assertEquals(409, response.getStatus());
-      assertEquals(0, tags.listMetadataObjectsForTag(metalake, "created").length);
-    }
-  }
+  private static final String READER_ROLE = "reader";
 
   @TestTemplate
   void testPaddedTagNameKeepsMixedRequestBehavior() throws Throwable {
@@ -198,222 +151,10 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                       metalake,
                       new TagsAssociateRequest(new String[0], new String[] {"plain"}))
                   .getStatus());
-          Response replaced =
-              invokeRealTagRoute(
-                  operations,
-                  "associateTagsForObject",
-                  metalake,
-                  "catalog",
-                  "catalog",
-                  request,
-                  () ->
-                      runAsSecondWriter(
-                          principal,
-                          () -> {
-                            assertTrue(tags.deleteTag(metalake, "label"));
-                            createAndInsertTagEntity("label", "", metalake);
-                          }));
-          assertEquals(409, replaced.getStatus());
-          assertEquals(0, tags.listMetadataObjectsForTag(metalake, "plain").length);
         }
       } finally {
         statement.execute("ALTER TABLE tag_meta ALTER COLUMN tag_name VARCHAR(128) NOT NULL");
       }
-    }
-  }
-
-  @TestTemplate
-  void testConcurrentBindingInvalidatesDescriptiveAssignment() throws Throwable {
-    String metalake = "tag_auth_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertCatalog(metalake, "catalog");
-    createAndInsertTagEntity("visible", "", metalake);
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    putPolicy(store, metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, selectContent());
-    UserPrincipal principal = new UserPrincipal("tester");
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides
-          .setPolicyAndTagDispatchers(policies, tags)
-          .set("internalCatalogDispatcher", existingCatalogs());
-      security.mockAuthorizer(MetadataObject.Type.TAG, MetadataObject.Type.CATALOG);
-      TagsAssociateRequest request =
-          new TagsAssociateRequest(new String[] {"visible"}, new String[0]);
-      MetadataObjectTagOperations operations =
-          withHttpRequest(new MetadataObjectTagOperations(tags));
-      Method method = associateTagsMethod();
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, "catalog", "catalog", request},
-              ignored -> {
-                runAsSecondWriter(
-                    principal,
-                    () ->
-                        tags.addPolicyForTag(
-                            metalake, "visible", policyName, AllValuesSelector.get()));
-                return operations.associateTagsForObject(metalake, "catalog", "catalog", request);
-              });
-      Response response = intercept(method, invocation);
-      assertEquals(409, response.getStatus());
-      assertEquals(0, tags.listMetadataObjectsForTag(metalake, "visible").length);
-      assertTrue(hasVisibleBinding(policies, metalake, policyName));
-    }
-  }
-
-  @TestTemplate
-  void testRecreatedAccessTagCannotReusePriorGrant() throws Throwable {
-    String metalake = "tag_auth_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertCatalog(metalake, "catalog");
-    createAndInsertTagEntity("visible", "", metalake);
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    putPolicy(store, metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, selectContent());
-    UserPrincipal principal = new UserPrincipal("tester");
-    AtomicBoolean oldTagGranted = new AtomicBoolean(true);
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides.setPolicyAndTagDispatchers(policies, tags);
-      tags.addPolicyForTag(metalake, "visible", policyName, AllValuesSelector.get());
-      overrides.set("internalCatalogDispatcher", existingCatalogs());
-      GravitinoAuthorizer authorizer =
-          security.mockAuthorizer(MetadataObject.Type.TAG, MetadataObject.Type.CATALOG);
-      when(authorizer.authorize(any(), any(), any(), any(), any()))
-          .thenAnswer(
-              inv ->
-                  oldTagGranted.get()
-                      && ((MetadataObject) inv.getArgument(2)).type() == MetadataObject.Type.TAG
-                      && inv.getArgument(3) == Privilege.Name.APPLY_TAG);
-      when(authorizer.hasMetadataPrivilegePermission(any(), any(), any(), any())).thenReturn(true);
-      TagsAssociateRequest request =
-          new TagsAssociateRequest(new String[] {"visible"}, new String[0]);
-      MetadataObjectTagOperations operations =
-          withHttpRequest(new MetadataObjectTagOperations(tags));
-      Method method = associateTagsMethod();
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, "catalog", "catalog", request},
-              ignored -> {
-                runAsSecondWriter(
-                    principal,
-                    () -> {
-                      assertTrue(tags.deleteTag(metalake, "visible"));
-                      tags.createTag(metalake, "visible", "replacement", Map.of());
-                      tags.addPolicyForTag(
-                          metalake, "visible", policyName, AllValuesSelector.get());
-                      oldTagGranted.set(false);
-                    });
-                return operations.associateTagsForObject(metalake, "catalog", "catalog", request);
-              });
-      Response response = intercept(method, invocation);
-      assertEquals(0, tags.listMetadataObjectsForTag(metalake, "visible").length);
-      assertFalse(oldTagGranted.get());
-      assertEquals(409, response.getStatus(), "replacement must not reuse the old tag grant");
-      assertTrue(hasVisibleBinding(policies, metalake, policyName));
-    }
-  }
-
-  @TestTemplate
-  void testDeletedAuthorizedTagDoesNotPartiallyAssignBatch() throws Throwable {
-    String metalake = "tag_auth_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertCatalog(metalake, "catalog");
-    createAndInsertTagEntity("visible", "", metalake);
-    createAndInsertTagEntity("other", "", metalake);
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    putPolicy(store, metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, selectContent());
-    UserPrincipal principal = new UserPrincipal("tester");
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides
-          .setPolicyAndTagDispatchers(policies, tags)
-          .set("internalCatalogDispatcher", existingCatalogs());
-      security.mockAuthorizer(MetadataObject.Type.TAG, MetadataObject.Type.CATALOG);
-      TagsAssociateRequest request =
-          new TagsAssociateRequest(new String[] {"visible", "other"}, new String[0]);
-      MetadataObjectTagOperations operations =
-          withHttpRequest(new MetadataObjectTagOperations(tags));
-      Method method = associateTagsMethod();
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, "catalog", "catalog", request},
-              ignored -> {
-                runAsSecondWriter(principal, () -> assertTrue(tags.deleteTag(metalake, "visible")));
-                return operations.associateTagsForObject(metalake, "catalog", "catalog", request);
-              });
-      Response response = intercept(method, invocation);
-      assertEquals(0, tags.listMetadataObjectsForTag(metalake, "other").length);
-      assertEquals(
-          409,
-          response.getStatus(),
-          "a disappeared authorized tag must not partially mutate the batch");
-    }
-  }
-
-  @TestTemplate
-  void testRecreatedCatalogCannotReusePriorGrant() throws Throwable {
-    String metalake = "tag_auth_h2";
-    String policyName = "policy";
-    createAndInsertMakeLake(metalake);
-    createAndInsertCatalog(metalake, "catalog");
-    createAndInsertTagEntity("visible", "", metalake);
-    RelationalEntityStore store = newStore();
-    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
-    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
-    putPolicy(store, metalake, policyName, Policy.BuiltInType.ACCESS_CONTROL, selectContent());
-    UserPrincipal principal = new UserPrincipal("tester");
-    AtomicBoolean oldObjectGranted = new AtomicBoolean(true);
-    try (EnvOverride overrides = new EnvOverride();
-        MockedSecurity security = new MockedSecurity(principal)) {
-      overrides.setPolicyAndTagDispatchers(policies, tags);
-      tags.addPolicyForTag(metalake, "visible", policyName, AllValuesSelector.get());
-      overrides.set("internalCatalogDispatcher", existingCatalogs());
-      GravitinoAuthorizer authorizer =
-          security.mockAuthorizer(MetadataObject.Type.TAG, MetadataObject.Type.CATALOG);
-      when(authorizer.authorize(any(), any(), any(), any(), any()))
-          .thenAnswer(
-              inv ->
-                  ((MetadataObject) inv.getArgument(2)).type() == MetadataObject.Type.TAG
-                      && inv.getArgument(3) == Privilege.Name.APPLY_TAG);
-      when(authorizer.hasMetadataPrivilegePermission(any(), any(), any(), any()))
-          .thenAnswer(inv -> oldObjectGranted.get());
-      TagsAssociateRequest request =
-          new TagsAssociateRequest(new String[] {"visible"}, new String[0]);
-      MetadataObjectTagOperations operations =
-          withHttpRequest(new MetadataObjectTagOperations(tags));
-      Method method = associateTagsMethod();
-      MethodInvocation invocation =
-          invocation(
-              method,
-              new Object[] {metalake, "catalog", "catalog", request},
-              ignored -> {
-                runAsSecondWriter(
-                    principal,
-                    () -> {
-                      assertTrue(
-                          store.delete(
-                              NameIdentifier.of(metalake, "catalog"), Entity.EntityType.CATALOG));
-                      createAndInsertCatalog(metalake, "catalog");
-                      oldObjectGranted.set(false);
-                    });
-                return operations.associateTagsForObject(metalake, "catalog", "catalog", request);
-              });
-      Response response = intercept(method, invocation);
-      assertFalse(oldObjectGranted.get());
-      assertEquals(409, response.getStatus(), "replacement must not reuse the old object grant");
-      assertEquals(0, tags.listMetadataObjectsForTag(metalake, "visible").length);
-      assertTrue(hasVisibleBinding(policies, metalake, policyName));
     }
   }
 
@@ -476,9 +217,7 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
             metalake,
             "governanceRole",
             List.of(
-                SecurableObjects.ofCatalog(
-                    "catalog",
-                    List.of(Privileges.UseCatalog.allow(), Privileges.ManageGrants.allow())),
+                SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow())),
                 SecurableObjects.ofSchema(
                     SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow())),
                     "schema",
@@ -502,8 +241,33 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                 columnCatalog,
                 columnSchema,
                 SecurableObjects.ofTable(
-                    columnSchema, "coltable", List.of(Privileges.ManageGrants.allow())),
+                    columnSchema, "coltable", List.of(Privileges.SelectTable.allow())),
                 SecurableObjects.ofTag("visible", List.of(Privileges.ApplyTag.allow()))));
+    long scopedTagId =
+        putRole(
+            store,
+            metalake,
+            "scopedTag",
+            List.of(
+                SecurableObjects.ofTag("visible", List.of(Privileges.ApplyTag.allow())),
+                SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow()))));
+    long broadTagId =
+        putRole(
+            store,
+            metalake,
+            "broadTag",
+            List.of(
+                SecurableObjects.ofMetalake(metalake, List.of(Privileges.ApplyTag.allow())),
+                SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow()))));
+    long tagNoObjectId =
+        putRole(
+            store,
+            metalake,
+            "tagNoObject",
+            List.of(SecurableObjects.ofTag("visible", List.of(Privileges.ApplyTag.allow()))));
+    putUser(store, metalake, "scopedTag", List.of(scopedTagId), List.of("scopedTag"));
+    putUser(store, metalake, "broadTag", List.of(broadTagId), List.of("broadTag"));
+    putUser(store, metalake, "tagNoObject", List.of(tagNoObjectId), List.of("tagNoObject"));
     putUser(
         store,
         metalake,
@@ -513,6 +277,7 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
     putUser(store, metalake, "tableGrant", List.of(tableGrantRoleId), List.of("tableGrant"));
     putUser(store, metalake, "allowed", List.of(roleId), List.of("role"));
     putUser(store, metalake, "governor", List.of(governanceRoleId), List.of("governanceRole"));
+    putUser(store, metalake, "objectOnly", List.of(governanceRoleId), List.of("governanceRole"));
     setOwner(
         metalake, NameIdentifierUtil.ofTag(metalake, "label"), Entity.EntityType.TAG, "governor");
     setOwner(
@@ -576,6 +341,44 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
           200,
           invokeRealTagRoute(operations, "associateTagsForObject", metalake, labelRemove)
               .getStatus());
+      TagsAssociateRequest catalogRemove =
+          new TagsAssociateRequest(new String[0], new String[] {"visible"});
+      TagOperations legacy = withHttpRequest(new TagOperations(tags));
+      Object[] resources = {operations, operations, legacy};
+      String[] methods = {
+        "associateTagsForObject", "associateTagValuesForObject", "associateTagsForObject"
+      };
+      for (boolean enabled : new boolean[] {false, true}) {
+        if (enabled) {
+          policies.enablePolicy(metalake, "policy");
+        }
+        for (int route = 0; route < resources.length; route++) {
+          Object routeAdd = visibleTagRequest(route == 1, true);
+          Object routeRemove = visibleTagRequest(route == 1, false);
+          for (String user : List.of("governor", "scopedTag", "broadTag")) {
+            current.set(new UserPrincipal(user));
+            assertEquals(
+                200,
+                invokeRealTagRoute(resources[route], methods[route], metalake, routeAdd)
+                    .getStatus(),
+                user);
+            assertEquals(1, tags.listMetadataObjectsForTag(metalake, "visible").length);
+            assertEquals(
+                200,
+                invokeRealTagRoute(resources[route], methods[route], metalake, routeRemove)
+                    .getStatus(),
+                user);
+            assertEquals(0, tags.listMetadataObjectsForTag(metalake, "visible").length);
+          }
+        }
+      }
+      current.set(new UserPrincipal("objectOnly"));
+      assertEquals(
+          403, invokeRealTagRoute(operations, "associateTagsForObject", metalake, add).getStatus());
+      current.set(new UserPrincipal("scopedTag").withActiveRoles(ActiveRoles.none()));
+      assertEquals(
+          403, invokeRealTagRoute(operations, "associateTagsForObject", metalake, add).getStatus());
+      current.set(new UserPrincipal("tagNoObject"));
       assertEquals(
           403, invokeRealTagRoute(operations, "associateTagsForObject", metalake, add).getStatus());
       assertEquals(0, tags.listMetadataObjectsForTag(metalake, "visible").length);
@@ -586,8 +389,6 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
       current.set(new UserPrincipal("allowed"));
       assertEquals(
           200, invokeRealTagRoute(operations, "associateTagsForObject", metalake, add).getStatus());
-      TagsAssociateRequest catalogRemove =
-          new TagsAssociateRequest(new String[0], new String[] {"visible"});
       current.set(new UserPrincipal("deniedMetalake"));
       assertEquals(
           403,
@@ -699,7 +500,10 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                 SecurableObjects.ofTag("visible", List.of(Privileges.ApplyTag.allow())),
                 SecurableObjects.ofCatalog(
                     "catalog",
-                    List.of(Privileges.ManageGrants.allow(), Privileges.UseCatalog.allow())),
+                    List.of(
+                        Privileges.ManageGrants.allow(),
+                        Privileges.UseCatalog.allow(),
+                        Privileges.SelectTable.allow())),
                 SecurableObjects.ofSchema(
                     SecurableObjects.ofCatalog("catalog", List.of(Privileges.UseCatalog.allow())),
                     "schema",
@@ -1008,15 +812,6 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
             }
           };
       when(catalog.capability()).thenReturn(quoteAware);
-      ThrowingRunnable mixedCaseAncestorsChecked =
-          () -> {
-            Map<NameIdentifier, Optional<NamespacedEntityId>> ancestors =
-                TagAssignmentAuthorization.checkedSchemaAncestors();
-            assertEquals(
-                List.of(NameIdentifier.of(metalake, "catalog", "MiXeD")),
-                List.copyOf(ancestors.keySet()));
-            assertTrue(ancestors.values().stream().allMatch(Optional::isPresent));
-          };
       String mixedCaseTable = "catalog.\"MiXeD\".\"MiXeDTbl\"";
       assertEquals(
           200,
@@ -1026,8 +821,7 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                   metalake,
                   "table",
                   mixedCaseTable,
-                  nestedAdd,
-                  mixedCaseAncestorsChecked)
+                  nestedAdd)
               .getStatus());
       assertEquals(2, tags.listMetadataObjectsForTag(metalake, "visible").length);
       assertEquals(
@@ -1038,33 +832,15 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                   metalake,
                   "table",
                   mixedCaseTable,
-                  nestedRemove,
-                  mixedCaseAncestorsChecked)
+                  nestedRemove)
               .getStatus());
       assertEquals(1, tags.listMetadataObjectsForTag(metalake, "visible").length);
       when(catalog.capability()).thenReturn(Capability.DEFAULT);
-      ThrowingRunnable nestedAncestorsChecked =
-          () -> {
-            Map<NameIdentifier, Optional<NamespacedEntityId>> ancestors =
-                TagAssignmentAuthorization.checkedSchemaAncestors();
-            assertEquals(
-                List.of(
-                    NameIdentifier.of(metalake, "catalog", "outer"),
-                    NameIdentifier.of(metalake, "catalog", "outer:inner")),
-                List.copyOf(ancestors.keySet()));
-            assertTrue(ancestors.values().stream().allMatch(Optional::isPresent));
-          };
       String nestedTable = "catalog.outer:inner.nested_table";
       assertEquals(
           200,
           invokeRealTagRoute(
-                  operations,
-                  "associateTagsForObject",
-                  metalake,
-                  "table",
-                  nestedTable,
-                  nestedAdd,
-                  nestedAncestorsChecked)
+                  operations, "associateTagsForObject", metalake, "table", nestedTable, nestedAdd)
               .getStatus());
       assertEquals(2, tags.listMetadataObjectsForTag(metalake, "visible").length);
       assertEquals(
@@ -1075,8 +851,7 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                   metalake,
                   "table",
                   nestedTable,
-                  nestedRemove,
-                  nestedAncestorsChecked)
+                  nestedRemove)
               .getStatus());
       assertEquals(1, tags.listMetadataObjectsForTag(metalake, "visible").length);
       assertEquals(
@@ -1223,6 +998,8 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
     RelationalEntityStore store = newStore();
     PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
     TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
+    // Stored before MockedSecurity, which stubs AuthorizationUtils; bound to the tag below.
+    putPolicy(store, metalake, "access", Policy.BuiltInType.ACCESS_CONTROL, selectContent());
     UserPrincipal principal = new UserPrincipal("tester");
     try (EnvOverride overrides = new EnvOverride();
         MockedSecurity security = new MockedSecurity(principal)) {
@@ -1283,7 +1060,6 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                           metalake, "table", "catalog.schema.table2", request)));
       assertEquals(200, catalogOwnerResponse.getStatus());
       assertEquals(2, tags.listMetadataObjectsForTag(metalake, "visible").length);
-      putPolicy(store, metalake, "access", Policy.BuiltInType.ACCESS_CONTROL, selectContent());
       tags.addPolicyForTag(metalake, "visible", "access", AllValuesSelector.get());
       assertEquals(2, tags.listMetadataObjectsForTag(metalake, "visible").length);
       when(authorizer.authorize(any(), any(), any(), eq(Privilege.Name.APPLY_TAG), any()))
@@ -1326,7 +1102,7 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
   }
 
   private static PolicyContent selectContent() {
-    return PolicyContents.accessControl(List.of(Privilege.Name.SELECT_TABLE), List.of("reader"));
+    return PolicyContents.accessControl(List.of(Privilege.Name.SELECT_TABLE), List.of(READER_ROLE));
   }
 
   private static PolicyEntity newPolicy(
@@ -1349,6 +1125,12 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
       Policy.BuiltInType type,
       PolicyContent content)
       throws IOException {
+    if (type == Policy.BuiltInType.ACCESS_CONTROL
+        && !store.exists(
+            AuthorizationUtils.ofRole(metalake, READER_ROLE), Entity.EntityType.ROLE)) {
+      // An access control policy must name an existing role.
+      putRole(store, metalake, READER_ROLE, List.of());
+    }
     PolicyEntity policy = newPolicy(metalake, name, type, content);
     store.put(policy, false);
     return policy;
@@ -1492,18 +1274,6 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
   private static Response invokeRealTagRoute(
       Object resource, String name, String metalake, String type, String fullName, Object request)
       throws Throwable {
-    return invokeRealTagRoute(resource, name, metalake, type, fullName, request, () -> {});
-  }
-
-  private static Response invokeRealTagRoute(
-      Object resource,
-      String name,
-      String metalake,
-      String type,
-      String fullName,
-      Object request,
-      ThrowingRunnable beforeProceed)
-      throws Throwable {
     Method method =
         resource
             .getClass()
@@ -1512,44 +1282,8 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
         invocation(
             method,
             new Object[] {metalake, type, fullName, request},
-            i -> {
-              beforeProceed.run();
-              return method.invoke(resource, metalake, type, fullName, request);
-            });
+            ignored -> method.invoke(resource, metalake, type, fullName, request));
     return intercept(method, invocation);
-  }
-
-  private static void runAsSecondWriter(UserPrincipal principal, ThrowingRunnable action)
-      throws Exception {
-    ExecutorService writer = Executors.newSingleThreadExecutor();
-    try {
-      writer
-          .submit(
-              () -> {
-                try (MockedStatic<PrincipalUtils> writerPrincipal =
-                    mockStatic(PrincipalUtils.class)) {
-                  writerPrincipal.when(PrincipalUtils::getCurrentPrincipal).thenReturn(principal);
-                  writerPrincipal
-                      .when(PrincipalUtils::getCurrentUserName)
-                      .thenReturn(principal.getName());
-                  action.run();
-                }
-                return null;
-              })
-          .get(10, TimeUnit.SECONDS);
-    } finally {
-      writer.shutdownNow();
-    }
-  }
-
-  private boolean hasVisibleBinding(PolicyManager manager, String metalake, String policy) {
-    return Arrays.stream(manager.listTagAssociationsForPolicy(metalake, policy))
-        .anyMatch(relation -> relation.targetEntity().name().equals("visible"));
-  }
-
-  @FunctionalInterface
-  private interface ThrowingRunnable {
-    void run() throws Exception;
   }
 
   /** Overrides {@link GravitinoEnv} fields and restores their original values on close. */

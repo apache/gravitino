@@ -131,12 +131,17 @@ public class SemanticModelMetaSQLProviderFactory {
     return getProvider().updateSemanticModelMeta(newSemanticModelPO, oldSemanticModelPO);
   }
 
-  /** Provides SQL for soft-deleting a Semantic Model identity by stable ID and observed name. */
+  /**
+   * Provides SQL for soft-deleting a Semantic Model identity by stable ID, observed name, and
+   * observed schema.
+   */
   public static String softDeleteSemanticModelMetasBySemanticModelId(
       @Param("semanticModelId") Long semanticModelId,
-      @Param("semanticModelName") String semanticModelName) {
+      @Param("semanticModelName") String semanticModelName,
+      @Param("schemaId") Long schemaId) {
     return getProvider()
-        .softDeleteSemanticModelMetasBySemanticModelId(semanticModelId, semanticModelName);
+        .softDeleteSemanticModelMetasBySemanticModelId(
+            semanticModelId, semanticModelName, schemaId);
   }
 
   /** Provides SQL for soft-deleting Semantic Model identities by metalake ID. */

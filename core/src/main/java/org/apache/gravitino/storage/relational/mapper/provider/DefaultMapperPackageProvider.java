@@ -20,7 +20,9 @@ package org.apache.gravitino.storage.relational.mapper.provider;
 
 import com.google.common.collect.ImmutableList;
 import java.util.List;
+import org.apache.gravitino.storage.relational.mapper.ArticleSummaryMapper;
 import org.apache.gravitino.storage.relational.mapper.CatalogMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.DomainMemberMapper;
 import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.DomainRelMapper;
 import org.apache.gravitino.storage.relational.mapper.EntityChangeLogMapper;
@@ -28,15 +30,22 @@ import org.apache.gravitino.storage.relational.mapper.FilesetMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.FilesetVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.FunctionMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.FunctionVersionMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermBindingMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermDomainRelMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRelMapper;
+import org.apache.gravitino.storage.relational.mapper.GlossaryTermRevisionMapper;
 import org.apache.gravitino.storage.relational.mapper.GroupMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.GroupRoleRelMapper;
 import org.apache.gravitino.storage.relational.mapper.JobMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.JobTemplateMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.KnowledgeBaseArticleMapper;
 import org.apache.gravitino.storage.relational.mapper.LiveEndpointMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelVersionAliasRelMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelVersionMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.OntologyMapper;
 import org.apache.gravitino.storage.relational.mapper.OrphanedMetadataObjectRelationMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyMetaMapper;
@@ -69,6 +78,7 @@ public class DefaultMapperPackageProvider implements MapperPackageProvider {
   public List<Class<?>> getMapperClasses() {
     return ImmutableList.of(
         CatalogMetaMapper.class,
+        DomainMemberMapper.class,
         DomainMetaMapper.class,
         DomainRelMapper.class,
         EntityChangeLogMapper.class,
@@ -95,6 +105,7 @@ public class DefaultMapperPackageProvider implements MapperPackageProvider {
         SchemaMetaMapper.class,
         SecurableObjectMapper.class,
         SemanticModelMetaMapper.class,
+        OntologyMapper.class,
         SemanticModelMetricMapper.class,
         SemanticModelSourceMapper.class,
         SemanticModelVersionInfoMapper.class,
@@ -103,6 +114,13 @@ public class DefaultMapperPackageProvider implements MapperPackageProvider {
         TableMetaMapper.class,
         TagMetadataObjectRelMapper.class,
         TagMetaMapper.class,
+        GlossaryTermMetaMapper.class,
+        GlossaryTermRevisionMapper.class,
+        GlossaryTermRelMapper.class,
+        GlossaryTermDomainRelMapper.class,
+        GlossaryTermBindingMapper.class,
+        ArticleSummaryMapper.class,
+        KnowledgeBaseArticleMapper.class,
         TopicMetaMapper.class,
         UserMetaMapper.class,
         UserRoleRelMapper.class,

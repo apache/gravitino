@@ -34,11 +34,19 @@ public class GravitinoSparkConfig {
       GRAVITINO_PREFIX + "enableIcebergSupport";
   public static final String GRAVITINO_ENABLE_PAIMON_SUPPORT =
       GRAVITINO_PREFIX + "enablePaimonSupport";
+
   /** Enables the specialized, read-only Apache Doris Spark catalog path. */
   public static final String GRAVITINO_ENABLE_DORIS_SUPPORT =
       GRAVITINO_PREFIX + "enableDorisSupport";
 
   public static final String GRAVITINO_CLIENT_CONFIG_PREFIX = GRAVITINO_PREFIX + "client.";
+
+  /** Suffix identifying custom HTTP headers in the client configuration. */
+  public static final String GRAVITINO_CLIENT_REQUEST_HEADER_SUFFIX = "request.header.";
+
+  /** Prefix for custom HTTP headers sent to the Gravitino server. */
+  public static final String GRAVITINO_CLIENT_REQUEST_HEADER_PREFIX =
+      GRAVITINO_CLIENT_CONFIG_PREFIX + GRAVITINO_CLIENT_REQUEST_HEADER_SUFFIX;
 
   /**
    * Manually overrides the Gravitino Iceberg REST server endpoint that hive/jdbc backed

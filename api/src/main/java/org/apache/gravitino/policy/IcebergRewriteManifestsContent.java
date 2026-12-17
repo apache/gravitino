@@ -33,39 +33,52 @@ import org.apache.gravitino.MetadataObject;
 public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyContent {
   /** Property key for strategy type. */
   public static final String STRATEGY_TYPE_KEY = "strategy.type";
+
   /** Property key for the job template. */
   public static final String JOB_TEMPLATE_NAME_KEY = "job.template-name";
+
   /** Rule key for the trigger expression. */
   public static final String TRIGGER_EXPR_KEY = "trigger-expr";
+
   /** Strategy type for manifest rewriting. */
   public static final String STRATEGY_TYPE_VALUE = "iceberg-rewrite-manifests";
+
   /** Built-in rewrite job template. */
   public static final String JOB_TEMPLATE_NAME_VALUE = "builtin-iceberg-rewrite-manifests";
+
   /**
    * Rule key for the inclusive manifest-count trigger. Aligns with Iceberg's {@code
    * commit.manifest.min-count-to-merge} default.
    */
   public static final String MANIFEST_COUNT_THRESHOLD = "manifest_count_threshold";
+
   /** Default inclusive manifest-count trigger ({@code commit.manifest.min-count-to-merge}). */
   public static final long DEFAULT_MANIFEST_COUNT_THRESHOLD = 100L;
+
   /** S0 metric: total manifest count (TMS / in-job gate). */
   public static final String MANIFEST_NUMBER_METRIC = "custom-manifest-number";
+
   /** S0 metric: average manifest size in bytes (collected for observability). */
   public static final String AVG_MANIFEST_SIZE_METRIC = "custom-avg-manifest-size";
+
   /** S1 metric: manifests rewritten by the procedure. */
   public static final String REWRITTEN_MANIFEST_NUMBER_METRIC = "custom-rewritten-manifest-number";
+
   /**
    * Observability field: Iceberg partition-spec id used for before/after metrics. Omitted when the
    * resolved spec is unpartitioned.
    */
   public static final String MANIFEST_SPEC_ID_METRIC = "custom-manifest-spec-id";
+
   /**
    * Observability field: human-readable partition-spec summary for the resolved id. Omitted when
    * the resolved spec is unpartitioned.
    */
   public static final String MANIFEST_PARTITION_SPEC_METRIC = "custom-manifest-partition-spec";
+
   /** Rule key for the requested partition spec ID; omission selects Iceberg's current default. */
   public static final String SPEC_ID = "spec_id";
+
   /** Rule key for caching option, or null for the Iceberg default. */
   public static final String USE_CACHING = "use_caching";
 

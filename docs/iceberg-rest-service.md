@@ -116,8 +116,21 @@ The server-level `gravitino.fetchFile.blockUnsafeRemoteUri` configuration contro
 These settings apply only to `gravitino.conf`.
 Do not add them to the standalone server configuration.
 
-The auxiliary service name and all Iceberg REST configuration keys remain the same when using the
-experimental dependencies. Only select the experimental classpath:
+Binary packages omit the experimental Iceberg service by default. To use it, build Gravitino
+from source with `-PincludeExperimentalIceberg=true`. See [Build Gravitino](./how-to-build.md)
+for prerequisites and build instructions:
+
+```shell
+./gradlew compileDistribution -PincludeExperimentalIceberg=true -x test
+```
+
+The resulting `distribution/package/iceberg-rest-server-experiment` directory contains the
+experimental service and its matching runtime dependencies.
+
+The Gravitino Docker image enables `includeExperimentalIceberg` automatically. Packages built
+with this flag include the experimental runtime and its licensing and attribution in LICENSE and
+NOTICE. Select the experimental classpath; the auxiliary service name and all Iceberg REST
+configuration keys remain the same:
 
 ```properties
 gravitino.auxService.names = iceberg-rest
@@ -128,28 +141,30 @@ The selected directory is prepended to the Iceberg REST auxiliary service classp
 the regular and experimental directories can be active at a time. The selection takes effect when
 Iceberg classes are absent from the Gravitino server's base classpath; the binary distribution is
 packaged this way. The service logs the loaded Iceberg version and code source during startup so
-the effective runtime can be verified. The experimental directory uses the Datastrato Iceberg
-distribution published under the `com.datastrato` Maven group. Its version is pinned by
+the effective runtime can be verified. The optional Datastrato Experimental Iceberg runtime is a
+fork of Apache Iceberg with read restrictions, published under the `com.datastrato` Maven group.
+It is not an official Apache Iceberg release. Its version is pinned by
 `datastrato-iceberg` in `gradle/libs.versions.toml`, independently of the regular Iceberg version.
 
 #### HTTP Server
 
-| Configuration item                               | Description                                                                                                                                                                                   | Default value                                                                | Required |
-|--------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------|----------|
-| `gravitino.iceberg-rest.host`                    | The host of the Gravitino Iceberg REST catalog service.                                                                                                                                       | `0.0.0.0`                                                                    | No       |
-| `gravitino.iceberg-rest.httpPort`                | The port of the Gravitino Iceberg REST catalog service.                                                                                                                                       | `9001`                                                                       | No       |
-| `gravitino.iceberg-rest.minThreads`              | The minimum number of threads in the thread pool used by the Jetty web server. `minThreads` is 8 if the value is less than 8.                                                                 | `Math.max(Math.min(Runtime.getRuntime().availableProcessors() * 2, 100), 8)` | No       |
-| `gravitino.iceberg-rest.maxThreads`              | The maximum number of threads in the thread pool used by the Jetty web server. `maxThreads` is 8 if the value is less than 8, and `maxThreads` must be greater than or equal to `minThreads`. | `Math.max(Runtime.getRuntime().availableProcessors() * 4, 400)`              | No       |
-| `gravitino.iceberg-rest.threadPoolWorkQueueSize` | The size of the queue in the thread pool used by Gravitino Iceberg REST catalog service.                                                                                                      | `100`                                                                        | No       |
-| `gravitino.iceberg-rest.stopTimeout`             | The amount of time in ms for the Gravitino Iceberg REST catalog service to stop gracefully. For more information, see `org.eclipse.jetty.server.Server#setStopTimeout`.                       | `30000`                                                                      | No       |
-| `gravitino.iceberg-rest.idleTimeout`             | The timeout in ms of idle connections.                                                                                                                                                        | `30000`                                                                      | No       |
-| `gravitino.iceberg-rest.requestHeaderSize`       | The maximum size of an HTTP request.                                                                                                                                                          | `131072`                                                                     | No       |
-| `gravitino.iceberg-rest.responseHeaderSize`      | The maximum size of an HTTP response.                                                                                                                                                         | `131072`                                                                     | No       |
-| `gravitino.iceberg-rest.includeErrorStackTrace`  | Whether error responses include server-side stack traces. Set this to `false` in new deployments because responses can expose internal implementation details.                                | `true`                                                                       | No       |
-| `gravitino.iceberg-rest.metrics.enabled`         | Whether standalone mode serves metrics endpoints. Ignored in auxiliary mode; use the Gravitino server endpoint there. Enable only on a trusted network.                                       | `false`                                                                      | No       |
-| `gravitino.iceberg-rest.customFilters`           | Comma-separated list of filter class names to apply to the APIs.                                                                                                                              | (none)                                                                       | No       |
-| `gravitino.iceberg-rest.trustedProxies`          | Comma-separated list of IP addresses or CIDR blocks of reverse proxies whose `X-Forwarded-For` header is trusted when recording the client address in audit events.                           | (none)                                                                       | No       |
-| `gravitino.iceberg-rest.advertised-uri`          | The public endpoint reported to clients that discover the service through the Gravitino server. Must be an absolute `http`/`https` URI with a host and no query or fragment.                  | (none)                                                                       | No       |
+| Configuration item                                 | Description                                                                                                                                                                                              | Default value                                                                  | Required   |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ---------- |
+| `gravitino.iceberg-rest.host`                      | The host of the Gravitino Iceberg REST catalog service.                                                                                                                                                  | `0.0.0.0`                                                                      | No         |
+| `gravitino.iceberg-rest.httpPort`                  | The port of the Gravitino Iceberg REST catalog service.                                                                                                                                                  | `9001`                                                                         | No         |
+| `gravitino.iceberg-rest.minThreads`                | The minimum number of threads in the thread pool used by the Jetty web server. `minThreads` is 8 if the value is less than 8.                                                                            | `Math.max(Math.min(Runtime.getRuntime().availableProcessors() * 2, 100), 8)`   | No         |
+| `gravitino.iceberg-rest.maxThreads`                | The maximum number of threads in the thread pool used by the Jetty web server. `maxThreads` is 8 if the value is less than 8, and `maxThreads` must be greater than or equal to `minThreads`.            | `Math.max(Runtime.getRuntime().availableProcessors() * 4, 400)`                | No         |
+| `gravitino.iceberg-rest.threadPoolWorkQueueSize`   | The size of the queue in the thread pool used by Gravitino Iceberg REST catalog service.                                                                                                                 | `100`                                                                          | No         |
+| `gravitino.iceberg-rest.stopTimeout`               | The amount of time in ms for the Gravitino Iceberg REST catalog service to stop gracefully. For more information, see `org.eclipse.jetty.server.Server#setStopTimeout`.                                  | `30000`                                                                        | No         |
+| `gravitino.iceberg-rest.idleTimeout`               | The timeout in ms of idle connections.                                                                                                                                                                   | `30000`                                                                        | No         |
+| `gravitino.iceberg-rest.requestHeaderSize`         | The maximum size of an HTTP request.                                                                                                                                                                     | `131072`                                                                       | No         |
+| `gravitino.iceberg-rest.responseHeaderSize`        | The maximum size of an HTTP response.                                                                                                                                                                    | `131072`                                                                       | No         |
+| `gravitino.iceberg-rest.includeErrorStackTrace`    | Whether error responses include server-side stack traces. Set this to `false` in new deployments because responses can expose internal implementation details.                                           | `true`                                                                         | No         |
+| `gravitino.iceberg-rest.metrics.enabled`           | Whether standalone mode serves metrics endpoints. Ignored in auxiliary mode; use the Gravitino server endpoint there. Enable only on a trusted network.                                                  | `false`                                                                        | No         |
+| `gravitino.iceberg-rest.customFilters`             | Comma-separated list of filter class names to apply to the APIs.                                                                                                                                         | (none)                                                                         | No         |
+| `gravitino.iceberg-rest.trustedProxies`            | Comma-separated list of IP addresses or CIDR blocks of reverse proxies whose `X-Forwarded-For` header is trusted when recording the client address in audit events.                                      | (none)                                                                         | No         |
+| `gravitino.iceberg-rest.requestHeaderAllowlist`    | Comma-separated HTTP header names to capture in request MDC and audit events; sensitive names are rejected. See [request correlation headers](./gravitino-server-config.md#request-correlation-headers). | (none)                                                                         | No         |
+| `gravitino.iceberg-rest.advertised-uri`            | The public endpoint reported to clients that discover the service through the Gravitino server. Must be an absolute `http`/`https` URI with a host and no query or fragment.                             | (none)                                                                         | No         |
 
 The filter in `customFilters` should be a standard javax servlet filter.
 Specify filter parameters by setting configuration entries in the style `gravitino.iceberg-rest.<class name of filter>.param.<param name>=<value>`.
@@ -203,7 +218,7 @@ Limitations:
 
 - Request identity covers the HTTP method, path, and query parameters. It does **not** compare request bodies or behavior-changing headers such as `X-Iceberg-Access-Delegation`. Reusing a key on the same URL with a changed body or header replays the first response; it does not apply the changed request. Always generate a new key for a different logical operation. Request validation runs before replay, so a retry with an invalid body can return `400 Bad Request` even if the key already has a stored success.
 - Replay preserves the status and JSON body but omits response headers such as `ETag`. Load the table again if the client needs its current ETag.
-- The catalog mutation and response persistence are not one transaction. A crash, serialization failure, lost reservation, or post-commit failure can leave a successful mutation without a replayable response. When saving a terminal response fails, the manager keeps any existing reservation until expiry and returns the original mutation response. Retries receive `409` with `Retry-After` while an unfinalized reservation remains. Expiry, eviction, or a released reservation can still permit re-execution. Claim fencing protects replacement records, but cannot undo or fence catalog side effects.
+- The catalog mutation and response persistence are not one transaction. A crash, serialization failure, lost reservation, or post-commit failure can leave a successful mutation without a replayable response. When saving a terminal response fails, the manager keeps any existing reservation until expiry and returns the original mutation response. Retries receive `409` with `Retry-After` while an unfinalized reservation remains. Expiry, eviction, or a released reservation treats the key as never seen and can permit re-execution.
 - The in-memory store reclaims expired entries through Caffeine. The JDBC store schedules bounded cleanup as described below. Custom stores must enforce expiry on reads/reservations and arrange their own cleanup.
 
 :::caution
@@ -234,9 +249,9 @@ database lock contention. Close the store when stopping the service to shut down
 
 Initialize a new database with the 2.0.0 schema or apply the 1.3.0-to-2.0.0 upgrade before selecting
 `jdbc`. An existing development 2.0.0 database created before this table was added must also apply
-the `iceberg_idempotency_meta` and `iceberg_idempotency_generation_meta` tables and the expiry index
-from the matching database's schema script. Store initialization fails if either table is missing.
-These tables are additive and do not modify catalog metadata.
+the `iceberg_idempotency_meta` table and the expiry index from the matching database's schema
+script. Store initialization fails if `iceberg_idempotency_meta` is missing. The table is additive
+and does not modify catalog metadata.
 
 When switching from an earlier development build that used `iceberg_idempotency_key_meta` or
 `query_digest`, drain in-flight mutations and let existing reuse windows expire before changing
@@ -245,15 +260,13 @@ current `request_uri` column uses `MEDIUMTEXT` to accommodate long request targe
 
 The store interface and record type are in `org.apache.gravitino.iceberg.service.idempotency` in
 the Iceberg REST server JAR. Rebuild custom stores from earlier development versions against this
-package and update `reserve` to return the store's fencing token, or an empty result for a
-duplicate key. If an earlier configuration names the built-in in-memory store by its old class
-name, use the `in-memory` alias.
+package and update `reserve` to return whether the key was acquired. If an earlier configuration
+names the built-in in-memory store by its old class name, use the `in-memory` alias.
 
-Reservations are atomic across replicas. The database assigns a new generation even when the
-previous reservation for the same key was released or purged. Finalization and release match that
-generation to protect a newer reservation from an old request. The table stores the HTTP method
-separately from `request_uri`, which contains the encoded path followed by the sorted, encoded
-query string when present.
+Reservations are atomic across replicas. After release or purge, the same key is treated as never
+seen and reserved again, matching common HTTP `Idempotency-Key` stores. Clients SHOULD NOT reuse a
+key after the advertised lifetime. The table stores the HTTP method separately from `request_uri`,
+which contains the encoded path followed by the sorted, encoded query string when present.
 
 Expiry is enforced on reads, finalization, and reservation attempts;
 reusing an expired key does not depend on the cleanup schedule. Each cleanup pass deletes at most
@@ -298,8 +311,8 @@ validity because expiry is checked on access.
 
 Durable storage does not make catalog mutations and response persistence one transaction. Failed
 response persistence leaves any reservation in place until expiry, but cannot recover a missing
-response after a crash. Claim fencing protects idempotency records, not external catalog side
-effects. A request running beyond its reuse window can overlap a retry.
+response after a crash. Idempotency records do not fence catalog side effects. A request running
+beyond its reuse window can overlap a retry.
 
 ### Catalog Backend Configuration
 
@@ -634,7 +647,9 @@ Omit `iceberg.rest-catalog.session=NONE` because `NONE` is the default value.
 
 #### HTTPS
 
-Refer to [HTTPS Configuration](./security/how-to-use-https.md#apache-iceberg-rest-service-configuration) for how to enable HTTPS for Gravitino Iceberg REST server.
+Refer to [HTTPS Configuration](./security/how-to-use-https.md#configuration) to enable HTTPS for the
+Gravitino Iceberg REST server. For engine-side trust stores and client certificates, see
+[Iceberg REST Clients and Mutual TLS](./security/how-to-use-https.md#iceberg-rest-clients-and-mutual-tls).
 
 #### Backend Authentication
 

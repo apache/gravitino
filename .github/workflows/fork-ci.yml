@@ -269,7 +269,8 @@ jobs:
   fail_fast:
     name: Stop on first failure
     needs: eligibility
-    if: needs.eligibility.outputs.valid == 'true'
+    # Upstream post-merge pushes rarely fail, so the watcher would mostly idle there.
+    if: needs.eligibility.outputs.valid == 'true' && (github.repository != 'apache/gravitino' || github.event_name != 'push')
     # Not ubuntu-slim: it limits jobs to 15 minutes, and this job lasts as long as the slowest suite.
     runs-on: ubuntu-latest
     timeout-minutes: 360

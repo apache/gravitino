@@ -184,6 +184,12 @@ license: "This software is licensed under the Apache License version 2."
 
 - A software package containing the compiled executables for distribution and deployment.
 
+## Business Glossary
+
+- A metalake-scoped collection of governed business terms that can be organized by domains, linked
+  into hierarchies, and bound to metadata assets and semantic model metrics. See
+  [Business Glossary](./business-glossary.md).
+
 ## Catalog
 
 - A collection of metadata from a specific metadata source.
@@ -458,5 +464,3 @@ license: "This software is licensed under the Apache License version 2."
 ## Web UI
 
 - A graphical interface accessible through a web browser.
-
-

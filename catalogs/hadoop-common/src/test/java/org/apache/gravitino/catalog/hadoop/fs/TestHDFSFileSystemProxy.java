@@ -58,6 +58,8 @@ import java.nio.file.LinkOption;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -548,28 +550,39 @@ public class TestHDFSFileSystemProxy {
     boolean lockable = lockedDir.setWritable(false) && !lockedDir.canWrite();
     lockedDir.setWritable(true);
     assumeTrue(lockable, "a directory without write permission does not stop root");
+    Map<String, String> config =
+        ImmutableMap.<String, String>builder()
+            .putAll(KERBEROS_CONFIG)
+            .put("gravitino.identifier", "failed-delete")
+            .build();
     List<File> keytabs = new ArrayList<>();
     KerberosClient client = mockLoggedInClient(keytabs);
     try (MockedStatic<KerberosClient> clients = mockStatic(KerberosClient.class);
         MockedStatic<KerberosAuthUtils> authUtils = mockStatic(KerberosAuthUtils.class)) {
       stubKerberosLogin(clients, client);
       stubKeytabFetch(authUtils, lockedDir);
-      FileSystem fs = new HDFSFileSystemProxy(new Path("file:///"), KERBEROS_CONFIG).getProxy();
+      FileSystem fs = new HDFSFileSystemProxy(new Path("file:///"), config).getProxy();
       try {
-        lockedDir.setWritable(false);
-        fs.close();
-        verify(client, times(1)).close();
-        assertTrue(keytabs.get(0).exists());
-      } finally {
-        lockedDir.setWritable(true);
-      }
+        try {
+          lockedDir.setWritable(false);
+          fs.close();
+          verify(client, times(1)).close();
+          assertTrue(keytabs.get(0).exists());
+        } finally {
+          lockedDir.setWritable(true);
+        }
 
-      // The failure may be temporary, so the file is still deleted at exit.
-      assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(0)));
-      assertTrue(isDeletedOnExit(keytabs.get(0)));
-      // Its name stays taken while the file may still be there.
-      new HDFSFileSystemProxy(new Path("file:///"), KERBEROS_CONFIG).getProxy().close();
-      assertNotEquals(keytabs.get(0).getName(), keytabs.get(1).getName());
+        // The failure may be temporary, so the file is still deleted at exit.
+        assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(0)));
+        assertTrue(isDeletedOnExit(keytabs.get(0)));
+        // Its name stays taken while the file may still be there.
+        new HDFSFileSystemProxy(new Path("file:///"), config).getProxy().close();
+        assertNotEquals(keytabs.get(0).getName(), keytabs.get(1).getName());
+      } finally {
+        if (!keytabs.isEmpty()) {
+          HDFSFileSystemProxy.untrackLiveKeytabFile(keytabs.get(0));
+        }
+      }
     }
   }
 
@@ -1011,6 +1024,98 @@ public class TestHDFSFileSystemProxy {
   }
 
   @Test
+  public void testIdentifiersWithPathSeparatorsKeepDistinctKeytabFiles(@TempDir File keytabDir)
+      throws Exception {
+    Map<String, String> firstConfig =
+        ImmutableMap.<String, String>builder()
+            .putAll(KERBEROS_CONFIG)
+            .put("gravitino.identifier", "team1/svc")
+            .build();
+    Map<String, String> secondConfig =
+        ImmutableMap.<String, String>builder()
+            .putAll(KERBEROS_CONFIG)
+            .put("gravitino.identifier", "team2/svc")
+            .build();
+    List<File> keytabs = new ArrayList<>();
+    KerberosClient client = mockLoggedInClient(keytabs);
+    try (MockedStatic<KerberosClient> clients = mockStatic(KerberosClient.class);
+        MockedStatic<KerberosAuthUtils> authUtils = mockStatic(KerberosAuthUtils.class)) {
+      stubKerberosLogin(clients, client);
+      stubKeytabFetch(authUtils, keytabDir);
+      FileSystem first = new HDFSFileSystemProxy(new Path("file:///"), firstConfig).getProxy();
+      FileSystem second = new HDFSFileSystemProxy(new Path("file:///"), secondConfig).getProxy();
+      try {
+        assertNotEquals(keytabs.get(0), keytabs.get(1));
+        assertTrue(keytabs.get(0).exists());
+        assertTrue(keytabs.get(1).exists());
+        assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(0)));
+        assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(1)));
+        // Closing the first proxy must leave the second proxy's keytab intact on disk and tracked.
+        first.close();
+        assertFalse(keytabs.get(0).exists());
+        assertTrue(keytabs.get(1).exists());
+        assertTrue(HDFSFileSystemProxy.isLiveKeytabFile(keytabs.get(1)));
+      } finally {
+        first.close();
+        second.close();
+      }
+    }
+  }
+
+  @Test
+  public void testProxiesOfOneFilesetWithDifferentPrincipalsAndKeytabsKeepOwnFiles(
+      @TempDir File keytabDir) throws Exception {
+    Map<String, String> firstConfig =
+        ImmutableMap.of(
+            AuthenticationConfig.AUTH_TYPE_KEY,
+            "kerberos",
+            KerberosConfig.PRINCIPAL_KEY,
+            "svc-v1@EXAMPLE.COM",
+            KerberosConfig.KEY_TAB_URI_KEY,
+            "file:///tmp/svc-v1.keytab",
+            "gravitino.identifier",
+            "fileset-switch");
+    Map<String, String> secondConfig =
+        ImmutableMap.of(
+            AuthenticationConfig.AUTH_TYPE_KEY,
+            "kerberos",
+            KerberosConfig.PRINCIPAL_KEY,
+            "svc-v2@EXAMPLE.COM",
+            KerberosConfig.KEY_TAB_URI_KEY,
+            "file:///tmp/svc-v2.keytab",
+            "gravitino.identifier",
+            "fileset-switch");
+    List<File> keytabs = new ArrayList<>();
+    KerberosClient client = mockLoggedInClient(keytabs);
+    try (MockedStatic<KerberosClient> clients = mockStatic(KerberosClient.class);
+        MockedStatic<KerberosAuthUtils> authUtils = mockStatic(KerberosAuthUtils.class)) {
+      stubKerberosLogin(clients, client);
+      stubKeytabFetch(authUtils, keytabDir);
+      FileSystem first = new HDFSFileSystemProxy(new Path("file:///"), firstConfig).getProxy();
+      FileSystem second = new HDFSFileSystemProxy(new Path("file:///"), secondConfig).getProxy();
+      try {
+        assertNotEquals(keytabs.get(0), keytabs.get(1));
+        assertEquals(
+            "file:///tmp/svc-v1.keytab",
+            new String(Files.readAllBytes(keytabs.get(0).toPath()), StandardCharsets.UTF_8));
+        assertEquals(
+            "file:///tmp/svc-v2.keytab",
+            new String(Files.readAllBytes(keytabs.get(1).toPath()), StandardCharsets.UTF_8));
+        // Closing the newer proxy leaves the first proxy's keytab intact for renewal on rollback.
+        second.close();
+        assertFalse(keytabs.get(1).exists());
+        assertTrue(keytabs.get(0).exists());
+        assertEquals(
+            "file:///tmp/svc-v1.keytab",
+            new String(Files.readAllBytes(keytabs.get(0).toPath()), StandardCharsets.UTF_8));
+      } finally {
+        first.close();
+        second.close();
+      }
+    }
+  }
+
+  @Test
   public void testLoginSettingsHoldWhatTheProxyLogsInWith(@TempDir File keytabDir)
       throws Exception {
     // The proxy switches Hadoop to Kerberos authentication before it expands the principal.
@@ -1056,6 +1161,70 @@ public class TestHDFSFileSystemProxy {
           settings.get(Constants.HADOOP_KRB5_CONF),
           loginConf.getValue().get(krb5ConfKey.getValue()));
     }
+  }
+
+  @Test
+  public void testLoginSettingsTellAnEmptyKrb5ConfFromAnUnsetOne() {
+    Configuration unset = HDFSFileSystemProxy.hadoopConfiguration(KERBEROS_CONFIG);
+    Configuration empty = HDFSFileSystemProxy.hadoopConfiguration(KERBEROS_CONFIG);
+    // The login sets the JVM's krb5.conf to an empty value, and leaves it alone when unset.
+    empty.set(Constants.HADOOP_KRB5_CONF, "");
+    Map<String, String> unsetSettings = HDFSFileSystemProxy.loginSettings(KERBEROS_CONFIG, unset);
+    Map<String, String> emptySettings = HDFSFileSystemProxy.loginSettings(KERBEROS_CONFIG, empty);
+    assertNotEquals(unsetSettings, emptySettings);
+    // An unset value is left out, not stored as null.
+    assertFalse(unsetSettings.containsKey(Constants.HADOOP_KRB5_CONF));
+    assertEquals("", emptySettings.get(Constants.HADOOP_KRB5_CONF));
+  }
+
+  @Test
+  public void testEncodeLoginSettingsIsSortedAndEscaped() {
+    Map<String, String> settings = new LinkedHashMap<>();
+    settings.put("b", "x y");
+    settings.put("a", "1&2=3|4");
+    settings.put("c/d", "");
+    assertEquals("a=1%262%3D3%7C4&b=x+y&c%2Fd=", HDFSFileSystemProxy.encodeLoginSettings(settings));
+    // The order of insertion does not matter.
+    Map<String, String> reversed = new LinkedHashMap<>();
+    reversed.put("c/d", "");
+    reversed.put("a", "1&2=3|4");
+    reversed.put("b", "x y");
+    assertEquals(
+        HDFSFileSystemProxy.encodeLoginSettings(settings),
+        HDFSFileSystemProxy.encodeLoginSettings(reversed));
+  }
+
+  @Test
+  public void testEncodeLoginSettingsEscapesPlusPercentAndNonAscii() {
+    // A space is written as '+', so a literal '+' has to be escaped to tell them apart.
+    assertEquals(
+        "a%2Bb%25c=x+y", HDFSFileSystemProxy.encodeLoginSettings(ImmutableMap.of("a+b%c", "x y")));
+    assertEquals(
+        "k=%C3%A9", HDFSFileSystemProxy.encodeLoginSettings(ImmutableMap.of("k", "\u00e9")));
+  }
+
+  @Test
+  public void testEncodeLoginSettingsTellsNullFromEmpty() {
+    Map<String, String> nullValue = new HashMap<>();
+    nullValue.put("k", null);
+    assertEquals("k", HDFSFileSystemProxy.encodeLoginSettings(nullValue));
+    assertEquals("k=", HDFSFileSystemProxy.encodeLoginSettings(ImmutableMap.of("k", "")));
+    assertEquals("", HDFSFileSystemProxy.encodeLoginSettings(ImmutableMap.of()));
+  }
+
+  @Test
+  public void testLoginSettingsToAuthorityIsUnambiguous() {
+    assertEquals("nn:8020|k=v", HDFSFileSystemProxy.loginSettingsToAuthority("nn:8020", "k=v"));
+    assertEquals("|k=v", HDFSFileSystemProxy.loginSettingsToAuthority(null, "k=v"));
+    assertEquals(
+        HDFSFileSystemProxy.loginSettingsToAuthority(null, "k=v"),
+        HDFSFileSystemProxy.loginSettingsToAuthority("", "k=v"));
+    // The separator is added for empty settings too, so an authority that holds one cannot be
+    // mistaken for an authority with settings.
+    assertEquals("nn|", HDFSFileSystemProxy.loginSettingsToAuthority("nn", ""));
+    assertNotEquals(
+        HDFSFileSystemProxy.loginSettingsToAuthority("a|x=1", ""),
+        HDFSFileSystemProxy.loginSettingsToAuthority("a", "x=1"));
   }
 
   @Test

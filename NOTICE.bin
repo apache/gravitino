@@ -69,11 +69,6 @@ Copyright 2006 and onwards The Apache Software Foundation.
      - the W3C consortium (http://www.w3c.org) ,
      - the SAX project (http://www.saxproject.org)
 
-Java ClassMate library was originally written by Tatu Saloranta (tatu.saloranta@iki.fi)
-
-Other developers who have contributed code are:
-* Brian Langel
-
 # Jackson JSON processor
 
 Jackson is a high-performance, Free/Open Source JSON processing library.
@@ -94,9 +89,10 @@ under the following copyright.
 Copyright © 2023 Werner Randelshofer, Switzerland. MIT License.
 Copyright © 2024 Werner Randelshofer, Switzerland. MIT License.
 
-FastDoubleParser includes code derived from the following projects. Jackson 2.15.2
-includes fast_double_parser and fast_float under the Apache 2.0 License; newer
-bundled Jackson versions include them under the licenses listed below:
+FastDoubleParser includes code derived from the following projects. Older bundled
+Jackson versions, used by Paimon, include fast_double_parser and fast_float under
+the Apache 2.0 License; newer bundled Jackson versions include them under the
+licenses listed below:
 
   fast_double_parser, Copyright (c) 2022 Daniel Lemire. Boost Software License 1.0.
   <https://github.com/lemire/fast_double_parser>
@@ -116,9 +112,6 @@ under the following copyright.
 
 Copyright 2018-2020 Raffaello Giulietti
 
-Dropwizard Hadoop Metrics
-Copyright 2016 Josh Elser
-
 Google Guice - Core Library
 Copyright 2006-2023 Google, Inc.
 
@@ -130,15 +123,6 @@ Copyright 2010 Wallace Wadge
 
 This product includes software developed by
 Wallace Wadge (http://jolbox.com/).
-
-Android JSON library
-Copyright (C) 2010 The Android Open Source Project
-
-This product includes software developed by
-The Android Open Source Project
-
-Apache Commons BeanUtils
-Copyright 2000-2019 The Apache Software Foundation
 
 Apache Commons CLI
 Copyright 2001-2009 The Apache Software Foundation
@@ -165,17 +149,11 @@ Copyright 2001-2008 The Apache Software Foundation
 Apache Commons CSV
 Copyright 2005-2024 The Apache Software Foundation
 
-Apache Commons Daemon
-Copyright 1999-2013 The Apache Software Foundation
-
 Apache Commons DBCP
 Copyright 2001-2010 The Apache Software Foundation
 
 Apache Jakarta Commons Digester
 Copyright 2001-2006 The Apache Software Foundation
-
-Apache Jakarta HttpClient
-Copyright 1999-2007 The Apache Software Foundation
 
 Apache Commons IO
 Copyright 2002-2023 The Apache Software Foundation
@@ -301,32 +279,6 @@ Joda.org (https://www.joda.org/).
 Apache log4j
 Copyright 2010 The Apache Software Foundation
 
-Byte Buddy
-Copyright 2014 - Present Rafael Winterhalter
-
-eigenbase-properties
-Copyright (C) 2012-2020, Julian Hyde
-
-This product includes software from the Eigenbase project, licensed from
-DynamoBI Corporation.
-
-Copyright (C) 2005 Dynamo BI Corporation
-
-  The ExoLab Project (http://www.exolab.org/)
-
-  Sun Microsystems (http://www.sun.com/)
-
-  Codehaus (http://castor.codehaus.org)
-
-  Tatu Saloranta (http://wiki.fasterxml.com/TatuSaloranta)
-
-Apache Ant
-Copyright 1999-2013 The Apache Software Foundation
-
-The <sync> task is based on code Copyright (c) 2002, Landmark
-Graphics Corp that has been kindly donated to the Apache Software
-Foundation.
-
 Apache Avro
 Copyright 2009-2022 The Apache Software Foundation
 
@@ -408,116 +360,6 @@ Copyright 2011-2018 The Apache Software Foundation
 Curator Recipes
 Copyright 2011-2018 The Apache Software Foundation
 
-Apache Derby
-Copyright 2004-2014 The Apache Software Foundation
-
-=========================================================================
-
-Portions of Derby were originally developed by
-International Business Machines Corporation and are
-licensed to the Apache Software Foundation under the
-"Software Grant and Corporate Contribution License Agreement",
-informally known as the "Derby CLA".
-The following copyright notice(s) were affixed to portions of the code
-with which this file is now or was at one time distributed
-and are placed here unaltered.
-
-(C) Copyright 1997,2004 International Business Machines Corporation.  All rights reserved.
-
-(C) Copyright IBM Corp. 2003.
-
-
-=========================================================================
-
-
-The portion of the functionTests under 'nist' was originally
-developed by the National Institute of Standards and Technology (NIST),
-an agency of the United States Department of Commerce, and adapted by
-International Business Machines Corporation in accordance with the NIST
-Software Acknowledgment and Redistribution document at
-http://www.itl.nist.gov/div897/ctg/sql_form.htm
-
-
-
-=========================================================================
-
-
-The JDBC apis for small devices and JDBC3 (under java/stubs/jsr169 and
-java/stubs/jdbc3) were produced by trimming sources supplied by the
-Apache Harmony project. In addition, the Harmony SerialBlob and
-SerialClob implementations are used. The following notice covers the Harmony sources:
-
-Portions of Harmony were originally developed by
-Intel Corporation and are licensed to the Apache Software
-Foundation under the "Software Grant and Corporate Contribution
-License Agreement", informally known as the "Intel Harmony CLA".
-
-
-=========================================================================
-
-
-The Derby build relies on source files supplied by the Apache Felix
-project. The following notice covers the Felix files:
-
-  Apache Felix Main
-  Copyright 2008 The Apache Software Foundation
-
-
-  I. Included Software
-
-  This product includes software developed at
-  The OSGi Alliance (http://www.osgi.org/).
-  Copyright (c) OSGi Alliance (2000, 2007).
-  Licensed under the Apache License 2.0.
-
-  This product includes software from http://kxml.sourceforge.net.
-  Copyright (c) 2002,2003, Stefan Haustein, Oberhausen, Rhld., Germany.
-  Licensed under BSD License.
-
-=========================================================================
-
-
-The Derby build relies on jar files supplied by the Apache Xalan
-project. The following notice covers the Xalan jar files:
-
-   Apache Xalan (Xalan XSLT processor)
-   Copyright 1999-2006 The Apache Software Foundation
-
-   Apache Xalan (Xalan serializer)
-   Copyright 1999-2006 The Apache Software Foundation
-
-   =========================================================================
-   Portions of this software was originally based on the following:
-     - software copyright (c) 1999-2002, Lotus Development Corporation.,
-       http://www.lotus.com.
-     - software copyright (c) 2001-2002, Sun Microsystems.,
-       http://www.sun.com.
-     - software copyright (c) 2003, IBM Corporation.,
-       http://www.ibm.com.
-
-   =========================================================================
-   Apache xml-commons xml-apis (redistribution of xml-apis.jar)
-
-   Apache XML Commons
-   Copyright 2001-2003,2006 The Apache Software Foundation.
-
-   Portions of this software were originally based on the following:
-     - software copyright (c) 1999, IBM Corporation., http://www.ibm.com.
-     - software copyright (c) 1999, Sun Microsystems., http://www.sun.com.
-     - software copyright (c) 2000 World Wide Web Consortium, http://www.w3.org
-
-Apache Directory API ASN.1 API
-Copyright 2003-2013 The Apache Software Foundation
-
-Apache Directory LDAP API Utilities
-Copyright 2003-2013 The Apache Software Foundation
-
-ApacheDS I18n
-Copyright 2003-2013 The Apache Software Foundation
-
-ApacheDS Protocol Kerberos Codec
-Copyright 2003-2013 The Apache Software Foundation
-
 Apache Hadoop
 Copyright 2006 and onwards The Apache Software Foundation.
 
@@ -586,9 +428,6 @@ Copyright 2021 The Apache Software Foundation
 Hive Shims Scheduler
 Copyright 2021 The Apache Software Foundation
 
-htrace-core4
-Copyright 2016 The Apache Software Foundation
-
 Apache HttpClient
 Copyright 1999-2021 The Apache Software Foundation
 
@@ -619,14 +458,6 @@ This project includes code from Delta Lake, developed at The Delta Lake Project,
 with the following copyright notice:
   Copyright (2021) The Delta Lake Project Authors.
 
-Apache Ivy (TM)
-Copyright 2007-2014 The Apache Software Foundation
-
-Portions of Ivy were originally developed at
-Jayasoft SARL (http://www.jayasoft.fr/)
-and are licensed to the Apache Software Foundation under the
-"Software Grant License Agreement"
-
 Apache Log4j 1.x Compatibility API
 Copyright 1999-2023 The Apache Software Foundation
 
@@ -651,58 +482,14 @@ Copyright 2015 The Apache Software Foundation
 Apache Thrift
 Copyright 2006-2010 The Apache Software Foundation.
 
-Apache Velocity
-Copyright (C) 2000-2007 The Apache Software Foundation
-
 Apache ZooKeeper
 Copyright 2009-2012 The Apache Software Foundation
-
-Apache Groovy
-Copyright 2003-2015 The Apache Software Foundation
 
 Jackson JSON processor
 This product currently only contains code developed by authors
 of specific components, as identified by the source code files;
 if such notes are missing files have been created by
 Tatu Saloranta.
-
-===================================================================
-This product includes software developed by many individuals,
-including the following:
-===================================================================
-Erik Bengtson
-Andy Jefferson
-
-===================================================================
-This product also includes software developed by the TJDO project
-(http://tjdo.sourceforge.net/).
-===================================================================
-
-===================================================================
-This product also includes software developed by the Apache Commons project
-(http://commons.apache.org/).
-===================================================================
-
-Apache Tomcat
-Copyright 1999-2023 The Apache Software Foundation
-
-Apache Xerces Java
-Copyright 1999-2007 The Apache Software Foundation
-
-Portions of this software were originally based on the following:
-  - software copyright (c) 1999, IBM Corporation., http://www.ibm.com.
-  - software copyright (c) 1999, Sun Microsystems., http://www.sun.com.
-  - voluntary contributions made by Paul Eng on behalf of the
-    Apache Software Foundation that were originally developed at iClick, Inc.,
-    software copyright (c) 1999.
-
-Apache XML Commons XML APIs
-Copyright 1999-2009 The Apache Software Foundation.
-
-Portions of this software were originally based on the following:
-  - software copyright (c) 1999, IBM Corporation., http://www.ibm.com.
-  - software copyright (c) 1999, Sun Microsystems., http://www.sun.com.
-  - software copyright (c) 2000 World Wide Web Consortium, http://www.w3.org
 
 Apache Yetus
 Copyright 2008-2022 The Apache Software Foundation
@@ -738,9 +525,9 @@ which has the following notices:
     Copyright 2002-2012 Ramnivas Laddad, Juergen Hoeller, Chris Beams
 
 The binary distribution of this product bundles binaries of
-Java Concurrency in Practice book annotations 1.0,
-which has the following notices:
- * Copyright (c) 2005 Brian Goetz and Tim Peierls Released under the Creative
+JSR305 3.0.2, whose javax.annotation.concurrent annotations
+have the following notices:
+ * Copyright (c) 2005 Brian Goetz Released under the Creative
   Commons Attribution License (http://creativecommons.org/licenses/by/2.5)
   Official home: http://www.jcip.net Any republication or derived work
   distributed in source code form must include this copyright and license
@@ -888,20 +675,6 @@ which has the following notices:
      * Alec Wysoker
        * Performance and memory usage improvement
 
-The binary distribution of this product bundles binaries of
-Xerces2 Java Parser 2.9.1,
-which has the following notices:
-
-   Apache Xerces Java
-   Copyright 1999-2018 The Apache Software Foundation
-
-   Portions of this software were originally based on the following:
-     - software copyright (c) 1999, IBM Corporation., http://www.ibm.com.
-     - software copyright (c) 1999, Sun Microsystems., http://www.sun.com.
-     - voluntary contributions made by Paul Eng on behalf of the
-       Apache Software Foundation that were originally developed at iClick, Inc.,
-       software copyright (c) 1999.
-
 Prometheus instrumentation library for JVM applications
 Copyright 2012-2015 The Prometheus Authors
 
@@ -921,7 +694,7 @@ This product includes software components originally
 developed for Airlift (https://github.com/airlift/airlift),
 licensed under the Apache 2.0 license.
 
-Jackson Data Mapper, Jackson JAX RS, Jackson JAXRS, Jackson JAXRS JSON and Jackson Xml Compatibility Extensions
+Jackson JAXRS and Jackson JAXRS JSON
 
 This product currently only contains code developed by authors
 of specific components, as identified by the source code files;
@@ -1049,14 +822,6 @@ OpenLineage
 This project includes code from the Marquez Project, part of the LFAI & Data Foundation.
 This project includes code from https://github.com/oittaa/uuid6-python repo (MIT license).
 This project includes code from https://github.com/f4b6a3/uuid-creator repo (MIT license).
-
-Eclipse Collections
-Copyright (c) 2022 Goldman Sachs and others.
-All rights reserved.
-
-This program and the accompanying materials are made available under the
-terms of the Eclipse Public License v1.0 and Eclipse Distribution License v1.0
-which accompany this distribution.
 
 FlatBuffers
 Copyright 2014 Google Inc.

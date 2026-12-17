@@ -244,6 +244,28 @@ public class CatalogEventDispatcher implements CatalogDispatcher {
   }
 
   @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    // Events carry only the non-secret properties; secret plaintext is never dispatched.
+    CatalogInfo catalogInfo =
+        new CatalogInfo(ident.name(), type, provider, comment, properties, null);
+    dispatchTestConnection(
+        ident,
+        catalogInfo,
+        null,
+        () ->
+            dispatcher.testConnection(
+                ident, type, provider, comment, properties, secretBindings, secretReferences));
+  }
+
+  @Override
   public void testConnection(NameIdentifier ident) throws Exception {
     dispatchTestConnection(ident, null, null, () -> dispatcher.testConnection(ident));
   }

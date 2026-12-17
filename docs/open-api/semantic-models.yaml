@@ -164,7 +164,7 @@ paths:
         "403":
           $ref: "#/components/responses/SemanticModelForbiddenResponse"
         "404":
-          $ref: "#/components/responses/SemanticModelParentNotFoundResponse"
+          $ref: "#/components/responses/SemanticModelCreateNotFoundResponse"
         "409":
           $ref: "#/components/responses/SemanticModelAlreadyExistsResponse"
         "501":
@@ -229,7 +229,7 @@ paths:
         "403":
           $ref: "#/components/responses/SemanticModelForbiddenResponse"
         "404":
-          $ref: "#/components/responses/SemanticModelParentNotFoundResponse"
+          $ref: "#/components/responses/SemanticModelCreateNotFoundResponse"
         "409":
           $ref: "#/components/responses/SemanticModelAlreadyExistsResponse"
         "415":
@@ -282,7 +282,11 @@ paths:
         enabled, source lookups also require the caller's permission to access the source metadata.
         Metadata-only updates do not revalidate sources. expectedRevision is required for a
         definition replacement and otherwise optional. If provided, it must match the latest
-        saved revision. A rename must be the only update and does not create a new revision.
+        saved revision. A rename must be the only update and does not create a new revision. A
+        rename with newSchemaName also moves the model to that schema in the same catalog; the move
+        additionally requires the privilege to create a Semantic Model in the target schema. Tags
+        and policies attached directly to the model are kept; those inherited, and draft
+        visibility, follow the model to the target schema.
       operationId: alterSemanticModel
       requestBody:
         required: true
@@ -301,7 +305,7 @@ paths:
         "403":
           $ref: "#/components/responses/SemanticModelForbiddenResponse"
         "404":
-          $ref: "#/components/responses/SemanticModelNotFoundResponse"
+          $ref: "#/components/responses/SemanticModelAlterNotFoundResponse"
         "409":
           $ref: "#/components/responses/SemanticModelAlterConflictResponse"
         "501":
@@ -814,6 +818,16 @@ components:
           $ref: "#/components/schemas/SemanticModelDataType"
         aiContext:
           $ref: "#/components/schemas/AIContext"
+        glossaryTerms:
+          type: array
+          description: >-
+            Glossary term names saved in this revision. On activation, an explicit list
+            replaces live metric bindings. An empty list clears them. Omission preserves them.
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
         customExtensions:
           type: array
           description: >-
@@ -989,6 +1003,16 @@ components:
           $ref: "#/components/schemas/SemanticModelDataType"
         ai_context:
           $ref: "#/components/schemas/AIContext"
+        glossary_terms:
+          type: array
+          description: >-
+            Glossary term names saved in this revision. On activation, an explicit list
+            replaces live metric bindings. An empty list clears them. Omission preserves them.
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
         custom_extensions:
           type: array
           description: >-
@@ -1273,7 +1297,10 @@ components:
 
     RenameSemanticModelRequest:
       type: object
-      description: Renames the Semantic Model
+      description: >-
+        Renames the Semantic Model and optionally moves it to another schema in the same catalog.
+        The model keeps its revisions, publication state, metrics, ontology mappings, ownership,
+        tags, and policies.
       required:
         - "@type"
         - newName
@@ -1286,9 +1313,17 @@ components:
           type: string
           minLength: 1
           description: The new non-blank Semantic Model name
+        newSchemaName:
+          type: string
+          minLength: 1
+          description: >-
+            The target schema in the same catalog. Omit it to keep the current schema. The target
+            schema must exist. Requires a server that supports moving Semantic Models; older
+            servers ignore this field and only rename the model.
       example: {
         "@type": "rename",
-        "newName": "sales_model_v2"
+        "newName": "sales_model_v2",
+        "newSchemaName": "curated"
       }
 
     UpdateSemanticModelCommentRequest:
@@ -1601,6 +1636,24 @@ components:
             NoSuchSchemaException:
               $ref: "./schemas.yaml#/components/examples/NoSuchSchemaException"
 
+    SemanticModelCreateNotFoundResponse:
+      description: >-
+        Not Found - The target metalake, catalog, or schema does not exist,
+        or a selected glossary term is missing or not visible to the caller.
+      content:
+        application/vnd.gravitino.v1+json:
+          schema:
+            $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+          examples:
+            NoSuchMetalakeException:
+              $ref: "./metalakes.yaml#/components/examples/NoSuchMetalakeException"
+            NoSuchCatalogException:
+              $ref: "./catalogs.yaml#/components/examples/NoSuchCatalogException"
+            NoSuchSchemaException:
+              $ref: "./schemas.yaml#/components/examples/NoSuchSchemaException"
+            NoSuchTermException:
+              $ref: "#/components/examples/NoSuchTermException"
+
     SemanticModelNotFoundResponse:
       description: Not Found - The parent or target Semantic Model does not exist
       content:
@@ -1616,6 +1669,26 @@ components:
               $ref: "./schemas.yaml#/components/examples/NoSuchSchemaException"
             NoSuchSemanticModelException:
               $ref: "#/components/examples/NoSuchSemanticModelException"
+
+    SemanticModelAlterNotFoundResponse:
+      description: >-
+        Not Found - The parent or target Semantic Model does not exist,
+        or a selected glossary term is missing or not visible to the caller.
+      content:
+        application/vnd.gravitino.v1+json:
+          schema:
+            $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+          examples:
+            NoSuchMetalakeException:
+              $ref: "./metalakes.yaml#/components/examples/NoSuchMetalakeException"
+            NoSuchCatalogException:
+              $ref: "./catalogs.yaml#/components/examples/NoSuchCatalogException"
+            NoSuchSchemaException:
+              $ref: "./schemas.yaml#/components/examples/NoSuchSchemaException"
+            NoSuchSemanticModelException:
+              $ref: "#/components/examples/NoSuchSemanticModelException"
+            NoSuchTermException:
+              $ref: "#/components/examples/NoSuchTermException"
 
     SemanticModelUnsupportedCatalogResponse:
       description: Not Implemented - Semantic Models are supported only by relational catalogs
@@ -1973,6 +2046,13 @@ components:
           "org.apache.gravitino.exceptions.IllegalSemanticModelException: datasets[0].source: source must use catalog.schema.name",
           "..."
         ]
+      }
+
+    NoSuchTermException:
+      value: {
+        "code": 1003,
+        "type": "NoSuchTermException",
+        "message": "Term metalake.sales does not exist"
       }
 
     NoSuchSemanticModelException:

@@ -31,7 +31,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UnsupportedEncodingException;
 import java.lang.reflect.Method;
+import java.net.URLEncoder;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
@@ -40,7 +42,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -69,6 +73,12 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
 
   // The keytab files are named like this, in the directory of KeytabNames.
   public static final String GRAVITINO_KEYTAB_FORMAT = "keytabs/gravitino-%s";
+
+  /**
+   * Separates an authority from the encoded login settings in {@link #loginSettingsToAuthority}.
+   */
+  public static final char LOGIN_SETTINGS_SEPARATOR = '|';
+
   private static final String GRAVITINO_ID_KEY = "gravitino.identifier";
 
   // Keytab files not deleted yet, because their proxy is still open or failed to delete them on
@@ -223,7 +233,10 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
       Map<String, String> config, Configuration configuration) {
     AuthenticationConfig authenticationConfig = new AuthenticationConfig(config, configuration);
     Map<String, String> settings = new HashMap<>();
-    settings.put(AuthenticationConfig.AUTH_TYPE_KEY, authenticationConfig.getAuthType());
+    // The login compares the type ignoring case.
+    settings.put(
+        AuthenticationConfig.AUTH_TYPE_KEY,
+        authenticationConfig.getAuthType().toLowerCase(Locale.ROOT));
     settings.put(
         AuthenticationConfig.IMPERSONATION_ENABLE_KEY,
         String.valueOf(authenticationConfig.isImpersonationEnabled()));
@@ -235,10 +248,61 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
       settings.put(
           KerberosConfig.KEY_TAB_URI_KEY,
           kerberosConfig.getRawString(KerberosConfig.KEY_TAB_URI_KEY));
-      // The login applies it to the whole JVM; a changed one takes effect with a new login.
-      settings.put(Constants.HADOOP_KRB5_CONF, configuration.get(Constants.HADOOP_KRB5_CONF, ""));
+      // The login applies it to the whole JVM; a changed one takes effect with a new login. An
+      // empty value is applied too, unlike an unset one.
+      String krb5Conf = configuration.get(Constants.HADOOP_KRB5_CONF);
+      if (krb5Conf != null) {
+        settings.put(Constants.HADOOP_KRB5_CONF, krb5Conf);
+      }
     }
     return Collections.unmodifiableMap(settings);
+  }
+
+  /**
+   * Serializes login settings into a stable string: entries sorted by key, written as {@code k=v}
+   * and joined by {@code &}, with keys and values URL-encoded. A null value is written as the bare
+   * key, so it differs from an empty value. The result contains no {@link
+   * #LOGIN_SETTINGS_SEPARATOR}, because the encoder escapes it.
+   *
+   * @param settings the login settings, see {@link #loginSettings(Map, Configuration)}
+   * @return the encoded settings
+   */
+  public static String encodeLoginSettings(Map<String, String> settings) {
+    StringBuilder builder = new StringBuilder();
+    for (Map.Entry<String, String> entry : new TreeMap<>(settings).entrySet()) {
+      if (builder.length() > 0) {
+        builder.append('&');
+      }
+      builder.append(urlEncode(entry.getKey()));
+      if (entry.getValue() != null) {
+        builder.append('=').append(urlEncode(entry.getValue()));
+      }
+    }
+    return builder.toString();
+  }
+
+  /**
+   * Appends encoded login settings to an authority, so that file systems that log in differently
+   * have different authorities. The separator is always added, even for empty settings, and the
+   * encoded settings never contain it. Splitting at the last separator therefore recovers the
+   * authority and the settings, and different pairs never give the same result.
+   *
+   * @param authority the authority, may be null for a path without one
+   * @param encodedSettings the result of {@link #encodeLoginSettings(Map)}
+   * @return the authority followed by the separator and the encoded settings
+   */
+  public static String loginSettingsToAuthority(
+      @Nullable String authority, String encodedSettings) {
+    return (authority == null ? "" : authority) + LOGIN_SETTINGS_SEPARATOR + encodedSettings;
+  }
+
+  private static String urlEncode(String value) {
+    try {
+      return URLEncoder.encode(value, "UTF-8");
+    } catch (UnsupportedEncodingException e) {
+      // UTF-8 is always supported.
+      throw new IllegalStateException(e);
+    }
   }
 
   /**
@@ -294,6 +358,11 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
   @VisibleForTesting
   static boolean isLiveKeytabFile(File file) {
     return LIVE_KEYTAB_FILES.contains(file);
+  }
+
+  @VisibleForTesting
+  static void untrackLiveKeytabFile(File file) {
+    LIVE_KEYTAB_FILES.remove(file);
   }
 
   private synchronized void close() {
@@ -437,8 +506,13 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
               .krb5Conf(Constants.HADOOP_KRB5_CONF, Constants.SECURITY_KRB5_ENV)
               .build();
       // One file for each open proxy: another proxy for the same entity would rewrite a shared
-      // file while this one still renews its ticket from it. close() deletes it.
-      String identifier = properties.getOrDefault(GRAVITINO_ID_KEY, "");
+      // file while this one still renews its ticket from it. close() deletes it. Replace path
+      // separators so File.getName() cannot strip part of the identifier after KeytabNames
+      // reserves a slot under it.
+      String identifier =
+          Objects.toString(properties.get(GRAVITINO_ID_KEY), "")
+              .replace('/', '_')
+              .replace('\\', '_');
       // The JDK never reads the file fetched into, so its name is not reused. It is recorded
       // before the fetch, so that close() also deletes what a failed fetch leaves behind.
       File destination =
