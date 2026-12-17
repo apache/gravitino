@@ -39,6 +39,7 @@ import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_JDBC_BACKEND_WAIT_M
 import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_STORE;
 import static org.apache.gravitino.Configs.ENTITY_STORE;
 import static org.apache.gravitino.Configs.RELATIONAL_ENTITY_STORE;
+import static org.apache.gravitino.Configs.SEMANTIC_MODEL_VERSION_RETENTION_COUNT;
 import static org.apache.gravitino.Configs.STORE_DELETE_AFTER_TIME;
 import static org.apache.gravitino.Configs.STORE_TRANSACTION_MAX_SKEW_TIME;
 import static org.apache.gravitino.Configs.VERSION_RETENTION_COUNT;
@@ -50,7 +51,6 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
@@ -74,10 +74,12 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.catalog.lakehouse.lance.LanceTableOperations;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
+import org.apache.gravitino.lance.common.utils.LanceConstants;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
@@ -100,6 +102,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.lance.Dataset;
+import org.lance.Session;
 import org.lance.WriteParams;
 import org.mockito.Mockito;
 
@@ -138,6 +141,7 @@ public class TestGenericCatalogOperations {
     f.deleteOnExit();
 
     when(config.get(VERSION_RETENTION_COUNT)).thenReturn(1L);
+    when(config.get(SEMANTIC_MODEL_VERSION_RETENTION_COUNT)).thenReturn(100L);
     when(config.get(STORE_TRANSACTION_MAX_SKEW_TIME)).thenReturn(1000L);
     when(config.get(STORE_DELETE_AFTER_TIME)).thenReturn(20 * 60 * 1000L);
     when(config.get(ENTITY_CHANGE_LOG_POLL_INTERVAL_SECS)).thenReturn(3L);
@@ -316,28 +320,18 @@ public class TestGenericCatalogOperations {
     store.put(entity, false);
 
     if ("purge".equals(operation)) {
-      Assertions.assertTrue(opsWithFakeProvider.purgeTable(ident));
+      Assertions.assertThrowsExactly(
+          UnsupportedOperationException.class, () -> opsWithFakeProvider.purgeTable(ident));
     } else if ("cascade".equals(operation)) {
       Assertions.assertTrue(opsWithFakeProvider.dropSchema(schemaIdent, true));
     } else {
       Assertions.assertTrue(opsWithFakeProvider.dropTable(ident));
     }
 
-    Assertions.assertFalse(opsWithFakeProvider.tableExists(ident));
-    if ("purge".equals(operation)) {
-      Assertions.assertFalse(Files.exists(lanceDataDir.resolve("legacy/_versions")));
-      Assertions.assertEquals(1, FakeTableLocationProvider.unprovisioned().size());
-      Assertions.assertEquals(
-          location,
-          FakeTableLocationProvider.unprovisioned()
-              .get(0)
-              .tableProperties()
-              .get(Table.PROPERTY_LOCATION));
-    } else {
-      Assertions.assertTrue(FakeTableLocationProvider.unprovisioned().isEmpty());
-      try (Dataset dataset = Dataset.open().uri(location).build()) {
-        Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
-      }
+    Assertions.assertEquals("purge".equals(operation), opsWithFakeProvider.tableExists(ident));
+    Assertions.assertTrue(FakeTableLocationProvider.unprovisioned().isEmpty());
+    try (Dataset dataset = Dataset.open().uri(location).build()) {
+      Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
     }
   }
 
@@ -361,6 +355,62 @@ public class TestGenericCatalogOperations {
     Assertions.assertThrows(
         UnsupportedOperationException.class,
         () -> ops.testConnection(NameIdentifier.of(METALAKE_NAME, CATALOG_NAME)));
+  }
+
+  @Test
+  void testCloseCascadesToTableOperations() throws Exception {
+    GenericCatalogOperations catalogOps = new GenericCatalogOperations(store, idGenerator);
+    Assertions.assertTrue(catalogOps.instantiatedTableOps().isEmpty());
+
+    String schemaName = randomSchemaName();
+    NameIdentifier schemaIdent =
+        NameIdentifierUtil.ofSchema(METALAKE_NAME, CATALOG_NAME, schemaName);
+    StringIdentifier stringId = StringIdentifier.fromId(idGenerator.nextId());
+    Map<String, String> schemaProperties = StringIdentifier.newPropertiesWithId(stringId, null);
+    ops.createSchema(schemaIdent, "schema comment", schemaProperties);
+
+    NameIdentifier ident =
+        NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schemaName, "cascade_table");
+    Map<String, String> properties =
+        Map.of(
+            Table.PROPERTY_TABLE_FORMAT,
+            "lance",
+            Table.PROPERTY_LOCATION,
+            "/tmp/cascade_table_" + UUID.randomUUID(),
+            LanceConstants.LANCE_TABLE_VERSION,
+            "1");
+
+    TableEntity entity =
+        TableEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(ident.name())
+            .withNamespace(ident.namespace())
+            .withProperties(properties)
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .build();
+    store.put(entity, false);
+
+    try {
+      catalogOps.loadTable(ident);
+    } catch (Exception ignored) {
+      // Table doesn't exist on disk, but tableOps delegator resolution is what we test
+    }
+
+    Assertions.assertEquals(1, catalogOps.instantiatedTableOps().size());
+    LanceTableOperations lanceOps =
+        (LanceTableOperations) catalogOps.instantiatedTableOps().get("lance");
+    Assertions.assertNotNull(lanceOps);
+    Assertions.assertFalse(lanceOps.isClosed());
+
+    Session session = lanceOps.session();
+    Assertions.assertNotNull(session);
+    Assertions.assertFalse(session.isClosed());
+
+    catalogOps.close();
+    Assertions.assertTrue(lanceOps.isClosed());
+    Assertions.assertTrue(session.isClosed());
+    Assertions.assertTrue(catalogOps.instantiatedTableOps().isEmpty());
   }
 
   @Test

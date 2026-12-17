@@ -146,10 +146,14 @@ public interface TagDispatcher {
   /**
    * Add one policy association for a tag.
    *
+   * <p>A tag-value selector must satisfy the tag's value constraint. Validation and the association
+   * write occur in one storage transaction.
+   *
    * @param metalake The name of the metalake.
    * @param tagName The name of the tag.
    * @param policyName The name of the policy.
    * @param selector The non-null policy association selector.
+   * @throws IllegalArgumentException If the selector value violates the tag's value constraint.
    */
   default void addPolicyForTag(
       String metalake, String tagName, String policyName, PolicyAssociationSelector selector) {
@@ -236,6 +240,24 @@ public interface TagDispatcher {
             : Arrays.stream(tagsToRemove).map(TagValue::name).toArray(String[]::new);
     return associateTagsForMetadataObject(
         metalake, metadataObject, tagNamesToAdd, tagNamesToRemove);
+  }
+
+  /**
+   * Updates valued assignments and returns deltas for success listeners.
+   *
+   * @param metalake The containing metalake.
+   * @param metadataObject The object being updated.
+   * @param tagsToAdd The requested additions.
+   * @param tagsToRemove The requested removals.
+   * @return The resulting names and assignment deltas.
+   */
+  default TagAssociationResult associateTagValuesWithResult(
+      String metalake,
+      MetadataObject metadataObject,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove) {
+    return TagAssociationResult.withoutActualDeltas(
+        associateTagValuesForMetadataObject(metalake, metadataObject, tagsToAdd, tagsToRemove));
   }
 
   /**

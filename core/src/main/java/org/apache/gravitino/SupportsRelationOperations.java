@@ -43,6 +43,8 @@ public interface SupportsRelationOperations {
     TAG_METADATA_OBJECT_REL,
     /** Policy to tag relationship */
     POLICY_TAG_REL,
+    /** Semantic Model dataset to source relationship. */
+    SEMANTIC_MODEL_SOURCE_REL,
   }
 
   /**
@@ -269,6 +271,26 @@ public interface SupportsRelationOperations {
       throws IOException, NoSuchEntityException, EntityAlreadyExistsException {
     throw new UnsupportedOperationException(
         "updateEntityRelations with RelationUpdate is not supported by this implementation");
+  }
+
+  /**
+   * Updates relations with explicit, optional attribution of the changes made by this update.
+   *
+   * <p>Stores that know the actual changes should override this method. The compatibility adapter
+   * calls the list-based API and marks attribution unavailable. Delegating stores must forward this
+   * result explicitly; copying the entity list does not carry change metadata.
+   *
+   * @param <E> The related entity type.
+   * @param update The relation update.
+   * @return The final entities and optional actual changes.
+   * @throws IOException If storage fails.
+   * @throws NoSuchEntityException If an endpoint does not exist.
+   * @throws EntityAlreadyExistsException If a relation conflicts.
+   */
+  default <E extends Entity & HasIdentifier>
+      RelationUpdateResult<E> updateEntityRelationsWithResult(RelationUpdate update)
+          throws IOException, NoSuchEntityException, EntityAlreadyExistsException {
+    return RelationUpdateResult.withoutChanges(this.<E>updateEntityRelations(update));
   }
 
   private static RelationEdgeTarget[] toRelationEdgeTargets(

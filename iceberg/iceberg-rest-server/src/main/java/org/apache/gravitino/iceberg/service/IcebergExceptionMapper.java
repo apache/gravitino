@@ -43,6 +43,7 @@ import org.apache.iceberg.exceptions.ForbiddenException;
 import org.apache.iceberg.exceptions.NamespaceNotEmptyException;
 import org.apache.iceberg.exceptions.NoSuchIcebergTableException;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
+import org.apache.iceberg.exceptions.NoSuchPlanIdException;
 import org.apache.iceberg.exceptions.NoSuchPlanTaskException;
 import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.exceptions.NoSuchViewException;
@@ -75,11 +76,17 @@ public class IcebergExceptionMapper implements ExceptionMapper<Throwable> {
           .put(TokenExpiredException.class, 419)
           .put(org.apache.gravitino.exceptions.ForbiddenException.class, 403)
           .put(ForbiddenException.class, 403)
+          // javax.ws.rs.NotFoundException (JAX-RS, imported above) for an unknown REST path.
           .put(NotFoundException.class, 404)
+          // Iceberg NotFoundException is intentionally unmapped (defaults to 500). It can mean a
+          // server-side missing file (table metadata/manifest gone from storage), not only a bad
+          // client path. Request-supplied metadata-location cases convert to BadRequestException at
+          // the call site (e.g. loadTableMetadataFromLocation / registerTable / registerView).
           .put(NoSuchNamespaceException.class, 404)
           .put(NoSuchTableException.class, 404)
           .put(NoSuchIcebergTableException.class, 404)
           .put(NoSuchCatalogException.class, 404)
+          .put(NoSuchPlanIdException.class, 404)
           .put(NoSuchPlanTaskException.class, 404)
           .put(UnsupportedOperationException.class, 406)
           .put(NoSuchViewException.class, 404)

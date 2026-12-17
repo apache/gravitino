@@ -110,11 +110,40 @@ import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestPOConverters {
   private static final LocalDateTime FIX_DATE_TIME = LocalDateTime.of(2024, 2, 6, 0, 0, 0);
 
   private static final Instant FIX_INSTANT = FIX_DATE_TIME.toInstant(ZoneOffset.UTC);
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testRoleAssignmentAuditUsesGrant(boolean group) throws JsonProcessingException {
+    AuditInfo created =
+        AuditInfo.builder().withCreator("creator").withCreateTime(FIX_INSTANT).build();
+    AuditInfo initial = roleAssignmentAudit(group, created);
+    assertEquals(created, initial);
+
+    for (int grant = 1; grant <= 2; grant++) {
+      Instant grantedAt = FIX_INSTANT.plusSeconds(grant);
+      AuditInfo principalAudit =
+          AuditInfo.builder()
+              .withCreator(created.creator())
+              .withCreateTime(created.createTime())
+              .withLastModifier("granter" + grant)
+              .withLastModifiedTime(grantedAt)
+              .build();
+      AuditInfo assignment = roleAssignmentAudit(group, principalAudit);
+      assertEquals("granter" + grant, assignment.creator());
+      assertEquals(grantedAt, assignment.createTime());
+      assertNotEquals(principalAudit.creator(), assignment.creator());
+      assertNotEquals(principalAudit.createTime(), assignment.createTime());
+      assertEquals("creator", principalAudit.creator());
+      assertEquals(FIX_INSTANT, principalAudit.createTime());
+    }
+  }
 
   @Test
   public void testFromMetalakePO() throws JsonProcessingException {
@@ -1080,7 +1109,7 @@ public class TestPOConverters {
             IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
             IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
             ImmutableMap.of("target-file-size-bytes", "134217728"),
-            "0 0 2 * * ?",
+            null,
             true,
             3_600_000L,
             ImmutableMap.of("spark.executor.memory", "4g"),
@@ -1088,7 +1117,7 @@ public class TestPOConverters {
 
     // Persistence must keep peer keys flat (not nested under executionSpec).
     String storedJson = JsonUtils.anyFieldMapper().writeValueAsString(content);
-    assertTrue(storedJson.contains("\"timeTrigger\""));
+    assertFalse(storedJson.contains("\"timeTrigger\""));
     assertTrue(storedJson.contains("\"commitTrigger\""));
     assertTrue(storedJson.contains("\"minIntervalMs\""));
     assertTrue(storedJson.contains("\"jobOptions\""));
@@ -1108,7 +1137,7 @@ public class TestPOConverters {
 
     IcebergDataCompactionContent loaded = (IcebergDataCompactionContent) convertedPolicy.content();
     PolicyExecutionSpec peers = loaded.executionSpec();
-    assertEquals("0 0 2 * * ?", peers.timeTrigger());
+    assertNull(peers.timeTrigger());
     assertEquals(Boolean.TRUE, peers.commitTrigger());
     assertEquals(3_600_000L, peers.minIntervalMs());
     assertEquals("4g", peers.jobOptions().get("spark.executor.memory"));
@@ -1126,10 +1155,10 @@ public class TestPOConverters {
             true,
             "0 0 3 * * ?",
             null,
-            1_800_000L,
+            null,
             ImmutableMap.of("spark.executor.cores", "2"),
             ImmutableMap.of("metalake", "ml"));
-    assertFlatExecutionPeersPersisted(content);
+    assertFlatExecutionPeersPersisted(content, /*expectMinInterval=*/ false);
 
     PolicyEntity converted =
         POConverters.fromPolicyPO(
@@ -1153,13 +1182,11 @@ public class TestPOConverters {
             null,
             null,
             null,
-            null,
-            "0 30 1 * * ?",
             true,
             900_000L,
             ImmutableMap.of("spark.executor.memory", "2g"),
             ImmutableMap.of("queue", "tms"));
-    assertFlatExecutionPeersPersisted(content);
+    assertFlatExecutionPeersPersisted(content, /*expectMinInterval=*/ true);
 
     PolicyEntity converted =
         POConverters.fromPolicyPO(
@@ -1204,11 +1231,11 @@ public class TestPOConverters {
             5L,
             true,
             "0 0 4 * * ?",
-            false,
-            2_700_000L,
+            null,
+            null,
             ImmutableMap.of("spark.driver.memory", "1g"),
             ImmutableMap.of("metalake", "ml"));
-    assertFlatExecutionPeersPersisted(content);
+    assertFlatExecutionPeersPersisted(content, /*expectMinInterval=*/ false);
 
     PolicyEntity converted =
         POConverters.fromPolicyPO(
@@ -1223,14 +1250,16 @@ public class TestPOConverters {
     assertEquals(content, converted.content());
   }
 
-  private static void assertFlatExecutionPeersPersisted(PolicyContent content)
-      throws JsonProcessingException {
+  private static void assertFlatExecutionPeersPersisted(
+      PolicyContent content, boolean expectMinInterval) throws JsonProcessingException {
     String storedJson = JsonUtils.anyFieldMapper().writeValueAsString(content);
-    assertTrue(storedJson.contains("\"timeTrigger\""));
-    assertTrue(storedJson.contains("\"minIntervalMs\""));
     assertTrue(storedJson.contains("\"jobOptions\""));
     assertTrue(storedJson.contains("\"updaterOptions\""));
     assertFalse(storedJson.contains("\"executionSpec\""));
+    if (expectMinInterval) {
+      assertTrue(storedJson.contains("\"minIntervalMs\""));
+      assertTrue(storedJson.contains("\"commitTrigger\""));
+    }
   }
 
   @Test
@@ -1739,6 +1768,38 @@ public class TestPOConverters {
     Assertions.assertEquals("test", entity.name());
     Assertions.assertEquals("test", entity.value().value());
     Assertions.assertEquals(Namespace.fromString(parentTableIdent.toString()), entity.namespace());
+  }
+
+  private AuditInfo roleAssignmentAudit(boolean group, AuditInfo audit)
+      throws JsonProcessingException {
+    Namespace namespace = Namespace.of("metalake", "system", group ? "groups" : "users");
+    String serialized;
+    if (group) {
+      GroupEntity principal =
+          GroupEntity.builder()
+              .withId(1L)
+              .withName("group")
+              .withNamespace(namespace)
+              .withAuditInfo(audit)
+              .build();
+      serialized =
+          POConverters.initializeGroupRoleRelsPOWithVersion(principal, List.of(2L))
+              .get(0)
+              .getAuditInfo();
+    } else {
+      UserEntity principal =
+          UserEntity.builder()
+              .withId(1L)
+              .withName("user")
+              .withNamespace(namespace)
+              .withAuditInfo(audit)
+              .build();
+      serialized =
+          POConverters.initializeUserRoleRelsPOWithVersion(principal, List.of(2L))
+              .get(0)
+              .getAuditInfo();
+    }
+    return JsonUtils.anyFieldMapper().readValue(serialized, AuditInfo.class);
   }
 
   private static BaseMetalake createMetalake(Long id, String name, String comment) {

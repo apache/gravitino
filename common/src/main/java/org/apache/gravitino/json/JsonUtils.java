@@ -27,6 +27,7 @@ import com.fasterxml.jackson.annotation.PropertyAccessor;
 import com.fasterxml.jackson.core.JacksonException;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -655,10 +656,8 @@ public class JsonUtils {
     }
 
     JsonNode propertiesNode = node.get(property);
-    Iterator<Map.Entry<String, JsonNode>> fieldsIterator = propertiesNode.fields();
     Map<String, String> properties = Maps.newHashMap();
-    while (fieldsIterator.hasNext()) {
-      Map.Entry<String, JsonNode> field = fieldsIterator.next();
+    for (Map.Entry<String, JsonNode> field : propertiesNode.properties()) {
       properties.put(field.getKey(), field.getValue().asText());
     }
     return properties;
@@ -1009,6 +1008,18 @@ public class JsonUtils {
   }
 
   // Nested classes for custom serialization and deserialization
+
+  /** Reads a JSON string without coercing numbers or booleans into names. */
+  public static class StrictStringDeserializer extends JsonDeserializer<String> {
+    @Override
+    public String deserialize(JsonParser parser, DeserializationContext context)
+        throws IOException {
+      if (!parser.hasToken(JsonToken.VALUE_STRING)) {
+        return context.reportInputMismatch(String.class, "Value must be a string");
+      }
+      return parser.getText();
+    }
+  }
 
   /** Custom JSON serializer for Gravitino Type objects. */
   public static class TypeSerializer extends JsonSerializer<Type> {
@@ -1382,7 +1393,9 @@ public class JsonUtils {
     @Override
     public void serialize(Expression value, JsonGenerator gen, SerializerProvider serializers)
         throws IOException {
-      if (value == null || value.equals(Column.DEFAULT_VALUE_NOT_SET)) {
+      if (value == null
+          || value.equals(Column.DEFAULT_VALUE_NOT_SET)
+          || value.equals(Column.INITIAL_DEFAULT_VALUE_NOT_SET)) {
         return;
       }
       writeFunctionArg((FunctionArg) value, gen);
@@ -1390,7 +1403,9 @@ public class JsonUtils {
 
     @Override
     public boolean isEmpty(SerializerProvider provider, Expression value) {
-      return value == null || value.equals(Column.DEFAULT_VALUE_NOT_SET);
+      return value == null
+          || value.equals(Column.DEFAULT_VALUE_NOT_SET)
+          || value.equals(Column.INITIAL_DEFAULT_VALUE_NOT_SET);
     }
   }
 
@@ -1401,6 +1416,18 @@ public class JsonUtils {
       JsonNode node = p.getCodec().readTree(p);
       if (node == null || node.isNull()) {
         return Column.DEFAULT_VALUE_NOT_SET;
+      }
+      return readFunctionArg(node);
+    }
+  }
+
+  /** Custom JSON deserializer for Column initial default value. */
+  public static class ColumnInitialDefaultValueDeserializer extends JsonDeserializer<Expression> {
+    @Override
+    public Expression deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
+      JsonNode node = p.getCodec().readTree(p);
+      if (node == null || node.isNull()) {
+        return Column.INITIAL_DEFAULT_VALUE_NOT_SET;
       }
       return readFunctionArg(node);
     }
@@ -1452,8 +1479,8 @@ public class JsonUtils {
       ObjectNode objectNode = (ObjectNode) node;
       Map<String, StatisticValue<?>> map = Maps.newHashMap();
       objectNode
-          .fields()
-          .forEachRemaining(entry -> map.put(entry.getKey(), getStatisticValue(entry.getValue())));
+          .properties()
+          .forEach(entry -> map.put(entry.getKey(), getStatisticValue(entry.getValue())));
       return StatisticValues.objectValue(map);
     } else {
       throw new IllegalArgumentException(
@@ -1564,8 +1591,8 @@ public class JsonUtils {
         Map<String, String> props = new HashMap<>();
 
         node.get("properties")
-            .fields()
-            .forEachRemaining(entry -> props.put(entry.getKey(), entry.getValue().asText()));
+            .properties()
+            .forEach(entry -> props.put(entry.getKey(), entry.getValue().asText()));
 
         properties = props;
       }

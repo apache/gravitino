@@ -21,7 +21,11 @@ package org.apache.gravitino.listener;
 
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
+import org.apache.gravitino.Entity;
+import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.catalog.SemanticModelDispatcher;
@@ -45,6 +49,9 @@ import org.apache.gravitino.listener.api.event.semantic.ExportSemanticModelPreEv
 import org.apache.gravitino.listener.api.event.semantic.ImportSemanticModelEvent;
 import org.apache.gravitino.listener.api.event.semantic.ImportSemanticModelFailureEvent;
 import org.apache.gravitino.listener.api.event.semantic.ImportSemanticModelPreEvent;
+import org.apache.gravitino.listener.api.event.semantic.ListSemanticModelDatasetsBySourceEvent;
+import org.apache.gravitino.listener.api.event.semantic.ListSemanticModelDatasetsBySourceFailureEvent;
+import org.apache.gravitino.listener.api.event.semantic.ListSemanticModelDatasetsBySourcePreEvent;
 import org.apache.gravitino.listener.api.event.semantic.ListSemanticModelEvent;
 import org.apache.gravitino.listener.api.event.semantic.ListSemanticModelFailureEvent;
 import org.apache.gravitino.listener.api.event.semantic.ListSemanticModelMetricEvent;
@@ -57,6 +64,9 @@ import org.apache.gravitino.listener.api.event.semantic.ListSemanticModelPreEven
 import org.apache.gravitino.listener.api.event.semantic.LoadSemanticModelEvent;
 import org.apache.gravitino.listener.api.event.semantic.LoadSemanticModelFailureEvent;
 import org.apache.gravitino.listener.api.event.semantic.LoadSemanticModelPreEvent;
+import org.apache.gravitino.listener.api.event.semantic.PublishSemanticModelRevisionEvent;
+import org.apache.gravitino.listener.api.event.semantic.PublishSemanticModelRevisionFailureEvent;
+import org.apache.gravitino.listener.api.event.semantic.PublishSemanticModelRevisionPreEvent;
 import org.apache.gravitino.listener.api.info.SemanticModelInfo;
 import org.apache.gravitino.semantic.OssieDocument;
 import org.apache.gravitino.semantic.OssieFormat;
@@ -64,6 +74,9 @@ import org.apache.gravitino.semantic.SemanticModel;
 import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
+import org.apache.gravitino.semantic.SemanticModelRevision;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.utils.PrincipalUtils;
 
 /**
@@ -85,6 +98,24 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
   public SemanticModelEventDispatcher(EventBus eventBus, SemanticModelDispatcher dispatcher) {
     this.eventBus = eventBus;
     this.dispatcher = dispatcher;
+  }
+
+  @Override
+  public NameIdentifier[] listSemanticModelDatasets(
+      NameIdentifier source, Entity.EntityType sourceType) {
+    String user = PrincipalUtils.getCurrentUserName();
+    MetadataObject.Type type = MetadataObject.Type.valueOf(sourceType.name());
+    eventBus.dispatchEvent(new ListSemanticModelDatasetsBySourcePreEvent(user, source, type));
+    try {
+      NameIdentifier[] datasets = dispatcher.listSemanticModelDatasets(source, sourceType);
+      eventBus.dispatchEvent(
+          new ListSemanticModelDatasetsBySourceEvent(user, source, type, datasets.length));
+      return datasets;
+    } catch (Exception e) {
+      eventBus.dispatchEvent(
+          new ListSemanticModelDatasetsBySourceFailureEvent(user, source, type, e));
+      throw e;
+    }
   }
 
   @Override
@@ -136,17 +167,7 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
 
   @Override
   public SemanticModel loadSemanticModel(NameIdentifier ident) throws NoSuchSemanticModelException {
-    String user = PrincipalUtils.getCurrentUserName();
-    eventBus.dispatchEvent(new LoadSemanticModelPreEvent(user, ident));
-    try {
-      SemanticModel semanticModel = dispatcher.loadSemanticModel(ident);
-      eventBus.dispatchEvent(
-          new LoadSemanticModelEvent(user, ident, new SemanticModelInfo(semanticModel)));
-      return semanticModel;
-    } catch (Exception e) {
-      eventBus.dispatchEvent(new LoadSemanticModelFailureEvent(user, ident, e));
-      throw e;
-    }
+    return loadWithEvents(ident, () -> dispatcher.loadSemanticModel(ident));
   }
 
   @Override
@@ -155,11 +176,41 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
   }
 
   @Override
+  public SemanticModel loadSemanticModelRevision(
+      NameIdentifier ident,
+      SemanticModelRevisionSelector selector,
+      Consumer<SemanticModelRevision> checkVisibility) {
+    return loadWithEvents(
+        ident, () -> dispatcher.loadSemanticModelRevision(ident, selector, checkVisibility));
+  }
+
+  @Override
+  public SemanticModelRevision[] listSemanticModelRevisions(NameIdentifier ident) {
+    return dispatcher.listSemanticModelRevisions(ident);
+  }
+
+  @Override
+  public SemanticModel publishSemanticModelRevision(
+      NameIdentifier ident, int revision, String principal) {
+    eventBus.dispatchEvent(new PublishSemanticModelRevisionPreEvent(principal, ident, revision));
+    try {
+      SemanticModel model = dispatcher.publishSemanticModelRevision(ident, revision, principal);
+      eventBus.dispatchEvent(new PublishSemanticModelRevisionEvent(principal, ident, revision));
+      return model;
+    } catch (Exception e) {
+      eventBus.dispatchEvent(
+          new PublishSemanticModelRevisionFailureEvent(principal, ident, revision, e));
+      throw e;
+    }
+  }
+
+  @Override
   public SemanticModel createSemanticModel(
       NameIdentifier ident,
       @Nullable String comment,
       SemanticModelDefinition definition,
-      Map<String, String> properties)
+      Map<String, String> properties,
+      SemanticModelSourceUpdate sourceUpdate)
       throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     String user = PrincipalUtils.getCurrentUserName();
@@ -168,7 +219,7 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
     eventBus.dispatchEvent(new CreateSemanticModelPreEvent(user, ident, createRequest));
     try {
       SemanticModel semanticModel =
-          dispatcher.createSemanticModel(ident, comment, definition, properties);
+          dispatcher.createSemanticModel(ident, comment, definition, properties, sourceUpdate);
       eventBus.dispatchEvent(
           new CreateSemanticModelEvent(user, ident, new SemanticModelInfo(semanticModel)));
       return semanticModel;
@@ -182,7 +233,7 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
   public SemanticModel importOssieDocument(
       Namespace namespace,
       OssieDocument document,
-      Consumer<SemanticModelDefinition> sourceValidator) {
+      Function<SemanticModelDefinition, SemanticModelSourceUpdate> sourceValidator) {
     String user = PrincipalUtils.getCurrentUserName();
     OssieFormat format = document == null ? null : document.format();
     try {
@@ -207,19 +258,25 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
       NameIdentifier ident,
       @Nullable String comment,
       SemanticModelDefinition definition,
-      Map<String, String> properties) {
+      Map<String, String> properties,
+      SemanticModelSourceUpdate sourceUpdate) {
     throw new UnsupportedOperationException(
         "Parsed imports are internal; use importOssieDocument with a source validator");
   }
 
   @Override
-  public OssieDocument exportOssieDocument(NameIdentifier ident, OssieFormat format) {
+  public SemanticModelExport exportSemanticModel(
+      NameIdentifier ident,
+      SemanticModelRevisionSelector selector,
+      OssieFormat format,
+      Consumer<SemanticModelRevision> checkVisibility) {
     String user = PrincipalUtils.getCurrentUserName();
     try {
       eventBus.dispatchEvent(new ExportSemanticModelPreEvent(user, ident, format));
-      OssieDocument document = dispatcher.exportOssieDocument(ident, format);
-      eventBus.dispatchEvent(new ExportSemanticModelEvent(user, ident, format));
-      return document;
+      SemanticModelExport export =
+          dispatcher.exportSemanticModel(ident, selector, format, checkVisibility);
+      eventBus.dispatchEvent(new ExportSemanticModelEvent(user, ident, format, export.revision()));
+      return export;
     } catch (Exception e) {
       eventBus.dispatchEvent(new ExportSemanticModelFailureEvent(user, ident, format, e));
       throw e;
@@ -227,13 +284,18 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
   }
 
   @Override
-  public SemanticModel alterSemanticModel(NameIdentifier ident, SemanticModelChange... changes)
+  public SemanticModel alterSemanticModel(
+      NameIdentifier ident,
+      @Nullable Integer expectedRevision,
+      SemanticModelSourceUpdate sourceUpdate,
+      SemanticModelChange... changes)
       throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     String user = PrincipalUtils.getCurrentUserName();
     eventBus.dispatchEvent(new AlterSemanticModelPreEvent(user, ident, changes));
     try {
-      SemanticModel semanticModel = dispatcher.alterSemanticModel(ident, changes);
+      SemanticModel semanticModel =
+          dispatcher.alterSemanticModel(ident, expectedRevision, sourceUpdate, changes);
       eventBus.dispatchEvent(
           new AlterSemanticModelEvent(user, ident, changes, new SemanticModelInfo(semanticModel)));
       return semanticModel;
@@ -253,6 +315,20 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
       return existed;
     } catch (Exception e) {
       eventBus.dispatchEvent(new DropSemanticModelFailureEvent(user, ident, e));
+      throw e;
+    }
+  }
+
+  private SemanticModel loadWithEvents(NameIdentifier ident, Supplier<SemanticModel> load) {
+    String user = PrincipalUtils.getCurrentUserName();
+    eventBus.dispatchEvent(new LoadSemanticModelPreEvent(user, ident));
+    try {
+      SemanticModel semanticModel = load.get();
+      eventBus.dispatchEvent(
+          new LoadSemanticModelEvent(user, ident, new SemanticModelInfo(semanticModel)));
+      return semanticModel;
+    } catch (Exception e) {
+      eventBus.dispatchEvent(new LoadSemanticModelFailureEvent(user, ident, e));
       throw e;
     }
   }

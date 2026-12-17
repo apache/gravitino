@@ -15,7 +15,7 @@ model and how object policy lookup works, see
 [Policies](./policies.md). To move from direct object policy associations, follow
 [Migration Guide](./migration-guide.md).
 
-The Python client does not cover policies, so the examples below are REST and Java only.
+The examples below cover REST, Java, and the Python client.
 
 ## Policy Operations
 
@@ -26,6 +26,11 @@ and optional properties. For a built-in policy, `supportedObjectTypes` cannot be
 creation. Updating custom policy content replaces the whole content and can change this field.
 Object policy lookup does not filter by this field; consumers decide which policy types they can
 use.
+
+`policyType` accepts the known wire values case-insensitively (for example `CUSTOM` and
+`System_Iceberg_Compaction`). Gravitino stores and returns the canonical lowercase value listed in
+the OpenAPI schema. Unknown types such as `system_iceberg_bogus` return HTTP 400 that names the
+type.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
@@ -62,11 +67,36 @@ Policy policy = client.createPolicy(
 ```
 
 </TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from gravitino.api.policy.policy_contents import PolicyContents
+from gravitino.api.metadata_object import MetadataObject
+
+content = PolicyContents.CustomContent(
+    {"retentionDays": 30},
+    {
+        MetadataObject.Type.CATALOG,
+        MetadataObject.Type.SCHEMA,
+        MetadataObject.Type.TABLE,
+    },
+    {"owner": "platform"},
+)
+
+policy = client.create_policy(
+    "retention_30d", "custom", "Thirty day retention", True, content
+)
+```
+
+</TabItem>
 </Tabs>
 
-The built-in compaction policy has a fixed content shape, documented in
-[Iceberg compaction policy](./iceberg-compaction-policy.md), and a helper that builds it with
-defaults.
+Built-in Iceberg maintenance policies have fixed content shapes. See
+[Iceberg compaction policy](./iceberg-compaction-policy.md),
+[Iceberg rewrite manifests policy](./iceberg-rewrite-manifests-policy.md),
+[Iceberg snapshot expiration policy](./iceberg-snapshot-expiration-policy.md), and
+[Iceberg orphan file removal policy](./iceberg-orphan-file-removal-policy.md). Compaction also has
+a helper that builds defaults:
 
 ```java
 Policy policy = client.createPolicy(
@@ -101,6 +131,14 @@ Policy[] policies = client.listPolicyInfos();
 ```
 
 </TabItem>
+<TabItem value="python" label="Python">
+
+```python
+policy_names = client.list_policies()
+policies = client.list_policy_infos()
+```
+
+</TabItem>
 </Tabs>
 
 ### Get a Policy
@@ -118,6 +156,13 @@ curl -X GET -H "Accept: application/vnd.gravitino.v1+json" \
 
 ```java
 Policy policy = client.getPolicy("retention_30d");
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+policy = client.get_policy("retention_30d")
 ```
 
 </TabItem>
@@ -170,6 +215,29 @@ Policy policy = client.alterPolicy(
 ```
 
 </TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from gravitino.api.policy.policy_change import PolicyChange
+from gravitino.api.policy.policy_contents import PolicyContents
+from gravitino.api.metadata_object import MetadataObject
+
+new_content = PolicyContents.CustomContent(
+    {"retentionDays": 90},
+    {
+        MetadataObject.Type.CATALOG,
+        MetadataObject.Type.SCHEMA,
+        MetadataObject.Type.TABLE,
+    },
+    {"owner": "platform"},
+)
+
+policy = client.alter_policy(
+    "retention_30d", PolicyChange.update_content("custom", new_content)
+)
+```
+
+</TabItem>
 </Tabs>
 
 ### Enable or Disable a Policy
@@ -195,6 +263,14 @@ client.enablePolicy("retention_30d");
 ```
 
 </TabItem>
+<TabItem value="python" label="Python">
+
+```python
+client.disable_policy("retention_30d")
+client.enable_policy("retention_30d")
+```
+
+</TabItem>
 </Tabs>
 
 ### Delete a Policy
@@ -217,6 +293,13 @@ client.deletePolicy("retention_30d");
 ```
 
 </TabItem>
+<TabItem value="python" label="Python">
+
+```python
+client.delete_policy("retention_30d")
+```
+
+</TabItem>
 </Tabs>
 
 ## Policy-to-Tag Associations
@@ -224,10 +307,11 @@ client.deletePolicy("retention_30d");
 Create a policy and a tag in the same metalake before associating them. Each policy-to-tag
 association has a selector:
 
-| Selector     | Match condition                                                        |
-|--------------|------------------------------------------------------------------------|
-| `ALL_VALUES` | The effective tag is present, with or without assignment values.       |
-| `TAG_VALUE`  | One effective tag assignment value equals the specified value.         |
+| Selector       | Match condition                                                          |
+| -------------- | ------------------------------------------------------------------------ |
+| `ALL_VALUES`   | The effective tag is present, with or without assignment values.         |
+| `TAG_VALUE`    | One effective tag assignment value equals the specified value.           |
+| `TAG_VALUES`   | Any effective tag assignment value equals any listed value (OR).         |
 
 The selector belongs to the association, not to the policy or the tag. An existing association
 cannot be replaced by another add request. Remove it and add it again to change its selector.
@@ -249,6 +333,8 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
 ```
 
 Use `{"selector": {"type": "ALL_VALUES"}}` to match any assignment of `data_domain`.
+To match either `finance` or `risk`, use
+`{"selector": {"type": "TAG_VALUES", "values": ["finance", "risk"]}}`.
 
 </TabItem>
 <TabItem value="java" label="Java">
@@ -257,12 +343,43 @@ Use `{"selector": {"type": "ALL_VALUES"}}` to match any assignment of `data_doma
 PolicyTagAssociation association = client.addPolicyForTag(
     "data_domain", "retention_30d", TagValueSelector.of("finance"));
 
+// Match either named value:
+PolicyTagAssociation namedValues = client.addPolicyForTag(
+    "data_domain", "retention_30d", TagValuesSelector.of("finance", "risk"));
+
 // Match any assignment of data_domain instead:
 // client.addPolicyForTag("data_domain", "retention_30d");
 ```
 
 </TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from gravitino.api.policy.policy_association_selector import TagValueSelector, TagValuesSelector
+
+association = client.add_policy_for_tag(
+    "data_domain", "retention_30d", TagValueSelector.of("finance")
+)
+
+# Match either named value:
+named_values = client.add_policy_for_tag(
+    "data_domain", "retention_30d", TagValuesSelector.of("finance", "risk")
+)
+
+# Match any assignment of data_domain instead:
+# client.add_policy_for_tag("data_domain", "retention_30d")
+```
+
+</TabItem>
 </Tabs>
+
+Matching is case-sensitive and uses the nearest effective assignment, including inherited values.
+A named-values selector does not match a valueless assignment. Repeated values are deduplicated;
+each matching policy is returned once, even if several values match. The existing `ALL_VALUES` and
+`TAG_VALUE` request and stored JSON formats remain valid.
+
+Upgrade SDKs before reading associations that use `TAG_VALUES`. Older SDKs can reject this selector
+as an unknown type. Existing `ALL_VALUES` and `TAG_VALUE` associations remain compatible.
 
 The request fails with a conflict if the policy is already associated with the tag.
 
@@ -292,6 +409,19 @@ PolicyTagAssociation[] tags = client.listTagAssociationsForPolicy("retention_30d
 ```
 
 </TabItem>
+<TabItem value="python" label="Python">
+
+```python
+policies = client.list_policy_associations_for_tag("data_domain")
+tags = client.list_tag_associations_for_policy("retention_30d")
+
+for association in policies:
+    policy = association.policy()
+    tag = association.tag()
+    selector = association.selector()
+```
+
+</TabItem>
 </Tabs>
 
 ### Remove an Association
@@ -312,6 +442,13 @@ curl -X DELETE -H "Accept: application/vnd.gravitino.v1+json" \
 
 ```java
 client.removePolicyFromTag("data_domain", "retention_30d");
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+client.remove_policy_from_tag("data_domain", "retention_30d")
 ```
 
 </TabItem>
@@ -385,6 +522,35 @@ boolean omittedPolicyDetails = detailList.hasInaccessiblePolicies();
 
 The existing `listPolicies()` and `listPolicyInfos()` methods continue to return only the visible
 arrays.
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from gravitino import NameIdentifier
+
+customers = (
+    client.load_catalog("catalog1")
+    .as_table_catalog()
+    .load_table(NameIdentifier.of("schema1", "customers"))
+)
+
+name_list = customers.supports_policies().list_policies_with_visibility()
+policy_names = name_list.policies()
+omitted_policies = name_list.has_inaccessible_policies()
+
+detail_list = customers.supports_policies().list_policy_infos_with_visibility()
+policies = detail_list.policies()
+omitted_policy_details = detail_list.has_inaccessible_policies()
+
+# The existing list_policies() and list_policy_infos() methods continue to
+# return only the visible lists.
+```
+
+The `inherited` flag on a listed `Policy` is `True` when the policy matches only through a tag
+assigned to an ancestor of the object, and `False` when the tag is assigned to the object itself.
+It is `None` when the policy is returned outside object lookup, for example from
+`client.get_policy(...)`.
 
 </TabItem>
 </Tabs>

@@ -19,6 +19,7 @@
 package org.apache.gravitino.dto.requests;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
@@ -61,7 +62,7 @@ public interface SemanticModelUpdateRequest extends RESTRequest {
    */
   SemanticModelChange semanticModelChange();
 
-  /** Represents a request to rename a Semantic Model. */
+  /** Represents a request to rename a Semantic Model, optionally moving it to another schema. */
   @Getter
   @EqualsAndHashCode
   @ToString
@@ -69,6 +70,11 @@ public interface SemanticModelUpdateRequest extends RESTRequest {
 
     @JsonProperty("newName")
     private final String newName;
+
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("newSchemaName")
+    private final String newSchemaName;
 
     /** Default constructor for Jackson deserialization. */
     public RenameSemanticModelRequest() {
@@ -81,18 +87,33 @@ public interface SemanticModelUpdateRequest extends RESTRequest {
      * @param newName The new Semantic Model name.
      */
     public RenameSemanticModelRequest(String newName) {
+      this(newName, null);
+    }
+
+    /**
+     * Creates a request to rename a Semantic Model and optionally move it to another schema in the
+     * same catalog.
+     *
+     * @param newName The new Semantic Model name.
+     * @param newSchemaName The target schema name, or {@code null} to keep the current schema.
+     */
+    public RenameSemanticModelRequest(String newName, @Nullable String newSchemaName) {
       this.newName = newName;
+      this.newSchemaName = newSchemaName;
     }
 
     @Override
     public void validate() throws IllegalArgumentException {
       Preconditions.checkArgument(
           StringUtils.isNotBlank(newName), "\"newName\" field is required and cannot be empty");
+      Preconditions.checkArgument(
+          newSchemaName == null || StringUtils.isNotBlank(newSchemaName),
+          "\"newSchemaName\" field cannot be empty");
     }
 
     @Override
     public SemanticModelChange semanticModelChange() {
-      return SemanticModelChange.rename(newName);
+      return SemanticModelChange.rename(newName, newSchemaName);
     }
   }
 

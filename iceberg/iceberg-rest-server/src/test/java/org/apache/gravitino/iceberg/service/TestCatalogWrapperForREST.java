@@ -22,14 +22,17 @@ package org.apache.gravitino.iceberg.service;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import com.sun.net.httpserver.HttpServer;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -42,10 +45,14 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.annotation.Nullable;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.credential.CredentialConstants;
 import org.apache.gravitino.credential.CredentialPrivilege;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
+import org.apache.gravitino.iceberg.common.cache.TableMetadataCache;
+import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper;
+import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.iceberg.service.cache.LocalScanPlanCache;
 import org.apache.gravitino.iceberg.service.extension.DummyCredentialProvider;
 import org.apache.iceberg.BaseTable;
@@ -91,10 +98,117 @@ import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
 public class TestCatalogWrapperForREST {
 
   private static final AtomicBoolean CONSTRUCTION_IN_PROGRESS = new AtomicBoolean(false);
+
+  @Test
+  void testLocalBackendPolicies() throws Exception {
+    IcebergConfig config =
+        new IcebergConfig(ImmutableMap.of(IcebergConstants.CATALOG_BACKEND, "memory"));
+    try (CatalogWrapperForREST wrapper = new CatalogWrapperForREST("local", config)) {
+      Assertions.assertFalse(wrapper.forwardsUserToken());
+      Assertions.assertTrue(wrapper.supportsAsyncPurge());
+      Assertions.assertDoesNotThrow(
+          () -> wrapper.validateServerContext(mock(IcebergRESTServerContext.class)));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "user-token, false",
+    "user-token, true",
+    "service-account, false",
+    "service-account, true"
+  })
+  void testFederatedBackendPolicies(String authType, boolean authorizationEnabled)
+      throws Exception {
+    IcebergConfig config =
+        new IcebergConfig(
+            ImmutableMap.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "rest",
+                IcebergConstants.REST_BACKEND_AUTH_TYPE,
+                authType));
+    IcebergRESTServerContext context = mock(IcebergRESTServerContext.class);
+    when(context.isAuthorizationEnabled()).thenReturn(authorizationEnabled);
+    try (CatalogWrapperForREST wrapper = new FederatedCatalogWrapper("remote", config)) {
+      Assertions.assertEquals("user-token".equals(authType), wrapper.forwardsUserToken());
+      Assertions.assertFalse(wrapper.supportsAsyncPurge());
+      if ("service-account".equals(authType) && !authorizationEnabled) {
+        IllegalArgumentException failure =
+            Assertions.assertThrows(
+                IllegalArgumentException.class, () -> wrapper.validateServerContext(context));
+        Assertions.assertTrue(
+            failure.getMessage().contains("requires authorization to be enabled"));
+      } else {
+        Assertions.assertDoesNotThrow(() -> wrapper.validateServerContext(context));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testFederatedPurgeForwardsToRemoteCatalog(boolean tableExists) throws Exception {
+    TableIdentifier identifier = TableIdentifier.of("db", "table");
+    RESTCatalog catalog = mock(RESTCatalog.class);
+    when(catalog.dropTable(identifier, true)).thenReturn(tableExists);
+    IcebergConfig config =
+        new IcebergConfig(
+            ImmutableMap.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "rest",
+                IcebergConstants.TABLE_METADATA_CACHE_IMPL,
+                ""));
+    TableMetadataCache cache = mock(TableMetadataCache.class);
+
+    try (CatalogWrapperForREST wrapper =
+        new StaticCatalogWrapperForREST("remote", config, catalog)) {
+      Field cacheField = IcebergCatalogWrapper.class.getDeclaredField("metadataCache");
+      cacheField.setAccessible(true);
+      cacheField.set(wrapper, cache);
+
+      if (tableExists) {
+        wrapper.purgeTable(identifier);
+      } else {
+        Assertions.assertThrows(NoSuchTableException.class, () -> wrapper.purgeTable(identifier));
+      }
+
+      InOrder order = inOrder(cache, catalog);
+      order.verify(cache).invalidate(identifier);
+      order.verify(catalog).dropTable(identifier, true);
+      verifyNoMoreInteractions(catalog);
+    }
+  }
+
+  @Test
+  void testFederatedPurgePropagatesRemoteFailure() throws Exception {
+    TableIdentifier identifier = TableIdentifier.of("db", "table");
+    RESTCatalog catalog = mock(RESTCatalog.class);
+    ForbiddenException failure = new ForbiddenException("Remote purge denied");
+    when(catalog.dropTable(identifier, true)).thenThrow(failure);
+    IcebergConfig config =
+        new IcebergConfig(
+            ImmutableMap.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "rest",
+                IcebergConstants.TABLE_METADATA_CACHE_IMPL,
+                ""));
+
+    try (CatalogWrapperForREST wrapper =
+        new StaticCatalogWrapperForREST("remote", config, catalog)) {
+      Assertions.assertSame(
+          failure,
+          Assertions.assertThrows(ForbiddenException.class, () -> wrapper.purgeTable(identifier)));
+      verify(catalog).dropTable(identifier, true);
+      verifyNoMoreInteractions(catalog);
+    }
+  }
 
   @Test
   void testCheckPropertiesForCompatibility() {
@@ -829,6 +943,106 @@ public class TestCatalogWrapperForREST {
           credential.config().get("client.refresh-credentials-endpoint"));
       Assertions.assertEquals(
           "org.apache.iceberg.aws.s3.S3FileIO", response.config().get("io-impl"));
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "user-token, local",
+    "service-account, local",
+    "service-account, remote",
+    "service-account, "
+  })
+  void testFederatedLoadTableWithLocalStorageCredentials(
+      String authType, @Nullable String credentialSource) throws Exception {
+    TableIdentifier table = TableIdentifier.of(Namespace.of("db"), "tbl");
+    TableMetadata metadata =
+        TableMetadataParser.fromJson(
+            "s3://bucket/db/tbl/metadata/v1.metadata.json",
+            TableMetadataParser.toJson(
+                TableMetadata.newTableMetadata(
+                    new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get())),
+                    PartitionSpec.unpartitioned(),
+                    SortOrder.unsorted(),
+                    "s3://bucket/db/tbl",
+                    Collections.emptyMap())));
+    // The remote returns broad credentials even when none are requested. With Gravitino
+    // credential vending they must not reach the client.
+    Credential upstreamCredential =
+        IcebergRESTUtils.toRESTCredential(
+            "s3://bucket/",
+            ImmutableMap.of(
+                "s3.access-key-id", "upstream-key", "s3.secret-access-key", "upstream-secret"));
+    String upstreamJson =
+        LoadTableResponseParser.toJson(
+            LoadTableResponse.builder()
+                .withTableMetadata(metadata)
+                .addAllConfig(ImmutableMap.of("io-impl", "org.apache.iceberg.aws.s3.S3FileIO"))
+                .addCredential(upstreamCredential)
+                .build());
+
+    AtomicReference<String> accessDelegationHeader = new AtomicReference<>("unset");
+    HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+    server.createContext(
+        "/",
+        exchange -> {
+          accessDelegationHeader.set(
+              exchange.getRequestHeaders().getFirst("X-Iceberg-Access-Delegation"));
+          byte[] body = upstreamJson.getBytes(StandardCharsets.UTF_8);
+          exchange.getResponseHeaders().add("Content-Type", "application/json");
+          exchange.sendResponseHeaders(200, body.length);
+          try (OutputStream os = exchange.getResponseBody()) {
+            os.write(body);
+          }
+        });
+    server.start();
+    try {
+      String uri = "http://127.0.0.1:" + server.getAddress().getPort();
+      RESTCatalog restCatalog = mock(RESTCatalog.class);
+      when(restCatalog.name()).thenReturn("upstream");
+      when(restCatalog.properties())
+          .thenReturn(
+              ImmutableMap.of(
+                  CatalogProperties.URI,
+                  uri,
+                  AuthProperties.AUTH_TYPE,
+                  AuthProperties.AUTH_TYPE_NONE,
+                  "prefix",
+                  "upstream"));
+
+      ImmutableMap.Builder<String, String> properties =
+          ImmutableMap.<String, String>builder()
+              .put(IcebergConstants.CATALOG_BACKEND, "memory")
+              .put(IcebergConstants.WAREHOUSE, "/tmp/warehouse")
+              .put(
+                  CredentialConstants.CREDENTIAL_PROVIDERS,
+                  DummyCredentialProvider.DUMMY_CREDENTIAL_TYPE)
+              .put(IcebergConstants.REST_BACKEND_AUTH_TYPE, authType);
+      if (credentialSource != null) {
+        properties.put(IcebergConstants.REST_BACKEND_STORAGE_CREDENTIAL_SOURCE, credentialSource);
+      }
+      IcebergConfig config = new IcebergConfig(properties.build());
+      CatalogWrapperForREST wrapper = new StaticCatalogWrapperForREST("local", config, restCatalog);
+
+      LoadTableResponse response = wrapper.loadTable(table, true, CredentialPrivilege.READ);
+
+      Assertions.assertNull(accessDelegationHeader.get(), "remote must not be asked to vend");
+      Assertions.assertEquals(1, response.credentials().size());
+      Credential credential = response.credentials().get(0);
+      Assertions.assertEquals("s3://bucket/db/tbl", credential.prefix());
+      Assertions.assertNotEquals("upstream-key", credential.config().get("s3.access-key-id"));
+      Assertions.assertNotEquals("upstream-key", response.config().get("s3.access-key-id"));
+      Assertions.assertEquals(
+          "org.apache.iceberg.aws.s3.S3FileIO", response.config().get("io-impl"));
+
+      LoadTableResponse withoutRequest = wrapper.loadTable(table, false, CredentialPrivilege.READ);
+      Assertions.assertNull(accessDelegationHeader.get());
+      Assertions.assertTrue(
+          withoutRequest.credentials().stream()
+              .noneMatch(c -> "upstream-key".equals(c.config().get("s3.access-key-id"))),
+          "remote credentials returned without a request are passed through only in remote mode");
     } finally {
       server.stop(0);
     }
@@ -2134,6 +2348,142 @@ public class TestCatalogWrapperForREST {
         .withProperty(
             "format-version",
             expectedFormatVersionStringAfterStagedUpdates(schema, noExplicitUpgrade));
+  }
+
+  @Test
+  void testFederatedStagedCreateRejectsV3TypeWithoutFormatVersion3() {
+    RESTCatalog catalog = mock(RESTCatalog.class);
+    IcebergConfig config =
+        new IcebergConfig(
+            ImmutableMap.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "memory",
+                IcebergConstants.WAREHOUSE,
+                "/tmp/warehouse"));
+    CatalogWrapperForREST wrapper = new StaticCatalogWrapperForREST("test", config, catalog);
+
+    Schema variantSchema =
+        new Schema(Types.NestedField.optional(1, "payload", Types.VariantType.get()));
+    UpdateTableRequest request =
+        new UpdateTableRequest(
+            List.of(new UpdateRequirement.AssertTableDoesNotExist()),
+            stagedCreateMetadataUpdates(variantSchema, Optional.empty()));
+
+    BadRequestException failure =
+        Assertions.assertThrows(
+            BadRequestException.class,
+            () -> wrapper.updateTable(TableIdentifier.of("db", "tbl"), request));
+    Assertions.assertTrue(
+        failure.getMessage().contains("variant is not supported until v3"), failure.getMessage());
+    verify(catalog, never()).buildTable(any(TableIdentifier.class), any(Schema.class));
+  }
+
+  @Test
+  void testFederatedStagedCreateAllowsAddSchemaBeforeUpgradeFormatVersion() {
+    RESTCatalog catalog = mock(RESTCatalog.class);
+    Catalog.TableBuilder tableBuilder = mock(Catalog.TableBuilder.class);
+    BaseTransaction baseTransaction = mock(BaseTransaction.class);
+    TableOperations ops = mock(TableOperations.class);
+    when(catalog.buildTable(any(TableIdentifier.class), any(Schema.class)))
+        .thenReturn(tableBuilder);
+    when(tableBuilder.withPartitionSpec(any())).thenReturn(tableBuilder);
+    when(tableBuilder.withSortOrder(any())).thenReturn(tableBuilder);
+    when(tableBuilder.withLocation(any())).thenReturn(tableBuilder);
+    when(tableBuilder.withProperty(anyString(), anyString())).thenReturn(tableBuilder);
+    when(tableBuilder.withProperties(any())).thenReturn(tableBuilder);
+    when(tableBuilder.createOrReplaceTransaction()).thenReturn(baseTransaction);
+    when(baseTransaction.underlyingOps()).thenReturn(ops);
+    when(baseTransaction.currentMetadata()).thenReturn(minimalTableMetadataForStagedCreateTest());
+
+    AtomicReference<TableMetadata> opsCurrent = new AtomicReference<>();
+    when(ops.current()).thenAnswer(invocation -> opsCurrent.get());
+    doAnswer(
+            invocation -> {
+              opsCurrent.set(invocation.getArgument(1));
+              return null;
+            })
+        .when(ops)
+        .commit(any(), any());
+
+    IcebergConfig config =
+        new IcebergConfig(
+            ImmutableMap.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "memory",
+                IcebergConstants.WAREHOUSE,
+                "/tmp/warehouse"));
+    CatalogWrapperForREST wrapper = new StaticCatalogWrapperForREST("test", config, catalog);
+
+    Schema variantSchema =
+        new Schema(Types.NestedField.optional(1, "payload", Types.VariantType.get()));
+    List<MetadataUpdate> updates = stagedCreateMetadataUpdates(variantSchema, Optional.of(3));
+    // Put AddSchema before UpgradeFormatVersion to assert format resolution is order-independent.
+    int upgradeIndex = -1;
+    int addSchemaIndex = -1;
+    for (int i = 0; i < updates.size(); i++) {
+      if (updates.get(i) instanceof MetadataUpdate.UpgradeFormatVersion) {
+        upgradeIndex = i;
+      } else if (updates.get(i) instanceof MetadataUpdate.AddSchema) {
+        addSchemaIndex = i;
+      }
+    }
+    Assertions.assertTrue(upgradeIndex >= 0 && addSchemaIndex >= 0);
+    Collections.swap(updates, upgradeIndex, addSchemaIndex);
+
+    UpdateTableRequest request =
+        new UpdateTableRequest(List.of(new UpdateRequirement.AssertTableDoesNotExist()), updates);
+
+    Assertions.assertDoesNotThrow(
+        () -> wrapper.updateTable(TableIdentifier.of("db", "tbl"), request));
+    verify(catalog).buildTable(any(TableIdentifier.class), any(Schema.class));
+  }
+
+  @Test
+  void testFederatedStagedCreateAllowsV3TypeWithFormatVersion3() {
+    RESTCatalog catalog = mock(RESTCatalog.class);
+    Catalog.TableBuilder tableBuilder = mock(Catalog.TableBuilder.class);
+    BaseTransaction baseTransaction = mock(BaseTransaction.class);
+    TableOperations ops = mock(TableOperations.class);
+    when(catalog.buildTable(any(TableIdentifier.class), any(Schema.class)))
+        .thenReturn(tableBuilder);
+    when(tableBuilder.withPartitionSpec(any())).thenReturn(tableBuilder);
+    when(tableBuilder.withSortOrder(any())).thenReturn(tableBuilder);
+    when(tableBuilder.withLocation(any())).thenReturn(tableBuilder);
+    when(tableBuilder.withProperty(anyString(), anyString())).thenReturn(tableBuilder);
+    when(tableBuilder.withProperties(any())).thenReturn(tableBuilder);
+    when(tableBuilder.createOrReplaceTransaction()).thenReturn(baseTransaction);
+    when(baseTransaction.underlyingOps()).thenReturn(ops);
+    when(baseTransaction.currentMetadata()).thenReturn(minimalTableMetadataForStagedCreateTest());
+
+    AtomicReference<TableMetadata> opsCurrent = new AtomicReference<>();
+    when(ops.current()).thenAnswer(invocation -> opsCurrent.get());
+    doAnswer(
+            invocation -> {
+              opsCurrent.set(invocation.getArgument(1));
+              return null;
+            })
+        .when(ops)
+        .commit(any(), any());
+
+    IcebergConfig config =
+        new IcebergConfig(
+            ImmutableMap.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "memory",
+                IcebergConstants.WAREHOUSE,
+                "/tmp/warehouse"));
+    CatalogWrapperForREST wrapper = new StaticCatalogWrapperForREST("test", config, catalog);
+
+    Schema variantSchema =
+        new Schema(Types.NestedField.optional(1, "payload", Types.VariantType.get()));
+    UpdateTableRequest request =
+        new UpdateTableRequest(
+            List.of(new UpdateRequirement.AssertTableDoesNotExist()),
+            stagedCreateMetadataUpdates(variantSchema, Optional.of(3)));
+
+    Assertions.assertDoesNotThrow(
+        () -> wrapper.updateTable(TableIdentifier.of("db", "tbl"), request));
+    verify(catalog).buildTable(any(TableIdentifier.class), any(Schema.class));
   }
 
   /**

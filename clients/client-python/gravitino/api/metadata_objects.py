@@ -18,6 +18,7 @@
 from typing import ClassVar, Optional, Union, overload
 
 from gravitino.api.metadata_object import MetadataObject
+from gravitino.utils.article_name import normalize_article_name
 from gravitino.exceptions.base import IllegalArgumentException
 from gravitino.utils.precondition import Precondition
 
@@ -37,6 +38,10 @@ class MetadataObjects:
             MetadataObject.Type.CATALOG,
             MetadataObject.Type.ROLE,
             MetadataObject.Type.TAG,
+            MetadataObject.Type.DOMAIN,
+            MetadataObject.Type.ONTOLOGY,
+            MetadataObject.Type.GLOSSARY_TERM,
+            MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
             MetadataObject.Type.POLICY,
             MetadataObject.Type.JOB,
             MetadataObject.Type.JOB_TEMPLATE,
@@ -71,6 +76,17 @@ class MetadataObjects:
         parent: Optional[str] = None,
     ) -> MetadataObject:
         if isinstance(name_or_names, str):
+            Precondition.check_argument(
+                type_
+                not in {
+                    MetadataObject.Type.DOMAIN,
+                    MetadataObject.Type.ONTOLOGY,
+                    MetadataObject.Type.GLOSSARY_TERM,
+                    MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
+                }
+                or parent is None,
+                f"A {type_.value} metadata object must not have a parent",
+            )
             name = name_or_names
             full_name = (
                 MetadataObjects.DOT_JOINER.join([parent, name]) if parent else name
@@ -130,6 +146,10 @@ class MetadataObjects:
             MetadataObject.Type.METALAKE,
             MetadataObject.Type.CATALOG,
             MetadataObject.Type.ROLE,
+            MetadataObject.Type.DOMAIN,
+            MetadataObject.Type.ONTOLOGY,
+            MetadataObject.Type.GLOSSARY_TERM,
+            MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
         }:
             return None
 
@@ -193,8 +213,13 @@ class MetadataObjects:
         )
 
         parts = full_name.split(MetadataObjects.DOT_SPLITTER)
-        if type_ is MetadataObject.Type.ROLE:
-            return MetadataObjects.of([full_name], MetadataObject.Type.ROLE)
+        if type_ in {
+            MetadataObject.Type.ROLE,
+            MetadataObject.Type.DOMAIN,
+            MetadataObject.Type.GLOSSARY_TERM,
+            MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
+        }:
+            return MetadataObjects.of([full_name], type_)
 
         return MetadataObjects.of(parts, type_)
 
@@ -202,7 +227,11 @@ class MetadataObjects:
         def __init__(
             self, name: str, type_: MetadataObject.Type, parent: Optional[str] = None
         ) -> None:
-            self._name = name
+            self._name = (
+                normalize_article_name(name)
+                if type_ == MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE
+                else name
+            )
             self._type = type_
             self._parent = parent
 

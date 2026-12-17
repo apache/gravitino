@@ -45,15 +45,22 @@ import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
 import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
 import org.apache.gravitino.iceberg.service.dispatcher.IcebergTableOperationDispatcher;
 import org.apache.gravitino.iceberg.service.extension.DummyCredentialProvider;
+import org.apache.gravitino.iceberg.service.idempotency.IcebergIdempotencyManager;
 import org.apache.gravitino.iceberg.service.metrics.IcebergMetricsManager;
 import org.apache.gravitino.iceberg.service.restriction.IcebergReadRestrictionLoader;
 import org.apache.gravitino.listener.api.event.Event;
+import org.apache.gravitino.listener.api.event.IcebergCancelPlanningEvent;
+import org.apache.gravitino.listener.api.event.IcebergCancelPlanningFailureEvent;
+import org.apache.gravitino.listener.api.event.IcebergCancelPlanningPreEvent;
 import org.apache.gravitino.listener.api.event.IcebergCreateTableEvent;
 import org.apache.gravitino.listener.api.event.IcebergCreateTableFailureEvent;
 import org.apache.gravitino.listener.api.event.IcebergCreateTablePreEvent;
 import org.apache.gravitino.listener.api.event.IcebergDropTableEvent;
 import org.apache.gravitino.listener.api.event.IcebergDropTableFailureEvent;
 import org.apache.gravitino.listener.api.event.IcebergDropTablePreEvent;
+import org.apache.gravitino.listener.api.event.IcebergFetchPlanningResultEvent;
+import org.apache.gravitino.listener.api.event.IcebergFetchPlanningResultFailureEvent;
+import org.apache.gravitino.listener.api.event.IcebergFetchPlanningResultPreEvent;
 import org.apache.gravitino.listener.api.event.IcebergFetchScanTasksFailureEvent;
 import org.apache.gravitino.listener.api.event.IcebergFetchScanTasksPreEvent;
 import org.apache.gravitino.listener.api.event.IcebergListTableEvent;
@@ -110,6 +117,8 @@ import org.apache.iceberg.rest.requests.UpdateTableRequest;
 import org.apache.iceberg.rest.responses.ErrorResponse;
 import org.apache.iceberg.rest.responses.ListTablesResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
+import org.apache.iceberg.types.Types;
+import org.apache.iceberg.types.Types.BooleanType;
 import org.apache.iceberg.types.Types.NestedField;
 import org.apache.iceberg.types.Types.StringType;
 import org.apache.iceberg.util.JsonUtil;
@@ -128,8 +137,10 @@ public class TestIcebergTableOperations extends IcebergNamespaceTestBase {
   private static final Schema tableSchema =
       new Schema(NestedField.of(1, false, "foo_string", StringType.get()));
 
+  // Optional: IRC schema checks reject a new required field without an initial default even when
+  // the table has no snapshots (#14429).
   private static final Schema newTableSchema =
-      new Schema(NestedField.of(2, false, "foo_string1", StringType.get()));
+      new Schema(NestedField.of(2, true, "foo_string1", StringType.get()));
 
   private DummyEventListener dummyEventListener;
 
@@ -717,6 +728,130 @@ public class TestIcebergTableOperations extends IcebergNamespaceTestBase {
     Assertions.assertEquals(
         Status.OK.getStatusCode(),
         getTableClientBuilder(namespace, Optional.of("bad_default_tbl")).get().getStatus());
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testAddV3ColumnToV2TableReturnsBadRequest(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    String tableName = "v2_add_v3_col";
+    CreateTableRequest create =
+        CreateTableRequest.builder()
+            .withName(tableName)
+            .withSchema(tableSchema)
+            .setProperties(ImmutableMap.of("format-version", "2"))
+            .build();
+    try (Response createResponse =
+        getTableClientBuilder(namespace, Optional.empty())
+            .post(Entity.entity(create, MediaType.APPLICATION_JSON_TYPE))) {
+      Assertions.assertEquals(Status.OK.getStatusCode(), createResponse.getStatus());
+    }
+
+    Schema evolved =
+        new Schema(
+            NestedField.of(1, false, "foo_string", StringType.get()),
+            NestedField.optional(2, "payload", Types.VariantType.get()));
+    UpdateTableRequest request =
+        new UpdateTableRequest(
+            ImmutableList.of(),
+            ImmutableList.of(
+                new MetadataUpdate.AddSchema(evolved), new MetadataUpdate.SetCurrentSchema(-1)));
+    assertBadRequest(
+        getTableClientBuilder(namespace, Optional.of(tableName))
+            .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE)),
+        "variant is not supported until v3");
+    Assertions.assertEquals(
+        Status.OK.getStatusCode(),
+        getTableClientBuilder(namespace, Optional.of(tableName)).get().getStatus());
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testCreateWithV3TypeAndDefaultFormatVersionReturnsBadRequest(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    Schema variantSchema = new Schema(NestedField.optional(1, "payload", Types.VariantType.get()));
+    CreateTableRequest request =
+        CreateTableRequest.builder()
+            .withName("create_variant_default_v2")
+            .withSchema(variantSchema)
+            .build();
+    assertBadRequest(
+        getTableClientBuilder(namespace, Optional.empty())
+            .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE)),
+        "variant is not supported until v3");
+    verifyLoadTableFail(namespace, "create_variant_default_v2", 404);
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testCreateWithInvalidTruncateReturnsBadRequest(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    for (boolean staged : new boolean[] {false, true}) {
+      for (String version : new String[] {null, "2", "3"}) {
+        for (String definition :
+            new String[] {
+              "\"partition-spec\": {\"spec-id\": 0, \"fields\": [{\"source-id\": 1,"
+                  + " \"field-id\": 1000, \"name\": \"p\", \"transform\": \"truncate[4]\"}]}",
+              "\"write-order\": {\"order-id\": 1, \"fields\": [{\"source-id\": 1,"
+                  + " \"transform\": \"truncate[4]\", \"direction\": \"asc\","
+                  + " \"null-order\": \"nulls-first\"}]}"
+            }) {
+          String request =
+              String.format(
+                  "{\"name\": \"bad_truncate_tbl\", \"schema\": {\"type\": \"struct\","
+                      + " \"schema-id\": 0, \"fields\": [{\"id\": 1, \"name\": \"b\","
+                      + " \"required\": false, \"type\": \"boolean\"}]}, %s,"
+                      + " \"stage-create\": %b, \"properties\": %s}",
+                  definition,
+                  staged,
+                  version == null ? "{}" : "{\"format-version\": \"" + version + "\"}");
+          try (Response response =
+              getTableClientBuilder(namespace, Optional.empty())
+                  .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE))) {
+            assertBadRequest(response, "Cannot truncate type: boolean");
+          }
+          verifyLoadTableFail(namespace, "bad_truncate_tbl", 404);
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testInvalidTruncateAndUnknownCommitTypesDoNotChangeMetadata(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    String tableName = "bad_commit_tbl";
+    CreateTableRequest create =
+        CreateTableRequest.builder()
+            .withName(tableName)
+            .withSchema(new Schema(NestedField.optional(1, "b", BooleanType.get())))
+            .build();
+    try (Response response =
+        getTableClientBuilder(namespace, Optional.empty())
+            .post(Entity.entity(create, MediaType.APPLICATION_JSON_TYPE))) {
+      Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
+    }
+    String metadataLocation = getTableMeta(namespace, tableName).metadataFileLocation();
+    Assertions.assertNotNull(metadataLocation);
+    for (String request :
+        new String[] {
+          "{\"requirements\": [], \"updates\": [{\"action\": \"add-spec\", \"spec\":"
+              + " {\"spec-id\": 0, \"fields\": [{\"source-id\": 1, \"field-id\": 1000,"
+              + " \"name\": \"p\", \"transform\": \"truncate[4]\"}]}}]}",
+          "{\"requirements\": [], \"updates\": [{\"action\": \"add-sort-order\", \"sort-order\":"
+              + " {\"order-id\": 1, \"fields\": [{\"source-id\": 1, \"transform\": \"truncate[4]\","
+              + " \"direction\": \"asc\", \"null-order\": \"nulls-first\"}]}}]}",
+          "{\"requirements\": [], \"updates\": [{\"action\": \"frob\"}]}",
+          "{\"requirements\": [{\"type\": \"assert-frob\"}], \"updates\": []}"
+        }) {
+      try (Response response =
+          getTableClientBuilder(namespace, Optional.of(tableName))
+              .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE))) {
+        assertBadRequest(response, null);
+      }
+      Assertions.assertEquals(
+          metadataLocation, getTableMeta(namespace, tableName).metadataFileLocation());
+    }
   }
 
   private static void assertBadRequest(Response response, String expectedInMessage) {
@@ -1365,7 +1500,11 @@ public class TestIcebergTableOperations extends IcebergNamespaceTestBase {
         .thenThrow(new IllegalNameIdentifierException("Dotted names are unsupported"));
 
     IcebergTableOperations operations =
-        new IcebergTableOperations(Mockito.mock(IcebergMetricsManager.class), dispatcher, loader);
+        new IcebergTableOperations(
+            Mockito.mock(IcebergMetricsManager.class),
+            dispatcher,
+            Mockito.mock(IcebergIdempotencyManager.class),
+            loader);
     HttpServletRequest request = Mockito.mock(HttpServletRequest.class);
     Mockito.when(request.getRemoteAddr()).thenReturn("127.0.0.1");
     Mockito.when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
@@ -1828,10 +1967,145 @@ public class TestIcebergTableOperations extends IcebergNamespaceTestBase {
     }
   }
 
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testFetchPlanningResultNotFound(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    verifyCreateTableSucc(namespace, "fetch_plan_table");
+
+    dummyEventListener.clearEvent();
+
+    // An unknown plan id should return 404
+    Response response = doFetchPlanningResult(namespace, "fetch_plan_table", "nonexistent-plan-id");
+    Assertions.assertEquals(404, response.getStatus());
+
+    Assertions.assertTrue(
+        dummyEventListener.popPreEvent() instanceof IcebergFetchPlanningResultPreEvent);
+    Assertions.assertTrue(
+        dummyEventListener.popPostEvent() instanceof IcebergFetchPlanningResultFailureEvent);
+  }
+
   private Response doPlanTableScanWithCredentialVending(
       Namespace ns, String tableName, PlanTableScanRequest request) {
     return getTableClientBuilder(ns, Optional.of(tableName + "/plan"))
         .header(IcebergTableOperations.X_ICEBERG_ACCESS_DELEGATION, "vended-credentials")
         .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE));
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testCancelPlanningNotFound(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    verifyCreateTableSucc(namespace, "cancel_plan_table");
+
+    dummyEventListener.clearEvent();
+
+    // An unknown plan id should return 404
+    Response response = doCancelPlanning(namespace, "cancel_plan_table", "nonexistent-plan-id");
+    Assertions.assertEquals(404, response.getStatus());
+
+    Assertions.assertTrue(
+        dummyEventListener.popPreEvent() instanceof IcebergCancelPlanningPreEvent);
+    Assertions.assertTrue(
+        dummyEventListener.popPostEvent() instanceof IcebergCancelPlanningFailureEvent);
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testFetchPlanningResultTableNotFound(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    dummyEventListener.clearEvent();
+
+    // Table does not exist — should return 404 (NoSuchTableException), same as planTableScan
+    Response response = doFetchPlanningResult(namespace, "missing_table", "nonexistent-plan-id");
+    Assertions.assertEquals(404, response.getStatus());
+
+    Assertions.assertTrue(
+        dummyEventListener.popPreEvent() instanceof IcebergFetchPlanningResultPreEvent);
+    Assertions.assertTrue(
+        dummyEventListener.popPostEvent() instanceof IcebergFetchPlanningResultFailureEvent);
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testCancelPlanningTableNotFound(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    dummyEventListener.clearEvent();
+
+    // Table does not exist — should return 404 (NoSuchTableException), same as planTableScan
+    Response response = doCancelPlanning(namespace, "missing_table", "nonexistent-plan-id");
+    Assertions.assertEquals(404, response.getStatus());
+
+    Assertions.assertTrue(
+        dummyEventListener.popPreEvent() instanceof IcebergCancelPlanningPreEvent);
+    Assertions.assertTrue(
+        dummyEventListener.popPostEvent() instanceof IcebergCancelPlanningFailureEvent);
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testFetchPlanningResultSuccess(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    verifyCreateTableSucc(namespace, "fetch_plan_success", true);
+
+    String planId = planAndGetPlanId(namespace, "fetch_plan_success");
+
+    dummyEventListener.clearEvent();
+    Response response = doFetchPlanningResult(namespace, "fetch_plan_success", planId);
+    Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
+
+    JsonNode fetchResponse;
+    try {
+      fetchResponse = JsonUtil.mapper().readTree(response.readEntity(String.class));
+    } catch (Exception e) {
+      throw new RuntimeException("Failed to parse fetch planning result response", e);
+    }
+    Assertions.assertEquals(PlanStatus.COMPLETED.status(), fetchResponse.get("status").asText());
+    Assertions.assertTrue(fetchResponse.has("file-scan-tasks"));
+    Assertions.assertTrue(fetchResponse.get("file-scan-tasks").isArray());
+
+    Assertions.assertTrue(
+        dummyEventListener.popPreEvent() instanceof IcebergFetchPlanningResultPreEvent);
+    Assertions.assertTrue(
+        dummyEventListener.popPostEvent() instanceof IcebergFetchPlanningResultEvent);
+  }
+
+  @ParameterizedTest
+  @MethodSource("org.apache.gravitino.iceberg.service.rest.IcebergRestTestUtil#testNamespaces")
+  void testCancelPlanningSuccess(Namespace namespace) {
+    verifyCreateNamespaceSucc(namespace);
+    verifyCreateTableSucc(namespace, "cancel_plan_success", true);
+
+    String planId = planAndGetPlanId(namespace, "cancel_plan_success");
+
+    dummyEventListener.clearEvent();
+    Response cancelResponse = doCancelPlanning(namespace, "cancel_plan_success", planId);
+    Assertions.assertEquals(Status.NO_CONTENT.getStatusCode(), cancelResponse.getStatus());
+
+    Assertions.assertTrue(
+        dummyEventListener.popPreEvent() instanceof IcebergCancelPlanningPreEvent);
+    Assertions.assertTrue(dummyEventListener.popPostEvent() instanceof IcebergCancelPlanningEvent);
+
+    // After cancellation the plan id is no longer retrievable.
+    Response fetchResponse = doFetchPlanningResult(namespace, "cancel_plan_success", planId);
+    Assertions.assertEquals(404, fetchResponse.getStatus());
+  }
+
+  private String planAndGetPlanId(Namespace ns, String tableName) {
+    TableMetadata metadata = getTableMeta(ns, tableName);
+    Long snapshotId =
+        metadata.currentSnapshot() == null ? null : metadata.currentSnapshot().snapshotId();
+    JsonNode planResponse = verifyPlanTableScanSucc(ns, tableName, snapshotId);
+    Assertions.assertTrue(
+        planResponse.has("plan-id"), "Plan scan response should include a plan-id");
+    return planResponse.get("plan-id").asText();
+  }
+
+  private Response doFetchPlanningResult(Namespace ns, String tableName, String planId) {
+    return getTableClientBuilder(ns, Optional.of(tableName + "/plan/" + planId)).get();
+  }
+
+  private Response doCancelPlanning(Namespace ns, String tableName, String planId) {
+    return getTableClientBuilder(ns, Optional.of(tableName + "/plan/" + planId)).delete();
   }
 }

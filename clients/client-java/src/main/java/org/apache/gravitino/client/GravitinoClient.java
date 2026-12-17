@@ -26,9 +26,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
 import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.SupportsCatalogs;
 import org.apache.gravitino.authorization.Group;
 import org.apache.gravitino.authorization.Owner;
@@ -38,6 +40,7 @@ import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.User;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogInUseException;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.GroupAlreadyExistsException;
 import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
 import org.apache.gravitino.exceptions.IllegalPrivilegeException;
@@ -64,6 +67,10 @@ import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.job.JobTemplateChange;
 import org.apache.gravitino.job.SupportsJobs;
+import org.apache.gravitino.ontology.Ontology;
+import org.apache.gravitino.ontology.OntologyChange;
+import org.apache.gravitino.ontology.OntologyDefinition;
+import org.apache.gravitino.ontology.SupportsOntologies;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.PolicyChange;
@@ -72,6 +79,8 @@ import org.apache.gravitino.policy.PolicyOperations;
 import org.apache.gravitino.policy.PolicyTagAssociation;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretReference;
+import org.apache.gravitino.semantic.OssieDocument;
+import org.apache.gravitino.semantic.OssieFormat;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagOperations;
@@ -85,14 +94,15 @@ import org.apache.gravitino.tag.TagValueConstraint;
  * API.
  */
 public class GravitinoClient extends GravitinoClientBase
-    implements SupportsCatalogs, TagOperations, SupportsJobs, PolicyOperations {
+    implements SupportsCatalogs, TagOperations, SupportsJobs, PolicyOperations, SupportsOntologies {
 
   private final String metalakeName;
 
   private volatile GravitinoMetalake metalake;
 
   /**
-   * Constructs a new GravitinoClient with the given URI, authenticator and AuthDataProvider.
+   * Constructs a new GravitinoClient with the given URI, authenticator, AuthDataProvider, and
+   * tlsConfigurer.
    *
    * <p>The metalake is loaded lazily on first use, not in the constructor.
    *
@@ -103,6 +113,8 @@ public class GravitinoClient extends GravitinoClientBase
    *     support the case that the client-side version is higher than the server-side version.
    * @param headers The base header for Gravitino API.
    * @param properties A map of properties (key-value pairs) used to configure the Gravitino client.
+   * @param tlsConfigurer The TLSConfigurer used to configure TLS settings for the HTTP client.
+   * @throws NoSuchMetalakeException if the metalake with specified name does not exist.
    */
   private GravitinoClient(
       String uri,
@@ -110,8 +122,9 @@ public class GravitinoClient extends GravitinoClientBase
       AuthDataProvider authDataProvider,
       boolean checkVersion,
       Map<String, String> headers,
-      Map<String, String> properties) {
-    super(uri, authDataProvider, checkVersion, headers, properties);
+      Map<String, String> properties,
+      TLSConfigurer tlsConfigurer) {
+    super(uri, authDataProvider, checkVersion, headers, properties, tlsConfigurer);
     this.metalakeName = metalakeName;
   }
 
@@ -143,6 +156,12 @@ public class GravitinoClient extends GravitinoClientBase
   @Override
   public Catalog[] listCatalogsInfo() throws NoSuchMetalakeException {
     return getMetalake().listCatalogsInfo();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Catalog[] listCatalogsInfo(boolean includeProperties) throws NoSuchMetalakeException {
+    return getMetalake().listCatalogsInfo(includeProperties);
   }
 
   @Override
@@ -436,7 +455,10 @@ public class GravitinoClient extends GravitinoClientBase
    * @param object The metadata object
    * @return The owner of the metadata object. If the metadata object doesn't set the owner, it will
    *     return Optional.empty().
-   * @throws NoSuchMetadataObjectException If the metadata object is not found.
+   * @throws ForbiddenException If the caller cannot view the owner. The default authorizer also
+   *     returns this error when a glossary term or Knowledge Base Article is missing or hidden from
+   *     the caller.
+   * @throws NoSuchMetadataObjectException If the server reports the metadata object as missing.
    */
   public Optional<Owner> getOwner(MetadataObject object) throws NoSuchMetadataObjectException {
     return getMetalake().getOwner(object);
@@ -448,6 +470,7 @@ public class GravitinoClient extends GravitinoClientBase
    * @param object The metadata object.
    * @param ownerName The name of the owner
    * @param ownerType The type of the owner, The owner can be a user or a group.
+   * @throws ForbiddenException If the caller lacks permission to transfer ownership.
    * @throws NotFoundException If the metadata object isn't found or the owner doesn't exist.
    */
   public void setOwner(MetadataObject object, String ownerName, Owner.Type ownerType)
@@ -584,6 +607,21 @@ public class GravitinoClient extends GravitinoClientBase
   }
 
   @Override
+  public void testConnection(
+      String catalogName,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    getMetalake()
+        .testConnection(
+            catalogName, type, provider, comment, properties, secretBindings, secretReferences);
+  }
+
+  @Override
   public void testConnection(String catalogName) throws Exception {
     getMetalake().testConnection(catalogName);
   }
@@ -598,6 +636,58 @@ public class GravitinoClient extends GravitinoClientBase
   @Override
   public void testConnection(String catalogName, CatalogChange... changes) throws Exception {
     getMetalake().testConnection(catalogName, changes);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public String[] listOntologies() {
+    return getMetalake().listOntologies();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology loadOntology(String name) {
+    return getMetalake().loadOntology(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology createOntology(
+      String name,
+      @Nullable String comment,
+      OntologyDefinition definition,
+      Map<String, String> properties) {
+    return getMetalake().createOntology(name, comment, definition, properties);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology importOntology(OssieDocument document) {
+    return getMetalake().importOntology(document);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public OssieDocument exportOntology(String name, OssieFormat format) {
+    return getMetalake().exportOntology(name, format);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Ontology alterOntology(String name, OntologyChange... changes) {
+    return getMetalake().alterOntology(name, changes);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean dropOntology(String name) {
+    return getMetalake().dropOntology(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public NameIdentifier[] listOntologyMappings(String name) {
+    return getMetalake().listOntologyMappings(name);
   }
 
   @Override
@@ -808,7 +898,13 @@ public class GravitinoClient extends GravitinoClientBase
           "The argument 'metalakeName' must be a valid name");
 
       return new GravitinoClient(
-          uri, metalakeName, authDataProvider, isVersionCheckEnabled(), headers, properties);
+          uri,
+          metalakeName,
+          authDataProvider,
+          isVersionCheckEnabled(),
+          headers,
+          properties,
+          tlsConfigurer);
     }
   }
 }

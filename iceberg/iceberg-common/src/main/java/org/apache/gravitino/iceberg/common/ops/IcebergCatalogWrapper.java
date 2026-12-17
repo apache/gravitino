@@ -20,11 +20,14 @@ package org.apache.gravitino.iceberg.common.ops;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Maps;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import org.apache.commons.lang3.StringUtils;
@@ -37,9 +40,12 @@ import org.apache.gravitino.iceberg.common.cache.TableMetadataCache;
 import org.apache.gravitino.iceberg.common.utils.IcebergCatalogUtil;
 import org.apache.gravitino.utils.ClassUtils;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.fs.UnsupportedFileSystemException;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.iceberg.BaseMetadataTable;
 import org.apache.iceberg.BaseTable;
+import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.CatalogUtil;
 import org.apache.iceberg.HasTableOperations;
 import org.apache.iceberg.MetadataUpdate;
@@ -50,6 +56,8 @@ import org.apache.iceberg.TableMetadataParser;
 import org.apache.iceberg.TableOperations;
 import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.Transaction;
+import org.apache.iceberg.UpdateRequirement;
+import org.apache.iceberg.aws.s3.S3FileIO;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.SupportsNamespaces;
@@ -59,8 +67,10 @@ import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.exceptions.NoSuchViewException;
 import org.apache.iceberg.exceptions.NotFoundException;
+import org.apache.iceberg.exceptions.RuntimeIOException;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.ResolvingFileIO;
+import org.apache.iceberg.jdbc.JdbcCatalog;
 import org.apache.iceberg.jdbc.JdbcCatalogWithMetadataLocationSupport;
 import org.apache.iceberg.rest.CatalogHandlers;
 import org.apache.iceberg.rest.RESTCatalog;
@@ -81,9 +91,11 @@ import org.apache.iceberg.rest.responses.ListTablesResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.responses.LoadViewResponse;
 import org.apache.iceberg.rest.responses.UpdateNamespacePropertiesResponse;
+import org.apache.iceberg.util.PropertyUtil;
 import org.apache.iceberg.view.BaseView;
 import org.apache.iceberg.view.View;
 import org.apache.iceberg.view.ViewMetadata;
+import org.apache.iceberg.view.ViewMetadataParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -99,6 +111,9 @@ public class IcebergCatalogWrapper implements AutoCloseable {
   private static final int MIN_FORMAT_VERSION = 1;
 
   private static final int MAX_FORMAT_VERSION = 3;
+
+  // Iceberg JdbcCatalog declares iceberg_namespace_properties.property_value as VARCHAR(1000).
+  private static final int MAX_JDBC_NAMESPACE_PROPERTY_VALUE_LENGTH = 1000;
 
   private final Object initializationLock = new Object();
   private volatile Catalog catalog;
@@ -140,6 +155,15 @@ public class IcebergCatalogWrapper implements AutoCloseable {
 
   public IcebergConfig getIcebergConfig() {
     return icebergConfig;
+  }
+
+  /**
+   * Invalidates cached metadata before a subclass changes or removes a table.
+   *
+   * @param tableIdentifier the table whose cached metadata must be invalidated
+   */
+  protected void invalidateTableMetadata(TableIdentifier tableIdentifier) {
+    getMetadataCache().invalidate(tableIdentifier);
   }
 
   private SupportsNamespaces getNamespaceCatalog() {
@@ -193,6 +217,7 @@ public class IcebergCatalogWrapper implements AutoCloseable {
 
   public CreateNamespaceResponse createNamespace(CreateNamespaceRequest request) {
     validateNamespace(Optional.of(request.namespace()));
+    validateNamespaceProperties(request.properties());
     return CatalogHandlers.createNamespace(getNamespaceCatalog(), request);
   }
 
@@ -219,11 +244,29 @@ public class IcebergCatalogWrapper implements AutoCloseable {
   public UpdateNamespacePropertiesResponse updateNamespaceProperties(
       Namespace namespace, UpdateNamespacePropertiesRequest updateNamespacePropertiesRequest) {
     validateNamespace(Optional.of(namespace));
+    validateNamespaceProperties(updateNamespacePropertiesRequest.updates());
     return CatalogHandlers.updateNamespaceProperties(
         getNamespaceCatalog(), namespace, updateNamespacePropertiesRequest);
   }
 
   public LoadTableResponse registerTable(Namespace namespace, RegisterTableRequest request) {
+    request.validate();
+    validateTableLocation(request.metadataLocation());
+    TableMetadata metadata =
+        request instanceof RegisterTableRequestWithMetadata
+            ? ((RegisterTableRequestWithMetadata) request).tableMetadata()
+            : loadTableMetadataFromLocation(request.metadataLocation());
+    validateTableLocation(metadata.location());
+    validateStorageProperties(metadata.properties());
+    Catalog loadedCatalog = getCatalog();
+    // Subclasses can enforce additional registration invariants through the original API.
+    if (loadedCatalog.getClass() == JdbcCatalogWithMetadataLocationSupport.class) {
+      TableIdentifier identifier = TableIdentifier.of(namespace, request.name());
+      getMetadataCache().invalidate(identifier);
+      ((JdbcCatalogWithMetadataLocationSupport) loadedCatalog)
+          .registerTableWithMetadata(identifier, metadata, request.overwrite());
+      return LoadTableResponse.builder().withTableMetadata(metadata).build();
+    }
     try {
       return CatalogHandlers.registerTable(getCatalog(), namespace, request);
     } catch (NotFoundException e) {
@@ -248,7 +291,10 @@ public class IcebergCatalogWrapper implements AutoCloseable {
 
   public LoadTableResponse createTable(Namespace namespace, CreateTableRequest request) {
     request.validate();
-    validateTableDefinition(request);
+    validateCreateRequest(request);
+    validateTableLocation(request.location());
+    validateStorageProperties(request.properties());
+    validateInheritedLocation(namespace, request.location());
     Catalog loadedCatalog = getCatalog();
     LoadTableResponse loadTableResponse;
     try {
@@ -260,13 +306,6 @@ public class IcebergCatalogWrapper implements AutoCloseable {
       // Iceberg reports an invalid table definition, such as a transform the column type does
       // not support, as UnsupportedOperationException. createTable has no 406 response.
       throw new BadRequestException("Invalid table definition: %s", e.getMessage());
-    } catch (IllegalStateException e) {
-      // With the format version taken from the catalog defaults, a column type that version does
-      // not support is only detected while Iceberg builds the table metadata.
-      if (e.getMessage() != null && e.getMessage().startsWith("Invalid schema for v")) {
-        throw new BadRequestException("%s", e.getMessage());
-      }
-      throw e;
     }
     if (loadTableResponse != null) {
       TableIdentifier tableIdentifier = TableIdentifier.of(namespace, request.name());
@@ -276,12 +315,12 @@ public class IcebergCatalogWrapper implements AutoCloseable {
   }
 
   public void dropTable(TableIdentifier tableIdentifier) {
-    getMetadataCache().invalidate(tableIdentifier);
+    invalidateTableMetadata(tableIdentifier);
     CatalogHandlers.dropTable(getCatalog(), tableIdentifier);
   }
 
   public void purgeTable(TableIdentifier tableIdentifier) {
-    getMetadataCache().invalidate(tableIdentifier);
+    invalidateTableMetadata(tableIdentifier);
     Table table = getCatalog().loadTable(tableIdentifier);
     if (!(table instanceof HasTableOperations)) {
       CatalogHandlers.purgeTable(getCatalog(), tableIdentifier);
@@ -324,10 +363,34 @@ public class IcebergCatalogWrapper implements AutoCloseable {
    *
    * @param metadataLocation metadata file location
    * @return parsed table metadata
+   * @throws BadRequestException if the location is missing, not a metadata file, or uses a scheme
+   *     the catalog cannot read
+   * @throws RuntimeIOException for other IO failures (storage outage, credentials, timeouts)
    */
   public TableMetadata loadTableMetadataFromLocation(String metadataLocation) {
+    validateTableLocation(metadataLocation);
+    requireMetadataFileName(metadataLocation);
     try (FileIO fileIO = CatalogUtil.loadFileIO(fileIOImpl(), fileIOProperties(), null)) {
-      return TableMetadataParser.read(fileIO, metadataLocation);
+      try {
+        return TableMetadataParser.read(fileIO, metadataLocation);
+      } catch (NotFoundException e) {
+        // Request-supplied location missing: client error. 404 is for missing namespace/table.
+        LOG.info("Metadata location does not exist: {}", metadataLocation, e);
+        throw new BadRequestException("Metadata location %s does not exist", metadataLocation);
+      } catch (RuntimeIOException e) {
+        // Unsupported scheme via cause type (not message text). Walk the chain in case FileIO
+        // wraps UnsupportedFileSystemException deeper than getCause(). Other IO stays 5xx.
+        for (Throwable t = e; t != null; t = t.getCause()) {
+          if (t instanceof UnsupportedFileSystemException) {
+            LOG.info(
+                "Cannot read metadata location with unsupported scheme: {}", metadataLocation, e);
+            throw new BadRequestException(
+                "Cannot read metadata location %s: unsupported or unreadable scheme",
+                metadataLocation);
+          }
+        }
+        throw e;
+      }
     }
   }
 
@@ -383,6 +446,34 @@ public class IcebergCatalogWrapper implements AutoCloseable {
     return Optional.empty();
   }
 
+  /**
+   * Returns potential overlapping standard-layout table pointers without reading table metadata.
+   *
+   * @param location requested table location
+   * @return candidate pointers, or empty when the backend has no bulk pointer lookup
+   */
+  public Optional<Map<TableIdentifier, String>> getTableMetadataLocationCandidates(
+      String location) {
+    return getTableMetadataLocationCandidates(location, null);
+  }
+
+  /**
+   * Returns overlapping standard-layout pointers and an exact registration source pointer.
+   *
+   * @param location requested table location
+   * @param metadataLocation requested metadata pointer, or null outside registration
+   * @return candidate pointers, or empty when bulk lookup is unsupported
+   */
+  public Optional<Map<TableIdentifier, String>> getTableMetadataLocationCandidates(
+      String location, @Nullable String metadataLocation) {
+    Catalog loadedCatalog = getCatalog();
+    if (loadedCatalog instanceof SupportsMetadataLocation) {
+      return ((SupportsMetadataLocation) loadedCatalog)
+          .metadataLocationCandidates(location, metadataLocation);
+    }
+    return Optional.empty();
+  }
+
   public boolean tableExists(TableIdentifier tableIdentifier) {
     return getCatalog().tableExists(tableIdentifier);
   }
@@ -411,8 +502,16 @@ public class IcebergCatalogWrapper implements AutoCloseable {
 
   public LoadTableResponse updateTable(
       TableIdentifier tableIdentifier, UpdateTableRequest updateTableRequest) {
+    validateStorageUpdates(updateTableRequest);
     getMetadataCache().invalidate(tableIdentifier);
     validateDefaultSpecAndSortOrder(tableIdentifier, updateTableRequest);
+    // Staged create (AssertTableDoesNotExist) has no table to load yet; use the create-path
+    // validator. Existing-table updates keep validateSchemaUpdates (loads the base).
+    if (isStagedCreate(updateTableRequest)) {
+      validateStagedCreateUpdates(updateTableRequest);
+    } else {
+      validateSchemaUpdates(tableIdentifier, updateTableRequest);
+    }
     LoadTableResponse loadTableResponse;
     try {
       loadTableResponse =
@@ -427,24 +526,84 @@ public class IcebergCatalogWrapper implements AutoCloseable {
     return loadTableResponse;
   }
 
+  /**
+   * Commits an already built table change and reloads the table metadata.
+   *
+   * <p>This method does not establish an impersonation context for the earlier table load or
+   * transaction construction. Callers that require Kerberos impersonation must build changes inside
+   * {@link #buildAndUpdateTable(Function)} on the proxied wrapper instead of building them with
+   * {@link #getCatalog()} before calling this method.
+   *
+   * @param icebergTableChange the table change to commit
+   * @return the response after committing the table change
+   */
   public LoadTableResponse updateTable(IcebergTableChange icebergTableChange) {
     Transaction transaction = icebergTableChange.getTransaction();
-    transaction.commitTransaction();
+    try {
+      validateSchema(transaction);
+      transaction.commitTransaction();
+    } finally {
+      // A load during the commit can cache old metadata, even if the commit ultimately fails.
+      getMetadataCache().invalidate(icebergTableChange.getTableIdentifier());
+    }
     return loadTable(icebergTableChange.getTableIdentifier());
+  }
+
+  /**
+   * Builds an {@link IcebergTableChange} and commits it within a single proxied call. When this
+   * wrapper is behind the {@link KerberosAwareIcebergCatalogProxy}, the entire operation, including
+   * the metadata.json read triggered by {@code loadTable()} inside the builder, runs under the
+   * impersonated user's UGI context.
+   *
+   * <p>The catalog passed to the builder is the same underlying instance returned by {@link
+   * #getCatalog()}; it is not itself proxied. The builder must execute inside this wrapper method
+   * so that table loading and transaction construction remain within the proxy's Kerberos boundary.
+   * Moving the builder call outside this method would bypass impersonation even when using the same
+   * catalog.
+   *
+   * @param builder a function that uses the underlying catalog to build an {@link
+   *     IcebergTableChange}
+   * @return the response after committing the table change
+   */
+  public LoadTableResponse buildAndUpdateTable(Function<Catalog, IcebergTableChange> builder) {
+    try {
+      return updateTable(builder.apply(getCatalog()));
+    } catch (IllegalStateException e) {
+      // Safety net: UpdateSchema.commit runs Schema.checkCompatibility. Prefer validating apply()
+      // with validateSchema before commit (IcebergCatalogWrapperHelper); map stragglers to 400.
+      throw new BadRequestException("%s", e.getMessage());
+    }
   }
 
   public LoadViewResponse createView(Namespace namespace, CreateViewRequest request) {
     request.validate();
+    validateTableLocation(request.location());
+    validateStorageProperties(request.properties());
+    validateInheritedLocation(namespace, request.location());
     return CatalogHandlers.createView(getViewCatalog(), namespace, request);
   }
 
   public LoadViewResponse registerView(Namespace namespace, RegisterViewRequest request) {
     request.validate();
-    return CatalogHandlers.registerView(getViewCatalog(), namespace, request);
+    validateTableLocation(request.metadataLocation());
+    try {
+      if (hasRemoteWarehouse() || S3FileIO.class.getName().equals(fileIOImpl())) {
+        ViewMetadata metadata = loadViewMetadataFromLocation(request.metadataLocation());
+        validateTableLocation(metadata.location());
+        validateStorageProperties(metadata.properties());
+      }
+      return CatalogHandlers.registerView(getViewCatalog(), namespace, request);
+    } catch (NotFoundException e) {
+      // As in registerTable: the metadata location comes from the request.
+      throw new BadRequestException(
+          "Cannot register view %s: metadata location %s does not exist",
+          request.name(), request.metadataLocation());
+    }
   }
 
   public LoadViewResponse updateView(TableIdentifier viewIdentifier, UpdateTableRequest request) {
     request.validate();
+    validateStorageUpdates(request);
     return CatalogHandlers.updateView(getViewCatalog(), viewIdentifier, request);
   }
 
@@ -544,6 +703,13 @@ public class IcebergCatalogWrapper implements AutoCloseable {
     }
   }
 
+  @VisibleForTesting
+  ViewMetadata loadViewMetadataFromLocation(String metadataLocation) {
+    try (FileIO fileIO = CatalogUtil.loadFileIO(fileIOImpl(), fileIOProperties(), null)) {
+      return ViewMetadataParser.read(fileIO.newInputFile(metadataLocation));
+    }
+  }
+
   private TableMetadataCache loadTableMetadataCache(IcebergConfig config, Catalog catalog) {
     String impl = config.get(IcebergConfig.TABLE_METADATA_CACHE_IMPL);
     if (StringUtils.isBlank(impl)) {
@@ -582,11 +748,72 @@ public class IcebergCatalogWrapper implements AutoCloseable {
    */
   @VisibleForTesting
   static void validateTableDefinition(CreateTableRequest request) {
-    Map<String, String> properties = request.properties();
-    String value = properties == null ? null : properties.get(TableProperties.FORMAT_VERSION);
-    if (value == null) {
-      // The catalog's table defaults decide the version; Iceberg checks the schema against it.
+    validateTableDefinition(request.schema(), request.properties());
+  }
+
+  @VisibleForTesting
+  static void validateTableDefinition(
+      @Nullable Schema schema, @Nullable Map<String, String> properties) {
+    int formatVersion = formatVersion(properties);
+    if (schema != null) {
+      validateSchema(schema, formatVersion);
+    }
+  }
+
+  /**
+   * Validates create-table schema against the resolved format version, including catalog table
+   * defaults merged with request properties.
+   */
+  protected final void validateCreateRequest(CreateTableRequest request) {
+    Map<String, String> properties = Maps.newHashMap(tableDefaultProperties());
+    properties.putAll(request.properties());
+    validateTableDefinition(request.schema(), properties);
+  }
+
+  private static boolean isStagedCreate(UpdateTableRequest request) {
+    return request != null
+        && request.requirements() != null
+        && request.requirements().stream()
+            .anyMatch(UpdateRequirement.AssertTableDoesNotExist.class::isInstance);
+  }
+
+  /**
+   * Validates schema / format-version compatibility for a staged-create {@link UpdateTableRequest}
+   * (AssertTableDoesNotExist), where the table does not exist yet so {@link #validateSchemaUpdates}
+   * cannot load a base.
+   */
+  protected static void validateStagedCreateUpdates(UpdateTableRequest request) {
+    if (request == null || request.updates() == null) {
       return;
+    }
+    // Match CatalogHandlers.create / FederatedCatalogWrapper: resolve UpgradeFormatVersion first
+    // so AddSchema order relative to the upgrade does not change the effective format version.
+    int formatVersion =
+        request.updates().stream()
+            .filter(MetadataUpdate.UpgradeFormatVersion.class::isInstance)
+            .map(update -> ((MetadataUpdate.UpgradeFormatVersion) update).formatVersion())
+            .findFirst()
+            .orElse(2);
+    for (MetadataUpdate update : request.updates()) {
+      if (update instanceof MetadataUpdate.AddSchema) {
+        validateSchema(((MetadataUpdate.AddSchema) update).schema(), formatVersion);
+      }
+    }
+  }
+
+  private Map<String, String> tableDefaultProperties() {
+    return PropertyUtil.propertiesWithPrefix(
+        icebergConfig.getIcebergCatalogProperties(), CatalogProperties.TABLE_DEFAULT_PREFIX);
+  }
+
+  private static int formatVersion(@Nullable Map<String, String> properties) {
+    // Iceberg TableMetadata defaults to format version 2 when the property is unset or blank.
+    if (properties == null) {
+      return 2;
+    }
+    String value = properties.get(TableProperties.FORMAT_VERSION);
+    if (StringUtils.isBlank(value)) {
+      return 2;
     }
     int formatVersion;
     try {
@@ -600,13 +827,132 @@ public class IcebergCatalogWrapper implements AutoCloseable {
           "Unsupported %s %s: must be between %s and %s",
           TableProperties.FORMAT_VERSION, formatVersion, MIN_FORMAT_VERSION, MAX_FORMAT_VERSION);
     }
-    if (request.schema() != null) {
-      try {
-        Schema.checkCompatibility(request.schema(), formatVersion);
-      } catch (IllegalStateException | IllegalArgumentException e) {
-        throw new BadRequestException("%s", e.getMessage());
+    return formatVersion;
+  }
+
+  /**
+   * Runs {@link Schema#checkCompatibility} and maps failures to {@link BadRequestException}. Call
+   * this on {@link org.apache.iceberg.UpdateSchema#apply()} results before {@code commit()} so
+   * builders do not rely on catching {@link IllegalStateException}.
+   */
+  public static void validateSchema(Schema schema, int formatVersion) {
+    try {
+      Schema.checkCompatibility(schema, formatVersion);
+    } catch (IllegalStateException | IllegalArgumentException e) {
+      throw new BadRequestException("%s", e.getMessage());
+    }
+  }
+
+  private static void validateSchema(Transaction transaction) {
+    Table table = transaction.table();
+    if (!(table instanceof HasTableOperations)) {
+      return;
+    }
+    TableMetadata metadata = ((HasTableOperations) table).operations().current();
+    validateSchema(metadata.schema(), metadata.formatVersion());
+  }
+
+  protected void validateSchemaUpdates(
+      TableIdentifier tableIdentifier, UpdateTableRequest request) {
+    if (request == null || request.updates() == null) {
+      return;
+    }
+    boolean hasSchemaUpdate =
+        request.updates().stream().anyMatch(MetadataUpdate.AddSchema.class::isInstance);
+    boolean hasFormatUpgrade =
+        request.updates().stream().anyMatch(MetadataUpdate.UpgradeFormatVersion.class::isInstance);
+    if (!hasSchemaUpdate && !hasFormatUpgrade) {
+      return;
+    }
+    Table table = getCatalog().loadTable(tableIdentifier);
+    if (!(table instanceof HasTableOperations)) {
+      return;
+    }
+    TableMetadata base = ((HasTableOperations) table).operations().current();
+    // Replay format/schema updates on a builder so checkCompatibility uses the same format version
+    // Iceberg would see at each step (upgrade-before-add succeeds; reverse order fails like
+    // commit).
+    TableMetadata.Builder builder = TableMetadata.buildFrom(base);
+    try {
+      for (MetadataUpdate update : request.updates()) {
+        if (update instanceof MetadataUpdate.UpgradeFormatVersion
+            || update instanceof MetadataUpdate.AddSchema) {
+          update.applyTo(builder);
+        }
+      }
+      if (hasFormatUpgrade && !hasSchemaUpdate) {
+        TableMetadata pending = builder.build();
+        validateSchema(pending.schema(), pending.formatVersion());
+      }
+    } catch (IllegalStateException | IllegalArgumentException e) {
+      throw new BadRequestException("%s", e.getMessage());
+    }
+  }
+
+  private void validateTableLocation(@Nullable String location) {
+    if (location == null) {
+      return;
+    }
+    if (hasRemoteWarehouse() && isLocalLocation(location)) {
+      throw new BadRequestException(
+          "Invalid storage location '%s': a catalog with a remote warehouse cannot access the"
+              + " server's local filesystem",
+          location);
+    }
+    if (!S3FileIO.class.getName().equals(fileIOImpl())) {
+      return;
+    }
+    String[] parts = location.split("://", 2);
+    if (parts.length != 2
+        || !Set.of("s3", "s3a", "s3n").contains(parts[0])
+        || parts[1].split("/", 2)[0].isBlank()) {
+      throw new BadRequestException(
+          "Invalid table location '%s': this catalog requires an S3 location", location);
+    }
+  }
+
+  private void validateStorageProperties(@Nullable Map<String, String> properties) {
+    if (properties != null) {
+      validateTableLocation(properties.get(TableProperties.WRITE_METADATA_LOCATION));
+      validateTableLocation(properties.get(TableProperties.WRITE_DATA_LOCATION));
+    }
+  }
+
+  private void validateStorageUpdates(UpdateTableRequest request) {
+    for (MetadataUpdate update : request.updates()) {
+      if (update instanceof MetadataUpdate.SetLocation) {
+        validateTableLocation(((MetadataUpdate.SetLocation) update).location());
+      } else if (update instanceof MetadataUpdate.SetProperties) {
+        validateStorageProperties(((MetadataUpdate.SetProperties) update).updated());
       }
     }
+  }
+
+  private void validateInheritedLocation(Namespace namespace, @Nullable String location) {
+    if (location == null && hasRemoteWarehouse()) {
+      // Existing namespaces may already have a local location. Check it before an implicit
+      // create uses it, as well as rejecting new local namespace locations.
+      SupportsNamespaces namespaceCatalog = getNamespaceCatalog();
+      if (namespaceCatalog != null) {
+        validateTableLocation(
+            namespaceCatalog.loadNamespaceMetadata(namespace).get(IcebergConstants.LOCATION));
+      }
+    }
+  }
+
+  private boolean hasRemoteWarehouse() {
+    String warehouse = icebergConfig.get(IcebergConfig.CATALOG_WAREHOUSE);
+    return StringUtils.isNotBlank(warehouse) && !isLocalLocation(warehouse);
+  }
+
+  private static boolean isLocalLocation(String location) {
+    if (StringUtils.isBlank(location)) {
+      return true;
+    }
+    // Use Hadoop's path parsing, matching ResolvingFileIO's local fallback. This also handles
+    // file:/ paths and paths without a scheme, rather than checking only the file:// prefix.
+    String scheme = new Path(location).toUri().getScheme();
+    return scheme == null || "file".equalsIgnoreCase(scheme);
   }
 
   /**
@@ -664,6 +1010,48 @@ public class IcebergCatalogWrapper implements AutoCloseable {
               "Cannot set default sort order to %s: the table has no sort order with that id", id);
         }
       }
+    }
+  }
+
+  @VisibleForTesting
+  void validateNamespaceProperties(@Nullable Map<String, String> properties) {
+    if (properties == null) {
+      return;
+    }
+    validateTableLocation(properties.get(IcebergConstants.LOCATION));
+    if (getCatalog() instanceof JdbcCatalog) {
+      properties.forEach(
+          (key, value) ->
+              Preconditions.checkArgument(
+                  value == null
+                      || value.codePointCount(0, value.length())
+                          <= MAX_JDBC_NAMESPACE_PROPERTY_VALUE_LENGTH,
+                  "Namespace property '%s' exceeds the JDBC catalog limit of %s characters",
+                  key,
+                  MAX_JDBC_NAMESPACE_PROPERTY_VALUE_LENGTH));
+    }
+  }
+
+  /**
+   * Same gate as Iceberg {@code TableMetadataParser.read} → {@code Codec.fromFileName}: reject
+   * directory / non-metadata paths before reading. Iceberg itself requires the path to contain
+   * {@code .metadata.json} (including {@code .metadata.json.gz}); any metadata file Iceberg can
+   * load already passes this check, so this is not stricter than Iceberg and does not break
+   * existing registered tables. Do not catch {@link IllegalArgumentException} around {@code read()}
+   * — corrupt content / {@code fromJson} validation must not be mislabeled as a bad
+   * metadata-location.
+   */
+  private static void requireMetadataFileName(String metadataLocation) {
+    if (metadataLocation == null) {
+      throw new BadRequestException(
+          "Metadata location %s is not a valid metadata file", metadataLocation);
+    }
+    try {
+      TableMetadataParser.Codec.fromFileName(metadataLocation);
+    } catch (IllegalArgumentException e) {
+      LOG.info("Metadata location is not a valid metadata file: {}", metadataLocation, e);
+      throw new BadRequestException(
+          "Metadata location %s is not a valid metadata file", metadataLocation);
     }
   }
 }

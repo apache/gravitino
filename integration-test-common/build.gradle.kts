@@ -42,7 +42,7 @@ dependencies {
   testImplementation(libs.bundles.jwt)
   testImplementation(libs.nimbus.jose.jwt)
   testImplementation(libs.bundles.log4j)
-  testImplementation(libs.commons.cli)
+  testImplementation(libs.commons.cli.new)
   testImplementation(libs.commons.lang3)
   testImplementation(libs.commons.io)
   testImplementation(libs.guava)
@@ -72,6 +72,9 @@ dependencies {
 
   testImplementation(platform("org.junit:junit-bom:5.9.1"))
   testImplementation("org.junit.jupiter:junit-jupiter")
+  // TestFailureRecorder implements the launcher's listener API; Gradle provides the launcher at
+  // runtime in every module that runs JUnit 5 tests.
+  testImplementation("org.junit.platform:junit-platform-launcher")
 }
 
 tasks.test {

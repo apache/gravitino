@@ -21,6 +21,7 @@ package org.apache.gravitino.server.web.rest;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.Sets;
@@ -36,6 +37,7 @@ import javax.ws.rs.client.Entity;
 import javax.ws.rs.core.Application;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.dto.requests.TagValuesAssociateRequest;
@@ -47,6 +49,7 @@ import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.TagListResponse;
 import org.apache.gravitino.dto.responses.TagNameListResponse;
 import org.apache.gravitino.dto.responses.TagResponse;
+import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
 import org.apache.gravitino.meta.AuditInfo;
@@ -62,6 +65,9 @@ import org.glassfish.jersey.server.ResourceConfig;
 import org.glassfish.jersey.test.TestProperties;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 public class TestMetadataObjectTagOperations extends BaseOperationsTest {
 
@@ -105,6 +111,71 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
     return resourceConfig;
   }
 
+  /** Verifies that both association request versions reject internal tag names. */
+  @Test
+  public void testInternalTagAssociationsAreHidden() throws Exception {
+    MetadataObjectTagOperations operations = new MetadataObjectTagOperations(tagManager);
+    operations.setHttpRequest(mock(HttpServletRequest.class));
+    String name = "GRAVITINO_HIDDEN_123";
+    try (Response response = operations.getTagForObject(metalake, "catalog", "catalog", name)) {
+      Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    }
+    for (boolean adding : new boolean[] {true, false}) {
+      String[] names = new String[] {name};
+      TagValue[] values = new TagValue[] {TagValue.noValue(name)};
+      try (Response v1 =
+              operations.associateTagsForObject(
+                  metalake,
+                  "catalog",
+                  "catalog",
+                  new TagsAssociateRequest(adding ? names : null, adding ? null : names));
+          Response v2 =
+              operations.associateTagValuesForObject(
+                  metalake,
+                  "catalog",
+                  "catalog",
+                  new TagValuesAssociateRequest(adding ? values : null, adding ? null : values))) {
+        Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), v1.getStatus());
+        Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), v2.getStatus());
+      }
+    }
+    Mockito.verifyNoInteractions(tagManager);
+  }
+
+  /**
+   * Hidden tag path objects return the same error as missing tags in both response formats.
+   *
+   * @param verbose Whether to request detailed tag metadata.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testTagPathObjectVisibility(boolean verbose) {
+    MetadataObject hidden = MetadataObjects.parse("gravitino_hidden_123", MetadataObject.Type.TAG);
+    MetadataObject missing = MetadataObjects.parse("missing_tag", MetadataObject.Type.TAG);
+    when(tagManager.listTagsInfoForMetadataObject(metalake, hidden)).thenReturn(new Tag[0]);
+    when(tagManager.listTagsInfoForMetadataObject(metalake, missing))
+        .thenThrow(new NoSuchMetadataObjectException("Tag does not exist"));
+
+    for (MetadataObject object : new MetadataObject[] {hidden, missing}) {
+      try (Response response =
+          target(basePath(metalake))
+              .path("tag")
+              .path(object.fullName())
+              .path("tags")
+              .queryParam("details", verbose)
+              .request(MediaType.APPLICATION_JSON_TYPE)
+              .accept("application/vnd.gravitino.v1+json")
+              .get()) {
+        Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+        ErrorResponse error = response.readEntity(ErrorResponse.class);
+        Assertions.assertEquals(ErrorConstants.NOT_FOUND_CODE, error.getCode());
+        Assertions.assertEquals(
+            NoSuchMetadataObjectException.class.getSimpleName(), error.getType());
+      }
+    }
+    Mockito.verify(tagManager, Mockito.never()).listTagsInfoForMetadataObject(metalake, hidden);
+  }
+
   @Test
   public void testListTagsForObject() {
     MetadataObject catalog = MetadataObjects.parse("object1", MetadataObject.Type.CATALOG);
@@ -117,11 +188,18 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
     MetadataObject function =
         MetadataObjects.parse("object1.object2.function1", MetadataObject.Type.FUNCTION);
 
+    Tag hidden =
+        TagEntity.builder()
+            .withName("GRAVITINO_HIDDEN_123")
+            .withId(123L)
+            .withAuditInfo(testAuditInfo1)
+            .build();
     Tag[] catalogTagInfos =
         new Tag[] {
           TagEntity.builder().withName("tag1").withId(1L).withAuditInfo(testAuditInfo1).build()
         };
-    when(tagManager.listTagsInfoForMetadataObject(metalake, catalog)).thenReturn(catalogTagInfos);
+    when(tagManager.listTagsInfoForMetadataObject(metalake, catalog))
+        .thenReturn(ArrayUtils.add(catalogTagInfos, hidden));
 
     Tag[] schemaTagInfos =
         new Tag[] {
@@ -133,7 +211,8 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
         new Tag[] {
           TagEntity.builder().withName("tag5").withId(1L).withAuditInfo(testAuditInfo1).build()
         };
-    when(tagManager.listTagsInfoForMetadataObject(metalake, table)).thenReturn(tableTagInfos);
+    when(tagManager.listTagsInfoForMetadataObject(metalake, table))
+        .thenReturn(ArrayUtils.add(tableTagInfos, hidden));
 
     Tag[] columnTagInfos =
         new Tag[] {
@@ -977,7 +1056,7 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
     String[] tagsToRemove = new String[] {"tag3", "tag4"};
     MetadataObject catalog = MetadataObjects.parse("object1", MetadataObject.Type.CATALOG);
     when(tagManager.associateTagsForMetadataObject(metalake, catalog, tagsToAdd, tagsToRemove))
-        .thenReturn(tagsToAdd);
+        .thenReturn(new String[] {"tag1", "gravitino_hidden_123", "tag2"});
 
     TagsAssociateRequest request = new TagsAssociateRequest(tagsToAdd, tagsToRemove);
     Response response =
@@ -1102,7 +1181,7 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
     TagValue[] tagsToAdd = {TagValue.noValue("pii"), TagValue.of("data_domain", "finance")};
     TagValue[] tagsToRemove = {TagValue.of("data_domain", "old")};
     when(tagManager.associateTagValuesForMetadataObject(metalake, catalog, tagsToAdd, tagsToRemove))
-        .thenReturn(new String[] {"pii", "data_domain"});
+        .thenReturn(new String[] {"pii", "GRAVITINO_HIDDEN_123", "data_domain"});
 
     TagValuesAssociateRequest request = new TagValuesAssociateRequest(tagsToAdd, tagsToRemove);
     Response response =
@@ -1120,6 +1199,43 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
     Assertions.assertArrayEquals(
         new String[] {"pii", "data_domain"},
         response.readEntity(NameListResponse.class).getNames());
+  }
+
+  /** Allows exact removal of a stored legacy value and rejects re-adding it over REST. */
+  @Test
+  public void testRemoveLegacyTagValuesForObjectV2() {
+    MetadataObject catalog = MetadataObjects.parse("object1", MetadataObject.Type.CATALOG);
+    TagValue[] legacy = {TagValue.of("data_domain", "risk ")};
+    when(tagManager.associateTagValuesForMetadataObject(metalake, catalog, new TagValue[0], legacy))
+        .thenReturn(new String[0]);
+    try (Response response =
+        target(basePath(metalake))
+            .path(catalog.type().toString())
+            .path(catalog.fullName())
+            .path("tags")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v2+json")
+            .post(
+                Entity.entity(
+                    new TagValuesAssociateRequest(null, legacy),
+                    "application/vnd.gravitino.v2+json"))) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    }
+    verify(tagManager)
+        .associateTagValuesForMetadataObject(metalake, catalog, new TagValue[0], legacy);
+    try (Response response =
+        target(basePath(metalake))
+            .path(catalog.type().toString())
+            .path(catalog.fullName())
+            .path("tags")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v2+json")
+            .post(
+                Entity.entity(
+                    new TagValuesAssociateRequest(legacy, null),
+                    "application/vnd.gravitino.v2+json"))) {
+      Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    }
   }
 
   @Test

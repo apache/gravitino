@@ -23,6 +23,7 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.TEST_CATALOG_CONNECTION_WITH_CHANGES_AUTHORIZATION_EXPRESSION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -34,13 +35,18 @@ import static org.mockito.Mockito.when;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.security.Principal;
 import java.security.PrivilegedExceptionAction;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.annotation.Nullable;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
@@ -52,31 +58,55 @@ import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.auth.ActiveRoles;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
+import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.SemanticModelDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.catalog.ViewDispatcher;
+import org.apache.gravitino.connector.BaseCatalog;
+import org.apache.gravitino.credential.CatalogCredentialContext;
+import org.apache.gravitino.credential.CatalogCredentialManager;
+import org.apache.gravitino.credential.JdbcCredential;
+import org.apache.gravitino.credential.JdbcCredentialProvider;
+import org.apache.gravitino.credential.SupportsDynamicCredential;
 import org.apache.gravitino.dto.requests.CatalogUpdateRequest;
 import org.apache.gravitino.dto.requests.CatalogUpdatesRequest;
+import org.apache.gravitino.dto.requests.JobRunRequest;
+import org.apache.gravitino.dto.requests.OwnerSetRequest;
+import org.apache.gravitino.dto.requests.PolicyTagAddRequest;
+import org.apache.gravitino.dto.requests.PolicyUpdatesRequest;
+import org.apache.gravitino.dto.requests.PrivilegeGrantRequest;
+import org.apache.gravitino.dto.requests.PrivilegeRevokeRequest;
 import org.apache.gravitino.dto.requests.SchemaCreateRequest;
 import org.apache.gravitino.dto.requests.SemanticModelCreateRequest;
 import org.apache.gravitino.dto.requests.SemanticModelUpdatesRequest;
 import org.apache.gravitino.dto.requests.TagValuesAssociateRequest;
+import org.apache.gravitino.dto.requests.TagsAssociateRequest;
 import org.apache.gravitino.dto.responses.ErrorConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
+import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
+import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.NoSuchViewException;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.event.server.AuthorizationDenialFailureEvent;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.metalake.MetalakeManager;
+import org.apache.gravitino.policy.Policy;
+import org.apache.gravitino.policy.PolicyContents;
+import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.SQLRepresentation;
@@ -93,18 +123,37 @@ import org.apache.gravitino.server.authorization.annotations.AuthorizationFullNa
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationObjectType;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationRequest;
+import org.apache.gravitino.server.web.ServerHealth;
 import org.apache.gravitino.server.web.Utils;
+import org.apache.gravitino.server.web.filter.authorization.AuthorizationExecutor;
+import org.apache.gravitino.server.web.filter.authorization.AuthorizeExecutorFactory;
+import org.apache.gravitino.server.web.rest.ArticleOperations;
 import org.apache.gravitino.server.web.rest.CatalogOperations;
+import org.apache.gravitino.server.web.rest.DomainMembershipOperations;
+import org.apache.gravitino.server.web.rest.DomainOperations;
+import org.apache.gravitino.server.web.rest.JobOperations;
+import org.apache.gravitino.server.web.rest.MetadataObjectCredentialOperations;
+import org.apache.gravitino.server.web.rest.MetadataObjectDomainOperations;
+import org.apache.gravitino.server.web.rest.MetadataObjectPolicyOperations;
+import org.apache.gravitino.server.web.rest.MetadataObjectSemanticModelOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
+import org.apache.gravitino.server.web.rest.MetadataObjectTermOperations;
+import org.apache.gravitino.server.web.rest.OwnerOperations;
+import org.apache.gravitino.server.web.rest.PermissionOperations;
+import org.apache.gravitino.server.web.rest.PolicyOperations;
 import org.apache.gravitino.server.web.rest.SchemaOperations;
 import org.apache.gravitino.server.web.rest.SecretsProviderOperations;
 import org.apache.gravitino.server.web.rest.SemanticModelMetricOperations;
 import org.apache.gravitino.server.web.rest.SemanticModelOperations;
 import org.apache.gravitino.server.web.rest.TableOperations;
+import org.apache.gravitino.server.web.rest.TagOperations;
+import org.apache.gravitino.server.web.rest.TermOperations;
 import org.apache.gravitino.server.web.rest.ViewOperations;
 import org.apache.gravitino.tag.TagDispatcher;
+import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.gravitino.utils.RequestContext;
+import org.apache.gravitino.utils.ThrowableFunction;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -117,6 +166,11 @@ import org.glassfish.hk2.api.Descriptor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.MockedStatic;
@@ -124,10 +178,277 @@ import org.mockito.MockedStatic;
 /** Test for {@link GravitinoInterceptionService}. */
 public class TestGravitinoInterceptionService {
 
+  /**
+   * Models an existing custom provider that returns stored credentials without a capability marker.
+   */
+  public static class LegacyStaticCredentialProvider extends JdbcCredentialProvider {
+    private static final String CREDENTIAL_TYPE = "legacy-static";
+
+    @Override
+    public String credentialType() {
+      return CREDENTIAL_TYPE;
+    }
+  }
+
   @AfterEach
   public void clearRequestContext() {
     RequestContext.resetOperationFailureFired();
     RequestContext.clear();
+  }
+
+  /**
+   * Checks that token vending retains the standard catalog metadata authorization gate.
+   *
+   * @param useCatalog whether the caller can access the catalog
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testCredentialsRequireCatalogMetadataAccess(boolean useCatalog) throws Throwable {
+    Method method =
+        MetadataObjectCredentialOperations.class.getMethod(
+            "getCredentials", String.class, String.class, String.class);
+    MethodInvocation invocation = mock(MethodInvocation.class);
+    when(invocation.getMethod()).thenReturn(method);
+    when(invocation.getArguments())
+        .thenReturn(new Object[] {"testMetalake", "catalog", "testCatalog"});
+    when(invocation.proceed()).thenReturn(Utils.ok("ok"));
+
+    Descriptor descriptor = mock(Descriptor.class);
+    when(descriptor.getImplementation())
+        .thenReturn(MetadataObjectCredentialOperations.class.getName());
+    Assertions.assertTrue(
+        new GravitinoInterceptionService().getDescriptorFilter().matches(descriptor));
+
+    try (Response response =
+        invokeWithAuthorizer(
+            catalogConnectionAuthorizer(useCatalog, false),
+            mock(EventBus.class),
+            invocation,
+            credentialCatalogManager("custom-session"))) {
+      assertEquals(useCatalog ? 200 : 403, response.getStatus());
+    }
+    if (useCatalog) {
+      verify(invocation).proceed();
+    } else {
+      verify(invocation, never()).proceed();
+    }
+  }
+
+  /**
+   * Catalog {@code getCredentials} interception only requires metadata access. Static vs token
+   * filtering is applied inside the REST method (soft filter), not as a secondary 403 gate.
+   *
+   * @param providers the configured providers
+   * @param useSecrets whether the caller may use secrets (ignored at interception)
+   * @param includeSecrets whether the caller may receive static credential secrets (ignored here)
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "custom-stored,false,false", "custom-stored,false,true",
+    "custom-stored,true,false", "custom-stored,true,true",
+    "'custom-session,custom-stored',false,false", "'custom-session,custom-stored',false,true",
+    "'custom-session,custom-stored',true,false", "'custom-session,custom-stored',true,true",
+    "'',false,false", "custom-session,false,false"
+  })
+  public void testCatalogCredentialInterceptionAllowsMetadataAccess(
+      String providers, boolean useSecrets, boolean includeSecrets) throws Throwable {
+    MethodInvocation invocation = credentialInvocation("catalog");
+    GravitinoAuthorizer authorizer = credentialAuthorizer(useSecrets, includeSecrets);
+    when(invocation.proceed()).thenReturn(Utils.ok("ok"));
+    try (Response response =
+        invokeWithAuthorizer(
+            authorizer, mock(EventBus.class), invocation, credentialCatalogManager(providers))) {
+      assertEquals(200, response.getStatus());
+    }
+    verify(invocation).proceed();
+  }
+
+  /**
+   * Legacy static providers still load through the SPI; interception lets metadata access through
+   * so the REST soft filter can omit static credentials without forbidding the call.
+   */
+  @Test
+  public void testLegacyStaticProviderProceedsWithMetadataAccess() throws Throwable {
+    Map<String, String> properties =
+        Map.of(
+            "credential-providers",
+            LegacyStaticCredentialProvider.CREDENTIAL_TYPE,
+            JdbcCredential.GRAVITINO_JDBC_USER,
+            "legacy-user",
+            JdbcCredential.GRAVITINO_JDBC_PASSWORD,
+            "legacy-password");
+    try (CatalogCredentialManager credentials =
+        spy(new CatalogCredentialManager("testCatalog", properties))) {
+      Assertions.assertInstanceOf(
+          LegacyStaticCredentialProvider.class,
+          credentials.getCredentialProvider(LegacyStaticCredentialProvider.CREDENTIAL_TYPE).get());
+      Assertions.assertFalse(
+          credentials.getCredentialProvider(LegacyStaticCredentialProvider.CREDENTIAL_TYPE).get()
+              instanceof SupportsDynamicCredential);
+      Assertions.assertFalse(credentials.hasOnlyDynamicCredentialProviders());
+      MethodInvocation invocation = credentialInvocation("catalog");
+      when(invocation.proceed())
+          .thenAnswer(
+              ignored -> {
+                JdbcCredential credential =
+                    Assertions.assertInstanceOf(
+                        JdbcCredential.class,
+                        credentials
+                            .getCredential(
+                                LegacyStaticCredentialProvider.CREDENTIAL_TYPE,
+                                new CatalogCredentialContext("tester"))
+                            .get());
+                Assertions.assertEquals("legacy-user", credential.jdbcUser());
+                Assertions.assertEquals("legacy-password", credential.jdbcPassword());
+                return Utils.ok("ok");
+              });
+      try (Response response =
+          invokeWithAuthorizer(
+              credentialAuthorizer(false, false),
+              mock(EventBus.class),
+              invocation,
+              credentialCatalogManager(credentials))) {
+        assertEquals(200, response.getStatus());
+      }
+      verify(invocation).proceed();
+      verify(credentials).getCredential(any(), any());
+    }
+  }
+
+  /**
+   * Static catalog credentials are not denied at the interception layer without secret privileges.
+   */
+  @Test
+  public void testStaticCredentialsNotDeniedBeforeInvocationWithoutSecretPrivileges()
+      throws Throwable {
+    MethodInvocation invocation = credentialInvocation("catalog");
+    when(invocation.proceed()).thenReturn(Utils.ok("ok"));
+    try (Response response =
+        invokeWithAuthorizer(
+            credentialAuthorizer(false, false),
+            mock(EventBus.class),
+            invocation,
+            credentialCatalogManager("custom-stored"))) {
+      assertEquals(200, response.getStatus());
+      verify(invocation).proceed();
+    }
+  }
+
+  /** Checks that metalake ownership remains sufficient for static credentials. */
+  @Test
+  public void testMetalakeOwnerCanReadStaticCredentials() throws Throwable {
+    GravitinoAuthorizer authorizer = credentialAuthorizer(false, false);
+    when(authorizer.isOwner(
+            any(),
+            any(),
+            ArgumentMatchers.argThat(object -> object.type() == MetadataObject.Type.METALAKE),
+            any()))
+        .thenReturn(true);
+    CatalogManager manager = credentialCatalogManager("custom-stored");
+    MethodInvocation invocation = credentialInvocation("catalog");
+    when(invocation.proceed()).thenReturn(Utils.ok("ok"));
+    try (Response response =
+        invokeWithAuthorizer(authorizer, mock(EventBus.class), invocation, manager)) {
+      assertEquals(200, response.getStatus());
+    }
+    verify(manager, never()).doWithCatalog(any(), any());
+  }
+
+  /**
+   * Checks that filesets and operation errors retain their existing behavior.
+   *
+   * @param type the requested metadata object type
+   * @param status the operation response status
+   */
+  @ParameterizedTest
+  @CsvSource({"catalog,200", "fileset,200", "catalog,400", "catalog,500"})
+  public void testCredentialExecutorPreservesOperationErrors(String type, int status)
+      throws Throwable {
+    MethodInvocation invocation = credentialInvocation(type);
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    when(authorizer.authorize(any(), any(), any(), any(), any()))
+        .thenAnswer(
+            call -> {
+              Privilege.Name privilege = call.getArgument(3);
+              return privilege != Privilege.Name.USE_SECRETS
+                  && privilege != Privilege.Name.INCLUDE_CREDENTIAL_SECRETS;
+            });
+    try (Response original = Response.status(status).entity("unchanged").build()) {
+      when(invocation.proceed()).thenReturn(original);
+      try (Response response =
+          invokeWithAuthorizer(
+              authorizer,
+              mock(EventBus.class),
+              invocation,
+              credentialCatalogManager("custom-session"))) {
+        Assertions.assertSame(original, response);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"table", "view"})
+  public void testDeniedSourceLookupDoesNotReachDispatcher(String type) throws Throwable {
+    try (MockedStatic<PrincipalUtils> principalUtilsMocked = mockStatic(PrincipalUtils.class);
+        MockedStatic<GravitinoAuthorizerProvider> authorizerMocked =
+            mockStatic(GravitinoAuthorizerProvider.class);
+        MockedStatic<AuthorizationUtils> authUtilsMocked = mockStatic(AuthorizationUtils.class);
+        MockedStatic<GravitinoEnv> envMocked = mockStatic(GravitinoEnv.class)) {
+      principalUtilsMocked
+          .when(PrincipalUtils::getCurrentPrincipal)
+          .thenReturn(new UserPrincipal("tester"));
+      principalUtilsMocked.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      authUtilsMocked
+          .when(
+              () ->
+                  AuthorizationUtils.checkCurrentUser(
+                      ArgumentMatchers.any(), ArgumentMatchers.any(), ArgumentMatchers.any()))
+          .thenAnswer(invocation -> null);
+
+      GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+      GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+      authorizerMocked.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      when(provider.getGravitinoAuthorizer()).thenReturn(authorizer);
+
+      GravitinoEnv env = mock(GravitinoEnv.class);
+      EventBus eventBus = mock(EventBus.class);
+      envMocked.when(GravitinoEnv::getInstance).thenReturn(env);
+      when(env.eventBus()).thenReturn(eventBus);
+
+      SemanticModelDispatcher dispatcher = mock(SemanticModelDispatcher.class);
+      MetadataObjectSemanticModelOperations operations =
+          new MetadataObjectSemanticModelOperations(dispatcher);
+      FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
+      Method method =
+          MetadataObjectSemanticModelOperations.class.getMethod(
+              "listSemanticModelDatasets", String.class, String.class, String.class);
+      MethodInvocation invocation = mock(MethodInvocation.class);
+      when(invocation.getMethod()).thenReturn(method);
+      when(invocation.getArguments())
+          .thenReturn(new Object[] {"testMetalake", type, "testCatalog.testSchema.source"});
+      when(invocation.proceed())
+          .thenAnswer(
+              ignored ->
+                  operations.listSemanticModelDatasets(
+                      "testMetalake", type, "testCatalog.testSchema.source"));
+
+      MethodInterceptor interceptor =
+          new GravitinoInterceptionService().getMethodInterceptors(method).get(0);
+      Response response = (Response) interceptor.invoke(invocation);
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      verify(invocation, never()).proceed();
+      verify(dispatcher, never()).listSemanticModelDatasets(any(), any());
+    }
+  }
+
+  @Test
+  public void testSourceLookupIsRegisteredForInterception() {
+    Descriptor descriptor = mock(Descriptor.class);
+    when(descriptor.getImplementation())
+        .thenReturn(MetadataObjectSemanticModelOperations.class.getName());
+    Assertions.assertTrue(
+        new GravitinoInterceptionService().getDescriptorFilter().matches(descriptor));
   }
 
   @Test
@@ -161,6 +482,59 @@ public class TestGravitinoInterceptionService {
       assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
       verify(malformedRequest, never()).getName();
       verify(invocation, never()).proceed();
+    }
+  }
+
+  /** Verifies that every domain and glossary endpoint rejects non-members before dispatch. */
+  @Test
+  public void testDomainAndTermEndpointsValidateMetalakeMembershipBeforeDispatch()
+      throws Throwable {
+    try (MockedStatic<PrincipalUtils> principals = mockStatic(PrincipalUtils.class);
+        MockedStatic<AuthorizationUtils> authorization = mockStatic(AuthorizationUtils.class)) {
+      principals.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      authorization
+          .when(
+              () ->
+                  AuthorizationUtils.checkCurrentUser(
+                      ArgumentMatchers.eq("metalake"),
+                      ArgumentMatchers.eq("tester"),
+                      any(AuthorizationRequestContext.class)))
+          .thenThrow(new ForbiddenException("Not a member"));
+      GravitinoInterceptionService service = new GravitinoInterceptionService();
+      for (Class<?> resource :
+          Arrays.asList(
+              DomainOperations.class,
+              TermOperations.class,
+              MetadataObjectTermOperations.class,
+              ArticleOperations.class,
+              DomainMembershipOperations.class,
+              MetadataObjectDomainOperations.class)) {
+        Descriptor descriptor = mock(Descriptor.class);
+        when(descriptor.getImplementation()).thenReturn(resource.getName());
+        Assertions.assertTrue(service.getDescriptorFilter().matches(descriptor));
+        for (Method method : resource.getDeclaredMethods()) {
+          if (method.getReturnType() != Response.class
+              || !Modifier.isPublic(method.getModifiers())) {
+            continue;
+          }
+          Assertions.assertNotNull(method.getAnnotation(AuthorizationExpression.class));
+          Object[] args = new Object[method.getParameterCount()];
+          for (int index = 0; index < args.length; index++) {
+            AuthorizationMetadata metadata =
+                method.getParameters()[index].getAnnotation(AuthorizationMetadata.class);
+            if (metadata != null && metadata.type() == Entity.EntityType.METALAKE) {
+              args[index] = "metalake";
+            }
+          }
+          MethodInvocation invocation = mock(MethodInvocation.class);
+          when(invocation.getMethod()).thenReturn(method);
+          when(invocation.getArguments()).thenReturn(args);
+          Response response =
+              (Response) service.getMethodInterceptors(method).get(0).invoke(invocation);
+          assertEquals(403, response.getStatus());
+          verify(invocation, never()).proceed();
+        }
+      }
     }
   }
 
@@ -559,6 +933,73 @@ public class TestGravitinoInterceptionService {
     verify(invocation, never()).proceed();
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "table,a.b",
+    "table,a.b.c.d",
+    "schema,a",
+    "schema,a.b.c",
+    "column,a.b.c",
+    "column,a.b.c.d.e",
+    "catalog,a.b"
+  })
+  void testMalformedMetadataObjectNameReturnsBadRequest(String type, String fullName)
+      throws Throwable {
+    Method method =
+        TestMetadataObjectTagAssociationOperations.class.getMethod(
+            "associateTagValuesForObject",
+            String.class,
+            String.class,
+            String.class,
+            TagValuesAssociateRequest.class);
+    MethodInvocation invocation = mock(MethodInvocation.class);
+    when(invocation.getMethod()).thenReturn(method);
+    when(invocation.getArguments()).thenReturn(new Object[] {"testMetalake", type, fullName, null});
+    MethodInterceptor interceptor =
+        new GravitinoInterceptionService().getMethodInterceptors(method).get(0);
+    try (Response response = (Response) interceptor.invoke(invocation)) {
+      assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      ErrorResponse error = (ErrorResponse) response.getEntity();
+      assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, error.getCode());
+      assertEquals(IllegalArgumentException.class.getSimpleName(), error.getType());
+      Assertions.assertFalse(error.getMessage().contains("system internal error"));
+    }
+    verify(invocation, never()).proceed();
+  }
+
+  @Test
+  public void testInvalidDomainNameRejectedBeforeOwnerAndGrantAuthorization() throws Throwable {
+    Method owner =
+        OwnerOperations.class.getMethod(
+            "getOwnerForObject", String.class, String.class, String.class);
+    Method grant =
+        PermissionOperations.class.getMethod(
+            "grantPrivilegeToRole",
+            String.class,
+            String.class,
+            String.class,
+            String.class,
+            PrivilegeGrantRequest.class);
+    for (Method method : new Method[] {owner, grant}) {
+      MethodInvocation invocation = mock(MethodInvocation.class);
+      when(invocation.getMethod()).thenReturn(method);
+      when(invocation.getArguments())
+          .thenReturn(
+              method.equals(owner)
+                  ? new Object[] {"metalake", "domain", "Finance "}
+                  : new Object[] {"metalake", "role", "domain", "Finance ", null});
+      MethodInterceptor interceptor =
+          new GravitinoInterceptionService().getMethodInterceptors(method).get(0);
+      try (Response response = (Response) interceptor.invoke(invocation)) {
+        assertEquals(400, response.getStatus());
+        assertEquals(
+            ErrorConstants.ILLEGAL_ARGUMENTS_CODE,
+            ((ErrorResponse) response.getEntity()).getCode());
+      }
+      verify(invocation, never()).proceed();
+    }
+  }
+
   @Test
   public void testSystemInternalErrorHandling() throws Throwable {
     try (MockedStatic<PrincipalUtils> principalUtilsMocked = mockStatic(PrincipalUtils.class);
@@ -602,11 +1043,52 @@ public class TestGravitinoInterceptionService {
     }
   }
 
+  /** Verifies that authorizer failures after successful input validation remain server errors. */
+  @Test
+  public void testAuthorizerIllegalArgumentExceptionRemainsInternalError() throws Throwable {
+    try (MockedStatic<PrincipalUtils> principals = mockStatic(PrincipalUtils.class);
+        MockedStatic<GravitinoAuthorizerProvider> providers =
+            mockStatic(GravitinoAuthorizerProvider.class);
+        MockedStatic<AuthorizationUtils> authUtils = mockStatic(AuthorizationUtils.class)) {
+      principals.when(PrincipalUtils::getCurrentPrincipal).thenReturn(new UserPrincipal("tester"));
+      principals.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+      GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+      providers.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      when(provider.getGravitinoAuthorizer()).thenReturn(authorizer);
+      when(authorizer.isOwner(any(), any(), any(), any()))
+          .thenThrow(new IllegalArgumentException("Invalid authorizer policy"));
+      Method method = JobOperations.class.getMethod("runJob", String.class, JobRunRequest.class);
+      MethodInvocation invocation = mock(MethodInvocation.class);
+      when(invocation.getMethod()).thenReturn(method);
+      when(invocation.getArguments())
+          .thenReturn(
+              new Object[] {"metalake", new JobRunRequest("template", Collections.emptyMap())});
+
+      Response response =
+          (Response)
+              new GravitinoInterceptionService()
+                  .getMethodInterceptors(method)
+                  .get(0)
+                  .invoke(invocation);
+
+      assertEquals(500, response.getStatus());
+      Assertions.assertTrue(
+          ((ErrorResponse) response.getEntity())
+              .getMessage()
+              .contains("Authorization failed due to system internal error"));
+      verify(authorizer).isOwner(any(), any(), any(), any());
+      verify(invocation, never()).proceed();
+    }
+  }
+
+  /** Verifies that unexpected authorizer configuration errors retain server-error handling. */
   @Test
   public void testUnexpectedIllegalArgumentExceptionRemainsInternalError() throws Throwable {
     try (MockedStatic<PrincipalUtils> principalUtilsMocked = mockStatic(PrincipalUtils.class);
         MockedStatic<GravitinoAuthorizerProvider> mockStatic =
-            mockStatic(GravitinoAuthorizerProvider.class)) {
+            mockStatic(GravitinoAuthorizerProvider.class);
+        MockedStatic<ServerHealth> healths = mockStatic(ServerHealth.class)) {
       principalUtilsMocked
           .when(PrincipalUtils::getCurrentPrincipal)
           .thenReturn(new UserPrincipal("tester"));
@@ -615,8 +1097,11 @@ public class TestGravitinoInterceptionService {
       MethodInvocation methodInvocation = mock(MethodInvocation.class);
       GravitinoAuthorizerProvider mockedProvider = mock(GravitinoAuthorizerProvider.class);
       mockStatic.when(GravitinoAuthorizerProvider::getInstance).thenReturn(mockedProvider);
-      when(mockedProvider.getGravitinoAuthorizer())
-          .thenThrow(new IllegalArgumentException("Invalid authorizer configuration"));
+      IllegalArgumentException failure =
+          new IllegalArgumentException("Invalid authorizer configuration");
+      when(mockedProvider.getGravitinoAuthorizer()).thenThrow(failure);
+      ServerHealth health = mock(ServerHealth.class);
+      healths.when(ServerHealth::getInstance).thenReturn(health);
 
       GravitinoInterceptionService gravitinoInterceptionService =
           new GravitinoInterceptionService();
@@ -632,7 +1117,112 @@ public class TestGravitinoInterceptionService {
       assertEquals(
           "Authorization failed due to system internal error. Please contact administrator.",
           errorResponse.getMessage());
+      assertEquals(RuntimeException.class.getSimpleName(), errorResponse.getType());
+      assertEquals(ErrorConstants.INTERNAL_ERROR_CODE, errorResponse.getCode());
       assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
+      verify(health).recordFailure(failure);
+      verify(methodInvocation, never()).proceed();
+    }
+  }
+
+  /**
+   * Verifies that raw execution failures are not classified as malformed client input.
+   *
+   * @param failInExecutor whether the executor fails instead of the REST resource method
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testExecutionIllegalArgumentExceptionRemainsInternalError(boolean failInExecutor)
+      throws Throwable {
+    try (MockedStatic<PrincipalUtils> principals = mockStatic(PrincipalUtils.class);
+        MockedStatic<AuthorizationUtils> authorization = mockStatic(AuthorizationUtils.class);
+        MockedStatic<AuthorizeExecutorFactory> factories =
+            mockStatic(AuthorizeExecutorFactory.class);
+        MockedStatic<ServerHealth> healths = mockStatic(ServerHealth.class)) {
+      principals.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      ServerHealth health = mock(ServerHealth.class);
+      healths.when(ServerHealth::getInstance).thenReturn(health);
+      AuthorizationExecutor executor = mock(AuthorizationExecutor.class);
+      factories
+          .when(
+              () ->
+                  AuthorizeExecutorFactory.create(
+                      any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenReturn(executor);
+      Method method = TestOperations.class.getMethod("testMethod", String.class);
+      MethodInvocation invocation = mock(MethodInvocation.class);
+      when(invocation.getMethod()).thenReturn(method);
+      when(invocation.getArguments()).thenReturn(new Object[] {"metalake"});
+      IllegalArgumentException failure =
+          new IllegalArgumentException("Invalid backend configuration");
+      if (failInExecutor) {
+        when(executor.execute(any())).thenThrow(failure);
+      } else {
+        when(executor.execute(any())).thenReturn(true);
+        when(invocation.proceed()).thenThrow(failure);
+      }
+
+      try (Response response =
+          (Response)
+              new GravitinoInterceptionService()
+                  .getMethodInterceptors(method)
+                  .get(0)
+                  .invoke(invocation)) {
+        assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
+        ErrorResponse error = (ErrorResponse) response.getEntity();
+        assertEquals(ErrorConstants.INTERNAL_ERROR_CODE, error.getCode());
+        assertEquals(RuntimeException.class.getSimpleName(), error.getType());
+        assertEquals(
+            "Authorization failed due to system internal error. Please contact administrator.",
+            error.getMessage());
+      }
+      verify(health).recordFailure(failure);
+      verify(executor).execute(any());
+      if (failInExecutor) {
+        verify(invocation, never()).proceed();
+      } else {
+        verify(invocation).proceed();
+      }
+    }
+  }
+
+  /**
+   * Verifies that blank Catalog names are rejected before the resource method is invoked.
+   *
+   * @param catalogName the whitespace-only Catalog name
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {" ", "\t", "\n", " \t\n"})
+  public void testBlankCatalogNameReturnsBadRequest(String catalogName) throws Throwable {
+    try (MockedStatic<PrincipalUtils> principals = mockStatic(PrincipalUtils.class);
+        MockedStatic<GravitinoAuthorizerProvider> providers =
+            mockStatic(GravitinoAuthorizerProvider.class);
+        // Bypass checkCurrentUser's GravitinoEnv lookup to isolate catalog-name validation.
+        MockedStatic<AuthorizationUtils> authUtils = mockStatic(AuthorizationUtils.class)) {
+      principals.when(PrincipalUtils::getCurrentPrincipal).thenReturn(new UserPrincipal("tester"));
+      principals.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+      providers.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      when(provider.getGravitinoAuthorizer()).thenReturn(mock(GravitinoAuthorizer.class));
+
+      Method method = CatalogOperations.class.getMethod("loadCatalog", String.class, String.class);
+      MethodInvocation invocation = mock(MethodInvocation.class);
+      when(invocation.getMethod()).thenReturn(method);
+      when(invocation.getArguments()).thenReturn(new Object[] {"testMetalake", catalogName});
+
+      Response response =
+          (Response)
+              new GravitinoInterceptionService()
+                  .getMethodInterceptors(method)
+                  .get(0)
+                  .invoke(invocation);
+
+      assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      ErrorResponse errorResponse = (ErrorResponse) response.getEntity();
+      assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, errorResponse.getCode());
+      assertEquals(IllegalArgumentException.class.getSimpleName(), errorResponse.getType());
+      assertEquals("Metadata object full name cannot be blank", errorResponse.getMessage());
+      verify(invocation, never()).proceed();
     }
   }
 
@@ -772,6 +1362,415 @@ public class TestGravitinoInterceptionService {
       // Verify that the method was allowed to proceed without authorization check
       assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
       assertEquals("success", response.getEntity());
+    }
+  }
+
+  /** Verifies that malformed object names return client errors for tag and policy endpoints. */
+  @Test
+  public void testInvalidMetadataObjectFullNameReturnsBadRequest() throws Throwable {
+    Method tags =
+        MetadataObjectTagOperations.class.getMethod(
+            "associateTagsForObject",
+            String.class,
+            String.class,
+            String.class,
+            TagsAssociateRequest.class);
+    Method policies =
+        MetadataObjectPolicyOperations.class.getMethod(
+            "listPoliciesForMetadataObject",
+            String.class,
+            String.class,
+            String.class,
+            boolean.class);
+    for (Method method : new Method[] {tags, policies}) {
+      for (String fullName : new String[] {"catalog", "catalog.schema.extra", "catalog.*", " "}) {
+        MethodInvocation invocation = mock(MethodInvocation.class);
+        when(invocation.getMethod()).thenReturn(method);
+        Object request =
+            method.equals(tags) ? new TagsAssociateRequest(new String[] {"tag"}, null) : false;
+        when(invocation.getArguments())
+            .thenReturn(new Object[] {"metalake", "schema", fullName, request});
+        Response response =
+            (Response)
+                new GravitinoInterceptionService()
+                    .getMethodInterceptors(method)
+                    .get(0)
+                    .invoke(invocation);
+        assertEquals(400, response.getStatus(), fullName);
+        ErrorResponse error = (ErrorResponse) response.getEntity();
+        assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, error.getCode());
+        assertEquals(IllegalArgumentException.class.getSimpleName(), error.getType());
+        Assertions.assertFalse(error.getMessage().contains("Authorization failed"));
+        verify(invocation, never()).proceed();
+      }
+    }
+  }
+
+  /** Verifies that permission and owner paths validate metadata before authorization. */
+  @Test
+  public void testInvalidPermissionMetadataReturnsBadRequest() throws Throwable {
+    for (Method method : permissionMutationMethods()) {
+      for (String fullName : new String[] {"catalog.schema", "a.b.c.d.e", "catalog..table", " "}) {
+        for (String type : new String[] {"nosuchtype", "table"}) {
+          MethodInvocation invocation = permissionMutationInvocation(method, type, fullName);
+          Response response =
+              (Response)
+                  new GravitinoInterceptionService()
+                      .getMethodInterceptors(method)
+                      .get(0)
+                      .invoke(invocation);
+          assertEquals(400, response.getStatus(), method.getName() + ": " + type + "/" + fullName);
+          ErrorResponse error = (ErrorResponse) response.getEntity();
+          assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, error.getCode());
+          Assertions.assertFalse(error.getMessage().contains("Authorization failed"));
+          verify(invocation, never()).proceed();
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testValidPermissionMetadataPreservesAuthorization(boolean allowed) throws Throwable {
+    try (MockedStatic<PrincipalUtils> principals = mockStatic(PrincipalUtils.class);
+        MockedStatic<GravitinoAuthorizerProvider> providers =
+            mockStatic(GravitinoAuthorizerProvider.class);
+        MockedStatic<AuthorizationUtils> authUtils = mockStatic(AuthorizationUtils.class);
+        MockedStatic<GravitinoEnv> environments = mockStatic(GravitinoEnv.class)) {
+      principals.when(PrincipalUtils::getCurrentPrincipal).thenReturn(new UserPrincipal("tester"));
+      principals.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+      providers.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+      when(provider.getGravitinoAuthorizer()).thenReturn(authorizer);
+      when(authorizer.hasSetOwnerPermission(any(), any(), any(), any())).thenReturn(allowed);
+      when(authorizer.hasMetadataPrivilegePermission(any(), any(), any(), any()))
+          .thenReturn(allowed);
+      GravitinoEnv env = mock(GravitinoEnv.class);
+      environments.when(GravitinoEnv::getInstance).thenReturn(env);
+      when(env.eventBus()).thenReturn(mock(EventBus.class));
+      for (Method method : permissionMutationMethods()) {
+        MethodInvocation invocation =
+            permissionMutationInvocation(method, "table", "catalog.schema.table");
+        when(invocation.proceed()).thenReturn(Utils.ok("success"));
+        Response response =
+            (Response)
+                new GravitinoInterceptionService()
+                    .getMethodInterceptors(method)
+                    .get(0)
+                    .invoke(invocation);
+        assertEquals(allowed ? 200 : 403, response.getStatus(), method.getName());
+        if (allowed) {
+          verify(invocation).proceed();
+        } else {
+          verify(invocation, never()).proceed();
+        }
+      }
+    }
+  }
+
+  /** Verifies that invalid privileges return 400 even after a valid MODIFY_TABLE privilege. */
+  @Test
+  public void testInvalidLoadTablePrivilegesReturnsBadRequest() throws Throwable {
+    try (MockedStatic<PrincipalUtils> principals = mockStatic(PrincipalUtils.class);
+        MockedStatic<GravitinoAuthorizerProvider> providers =
+            mockStatic(GravitinoAuthorizerProvider.class);
+        MockedStatic<AuthorizationUtils> authUtils = mockStatic(AuthorizationUtils.class)) {
+      principals.when(PrincipalUtils::getCurrentPrincipal).thenReturn(new UserPrincipal("tester"));
+      principals.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+      providers.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      when(provider.getGravitinoAuthorizer()).thenReturn(mock(GravitinoAuthorizer.class));
+      Method method =
+          TableOperations.class.getMethod(
+              "loadTable", String.class, String.class, String.class, String.class, String.class);
+      for (String privileges :
+          new String[] {
+            "BOGUS",
+            "select_table",
+            "SELECT_TABLE,BOGUS",
+            "MODIFY_TABLE,BOGUS",
+            "BOGUS,MODIFY_TABLE"
+          }) {
+        MethodInvocation invocation = mock(MethodInvocation.class);
+        when(invocation.getMethod()).thenReturn(method);
+        when(invocation.getArguments())
+            .thenReturn(new Object[] {"metalake", "catalog", "schema", "table", privileges});
+        Response response =
+            (Response)
+                new GravitinoInterceptionService()
+                    .getMethodInterceptors(method)
+                    .get(0)
+                    .invoke(invocation);
+        assertEquals(400, response.getStatus(), privileges);
+        ErrorResponse error = (ErrorResponse) response.getEntity();
+        assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, error.getCode());
+        assertEquals(
+            "Invalid privilege: " + (privileges.equals("select_table") ? "select_table" : "BOGUS"),
+            error.getMessage());
+        verify(invocation, never()).proceed();
+      }
+    }
+  }
+
+  /** Verifies that invalid job bodies produce client errors before the resource is invoked. */
+  @Test
+  public void testInvalidJobRunBodyReturnsBadRequest() throws Throwable {
+    try (MockedStatic<PrincipalUtils> principalUtilsMocked = mockStatic(PrincipalUtils.class);
+        MockedStatic<GravitinoAuthorizerProvider> authorizerMocked =
+            mockStatic(GravitinoAuthorizerProvider.class);
+        MockedStatic<AuthorizationUtils> authUtilsMocked = mockStatic(AuthorizationUtils.class)) {
+      principalUtilsMocked
+          .when(PrincipalUtils::getCurrentPrincipal)
+          .thenReturn(new UserPrincipal("tester"));
+      principalUtilsMocked.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+      authorizerMocked.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      when(provider.getGravitinoAuthorizer()).thenReturn(mock(GravitinoAuthorizer.class));
+
+      Method method = JobOperations.class.getMethod("runJob", String.class, JobRunRequest.class);
+      MethodInterceptor interceptor =
+          new GravitinoInterceptionService().getMethodInterceptors(method).get(0);
+      for (String body :
+          new String[] {
+            "{}",
+            "{\"jobConf\":{}}",
+            "{\"jobTemplateName\":null}",
+            "{\"jobTemplateName\":\"\"}",
+            "{\"jobTemplateName\":\" \"}"
+          }) {
+        JobRunRequest request = JsonUtils.objectMapper().readValue(body, JobRunRequest.class);
+        MethodInvocation invocation = mock(MethodInvocation.class);
+        when(invocation.getMethod()).thenReturn(method);
+        when(invocation.getArguments()).thenReturn(new Object[] {"testMetalake", request});
+
+        Response response = (Response) interceptor.invoke(invocation);
+
+        assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus(), body);
+        ErrorResponse error = (ErrorResponse) response.getEntity();
+        assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, error.getCode());
+        assertEquals("\"jobTemplateName\" is required and cannot be empty", error.getMessage());
+        verify(invocation, never()).proceed();
+      }
+    }
+  }
+
+  /** Verifies that empty V1 tag association bodies remain client errors with authorization. */
+  @Test
+  public void testEmptyTagAssociationBodyReturnsBadRequest() throws Throwable {
+    try (MockedStatic<PrincipalUtils> principalUtilsMocked = mockStatic(PrincipalUtils.class);
+        MockedStatic<GravitinoAuthorizerProvider> authorizerMocked =
+            mockStatic(GravitinoAuthorizerProvider.class);
+        MockedStatic<AuthorizationUtils> authUtilsMocked = mockStatic(AuthorizationUtils.class)) {
+      principalUtilsMocked
+          .when(PrincipalUtils::getCurrentPrincipal)
+          .thenReturn(new UserPrincipal("tester"));
+      principalUtilsMocked.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      principalUtilsMocked.when(() -> PrincipalUtils.doAs(any(), any())).thenCallRealMethod();
+      GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+      authorizerMocked.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      when(provider.getGravitinoAuthorizer()).thenReturn(mock(GravitinoAuthorizer.class));
+      TagDispatcher dispatcher = mock(TagDispatcher.class);
+      MetadataObjectTagOperations operations = new MetadataObjectTagOperations(dispatcher);
+      FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
+      Method method =
+          MetadataObjectTagOperations.class.getMethod(
+              "associateTagsForObject",
+              String.class,
+              String.class,
+              String.class,
+              TagsAssociateRequest.class);
+      MethodInterceptor interceptor =
+          new GravitinoInterceptionService().getMethodInterceptors(method).get(0);
+      for (String body : new String[] {"{}", "{\"tagsToAdd\":null,\"tagsToRemove\":null}"}) {
+        TagsAssociateRequest request =
+            JsonUtils.objectMapper().readValue(body, TagsAssociateRequest.class);
+        MethodInvocation invocation = mock(MethodInvocation.class);
+        when(invocation.getMethod()).thenReturn(method);
+        when(invocation.getArguments())
+            .thenReturn(new Object[] {"testMetalake", "schema", "catalog.schema", request});
+        when(invocation.proceed())
+            .thenAnswer(
+                ignored ->
+                    operations.associateTagsForObject(
+                        "testMetalake", "schema", "catalog.schema", request));
+
+        Response response = (Response) interceptor.invoke(invocation);
+
+        assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus(), body);
+        ErrorResponse error = (ErrorResponse) response.getEntity();
+        assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, error.getCode());
+        Assertions.assertTrue(
+            error.getMessage().contains("tagsToAdd and tagsToRemove cannot both be null"));
+        verify(invocation).proceed();
+      }
+      verify(dispatcher, never()).associateTagsForMetadataObject(any(), any(), any(), any());
+    }
+  }
+
+  @Test
+  void testMissingPolicyAndInvalidSelectorReturnsBadRequest() throws Throwable {
+    try (TesterRequestMocks mocks = new TesterRequestMocks()) {
+      when(mocks.authorizer.isOwner(any(), any(), any(), any())).thenReturn(true);
+      PolicyDispatcher policies = mock(PolicyDispatcher.class);
+      when(mocks.env.policyDispatcher()).thenReturn(policies);
+      when(policies.getPolicy("lake", "missing")).thenThrow(new NoSuchPolicyException("missing"));
+      Method method =
+          TagOperations.class.getMethod(
+              "addPolicyForTag",
+              String.class,
+              String.class,
+              String.class,
+              PolicyTagAddRequest.class);
+      MethodInvocation invocation = mock(MethodInvocation.class);
+      when(invocation.getMethod()).thenReturn(method);
+      when(invocation.getArguments())
+          .thenReturn(new Object[] {"lake", "tag", "missing", new PolicyTagAddRequest()});
+      when(invocation.proceed()).thenReturn(Response.status(400).build());
+      MethodInterceptor interceptor =
+          new GravitinoInterceptionService().getMethodInterceptors(method).get(0);
+      Response response = (Response) interceptor.invoke(invocation);
+      assertEquals(400, response.getStatus());
+    }
+  }
+
+  @Test
+  void testDeniedPolicyWideningDoesNotReachMutation() throws Throwable {
+    try (TesterRequestMocks mocks = new TesterRequestMocks()) {
+      when(mocks.authorizer.isOwner(any(), any(), any(), any()))
+          .thenAnswer(
+              invocation ->
+                  ((MetadataObject) invocation.getArgument(2)).type()
+                      == MetadataObject.Type.POLICY);
+      PolicyDispatcher policies = mock(PolicyDispatcher.class);
+      when(mocks.env.policyDispatcher()).thenReturn(policies);
+      PolicyEntity policy = mock(PolicyEntity.class);
+      when(policy.policyType()).thenReturn(Policy.BuiltInType.ACCESS_CONTROL);
+      when(policy.content())
+          .thenReturn(
+              PolicyContents.accessControl(
+                  List.of(Privilege.Name.SELECT_TABLE), List.of("reader")));
+      when(policies.getPolicy("lake", "policy")).thenReturn(policy);
+      RelationalEntity<?> relation = mock(RelationalEntity.class);
+      TagEntity tag = mock(TagEntity.class);
+      when(tag.name()).thenReturn("visible");
+      doReturn(tag).when(relation).targetEntity();
+      when(policies.listTagAssociationsForPolicy("lake", "policy"))
+          .thenReturn(new RelationalEntity<?>[] {relation});
+      PolicyUpdatesRequest request =
+          JsonUtils.objectMapper()
+              .readValue(
+                  "{\"updates\":[{\"@type\":\"rename\",\"newName\":\"renamed\"},"
+                      + "{\"@type\":\"updateContent\",\"policyType\":\"system_access_control\","
+                      + "\"newContent\":{\"privileges\":[\"SELECT_TABLE\",\"MODIFY_TABLE\"],"
+                      + "\"applicableRoles\":[\"reader\"]}}]}",
+                  PolicyUpdatesRequest.class);
+      Method method =
+          PolicyOperations.class.getMethod(
+              "alterPolicy", String.class, String.class, PolicyUpdatesRequest.class);
+      MethodInvocation invocation = mock(MethodInvocation.class);
+      when(invocation.getMethod()).thenReturn(method);
+      when(invocation.getArguments()).thenReturn(new Object[] {"lake", "policy", request});
+      Response response =
+          (Response)
+              new GravitinoInterceptionService()
+                  .getMethodInterceptors(method)
+                  .get(0)
+                  .invoke(invocation);
+      assertEquals(403, response.getStatus());
+      verify(invocation, never()).proceed();
+      verify(policies, never()).alterPolicy(any(), any(), any());
+    }
+  }
+
+  @Test
+  void testMixedTagBatchesAreRejectedBeforeMutation() throws Throwable {
+    try (TesterRequestMocks mocks = new TesterRequestMocks()) {
+      when(mocks.authorizer.authorize(any(), any(), any(), any(), any())).thenReturn(true);
+      when(mocks.authorizer.deny(any(), any(), any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                MetadataObject object = invocation.getArgument(2);
+                Privilege.Name privilege = invocation.getArgument(3);
+                return object.type() == MetadataObject.Type.TAG
+                    && object.name().equals("access")
+                    && privilege == Privilege.Name.APPLY_TAG;
+              });
+      Object[] requests = {
+        new TagsAssociateRequest(new String[] {"descriptive", "access"}, null),
+        new TagValuesAssociateRequest(
+            new TagValue[] {TagValue.noValue("descriptive"), TagValue.of("access", "finance")},
+            null),
+        new TagsAssociateRequest(new String[] {"descriptive", "access"}, null)
+      };
+      for (int i = 0; i < requests.length; i++) {
+        Object request = requests[i];
+        String methodName =
+            request instanceof TagsAssociateRequest
+                ? "associateTagsForObject"
+                : "associateTagValuesForObject";
+        Class<?> resource = i == 2 ? TagOperations.class : MetadataObjectTagOperations.class;
+        Method method =
+            resource.getMethod(
+                methodName, String.class, String.class, String.class, request.getClass());
+        MethodInvocation invocation = mock(MethodInvocation.class);
+        when(invocation.getMethod()).thenReturn(method);
+        when(invocation.getArguments())
+            .thenReturn(new Object[] {"testMetalake", "catalog", "object1", request});
+        Response response =
+            (Response)
+                new GravitinoInterceptionService()
+                    .getMethodInterceptors(method)
+                    .get(0)
+                    .invoke(invocation);
+        assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+        verify(invocation, never()).proceed();
+      }
+    }
+  }
+
+  @Test
+  void testHiddenTagNamesCannotBeProbed() throws Throwable {
+    try (TesterRequestMocks mocks = new TesterRequestMocks()) {
+      TagDispatcher dispatcher = mock(TagDispatcher.class);
+      when(mocks.env.tagDispatcher()).thenReturn(dispatcher);
+      when(dispatcher.listPolicyAssociationsForTag("testMetalake", "gravitino_hidden_123"))
+          .thenReturn(new RelationalEntity<?>[0]);
+      when(dispatcher.listPolicyAssociationsForTag("testMetalake", "gravitino_hidden_999"))
+          .thenThrow(new NoSuchTagException("missing"));
+      Method method =
+          MetadataObjectTagOperations.class.getMethod(
+              "associateTagsForObject",
+              String.class,
+              String.class,
+              String.class,
+              TagsAssociateRequest.class);
+      MethodInterceptor interceptor =
+          new GravitinoInterceptionService().getMethodInterceptors(method).get(0);
+      MethodInvocation existing = mock(MethodInvocation.class);
+      when(existing.getMethod()).thenReturn(method);
+      when(existing.getArguments())
+          .thenReturn(
+              new Object[] {
+                "testMetalake",
+                "catalog",
+                "object1",
+                new TagsAssociateRequest(new String[] {"gravitino_hidden_123"}, null)
+              });
+      MethodInvocation missing = mock(MethodInvocation.class);
+      when(missing.getMethod()).thenReturn(method);
+      when(missing.getArguments())
+          .thenReturn(
+              new Object[] {
+                "testMetalake",
+                "catalog",
+                "object1",
+                new TagsAssociateRequest(new String[] {"gravitino_hidden_999"}, null)
+              });
+      Response existingResponse = (Response) interceptor.invoke(existing);
+      Response missingResponse = (Response) interceptor.invoke(missing);
+      assertEquals(Response.Status.NOT_FOUND.getStatusCode(), existingResponse.getStatus());
+      assertEquals(missingResponse.getStatus(), existingResponse.getStatus());
     }
   }
 
@@ -1395,20 +2394,46 @@ public class TestGravitinoInterceptionService {
   }
 
   @Test
+  @ResourceLock(Resources.LOCALE)
+  public void testArticleOwnerGetUsesLocaleIndependentType() throws Throwable {
+    Method method =
+        OwnerOperations.class.getMethod(
+            "getOwnerForObject", String.class, String.class, String.class);
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    when(authorizer.canAccessArticle(any(), ArgumentMatchers.eq("metalake"), any(), any()))
+        .thenReturn(true);
+    Locale previous = Locale.getDefault();
+    try {
+      for (Locale locale : List.of(Locale.ROOT, Locale.forLanguageTag("tr-TR"))) {
+        Locale.setDefault(locale);
+        MethodInvocation invocation = mock(MethodInvocation.class);
+        when(invocation.getMethod()).thenReturn(method);
+        when(invocation.getArguments())
+            .thenReturn(new Object[] {"metalake", "knowledge_base_article", "guide"});
+        when(invocation.proceed()).thenReturn(Response.ok().build());
+        assertEquals(
+            200, invokeWithAuthorizer(authorizer, mock(EventBus.class), invocation).getStatus());
+        verify(invocation).proceed();
+      }
+    } finally {
+      Locale.setDefault(previous);
+    }
+  }
+
+  @Test
   public void testExistingCatalogConnectionAllowsUseCatalogWithoutProposedChanges()
       throws Throwable {
     GravitinoAuthorizer authorizer = catalogConnectionAuthorizer(true, false);
 
     MethodInvocation noBody = testExistingConnectionInvocation(null);
-    Response noBodyResponse =
-        invokeTestExistingConnection(authorizer, mock(EventBus.class), noBody);
+    Response noBodyResponse = invokeWithAuthorizer(authorizer, mock(EventBus.class), noBody);
     assertEquals(Response.Status.OK.getStatusCode(), noBodyResponse.getStatus());
     verify(noBody).proceed();
 
     MethodInvocation emptyChanges =
         testExistingConnectionInvocation(new CatalogUpdatesRequest(Collections.emptyList()));
     Response emptyChangesResponse =
-        invokeTestExistingConnection(authorizer, mock(EventBus.class), emptyChanges);
+        invokeWithAuthorizer(authorizer, mock(EventBus.class), emptyChanges);
     assertEquals(Response.Status.OK.getStatusCode(), emptyChangesResponse.getStatus());
     verify(emptyChanges).proceed();
   }
@@ -1419,8 +2444,7 @@ public class TestGravitinoInterceptionService {
     MethodInvocation invocation = testExistingConnectionInvocation(proposedCatalogChanges());
 
     Response response =
-        invokeTestExistingConnection(
-            catalogConnectionAuthorizer(true, false), eventBus, invocation);
+        invokeWithAuthorizer(catalogConnectionAuthorizer(true, false), eventBus, invocation);
 
     assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
     verify(invocation, never()).proceed();
@@ -1439,7 +2463,7 @@ public class TestGravitinoInterceptionService {
     MethodInvocation invocation = testExistingConnectionInvocation(proposedCatalogChanges());
 
     Response response =
-        invokeTestExistingConnection(
+        invokeWithAuthorizer(
             catalogConnectionAuthorizer(false, true), mock(EventBus.class), invocation);
 
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
@@ -1496,6 +2520,47 @@ public class TestGravitinoInterceptionService {
     }
   }
 
+  private Method[] permissionMutationMethods() throws NoSuchMethodException {
+    return new Method[] {
+      PermissionOperations.class.getMethod(
+          "grantPrivilegeToRole",
+          String.class,
+          String.class,
+          String.class,
+          String.class,
+          PrivilegeGrantRequest.class),
+      PermissionOperations.class.getMethod(
+          "revokePrivilegeFromRole",
+          String.class,
+          String.class,
+          String.class,
+          String.class,
+          PrivilegeRevokeRequest.class),
+      OwnerOperations.class.getMethod(
+          "setOwnerForObject", String.class, String.class, String.class, OwnerSetRequest.class)
+    };
+  }
+
+  private MethodInvocation permissionMutationInvocation(Method method, String type, String fullName)
+      throws IOException {
+    MethodInvocation invocation = mock(MethodInvocation.class);
+    when(invocation.getMethod()).thenReturn(method);
+    boolean owner = method.getDeclaringClass() == OwnerOperations.class;
+    Object request =
+        owner
+            ? new OwnerSetRequest("admin", Owner.Type.USER)
+            : JsonUtils.objectMapper()
+                .readValue(
+                    "{\"privileges\":[{\"name\":\"SELECT_TABLE\",\"condition\":\"ALLOW\"}]}",
+                    method.getParameterTypes()[method.getParameterCount() - 1]);
+    when(invocation.getArguments())
+        .thenReturn(
+            owner
+                ? new Object[] {"metalake", type, fullName, request}
+                : new Object[] {"metalake", "role", type, fullName, request});
+    return invocation;
+  }
+
   private MethodInterceptor tableLoadInterceptor() throws NoSuchMethodException {
     Method method =
         TestTableLoadOperations.class.getMethod(
@@ -1550,8 +2615,68 @@ public class TestGravitinoInterceptionService {
     return authorizer;
   }
 
-  private Response invokeTestExistingConnection(
+  private MethodInvocation credentialInvocation(String type) throws NoSuchMethodException {
+    Method method =
+        MetadataObjectCredentialOperations.class.getMethod(
+            "getCredentials", String.class, String.class, String.class);
+    MethodInvocation invocation = mock(MethodInvocation.class);
+    when(invocation.getMethod()).thenReturn(method);
+    when(invocation.getArguments())
+        .thenReturn(
+            new Object[] {
+              "testMetalake",
+              type,
+              "catalog".equals(type) ? "testCatalog" : "testCatalog.schema.fileset"
+            });
+    return invocation;
+  }
+
+  private GravitinoAuthorizer credentialAuthorizer(boolean useSecrets, boolean includeSecrets) {
+    GravitinoAuthorizer authorizer = catalogConnectionAuthorizer(true, false);
+    when(authorizer.authorize(
+            any(), any(), any(), ArgumentMatchers.eq(Privilege.Name.USE_SECRETS), any()))
+        .thenReturn(useSecrets);
+    when(authorizer.authorize(
+            any(),
+            any(),
+            any(),
+            ArgumentMatchers.eq(Privilege.Name.INCLUDE_CREDENTIAL_SECRETS),
+            any()))
+        .thenReturn(includeSecrets);
+    return authorizer;
+  }
+
+  private CatalogManager credentialCatalogManager(String providers) {
+    CatalogCredentialManager credentials = mock(CatalogCredentialManager.class);
+    when(credentials.hasOnlyDynamicCredentialProviders())
+        .thenReturn(providers.isEmpty() || providers.equals("custom-session"));
+    return credentialCatalogManager(credentials);
+  }
+
+  private CatalogManager credentialCatalogManager(CatalogCredentialManager credentials) {
+    CatalogManager manager = mock(CatalogManager.class);
+    BaseCatalog<?> catalog = mock(BaseCatalog.class);
+    when(catalog.catalogCredentialManager()).thenReturn(credentials);
+    when(manager.doWithCatalog(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              ThrowableFunction<BaseCatalog, ?> operation = invocation.getArgument(1);
+              return operation.apply(catalog);
+            });
+    return manager;
+  }
+
+  private Response invokeWithAuthorizer(
       GravitinoAuthorizer authorizer, EventBus eventBus, MethodInvocation invocation)
+      throws Throwable {
+    return invokeWithAuthorizer(authorizer, eventBus, invocation, null);
+  }
+
+  private Response invokeWithAuthorizer(
+      GravitinoAuthorizer authorizer,
+      EventBus eventBus,
+      MethodInvocation invocation,
+      @Nullable CatalogManager catalogManager)
       throws Throwable {
     try (MockedStatic<PrincipalUtils> principalUtilsMocked = mockStatic(PrincipalUtils.class);
         MockedStatic<GravitinoAuthorizerProvider> authorizerMocked =
@@ -1577,6 +2702,7 @@ public class TestGravitinoInterceptionService {
       GravitinoEnv mockEnv = mock(GravitinoEnv.class);
       envMocked.when(GravitinoEnv::getInstance).thenReturn(mockEnv);
       when(mockEnv.eventBus()).thenReturn(eventBus);
+      when(mockEnv.catalogManager()).thenReturn(catalogManager);
 
       // Use the real resource method so its annotations drive the authorization executor.
       MethodInterceptor interceptor =
@@ -1610,7 +2736,8 @@ public class TestGravitinoInterceptionService {
             ArgumentMatchers.eq("testMetalake"),
             ArgumentMatchers.argThat(
                 metadataObject ->
-                    metadataObject.type() == MetadataObject.Type.CATALOG
+                    metadataObject != null
+                        && metadataObject.type() == MetadataObject.Type.CATALOG
                         && "testCatalog".equals(metadataObject.name())),
             ArgumentMatchers.eq(Privilege.Name.USE_CATALOG),
             ArgumentMatchers.any()))
@@ -1620,11 +2747,44 @@ public class TestGravitinoInterceptionService {
             ArgumentMatchers.eq("testMetalake"),
             ArgumentMatchers.argThat(
                 metadataObject ->
-                    metadataObject.type() == MetadataObject.Type.CATALOG
+                    metadataObject != null
+                        && metadataObject.type() == MetadataObject.Type.CATALOG
                         && "testCatalog".equals(metadataObject.name())),
             ArgumentMatchers.any()))
         .thenReturn(owner);
     return authorizer;
+  }
+
+  private static class TesterRequestMocks implements AutoCloseable {
+    private final MockedStatic<PrincipalUtils> principals = mockStatic(PrincipalUtils.class);
+    private final MockedStatic<GravitinoAuthorizerProvider> providers =
+        mockStatic(GravitinoAuthorizerProvider.class);
+    private final MockedStatic<AuthorizationUtils> authorizationUtils =
+        mockStatic(AuthorizationUtils.class);
+    private final MockedStatic<GravitinoEnv> environments = mockStatic(GravitinoEnv.class);
+    private final GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    private final GravitinoEnv env = mock(GravitinoEnv.class);
+
+    private TesterRequestMocks() {
+      principals.when(PrincipalUtils::getCurrentPrincipal).thenReturn(new UserPrincipal("tester"));
+      principals.when(PrincipalUtils::getCurrentUserName).thenReturn("tester");
+      GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+      providers.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      when(provider.getGravitinoAuthorizer()).thenReturn(authorizer);
+      authorizationUtils
+          .when(() -> AuthorizationUtils.checkCurrentUser(any(), any(), any()))
+          .thenAnswer(invocation -> null);
+      environments.when(GravitinoEnv::getInstance).thenReturn(env);
+      when(env.eventBus()).thenReturn(mock(EventBus.class));
+    }
+
+    @Override
+    public void close() {
+      environments.close();
+      authorizationUtils.close();
+      providers.close();
+      principals.close();
+    }
   }
 
   private static class MockGravitinoAuthorizer implements GravitinoAuthorizer {

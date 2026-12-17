@@ -1,0 +1,56 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Setup Java with dependency caching
+description: Install Temurin and reuse a default-branch Gradle cache on a fork cache miss
+inputs:
+  java-version:
+    description: Primary JDK version
+    required: true
+  cache:
+    description: Dependency cache passed to setup-java
+    default: gradle
+
+runs:
+  using: composite
+  steps:
+    - name: Look up the verified Gradle cache
+      id: warm
+      continue-on-error: true
+      if: github.event.repository.fork && inputs.cache == 'gradle'
+      uses: ./.github/actions/lookup-warm-gradle-cache
+
+    - uses: actions/setup-java@v4
+      id: java
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java-version }}
+        # Skip the overlapping setup-java archive on a verified hit. Gradle regenerates transforms locally.
+        cache: ${{ steps.warm.outputs.cache-hit != 'true' && inputs.cache || '' }}
+
+    - name: Restore verified Gradle dependencies
+      id: verified
+      continue-on-error: true
+      if: steps.warm.outputs.matched-key != '' && (steps.warm.outputs.cache-hit == 'true' || steps.java.outputs.cache-hit == 'false')
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        key: ${{ steps.warm.outputs.matched-key }}
+        path: ${{ steps.warm.outputs.paths }}
+
+    - name: Restore a default-branch setup-java cache
+      if: github.event.repository.fork && inputs.cache == 'gradle' && steps.java.outputs.cache-hit != 'true' && steps.verified.outputs.cache-hit != 'true'
+      uses: ./.github/actions/restore-default-gradle-cache

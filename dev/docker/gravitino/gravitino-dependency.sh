@@ -50,6 +50,7 @@ download_gcs_connector() {
 rm -rf ${gravitino_home}/distribution
 # Prepare compile Gravitino packages
 ${gravitino_home}/gradlew compileDistribution \
+  -PincludeExperimentalIceberg=true \
   :bundles:aliyun-bundle:shadowJar \
   :bundles:aws-bundle:shadowJar \
   :bundles:gcp-bundle:shadowJar \
@@ -74,7 +75,7 @@ mkdir -p "${jdbc_driver_dir}"
 mysql_driver="mysql-connector-java-8.0.27.jar"
 wget "https://repo1.maven.org/maven2/mysql/mysql-connector-java/8.0.27/$mysql_driver" -O "${jdbc_driver_dir}/${mysql_driver}"
 
-pg_driver="postgresql-42.7.11.jar"
+pg_driver="postgresql-42.7.14.jar"
 wget "https://jdbc.postgresql.org/download/${pg_driver}" -O "${jdbc_driver_dir}/${pg_driver}"
 
 echo "Finish downloading"

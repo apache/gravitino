@@ -498,6 +498,14 @@ public abstract class FlinkCommonIT extends FlinkEnvIT {
 
   @Test
   @EnabledIf("supportTableOperation")
+  public void testDropTableIfExistsWithNonExistentSchema() {
+    String missingTable = "not_exists_schema_for_drop_table.not_exists_table";
+    Assertions.assertDoesNotThrow(() -> sql("DROP TABLE IF EXISTS %s", missingTable));
+    Assertions.assertThrows(Exception.class, () -> sql("DROP TABLE %s", missingTable));
+  }
+
+  @Test
+  @EnabledIf("supportTableOperation")
   public void testGetSimpleTable() {
     String databaseName = "test_get_simple_table";
     Column[] columns =

@@ -63,6 +63,8 @@ public class TestCompatibilityUtils {
       {OperationType.LOAD_TABLE, Operation.LOAD_TABLE},
       {OperationType.LOAD_TABLE_CREDENTIAL, Operation.LOAD_TABLE_CREDENTIAL},
       {OperationType.PLAN_TABLE_SCAN, Operation.PLAN_TABLE_SCAN},
+      {OperationType.FETCH_PLANNING_RESULT, Operation.FETCH_PLANNING_RESULT},
+      {OperationType.CANCEL_PLANNING, Operation.CANCEL_PLANNING},
       {OperationType.FETCH_SCAN_TASKS, Operation.FETCH_SCAN_TASKS},
       {OperationType.TABLE_EXISTS, Operation.TABLE_EXISTS},
       {OperationType.LIST_TABLE, Operation.LIST_TABLE},
@@ -204,6 +206,10 @@ public class TestCompatibilityUtils {
       {OperationType.DROP_SEMANTIC_MODEL, Operation.DROP_SEMANTIC_MODEL},
       {OperationType.LOAD_SEMANTIC_MODEL, Operation.LOAD_SEMANTIC_MODEL},
       {OperationType.LIST_SEMANTIC_MODEL, Operation.LIST_SEMANTIC_MODEL},
+      {
+        OperationType.LIST_SEMANTIC_MODEL_DATASETS_BY_SOURCE,
+        Operation.LIST_SEMANTIC_MODEL_DATASETS_BY_SOURCE
+      },
       {OperationType.LIST_SEMANTIC_MODEL_METRIC, Operation.LIST_SEMANTIC_MODEL_METRIC},
       {OperationType.LIST_SEMANTIC_MODEL_METRIC_INFOS, Operation.LIST_SEMANTIC_MODEL_METRIC_INFOS},
       {OperationType.IMPORT_SEMANTIC_MODEL, Operation.IMPORT_SEMANTIC_MODEL},

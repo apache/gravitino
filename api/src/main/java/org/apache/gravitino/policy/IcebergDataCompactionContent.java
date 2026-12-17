@@ -76,6 +76,20 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   public static final String DATA_FILE_MSE_METRIC = "custom-data-file-mse";
   /** Metric name for delete file number. */
   public static final String DELETE_FILE_NUMBER_METRIC = "custom-delete-file-number";
+  /** TMS S0/S1 metric: average data file size in bytes. */
+  public static final String AVG_FILE_SIZE_METRIC = "custom-avg-file-size";
+  /** TMS S0/S1 metric: total data+delete file size in bytes. */
+  public static final String TOTAL_FILE_SIZE_METRIC = "custom-total-file-size";
+  /** TMS S0/S1 metric: total file count. */
+  public static final String FILE_NUMBER_METRIC = "custom-file-number";
+  /** TMS S0/S1 metric: count of files smaller than 32 MiB. */
+  public static final String SMALL_FILE_NUMBER_METRIC = "custom-small-file-number";
+  /**
+   * TMS S0/S1 display metric: {@value DATA_FILE_MSE_METRIC} divided by policy {@value
+   * MIN_DATA_FILE_MSE_KEY} (Fragmentation multiple). Enriched by the TMS orchestrator from task
+   * rules; not produced by inventory SQL alone.
+   */
+  public static final String DATA_MSE_RATIO_METRIC = "custom-data-mse-ratio";
   /** Default minimum threshold for data file MSE metric, equals (128 MiB * 0.15)^2. */
   public static final long DEFAULT_MIN_DATA_FILE_MSE = 405323966463344L;
   /** Default minimum threshold for delete file number metric. */
@@ -86,8 +100,26 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   public static final long DEFAULT_DELETE_FILE_NUMBER_WEIGHT = 100L;
   /** Default max partition number for compaction. */
   public static final long DEFAULT_MAX_PARTITION_NUM = 50L;
-  /** Default rewrite options for Iceberg rewrite data files. */
-  public static final Map<String, String> DEFAULT_REWRITE_OPTIONS = ImmutableMap.of();
+  /**
+   * Iceberg {@code rewrite_data_files} option that selects data files with enough matching delete
+   * files to rewrite.
+   */
+  public static final String DELETE_FILE_THRESHOLD_OPTION = "delete-file-threshold";
+  /**
+   * Default {@value DELETE_FILE_THRESHOLD_OPTION}. Rewrite any data file that has at least one
+   * matching delete file so delete-based triggers actually clear deletes.
+   */
+  public static final String DEFAULT_DELETE_FILE_THRESHOLD = "1";
+  /**
+   * Default rewrite options for Iceberg rewrite data files.
+   *
+   * <p>{@value DELETE_FILE_THRESHOLD_OPTION} defaults to {@value DEFAULT_DELETE_FILE_THRESHOLD}.
+   * Leaving it unset would fall through to Iceberg's procedure default, which often leaves most
+   * delete files in place when deletes are sparse per data file, so the same tables keep
+   * re-triggering compaction.
+   */
+  public static final Map<String, String> DEFAULT_REWRITE_OPTIONS =
+      ImmutableMap.of(DELETE_FILE_THRESHOLD_OPTION, DEFAULT_DELETE_FILE_THRESHOLD);
   /** Iceberg rewrite strategy value for binpack. */
   public static final String REWRITE_STRATEGY_BINPACK = "binpack";
   /** Iceberg rewrite strategy value for sort. */
@@ -213,10 +245,24 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     // Null → "" for binpack (Iceberg leaves sort_order unset). When rewriteStrategy is
     // "sort", validate() requires a non-blank sortOrder — do not treat "" as valid for sort.
     this.sortOrder = sortOrder == null ? DEFAULT_SORT_ORDER : sortOrder.trim();
-    this.rewriteOptions =
-        rewriteOptions == null
-            ? DEFAULT_REWRITE_OPTIONS
-            : Collections.unmodifiableMap(new LinkedHashMap<>(rewriteOptions));
+    this.rewriteOptions = normalizeRewriteOptions(rewriteOptions);
+  }
+
+  /**
+   * Fills missing rewrite options from {@link #DEFAULT_REWRITE_OPTIONS}.
+   *
+   * <p>Caller entries win. Defaults (today only {@value DELETE_FILE_THRESHOLD_OPTION}) are applied
+   * with {@code putIfAbsent} so persisted policies that omit them still submit an explicit value
+   * instead of falling through to Iceberg's procedure default.
+   *
+   * @param rewriteOptions caller options, or null/empty for defaults only
+   * @return unmodifiable options with defaults filled in
+   */
+  public static Map<String, String> normalizeRewriteOptions(Map<String, String> rewriteOptions) {
+    LinkedHashMap<String, String> options =
+        rewriteOptions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(rewriteOptions);
+    DEFAULT_REWRITE_OPTIONS.forEach(options::putIfAbsent);
+    return Collections.unmodifiableMap(options);
   }
 
   /**
