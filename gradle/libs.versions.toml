@@ -172,7 +172,9 @@ ranger = "2.8.0"
 zookeeper = "3.8.8"
 javax-jaxb-api = "2.3.1"
 javax-ws-rs-api = "2.1.1"
-spotless-plugin = '6.11.0'
+# Spotless 8.1 drops ktlint 0.x (see the ktlint pin in build.gradle.kts), and 8.10 makes the
+# google-java-format used by removeUnusedImports() depend on the JDK that runs Gradle.
+spotless-plugin = '8.0.0'
 gradle-extensions-plugin = '1.74'
 publish-plugin = '1.2.0'
 rat-plugin = '0.8.0'
