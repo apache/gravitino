@@ -95,6 +95,8 @@ public interface SupportsMetricTerms {
    * @throws ForbiddenException If the caller may not bind or unbind one of the terms.
    */
   String[] associateMetricTerms(String metric, String[] termsToAdd, String[] termsToRemove)
-      throws NoSuchMetadataObjectException, NoSuchTermException, IllegalArgumentException,
+      throws NoSuchMetadataObjectException,
+          NoSuchTermException,
+          IllegalArgumentException,
           ForbiddenException;
 }

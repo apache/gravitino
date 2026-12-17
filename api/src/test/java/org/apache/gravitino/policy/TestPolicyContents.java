@@ -54,7 +54,38 @@ public class TestPolicyContents {
     Assertions.assertEquals("", content.rules().get("sortOrder"));
     Assertions.assertNull(content.rules().get("job.options.target-file-size-bytes"));
     Assertions.assertNull(content.rules().get("job.options.min-input-files"));
-    Assertions.assertNull(content.rules().get("job.options.delete-file-threshold"));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+        content.rules().get("job.options.delete-file-threshold"));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS, content.rewriteOptions());
+  }
+
+  @Test
+  void testIcebergCompactionContentFillsDeleteFileThresholdWhenOmitted() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent)
+            PolicyContents.icebergDataCompaction(
+                1000L, 1L, mapOf("target-file-size-bytes", "1048576", "min-input-files", "1"));
+
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+        content.rewriteOptions().get(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+        content.rules().get("job.options.delete-file-threshold"));
+  }
+
+  @Test
+  void testIcebergCompactionContentPreservesExplicitDeleteFileThreshold() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent)
+            PolicyContents.icebergDataCompaction(
+                1000L, 1L, mapOf(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION, "5"));
+
+    Assertions.assertEquals(
+        "5",
+        content.rewriteOptions().get(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
   }
 
   @Test
@@ -81,6 +112,9 @@ public class TestPolicyContents {
         content.rules().get("score-expr"));
     Assertions.assertEquals("1048576", content.rules().get("job.options.target-file-size-bytes"));
     Assertions.assertEquals("1", content.rules().get("job.options.min-input-files"));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+        content.rules().get("job.options.delete-file-threshold"));
     Assertions.assertEquals("binpack", content.rules().get("rewriteStrategy"));
     Assertions.assertEquals("", content.rules().get("sortOrder"));
     Assertions.assertEquals(

@@ -31,8 +31,10 @@ public class DeleteGroup extends Command {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the group. */
   protected final String group;
+
   /** The force flag. */
   protected final boolean force;
 

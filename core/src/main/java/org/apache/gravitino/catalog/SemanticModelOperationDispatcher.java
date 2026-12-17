@@ -206,7 +206,8 @@ public class SemanticModelOperationDispatcher extends OperationDispatcher
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     Preconditions.checkArgument(properties != null, "Properties must not be null");
     validatePropertyForCreate(PROPERTIES_METADATA, properties);
@@ -256,7 +257,8 @@ public class SemanticModelOperationDispatcher extends OperationDispatcher
       @Nullable Integer expectedRevision,
       SemanticModelSourceUpdate sourceUpdate,
       SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     if (changes == null || changes.length == 0) {
       throw new IllegalSemanticModelException("At least one Semantic Model change is required");
