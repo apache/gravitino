@@ -26,13 +26,16 @@ public class StrategyUtils {
 
   /** Prefix for job option keys exposed as rules. */
   public static final String JOB_ROLE_PREFIX = "job.";
+
   /** Rule key for the trigger expression. */
   public static final String TRIGGER_EXPR = "trigger-expr";
+
   /** Rule key for the score expression. */
   public static final String SCORE_EXPR = "score-expr";
 
   private static final String DEFAULT_TRIGGER_EXPR = "false";
   private static final String DEFAULT_SCORE_EXPR = "-1";
+
   /**
    * Resolve the trigger expression for a strategy.
    *

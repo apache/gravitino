@@ -63,7 +63,8 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
   private static final String ROOT = "/api/metalakes/metalake/kb-articles";
   private static final String NAME = "销售-guide";
   private static final String ITEM = ROOT + "/" + RESTUtils.encodeString(NAME);
-  private static final String TERM = """
+  private static final String TERM =
+      """
       {"name":"Revenue","status":"DEPRECATED"}""";
   private static final String OBJECT =
       """
@@ -109,8 +110,11 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
             .withQueryStringParameter("includeDeprecated", "true")
             .withQueryStringParameter("limit", "2")
             .withQueryStringParameter("offset", "5");
-    respond(search, """
-        {"code":0,"articles":[%s],"hasMore":true}""".formatted(SUMMARY));
+    respond(
+        search,
+        """
+        {"code":0,"articles":[%s],"hasMore":true}"""
+            .formatted(SUMMARY));
     var page = articles().listArticles(filter);
     var received = mockServer.retrieveRecordedRequests(search);
     assertEquals(1, received.length);
@@ -163,7 +167,8 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
   void rejectsInvalidRevisionSnapshots() {
     var ops = articles();
     var get = request(ITEM + "/revisions/7").withMethod("GET");
-    var body = """
+    var body =
+        """
         {"format":"MARKDOWN","content":"# Saved"}""";
     for (long revision : List.of(0L, -1L)) {
       respond(
@@ -174,11 +179,17 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
               .formatted(revision, REVISION_ARTICLE, body));
       assertThrows(IllegalArgumentException.class, () -> ops.getArticleRevision(NAME, 7));
     }
-    respond(get, """
-        {"code":0,"revision":7,"body":%s}""".formatted(body));
+    respond(
+        get,
+        """
+        {"code":0,"revision":7,"body":%s}"""
+            .formatted(body));
     assertThrows(IllegalArgumentException.class, () -> ops.getArticleRevision(NAME, 7));
-    respond(get, """
-        {"code":0,"revision":7,"article":%s}""".formatted(REVISION_ARTICLE));
+    respond(
+        get,
+        """
+        {"code":0,"revision":7,"article":%s}"""
+            .formatted(REVISION_ARTICLE));
     assertThrows(IllegalArgumentException.class, () -> ops.getArticleRevision(NAME, 7));
   }
 
@@ -204,11 +215,13 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
   void rejectsMalformedRevisionSummaries() {
     var ops = articles();
     var list = request(ITEM + "/revisions").withMethod("GET");
-    String summary = """
+    String summary =
+        """
         {"revision":%d,"title":%s,"status":%s,"audit_info":%s}""";
     String title = "\"Saved\"";
     String status = "\"PUBLISHED\"";
-    String audit = """
+    String audit =
+        """
         {"creator":"alice","createTime":"2026-01-01T00:00:00Z"}""";
     for (String entry :
         List.of(
@@ -217,8 +230,11 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
             summary.formatted(7, "null", status, audit),
             summary.formatted(7, title, "null", audit),
             summary.formatted(7, title, status, "null"))) {
-      respond(list, """
-          {"code":0,"revisions":[%s],"hasMore":false}""".formatted(entry));
+      respond(
+          list,
+          """
+          {"code":0,"revisions":[%s],"hasMore":false}"""
+              .formatted(entry));
       assertThrows(IllegalArgumentException.class, () -> ops.listArticleRevisions(NAME, 1, 0));
     }
   }
@@ -231,7 +247,9 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
       respond(list, json);
       assertThrows(IllegalArgumentException.class, () -> ops.listArticleRevisions(NAME, 1, 1));
     }
-    respond(list, """
+    respond(
+        list,
+        """
         {"code":0,"revisions":[],"hasMore":false}""");
     var page = ops.listArticleRevisions(NAME, 1, 1);
     assertTrue(page.revisions().isEmpty());
@@ -272,7 +290,8 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
             .withQueryStringParameter("limit", "3")
             .withQueryStringParameter("offset", "1"),
         """
-        {"code":0,"terms":[%s],"hasMore":true}""".formatted(TERM));
+        {"code":0,"terms":[%s],"hasMore":true}"""
+            .formatted(TERM));
     var terms = ops.listTermBindings(NAME, 3, 1);
     assertTrue(terms.hasMore());
     assertEquals(ArticleTermBinding.Status.DEPRECATED, terms.terms().get(0).status());
@@ -283,7 +302,8 @@ class TestKnowledgeBaseArticleOperations extends TestBase {
             .withQueryStringParameter("limit", "1")
             .withQueryStringParameter("offset", "4"),
         """
-        {"code":0,"objects":[%s],"hasMore":false}""".formatted(OBJECT));
+        {"code":0,"objects":[%s],"hasMore":false}"""
+            .formatted(OBJECT));
     var assets = ops.listAssetBindings(NAME, 1, 4);
     assertFalse(assets.hasMore());
     assertEquals(List.of(column()), assets.objects());

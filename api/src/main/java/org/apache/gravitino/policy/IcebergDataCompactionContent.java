@@ -36,14 +36,19 @@ import org.apache.gravitino.MetadataObject;
 public class IcebergDataCompactionContent extends AbstractExecutablePolicyContent {
   /** Property key for strategy type. */
   public static final String STRATEGY_TYPE_KEY = "strategy.type";
+
   /** Strategy type value for iceberg data compaction. */
   public static final String STRATEGY_TYPE_VALUE = "iceberg-data-compaction";
+
   /** Property key for job template name. */
   public static final String JOB_TEMPLATE_NAME_KEY = "job.template-name";
+
   /** Built-in job template name for Iceberg rewrite data files. */
   public static final String JOB_TEMPLATE_NAME_VALUE = "builtin-iceberg-rewrite-data-files";
+
   /** Prefix for rewrite options propagated to job options. */
   public static final String JOB_OPTIONS_PREFIX = "job.options.";
+
   /**
    * Rule key for Iceberg {@code rewrite_data_files} top-level {@code strategy} argument.
    *
@@ -51,6 +56,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
    * a procedure parameter, not an entry in the {@code options} map.
    */
   public static final String REWRITE_STRATEGY_KEY = "rewriteStrategy";
+
   /**
    * Rule key for Iceberg {@code rewrite_data_files} top-level {@code sort_order} argument.
    *
@@ -58,58 +64,80 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
    * as a procedure parameter, not an entry in the {@code options} map.
    */
   public static final String SORT_ORDER_KEY = "sortOrder";
+
   /** Rule key for trigger expression. */
   public static final String TRIGGER_EXPR_KEY = "trigger-expr";
+
   /** Rule key for score expression. */
   public static final String SCORE_EXPR_KEY = "score-expr";
+
   /** Rule key for minimum data file MSE threshold. */
   public static final String MIN_DATA_FILE_MSE_KEY = "minDataFileMse";
+
   /** Rule key for minimum delete file count threshold. */
   public static final String MIN_DELETE_FILE_NUMBER_KEY = "minDeleteFileNumber";
+
   /** Rule key for data file MSE score weight. */
   public static final String DATA_FILE_MSE_WEIGHT_KEY = "dataFileMseWeight";
+
   /** Rule key for delete file number score weight. */
   public static final String DELETE_FILE_NUMBER_WEIGHT_KEY = "deleteFileNumberWeight";
+
   /** Rule key for max partition number selected for compaction. */
   public static final String MAX_PARTITION_NUM_KEY = "max-partition-num";
+
   /** Metric name for data file MSE. */
   public static final String DATA_FILE_MSE_METRIC = "custom-data-file-mse";
+
   /** Metric name for delete file number. */
   public static final String DELETE_FILE_NUMBER_METRIC = "custom-delete-file-number";
+
   /** TMS S0/S1 metric: average data file size in bytes. */
   public static final String AVG_FILE_SIZE_METRIC = "custom-avg-file-size";
+
   /** TMS S0/S1 metric: total data+delete file size in bytes. */
   public static final String TOTAL_FILE_SIZE_METRIC = "custom-total-file-size";
+
   /** TMS S0/S1 metric: total file count. */
   public static final String FILE_NUMBER_METRIC = "custom-file-number";
+
   /** TMS S0/S1 metric: count of files smaller than 32 MiB. */
   public static final String SMALL_FILE_NUMBER_METRIC = "custom-small-file-number";
+
   /**
    * TMS S0/S1 display metric: {@value DATA_FILE_MSE_METRIC} divided by policy {@value
    * MIN_DATA_FILE_MSE_KEY} (Fragmentation multiple). Enriched by the TMS orchestrator from task
    * rules; not produced by inventory SQL alone.
    */
   public static final String DATA_MSE_RATIO_METRIC = "custom-data-mse-ratio";
+
   /** Default minimum threshold for data file MSE metric, equals (128 MiB * 0.15)^2. */
   public static final long DEFAULT_MIN_DATA_FILE_MSE = 405323966463344L;
+
   /** Default minimum threshold for delete file number metric. */
   public static final long DEFAULT_MIN_DELETE_FILE_NUMBER = 1L;
+
   /** Default score weight for data file MSE. */
   public static final long DEFAULT_DATA_FILE_MSE_WEIGHT = 1L;
+
   /** Default score weight for delete file number. */
   public static final long DEFAULT_DELETE_FILE_NUMBER_WEIGHT = 100L;
+
   /** Default max partition number for compaction. */
   public static final long DEFAULT_MAX_PARTITION_NUM = 50L;
+
   /**
    * Iceberg {@code rewrite_data_files} option that selects data files with enough matching delete
    * files to rewrite.
    */
   public static final String DELETE_FILE_THRESHOLD_OPTION = "delete-file-threshold";
+
   /**
    * Default {@value DELETE_FILE_THRESHOLD_OPTION}. Rewrite any data file that has at least one
    * matching delete file so delete-based triggers actually clear deletes.
    */
   public static final String DEFAULT_DELETE_FILE_THRESHOLD = "1";
+
   /**
    * Default rewrite options for Iceberg rewrite data files.
    *
@@ -120,12 +148,16 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
    */
   public static final Map<String, String> DEFAULT_REWRITE_OPTIONS =
       ImmutableMap.of(DELETE_FILE_THRESHOLD_OPTION, DEFAULT_DELETE_FILE_THRESHOLD);
+
   /** Iceberg rewrite strategy value for binpack. */
   public static final String REWRITE_STRATEGY_BINPACK = "binpack";
+
   /** Iceberg rewrite strategy value for sort. */
   public static final String REWRITE_STRATEGY_SORT = "sort";
+
   /** Default Iceberg rewrite strategy. */
   public static final String DEFAULT_REWRITE_STRATEGY = REWRITE_STRATEGY_BINPACK;
+
   /** Default Iceberg sort order (empty means unset). */
   public static final String DEFAULT_SORT_ORDER = "";
 

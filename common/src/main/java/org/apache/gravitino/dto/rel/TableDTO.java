@@ -192,20 +192,28 @@ public class TableDTO implements Table {
   public static class Builder<S extends Builder> {
     /** The name of the table. */
     protected String name;
+
     /** The comment associated with the table. */
     protected String comment;
+
     /** The columns of the table. */
     @Nullable protected ColumnDTO[] columns;
+
     /** The properties associated with the table. */
     protected Map<String, String> properties;
+
     /** The audit information for the table. */
     protected AuditDTO audit;
+
     /** The distribution of the table. */
     protected SortOrderDTO[] sortOrderDTOs;
+
     /** The distribution of the table. */
     protected DistributionDTO distributionDTO;
+
     /** The partitioning of the table. */
     protected Partitioning[] Partitioning;
+
     /** The indexes of the table. */
     protected IndexDTO[] indexes;
 

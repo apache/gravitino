@@ -164,7 +164,8 @@ class SemanticModelCatalogOperations implements SemanticModelCatalog {
       @Nullable String comment,
       SemanticModelDefinition definition,
       Map<String, String> properties)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     checkSemanticModelNameIdentifier(ident);
     Preconditions.checkArgument(definition != null, "Semantic Model definition must not be null");
@@ -193,7 +194,8 @@ class SemanticModelCatalogOperations implements SemanticModelCatalog {
   /** {@inheritDoc} */
   @Override
   public SemanticModel importOssieDocument(Namespace namespace, OssieDocument document)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     checkSemanticModelNamespace(namespace);
     Preconditions.checkArgument(document != null, "Ossie document must not be null");
@@ -232,7 +234,8 @@ class SemanticModelCatalogOperations implements SemanticModelCatalog {
   /** {@inheritDoc} */
   @Override
   public SemanticModel alterSemanticModel(NameIdentifier ident, SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     return alter(ident, null, changes);
   }
