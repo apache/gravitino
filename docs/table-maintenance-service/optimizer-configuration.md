@@ -472,7 +472,8 @@ Register the handler (optional; the Recommender defaults this class when unset):
 gravitino.optimizer.strategyHandler.iceberg-orphan-file-removal.className = org.apache.gravitino.maintenance.optimizer.recommender.handler.orphan.OrphanFileRemovalStrategyHandler
 ```
 
-The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`. Create a policy:
+The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`, and
+`prefix_listing` when the policy sets `prefixListing`. Create a policy:
 
 ```json
 {

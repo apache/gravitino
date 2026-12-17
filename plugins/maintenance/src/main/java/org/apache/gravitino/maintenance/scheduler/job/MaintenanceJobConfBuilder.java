@@ -363,6 +363,9 @@ public final class MaintenanceJobConfBuilder {
       if (orphan.location() != null) {
         parameters.put("location", orphan.location());
       }
+      if (orphan.prefixListing() != null) {
+        parameters.put("prefix_listing", Boolean.toString(orphan.prefixListing()));
+      }
       return;
     }
     if (content instanceof IcebergSnapshotExpirationContent) {
