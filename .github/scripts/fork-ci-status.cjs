@@ -192,7 +192,6 @@ function evaluate(pr, run, jobs, baseSha = pr.base.sha, suites = SUITES) {
 
 function createService(github, { readWorkflow = sha => github.rest.repos.getContent({ ...UPSTREAM,
   path: '.github/workflows/fork-ci.yml', ref: sha }).then(response => response.data) } = {}) {
-  const definitions = new Map();
   const trees = new Map();
   const suitesBySha = new Map();
   async function suitesAt(sha) {
@@ -221,33 +220,38 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
     })());
     return trees.get(key);
   }
-  async function inheritedDefinitions(pr, head) {
-    // A base-only CI update can leave an unmodified fork on earlier upstream definitions.
-    // Compare immutable commits and read the full protected trees from upstream. The compare
-    // endpoint's file list can be truncated on large PRs.
+  async function compatibleDefinitions(pr, tested, jobs) {
+    const [base, head] = await Promise.all([
+      ciTree(UPSTREAM.owner, UPSTREAM.repo, tested),
+      ciTree(pr.head.repo.owner.login, pr.head.repo.name, pr.head.sha)
+    ]);
+    if (JSON.stringify(base) === JSON.stringify(head)) return true;
+
+    // #15790 moved publishToMavenLocal out of build (17). Pin both complete workflow
+    // trees so a later job or step addition cannot inherit this exception. Require the
+    // successful legacy step as well as unchanged actions, scripts and branch protection.
+    const beforeSplit = '505c8220ac8da68c2edbcc071cb7f3a67a3e22c7';
+    const afterSplit = '3759352edc1fae99d33aa3082b155af6a871c968';
+    if (head.workflows !== beforeSplit || base.workflows !== afterSplit ||
+        head.actions !== base.actions || head.scripts !== base.scripts || head.policy !== base.policy ||
+        !jobs.some(job => job.name === 'build / build (17)' && job.conclusion === 'success' &&
+          job.steps?.some(step => step.name === 'Test publish to local' && step.conclusion === 'success'))) {
+      return false;
+    }
+
+    // A PR reverting the split could also match the old tree. Prove it was inherited.
     let ancestor;
     try {
       const { data } = await github.rest.repos.compareCommitsWithBasehead({ ...UPSTREAM,
-        basehead: `${pr.base.sha}...${pr.head.sha}`, per_page: 1 });
+        basehead: `${tested}...${pr.head.sha}`, per_page: 1 });
       ancestor = data.merge_base_commit?.sha;
     } catch (error) {
       if (error.status === 404 || error.status === 409) return false;
       throw error;
     }
-    if (!/^[0-9a-f]{40}$/.test(ancestor) || ancestor === pr.base.sha) return false;
+    if (!/^[0-9a-f]{40}$/.test(ancestor) || ancestor === tested) return false;
     const original = await ciTree(UPSTREAM.owner, UPSTREAM.repo, ancestor);
     return JSON.stringify(original) === JSON.stringify(head);
-  }
-  async function unchanged(pr) {
-    const key = `${pr.head.repo.full_name}@${pr.head.sha}:${pr.base.sha}`;
-    if (definitions.has(key)) return definitions.get(key);
-    const [base, head] = await Promise.all([
-      ciTree(UPSTREAM.owner, UPSTREAM.repo, pr.base.sha),
-      ciTree(pr.head.repo.owner.login, pr.head.repo.name, pr.head.sha)
-    ]);
-    const same = JSON.stringify(base) === JSON.stringify(head) || await inheritedDefinitions(pr, head);
-    definitions.set(key, same);
-    return same;
   }
   async function jobsFor(owner, repo, run) {
     // Partial re-runs retain earlier successful jobs. Take each named job's newest
@@ -320,7 +324,6 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
       if (error.status !== 404) throw error;
       missingWorkflow = true;
     }
-    const sameDefinitions = await unchanged(pr);
     let trusted = await findRun(pr, true);
     let trustedJobs;
     let trustedExact = false;
@@ -341,8 +344,23 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
       // Retained gates from earlier attempts do not identify the current attempt's PR head.
       if (otherHead && !incompleteAttempt(trusted.run, trustedJobs)) trusted = undefined;
     }
-    let selected = trusted && (!ordinary || (trusted.run.updated_at || trusted.run.created_at) >= (ordinary.run.updated_at || ordinary.run.created_at) || !sameDefinitions)
-      ? trusted : ordinary;
+    // GitHub can retain the PR's original base SHA after a rebase. Use the verified
+    // Required CI commit for both the definition comparison and suite checks.
+    let selected = trusted;
+    let jobs = trustedJobs;
+    let base = trusted?.run.head_sha;
+    let compatible = false;
+    if (ordinary && (!trusted || (ordinary.run.updated_at || ordinary.run.created_at) >
+        (trusted.run.updated_at || trusted.run.created_at))) {
+      const forkJobs = await jobsFor(ordinary.owner, ordinary.repo, ordinary.run);
+      const forkBase = await testedBase(pr, forkJobs);
+      compatible = await compatibleDefinitions(pr, forkBase, forkJobs);
+      if (!trusted || compatible) {
+        selected = ordinary;
+        jobs = forkJobs;
+        base = forkBase;
+      }
+    }
     // Run listings can lag behind, e.g. right after a push or during GitHub incidents, so keep
     // waiting instead of asking the author to act.
     if (!selected && missingWorkflow) return { result: { ...requiredAction(MISSING_WORKFLOW),
@@ -350,9 +368,7 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
     if (!selected) return { result: { status: 'queued', title: 'Waiting for Fork CI; enable Actions in your fork if no run starts',
       note: 'No Fork CI run was found for this commit yet. If none starts, enable Actions in your fork and push again, ' +
         'or ask a committer to dispatch trusted Fork CI.' } };
-    const { owner, repo, run } = selected;
-    // A manual upstream run uses the workflow definitions at run.head_sha, not the PR definitions.
-    const jobs = selected.trusted ? trustedJobs : await jobsFor(owner, repo, run);
+    const { run } = selected;
     const incomplete = incompleteAttempt(run, jobs);
     if (incomplete) return { ...selected, fork: ordinary?.run, result: incomplete };
     if (selected.trusted && !trustedExact && run.status === 'completed') {
@@ -360,8 +376,6 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
         'Trusted CI has not identified this PR head and base. The publisher will check again; ' +
         'if the gate remains missing, dispatch a new trusted run for the current PR.') };
     }
-    // CI edits change who may attest success, not which base the run actually tested.
-    const base = selected.trusted ? run.head_sha : await testedBase(pr, jobs);
     let result = evaluateExecution(pr, run, jobs, base);
     // A retained exact gate identifies an earlier attempt. Do not settle a newer
     // failure/cancellation until that attempt identifies its head too: a full rerun
@@ -378,13 +392,13 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
       // runs, or the base-branch commit merged into the head for fork runs. A suite added on the
       // base branch after that commit does not fail the run, but one the tested code already had
       // must have run, even when the head's own workflow predates it.
-      result = !selected.trusted && !sameDefinitions ? requiredAction(TRUSTED_REQUIRED)
+      result = !selected.trusted && !compatible ? requiredAction(TRUSTED_REQUIRED)
         : evaluateSuites(jobs, await suitesAt(base), selected.trusted);
     }
     if (selected.trusted && result.conclusion === 'success' && await acceptedBase(pr, base) !== base) {
       result = requiredAction('Trusted CI tested a commit outside the current base branch. Dispatch trusted Fork CI again from the current upstream PR target branch.');
     }
-    if (!selected.trusted && !sameDefinitions) {
+    if (!selected.trusted && !compatible) {
       const note = 'CI workflow/action/script definitions or branch protection differ from the base. ' +
         'After reviewing these changes, a committer must dispatch Fork CI from the current upstream PR target branch with this PR number.';
       // Approval of CI edits is separate from execution progress. Never turn a running fork
@@ -395,6 +409,6 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
     }
     return { ...selected, fork: ordinary?.run, base, result };
   }
-  return { mirror, unchanged, findRun };
+  return { mirror, compatibleDefinitions, findRun };
 }
 module.exports = { requiredSuites, FAIL_FAST, FORK_EVENTS, SUITES, requiredName, evaluate, createService };
