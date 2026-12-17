@@ -62,9 +62,11 @@ test('running and failed reruns cannot remain successful', () => {
 // Mirrors Octokit, which returns the workflow_runs array when paginating listWorkflowRuns.
 const runsOf = (github, endpoint, args) => endpoint === github.rest.actions.listWorkflowRuns
   ? endpoint(args).then(response => response.data.workflow_runs) : undefined;
+const headComparison = { data: { status: 'ahead', merge_base_commit: { sha: B } } };
 function serviceMock({ changed = false, trusted = false, forkJobs = jobs(pr()), trustedJobs = jobs(pr()), trustedSha = B } = {}) {
   const github = { rest: {
-    repos: { getContent: async () => ({ data: { encoding: 'base64', content: Buffer.from(workflowFor(SUITES)).toString('base64') } }) },
+    repos: { compareCommitsWithBasehead: async () => headComparison,
+      getContent: async () => ({ data: { encoding: 'base64', content: Buffer.from(workflowFor(SUITES)).toString('base64') } }) },
     git: { getTree: async ({ owner, tree_sha }) => ({ data: { tree: tree_sha.length === 40
       ? [{ path: '.github', sha: 'github-tree' }, { path: '.asf.yaml', sha: 'policy' }]
       : ['workflows', 'actions', 'scripts'].map(name => ({ path: name, sha: changed && owner === 'fork' ? 'changed-' + name : name })) } }) },
@@ -148,6 +150,65 @@ test('changed definitions cannot self-attest through a watcher-only failure', as
   assert.equal(result.title, TRUSTED_REQUIRED);
   assert.equal(statusState(result), 'pending');
 });
+function behindBase(github, edit) {
+  const get = github.rest.git.getTree;
+  github.rest.git.getTree = async args => {
+    const { data } = await get(args);
+    if (args.tree_sha === B) data.tree[0].sha = 'updated-github';
+    if (args.tree_sha === 'updated-github') data.tree[0].sha = 'new-workflows';
+    if (args.owner === 'fork') edit?.(data.tree);
+    return { data };
+  };
+  github.rest.repos.compareCommitsWithBasehead = async args => {
+    assert.deepEqual(args, { owner: 'apache', repo: 'gravitino', basehead: `${B}...${A}`, per_page: 1 });
+    return { data: { status: 'diverged', merge_base_commit: { sha: C } } };
+  };
+  return github;
+}
+
+test('upstream workflow changes alone do not require a trusted rerun', async () => {
+  const github = behindBase(serviceMock());
+  workflowSource(github, SUITES, B);
+  assert.equal(statusState((await createService(github).mirror(pr())).result), 'success');
+  const failed = behindBase(serviceMock({ forkJobs: [...jobs(pr()), { name: 'build / build', conclusion: 'failure' }] }));
+  assert.equal(statusState((await createService(failed).mirror(pr())).result), 'failure');
+  const missing = behindBase(serviceMock({ forkJobs: jobs(pr()).slice(0, -1) }));
+  assert.equal(statusState((await createService(missing).mirror(pr())).result), 'error');
+});
+
+test('upstream drift cannot mask PR changes to any protected definition', async () => {
+  for (const path of ['workflows', 'actions', 'scripts', '.asf.yaml']) {
+    const github = behindBase(serviceMock(), tree => {
+      const entry = tree.find(e => e.path === path);
+      if (entry) entry.sha = 'edited';
+    });
+    assert.equal((await createService(github).mirror(pr())).result.title, TRUSTED_REQUIRED, path);
+  }
+});
+
+test('missing merge bases require trusted verification and transient errors retry', async () => {
+  const github = behindBase(serviceMock());
+  for (const status of [404, 409]) {
+    github.rest.repos.compareCommitsWithBasehead = async () => { throw Object.assign(new Error(), { status }); };
+    assert.equal((await createService(github).mirror(pr())).result.title, TRUSTED_REQUIRED);
+  }
+  github.rest.repos.compareCommitsWithBasehead = async () => { throw new Error('API unavailable'); };
+  await assert.rejects(createService(github).mirror(pr()), /API unavailable/);
+});
+
+test('incomplete protected trees cannot establish trust', async () => {
+  for (const tree of [C, 'github-tree']) {
+    const github = behindBase(serviceMock());
+    const get = github.rest.git.getTree;
+    github.rest.git.getTree = async args => {
+      const response = await get(args);
+      if (args.owner === 'apache' && args.tree_sha === tree) response.data.truncated = true;
+      return response;
+    };
+    await assert.rejects(createService(github).mirror(pr()), /Incomplete .* tree/);
+  }
+});
+
 test('changed workflow definitions cannot self-attest a successful fork run', async () => {
   const service = createService(serviceMock({ changed: true }));
   assert.equal((await service.mirror(pr())).result.conclusion, 'action_required');
@@ -257,6 +318,7 @@ test('trusted release dispatch freezes the current target tip and can satisfy th
     const github = serviceMock({ changed: true, trusted: true, trustedSha: C,
       forkJobs: jobs(p), trustedJobs: jobs(tested) });
     github.rest.repos.compareCommitsWithBasehead = async args => {
+      if (args.basehead === `${B}...${A}`) return headComparison;
       assert.equal(args.basehead, `${C}...${branch}`); return { data: { status: 'ahead' } };
     };
     const list = github.rest.actions.listWorkflowRuns;
@@ -297,6 +359,7 @@ test('trusted runs on an advanced base are found by branch and verified against 
     const tested = pr();tested.base.sha = C;
     const github = serviceMock({ changed: true, trusted: true, trustedSha: C, trustedJobs: jobs(tested) });
     github.rest.repos = { ...github.rest.repos, compareCommitsWithBasehead: async args => {
+      if (args.basehead === `${B}...${A}`) return headComparison;
       assert.equal(args.basehead, `${C}...main`);return { data: { status: comparison } };
     } };
     const list = github.rest.actions.listWorkflowRuns;
@@ -1987,6 +2050,7 @@ test('changed CI uses the actual tested base while retaining the trust requireme
     const forkJobs = jobs(pr()); forkJobs[0].name = requiredName(pr(), C);
     const github = serviceMock({ changed: true, forkJobs });
     github.rest.repos.compareCommitsWithBasehead = async args => {
+      if (args.basehead === `${B}...${A}`) return headComparison;
       assert.equal(args.basehead, `${C}...main`); return { data: { status } };
     };
     const mirrored = await createService(github).mirror(pr());
@@ -2002,6 +2066,7 @@ test('unresolvable tested bases preserve current failures and never attest succe
       forkJobs.push({ name: 'backend / test', conclusion });
       const github = serviceMock({ changed, forkJobs });
       github.rest.repos.compareCommitsWithBasehead = async args => {
+        if (args.basehead === `${B}...${A}`) return headComparison;
         assert.equal(args.basehead, `${C}...main`);
         throw Object.assign(new Error('Not Found'), { status: 404 });
       };
@@ -2338,6 +2403,14 @@ test('trusted rerun failures stay retryable until the current summary identifies
   }
 });
 
+
+test('a sweep clears a stale trust request after verifying upstream-only drift', async () => withPublisher(async ({ ctx, core }) => {
+  ctx.eventName = 'schedule'; delete ctx.payload.inputs;
+  const { github, statuses } = publisherMock({ latest: forkStatus('pending', TRUSTED_REQUIRED) });
+  behindBase(github);
+  await update({ github, context: ctx, core, sleep: async () => {} });
+  assert.deepEqual(statuses.map(s => s.state), ['success']);
+}));
 
 test('trusted verification names the actor and action in the short status', async () => withPublisher(async ({ ctx, core }) => {
   const { github, statuses } = publisherMock();

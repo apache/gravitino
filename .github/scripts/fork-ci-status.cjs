@@ -209,15 +209,34 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
     const key = `${owner}/${repo}@${sha}`;
     if (!trees.has(key)) trees.set(key, (async () => {
       const { data: root } = await github.rest.git.getTree({ owner, repo, tree_sha: sha });
+      if (root.truncated) throw new Error(`Incomplete root tree at ${sha}`);
       const entries = Object.fromEntries(root.tree.map(e => [e.path, e]));
       const githubTree = entries['.github'];
       const result = { policy: entries['.asf.yaml']?.sha || null };
       if (!githubTree) return result;
       const { data: dirs } = await github.rest.git.getTree({ owner, repo, tree_sha: githubTree.sha });
+      if (dirs.truncated) throw new Error(`Incomplete .github tree at ${sha}`);
       for (const name of ['workflows', 'actions', 'scripts']) result[name] = dirs.tree.find(e => e.path === name)?.sha || null;
       return result;
     })());
     return trees.get(key);
+  }
+  async function inheritedDefinitions(pr, head) {
+    // A base-only CI update can leave an unmodified fork on earlier upstream definitions.
+    // Compare immutable commits and read the full protected trees from upstream. The compare
+    // endpoint's file list can be truncated on large PRs.
+    let ancestor;
+    try {
+      const { data } = await github.rest.repos.compareCommitsWithBasehead({ ...UPSTREAM,
+        basehead: `${pr.base.sha}...${pr.head.sha}`, per_page: 1 });
+      ancestor = data.merge_base_commit?.sha;
+    } catch (error) {
+      if (error.status === 404 || error.status === 409) return false;
+      throw error;
+    }
+    if (!/^[0-9a-f]{40}$/.test(ancestor) || ancestor === pr.base.sha) return false;
+    const original = await ciTree(UPSTREAM.owner, UPSTREAM.repo, ancestor);
+    return JSON.stringify(original) === JSON.stringify(head);
   }
   async function unchanged(pr) {
     const key = `${pr.head.repo.full_name}@${pr.head.sha}:${pr.base.sha}`;
@@ -226,7 +245,7 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
       ciTree(UPSTREAM.owner, UPSTREAM.repo, pr.base.sha),
       ciTree(pr.head.repo.owner.login, pr.head.repo.name, pr.head.sha)
     ]);
-    const same = JSON.stringify(base) === JSON.stringify(head);
+    const same = JSON.stringify(base) === JSON.stringify(head) || await inheritedDefinitions(pr, head);
     definitions.set(key, same);
     return same;
   }
