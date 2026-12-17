@@ -202,10 +202,10 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
   /** {@inheritDoc} */
   @Override
   public Table importTable(
-      NameIdentifier ident, AuditInfo auditInfo, Map<String, String> columnNameChanges)
+      NameIdentifier ident, AuditInfo auditInfo, Map<Long, String> columnIdChanges)
       throws NoSuchTableException {
     Preconditions.checkArgument(auditInfo != null, "auditInfo must not be null");
-    return loadAndImportTable(ident, auditInfo, columnNameChanges);
+    return loadAndImportTable(ident, auditInfo, columnIdChanges);
   }
 
   /**
@@ -629,7 +629,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
   }
 
   private Table loadAndImportTable(
-      NameIdentifier ident, AuditInfo importAudit, Map<String, String> columnNameChanges)
+      NameIdentifier ident, AuditInfo importAudit, Map<Long, String> columnIdChanges)
       throws NoSuchTableException {
     EntityCombinedTable entityCombinedTable =
         TreeLockUtils.doWithTreeLock(
@@ -649,7 +649,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     if (entityCombinedTable == null || !entityCombinedTable.imported()) {
       // A first import already uses the committed schema. Replaying a swap or a drop on it
       // would assign the new columns the wrong identities.
-      columnNameChanges = Map.of();
+      columnIdChanges = Map.of();
       // Load the schema to make sure the schema is imported.
       SchemaDispatcher schemaDispatcher = getSchemaDispatcher();
       NameIdentifier schemaIdent = NameIdentifier.of(ident.namespace().levels());
@@ -681,7 +681,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     // Update the column entities in Gravitino store if the columns are different from the ones
     // fetching from the underlying source.
     TableEntity updatedEntity =
-        updateColumnsIfNecessaryWhenLoad(ident, entityCombinedTable, columnNameChanges);
+        updateColumnsIfNecessaryWhenLoad(ident, entityCombinedTable, columnIdChanges);
     updatedEntity =
         fillMissingCreationAudit(
             updatedEntity,
@@ -1446,15 +1446,34 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     return Pair.of(columnsNeedsUpdate, columnsToInsert);
   }
 
+  private Pair<Boolean, List<ColumnEntity>> reconcileImportedColumns(
+      Table table, @Nullable TableEntity entity, Map<Long, String> columnIdChanges) {
+    // Resolve IDs again inside the store update. An overlapping import may have renamed a
+    // dropped column or put a different column under its old name.
+    if (columnIdChanges.isEmpty() || entity == null) {
+      return updateColumnsIfNecessary(table, entity, Map.of());
+    }
+    Set<String> catalogNames =
+        Arrays.stream(table.columns()).map(Column::name).collect(Collectors.toSet());
+    Map<String, String> changes = new HashMap<>();
+    for (ColumnEntity column : entity.columns()) {
+      if (columnIdChanges.containsKey(column.id())) {
+        String target = columnIdChanges.get(column.id());
+        if (target == null || catalogNames.contains(target)) {
+          changes.put(column.name(), target);
+        }
+      }
+    }
+    return updateColumnsIfNecessary(table, entity, changes);
+  }
+
   private TableEntity updateColumnsIfNecessaryWhenLoad(
       NameIdentifier tableIdent,
       EntityCombinedTable combinedTable,
-      Map<String, String> columnNameChanges) {
+      Map<Long, String> columnIdChanges) {
     Pair<Boolean, List<ColumnEntity>> columnsUpdateResult =
-        updateColumnsIfNecessary(
-            combinedTable.tableFromCatalog(),
-            combinedTable.tableFromGravitino(),
-            columnNameChanges);
+        reconcileImportedColumns(
+            combinedTable.tableFromCatalog(), combinedTable.tableFromGravitino(), columnIdChanges);
 
     // No need to update the columns
     if (!columnsUpdateResult.getLeft()) {
@@ -1495,8 +1514,8 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                                 .withComment(entity.comment())
                                 .withProperties(entity.properties())
                                 .withColumns(
-                                    updateColumnsIfNecessary(
-                                            tableFromCatalog, entity, columnNameChanges)
+                                    reconcileImportedColumns(
+                                            tableFromCatalog, entity, columnIdChanges)
                                         .getRight())
                                 .withPartitioning(entity.partitioning())
                                 .withDistribution(entity.distribution())

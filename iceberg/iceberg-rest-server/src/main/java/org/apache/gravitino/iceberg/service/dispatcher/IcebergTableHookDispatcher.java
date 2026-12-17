@@ -31,7 +31,9 @@ import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.catalog.CapabilityHelpers;
 import org.apache.gravitino.catalog.TableDispatcher;
+import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
@@ -39,6 +41,7 @@ import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
@@ -300,55 +303,67 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
 
   private LoadTableResponse commitSchemaChange(
       IcebergRequestContext context, TableIdentifier table, UpdateTableRequest request) {
-    NameIdentifier ident =
-        IcebergIdentifierUtils.toGravitinoTableIdentifier(
-            metalake, context.catalogName(), table, HierarchicalSchemaUtil.schemaSeparator());
-    TableDispatcher tables = GravitinoEnv.getInstance().internalTableDispatcher();
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    TableDispatcher tables = env.internalTableDispatcher();
     if (tables == null) {
       return dispatcher.updateTable(context, table, request);
     }
 
-    // A cold import may have to acquire its parent schema's write lock. Do it outside the
-    // table lock, and use the committed schema as-is since there are no stored columns yet.
-    boolean imported;
-    try {
-      imported = GravitinoEnv.getInstance().entityStore().exists(ident, Entity.EntityType.TABLE);
-    } catch (IOException e) {
-      throw new RuntimeException("Failed to check table registration for " + ident, e);
-    }
-    if (!imported) {
-      LoadTableResponse response = dispatcher.updateTable(context, table, request);
-      if (!schemaChangesOnly) {
-        tables.importTable(ident, AuditInfo.EMPTY);
-      }
-      return response;
+    NameIdentifier requested =
+        IcebergIdentifierUtils.toGravitinoTableIdentifier(
+            metalake, context.catalogName(), table, HierarchicalSchemaUtil.schemaSeparator());
+    NameIdentifier ident =
+        CapabilityHelpers.normalizeMetadataIdentifier(
+            requested, Capability.Scope.TABLE, env.catalogManager(), env::entityStore);
+    // Capture the registered column IDs under the same local lock as the commit and import.
+    LoadTableResponse result =
+        TreeLockUtils.doWithTreeLock(
+            ident,
+            LockType.WRITE,
+            () -> {
+              TableEntity stored;
+              try {
+                stored = env.entityStore().get(ident, Entity.EntityType.TABLE, TableEntity.class);
+              } catch (NoSuchEntityException e) {
+                return null;
+              } catch (IOException e) {
+                throw new RuntimeException("Failed to check table registration for " + ident, e);
+              }
+              CommitSchema base = new CommitSchema(stored.columns());
+              List<UpdateRequirement> requirements = new ArrayList<>(request.requirements());
+              requirements.add(base);
+              UpdateTableRequest tracked =
+                  request.identifier() == null
+                      ? new UpdateTableRequest(requirements, request.updates())
+                      : UpdateTableRequest.create(
+                          request.identifier(), requirements, request.updates());
+              LoadTableResponse response = dispatcher.updateTable(context, table, tracked);
+              // Import as the committing user, only once Iceberg has accepted the new schema.
+              tables.importTable(
+                  requested, AuditInfo.EMPTY, base.columnIdChanges(response.tableMetadata()));
+              return response;
+            });
+    if (result != null) {
+      return result;
     }
 
-    // Keep a local load from reconciling columns by name between the commit and the import.
-    return TreeLockUtils.doWithTreeLock(
-        ident,
-        LockType.WRITE,
-        () -> {
-          CommitSchema base = new CommitSchema();
-          List<UpdateRequirement> requirements = new ArrayList<>(request.requirements());
-          requirements.add(base);
-          UpdateTableRequest tracked =
-              request.identifier() == null
-                  ? new UpdateTableRequest(requirements, request.updates())
-                  : UpdateTableRequest.create(
-                      request.identifier(), requirements, request.updates());
-          LoadTableResponse response = dispatcher.updateTable(context, table, tracked);
-          // Import as the committing user, only once Iceberg has accepted the new schema.
-          tables.importTable(
-              ident, AuditInfo.EMPTY, base.columnNameChanges(response.tableMetadata()));
-          return response;
-        });
+    // A cold import may acquire its parent schema's write lock. Do it outside the table lock.
+    LoadTableResponse response = dispatcher.updateTable(context, table, request);
+    if (!schemaChangesOnly) {
+      tables.importTable(requested, AuditInfo.EMPTY);
+    }
+    return response;
   }
 
   // Iceberg evaluates requirements against the actual base on every commit attempt. A separate
   // load before the commit could observe a stale schema, especially after a retry.
   private static final class CommitSchema implements UpdateRequirement {
+    private final List<ColumnEntity> storedColumns;
     @Nullable private Schema schema;
+
+    private CommitSchema(List<ColumnEntity> storedColumns) {
+      this.storedColumns = storedColumns;
+    }
 
     /** {@inheritDoc} */
     @Override
@@ -356,18 +371,28 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
       schema = base.schema();
     }
 
-    private Map<String, String> columnNameChanges(TableMetadata committed) {
-      if (schema == null || schema.schemaId() == committed.currentSchemaId()) {
+    private Map<Long, String> columnIdChanges(TableMetadata committed) {
+      if (schema == null
+          || schema.schemaId() == committed.currentSchemaId()
+          || storedColumns.size() != schema.columns().size()) {
         return Map.of();
       }
       StructType current = committed.schema().asStruct();
-      Map<String, String> changes = new HashMap<>();
-      for (NestedField field : schema.columns()) {
+      Map<Long, String> changes = new HashMap<>();
+      for (ColumnEntity column : storedColumns) {
+        // Only bind a field to a Gravitino ID when the stored layout matches the commit base.
+        if (column.position() < 0 || column.position() >= storedColumns.size()) {
+          return Map.of();
+        }
+        NestedField field = schema.columns().get(column.position());
+        if (!field.name().equals(column.name())) {
+          return Map.of();
+        }
         NestedField updated = current.field(field.fieldId());
         String name = updated == null ? null : updated.name();
         if (!field.name().equals(name)) {
-          // A missing field maps to null even if its name is reused in this commit.
-          changes.put(field.name(), name);
+          // A drop follows the original ID even if a later commit already renamed the replacement.
+          changes.put(column.id(), name);
         }
       }
       return changes;

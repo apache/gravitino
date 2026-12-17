@@ -43,9 +43,13 @@ import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.TestCatalogCapabilities;
 import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.authorization.OwnerDispatcher;
+import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.CatalogTestUtils;
 import org.apache.gravitino.catalog.TableDispatcher;
+import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
@@ -55,6 +59,7 @@ import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.lock.TreeLock;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.iceberg.MetadataUpdate;
 import org.apache.iceberg.Schema;
@@ -99,6 +104,7 @@ public class TestIcebergTableHookDispatcher {
 
   private Config previousConfig;
   private EntityStore previousEntityStore;
+  private CatalogManager previousCatalogManager;
   private TableDispatcher previousTableDispatcher;
   private TableDispatcher previousInternalTableDispatcher;
   private OwnerDispatcher previousOwnerDispatcher;
@@ -111,6 +117,13 @@ public class TestIcebergTableHookDispatcher {
     mockNamespaceDispatcher = mock(IcebergNamespaceOperationDispatcher.class);
 
     // Mock GravitinoEnv components
+    previousCatalogManager =
+        (CatalogManager) FieldUtils.readField(GravitinoEnv.getInstance(), "catalogManager", true);
+    CatalogManager catalogs = mock(CatalogManager.class);
+    BaseCatalog<?> catalog = mock(BaseCatalog.class);
+    when(catalog.capability()).thenReturn(new TestCatalogCapabilities());
+    CatalogTestUtils.mockDoWithCatalog(catalogs, catalog);
+    FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", catalogs, true);
     mockEntityStore = mock(EntityStore.class);
     mockTableDispatcher = mock(TableDispatcher.class);
     mockInternalTableDispatcher = mock(TableDispatcher.class);
@@ -165,6 +178,8 @@ public class TestIcebergTableHookDispatcher {
 
   @AfterEach
   public void tearDown() throws IllegalAccessException {
+    FieldUtils.writeField(
+        GravitinoEnv.getInstance(), "catalogManager", previousCatalogManager, true);
     // Restore GravitinoEnv to its prior state so this test doesn't leak singleton state
     // into other tests that share the same JVM.
     FieldUtils.writeField(GravitinoEnv.getInstance(), "config", previousConfig, true);
@@ -614,7 +629,9 @@ public class TestIcebergTableHookDispatcher {
   }
 
   @Test
-  public void testSchemaChangeCommitSyncsColumnsWhileRunningAsTheCommitter() {
+  public void testSchemaChangeCommitSyncsColumnsWhileRunningAsTheCommitter() throws IOException {
+    when(mockEntityStore.get(any(), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
+        .thenThrow(new NoSuchEntityException("Table not registered"));
     TableIdentifier tableId = TableIdentifier.of("test_schema", "test_table");
     Schema newSchema =
         new Schema(
@@ -644,9 +661,15 @@ public class TestIcebergTableHookDispatcher {
   void testColumnRenameUsesLastCommitAttemptWithoutAuthorization() throws IOException {
     IcebergTableHookDispatcher hooks =
         new IcebergTableHookDispatcher(mockDispatcher, mockNamespaceDispatcher, true);
-    TableIdentifier table = TableIdentifier.of("db", "t");
-    NameIdentifier ident = NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "t");
-    when(mockEntityStore.exists(ident, Entity.EntityType.TABLE)).thenReturn(true);
+    TableIdentifier table = TableIdentifier.of("db", "Orders");
+    NameIdentifier ident = NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "orders");
+    NameIdentifier requested = NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "Orders");
+    TableEntity stored = mock(TableEntity.class);
+    ColumnEntity before = mock(ColumnEntity.class);
+    when(before.name()).thenReturn("before");
+    when(before.id()).thenReturn(42L);
+    when(stored.columns()).thenReturn(List.of(before));
+    when(mockEntityStore.get(ident, Entity.EntityType.TABLE, TableEntity.class)).thenReturn(stored);
     UpdateTableRequest request =
         UpdateTableRequest.create(
             table, List.of(), List.of(new MetadataUpdate.SetCurrentSchema(2)));
@@ -673,19 +696,52 @@ public class TestIcebergTableHookDispatcher {
 
     Assertions.assertSame(response, hooks.updateTable(mockContext, table, request));
     Assertions.assertTrue(request.requirements().isEmpty());
+    verify(mockLockManager).createTreeLock(ident);
     InOrder order = inOrder(mockTreeLock, mockDispatcher, mockInternalTableDispatcher);
     order.verify(mockTreeLock).lock(LockType.WRITE);
     order.verify(mockDispatcher).updateTable(eq(mockContext), eq(table), any());
     order
         .verify(mockInternalTableDispatcher)
-        .importTable(ident, AuditInfo.EMPTY, Map.of("before", "after"));
+        .importTable(requested, AuditInfo.EMPTY, Map.of(42L, "after"));
     order.verify(mockTreeLock).unlock();
+  }
+
+  @Test
+  void testSchemaCommitDoesNotReplayRenameAgainstDifferentStoredLayout() throws IOException {
+    TableIdentifier table = TableIdentifier.of("db", "t");
+    NameIdentifier ident = NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "t");
+    TableEntity stored = mock(TableEntity.class);
+    ColumnEntity other = mock(ColumnEntity.class);
+    when(other.name()).thenReturn("different");
+    when(stored.columns()).thenReturn(List.of(other));
+    when(mockEntityStore.get(ident, Entity.EntityType.TABLE, TableEntity.class)).thenReturn(stored);
+    TableMetadata base = mock(TableMetadata.class);
+    when(base.schema()).thenReturn(TABLE_SCHEMA);
+    TableMetadata committed = mock(TableMetadata.class);
+    when(committed.currentSchemaId()).thenReturn(1);
+    when(committed.schema())
+        .thenReturn(new Schema(1, NestedField.required(1, "new_name", StringType.get())));
+    LoadTableResponse response = mock(LoadTableResponse.class);
+    when(response.tableMetadata()).thenReturn(committed);
+    when(mockDispatcher.updateTable(eq(mockContext), eq(table), any()))
+        .thenAnswer(
+            call -> {
+              UpdateTableRequest tracked = call.getArgument(2);
+              tracked.requirements().forEach(r -> r.validate(base));
+              return response;
+            });
+    hookDispatcher.updateTable(
+        mockContext,
+        table,
+        new UpdateTableRequest(List.of(), List.of(new MetadataUpdate.SetCurrentSchema(1))));
+    verify(mockInternalTableDispatcher).importTable(ident, AuditInfo.EMPTY, Map.of());
   }
 
   @Test
   void testFailedSchemaCommitDoesNotChangeColumns() throws IOException {
     TableIdentifier table = TableIdentifier.of("db", "t");
-    when(mockEntityStore.exists(any(), eq(Entity.EntityType.TABLE))).thenReturn(true);
+    when(mockEntityStore.get(any(), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
+        .thenReturn(mock(TableEntity.class));
     UpdateTableRequest request =
         new UpdateTableRequest(List.of(), List.of(new MetadataUpdate.SetCurrentSchema(1)));
     when(mockDispatcher.updateTable(eq(mockContext), eq(table), any()))
@@ -698,7 +754,9 @@ public class TestIcebergTableHookDispatcher {
   }
 
   @Test
-  void testSchemaOnlyHooksLeaveUnregisteredTablesAndOwnershipAlone() {
+  void testSchemaOnlyHooksLeaveUnregisteredTablesAndOwnershipAlone() throws IOException {
+    when(mockEntityStore.get(any(), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
+        .thenThrow(new NoSuchEntityException("Table not registered"));
     IcebergTableHookDispatcher hooks =
         new IcebergTableHookDispatcher(mockDispatcher, mockNamespaceDispatcher, true);
     TableIdentifier table = TableIdentifier.of("db", "t");

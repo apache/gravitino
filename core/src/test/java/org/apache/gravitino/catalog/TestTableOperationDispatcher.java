@@ -2541,11 +2541,16 @@ public class TestTableOperationDispatcher extends TestOperationDispatcher {
     Map<String, Long> before = columnIds(table);
 
     tableOperationDispatcher.importTable(
-        table, AuditInfo.EMPTY, Collections.singletonMap("replaced", null));
+        table, AuditInfo.EMPTY, Collections.singletonMap(before.get("replaced"), null));
 
     Map<String, Long> after = columnIds(table);
     Assertions.assertEquals(before.get("kept"), after.get("kept"));
     Assertions.assertNotEquals(before.get("replaced"), after.get("replaced"));
+    // A delayed import must not drop the replacement that now owns the same name.
+    tableOperationDispatcher.importTable(
+        table, AuditInfo.EMPTY, Collections.singletonMap(before.get("replaced"), null));
+    // Nor should a stale rename to a target that has since disappeared remove its source.
+    tableOperationDispatcher.importTable(table, AuditInfo.EMPTY, Map.of(after.get("kept"), "gone"));
     tableOperationDispatcher.loadTable(table);
     Assertions.assertEquals(after, columnIds(table));
   }

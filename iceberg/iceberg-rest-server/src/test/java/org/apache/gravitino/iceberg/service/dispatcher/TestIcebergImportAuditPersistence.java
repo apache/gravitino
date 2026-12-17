@@ -48,6 +48,7 @@ import org.apache.gravitino.cache.NoOpsCache;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.EntityCombinedTable;
 import org.apache.gravitino.catalog.SchemaOperationDispatcher;
+import org.apache.gravitino.catalog.TableNormalizeDispatcher;
 import org.apache.gravitino.catalog.TableOperationDispatcher;
 import org.apache.gravitino.catalog.ViewOperationDispatcher;
 import org.apache.gravitino.connector.TestCatalogOperations;
@@ -171,13 +172,15 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testSchemaCommitKeepsTagsWithIcebergFields() throws Exception {
+  void testMixedCaseHiveSchemaCommitKeepsTagsWithIcebergFields() throws Exception {
     try (Fixture f = new Fixture();
         InMemoryCatalog iceberg = new InMemoryCatalog()) {
       NameIdentifier schema = f.ident("tag_schema");
       f.schemas.createSchema(schema, "", Map.of("k1", "v1", "k2", "v2"));
-      NameIdentifier table = NameIdentifier.of(METALAKE, CATALOG, schema.name(), "t");
-      TableIdentifier id = TableIdentifier.of(schema.name(), table.name());
+      // The test catalog folds table names like the Iceberg Hive backend.
+      f.install("internalTableDispatcher", new TableNormalizeDispatcher(f.tables, f.catalogs));
+      NameIdentifier table = NameIdentifier.of(METALAKE, CATALOG, schema.name(), "orders");
+      TableIdentifier id = TableIdentifier.of(schema.name(), "Orders");
       iceberg.initialize("memory", Map.of());
       iceberg.createNamespace(id.namespace());
       Schema before =
@@ -193,7 +196,7 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
               .toArray(Column[]::new);
       f.tables.createTable(table, columns, "", Map.of("k1", "v1"), new Transform[0]);
       TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, f.store);
-      String parent = CATALOG + "." + schema.name() + ".t";
+      String parent = CATALOG + "." + schema.name() + ".orders";
       for (Column column : columns) {
         String tag = "tag_" + column.name();
         tags.createTag(METALAKE, tag, "", Map.of());
@@ -258,6 +261,77 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
               .length);
       Assertions.assertEquals(0, tags.listMetadataObjectsForTag(METALAKE, "tag_d").length);
     }
+  }
+
+  @TestTemplate
+  void testOverlappingSchemaCommitsDoNotTransferTagsToReplacement() throws Exception {
+    try (Fixture f = new Fixture();
+        InMemoryCatalog iceberg = new InMemoryCatalog()) {
+      NameIdentifier schema = f.ident("overlap");
+      f.schemas.createSchema(schema, "", Map.of("k1", "v1", "k2", "v2"));
+      NameIdentifier table = NameIdentifier.of(METALAKE, CATALOG, schema.name(), "orders");
+      TableIdentifier id = TableIdentifier.of(schema.name(), table.name());
+      iceberg.initialize("memory", Map.of());
+      iceberg.createNamespace(id.namespace());
+      iceberg.createTable(id, new Schema(NestedField.optional(1, "a", StringType.get())));
+      f.tables.createTable(
+          table,
+          new Column[] {Column.of("a", Types.StringType.get())},
+          "",
+          Map.of("k1", "v1"),
+          new Transform[0]);
+      TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, f.store);
+      String parent = CATALOG + "." + schema.name() + ".orders";
+      tags.createTag(METALAKE, "original", "", Map.of());
+      tags.associateTagsForMetadataObject(
+          METALAKE,
+          MetadataObjects.of(parent, "a", MetadataObject.Type.COLUMN),
+          new String[] {"original"},
+          new String[0]);
+
+      IcebergTableOperationDispatcher backendDispatcher =
+          mock(IcebergTableOperationDispatcher.class);
+      IcebergNamespaceOperationDispatcher namespaces =
+          mock(IcebergNamespaceOperationDispatcher.class);
+      IcebergTableHookDispatcher first =
+          new IcebergTableHookDispatcher(backendDispatcher, namespaces, true);
+      IcebergTableHookDispatcher second =
+          new IcebergTableHookDispatcher(backendDispatcher, namespaces, true);
+      when(backendDispatcher.updateTable(eq(f.context), eq(id), any()))
+          .thenAnswer(
+              call -> {
+                UpdateTableRequest tracked = call.getArgument(2);
+                LoadTableResponse response =
+                    CatalogHandlers.updateTable(
+                        iceberg, id, IcebergCommitValidation.withValidation(tracked));
+                if (response.tableMetadata().currentSchemaId() == 1) {
+                  // Pause after the first commit and finish the second replica's import before
+                  // returning to the first hook.
+                  second.updateTable(f.context, id, schemaChange(2, 2, "c"));
+                } else {
+                  f.source.alterTable(table, TableChange.renameColumn(new String[] {"a"}, "c"));
+                }
+                return response;
+              });
+
+      first.updateTable(f.context, id, schemaChange(1, 2, "a"));
+      Assertions.assertEquals(
+          "c",
+          f.store.get(table, Entity.EntityType.TABLE, TableEntity.class).columns().get(0).name());
+      Assertions.assertEquals(
+          0,
+          tags.listTagsForMetadataObject(
+                  METALAKE, MetadataObjects.of(parent, "c", MetadataObject.Type.COLUMN))
+              .length);
+      Assertions.assertEquals(0, tags.listMetadataObjectsForTag(METALAKE, "original").length);
+    }
+  }
+
+  private static UpdateTableRequest schemaChange(int schemaId, int fieldId, String name) {
+    Schema schema = new Schema(schemaId, NestedField.optional(fieldId, name, StringType.get()));
+    return new UpdateTableRequest(
+        List.of(),
+        List.of(new MetadataUpdate.AddSchema(schema), new MetadataUpdate.SetCurrentSchema(-1)));
   }
 
   @TestTemplate
