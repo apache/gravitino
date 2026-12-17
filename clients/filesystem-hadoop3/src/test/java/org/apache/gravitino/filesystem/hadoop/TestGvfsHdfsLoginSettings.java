@@ -43,12 +43,15 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.Nullable;
 import org.apache.gravitino.catalog.hadoop.fs.Constants;
 import org.apache.gravitino.catalog.hadoop.fs.HDFSFileSystemProxy;
@@ -431,8 +434,7 @@ public class TestGvfsHdfsLoginSettings {
       assertTrue(entered.await(10, TimeUnit.SECONDS));
       Future<FileSystem> second =
           pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
-      // Give the second thread time to join the in-flight resolution.
-      Thread.sleep(100);
+      awaitInFlightWaiter(ops, properties);
       release.countDown();
 
       FileSystem fs1 = first.get(10, TimeUnit.SECONDS);
@@ -440,7 +442,9 @@ public class TestGvfsHdfsLoginSettings {
       assertSame(fs1, fs2);
       assertEquals(1, ops.resolved.size());
       assertEquals(1, ops.created.size());
+      assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
     } finally {
+      release.countDown();
       pool.shutdownNow();
     }
   }
@@ -476,7 +480,7 @@ public class TestGvfsHdfsLoginSettings {
       assertTrue(entered.await(10, TimeUnit.SECONDS));
       Future<FileSystem> second =
           pool.submit(() -> ops.getActualFileSystemByPath(pathB, new HashMap<>(properties)));
-      Thread.sleep(100);
+      awaitInFlightWaiter(ops, properties);
       release.countDown();
 
       FileSystem fs1 = first.get(10, TimeUnit.SECONDS);
@@ -484,9 +488,131 @@ public class TestGvfsHdfsLoginSettings {
       assertNotSame(fs1, fs2);
       assertEquals(2, ops.created.size());
       assertNotSame(ops.created.get(0), ops.created.get(1));
+      assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
     } finally {
+      release.countDown();
       pool.shutdownNow();
     }
+  }
+
+  @Test
+  public void testConcurrentWaiterReportsFailureWithOwnPathAndRecovers() throws Exception {
+    LoginTrackingOps ops = newOps();
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    RuntimeException rootFailure = new IllegalStateException("broken xml");
+    ops.beforeResolve =
+        () -> {
+          ops.beforeResolve = null;
+          entered.countDown();
+          try {
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+          }
+          throw rootFailure;
+        };
+
+    Map<String, String> properties = kerberosProperties();
+    Path pathA = new Path("hdfs://nn1:8020/fileset/a");
+    Path pathB = new Path("hdfs://nn2:8020/fileset/b");
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      Future<FileSystem> first =
+          pool.submit(() -> ops.getActualFileSystemByPath(pathA, new HashMap<>(properties)));
+      assertTrue(entered.await(10, TimeUnit.SECONDS));
+      Future<FileSystem> second =
+          pool.submit(() -> ops.getActualFileSystemByPath(pathB, new HashMap<>(properties)));
+      awaitInFlightWaiter(ops, properties);
+      release.countDown();
+
+      ExecutionException e1 =
+          assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+      assertTrue(e1.getCause() instanceof GravitinoRuntimeException);
+      assertTrue(e1.getCause().getMessage().contains(pathA.toString()), e1.getCause().getMessage());
+      assertSame(rootFailure, e1.getCause().getCause());
+
+      ExecutionException e2 =
+          assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
+      assertTrue(e2.getCause() instanceof GravitinoRuntimeException);
+      assertTrue(e2.getCause().getMessage().contains(pathB.toString()), e2.getCause().getMessage());
+      assertSame(rootFailure, e2.getCause().getCause());
+
+      assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
+      // A subsequent lookup after the failed resolution recovers cleanly.
+      FileSystem recovered = ops.getActualFileSystemByPath(pathA, new HashMap<>(properties));
+      assertNotNull(recovered);
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  public void testInterruptedWaiterRestoresInterruptFlagWithoutBreakingOwner() throws Exception {
+    LoginTrackingOps ops = newOps();
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ops.beforeResolve =
+        () -> {
+          ops.beforeResolve = null;
+          entered.countDown();
+          try {
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+          }
+        };
+
+    Map<String, String> properties = kerberosProperties();
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    AtomicBoolean interruptedFlagObserved = new AtomicBoolean();
+    try {
+      Future<FileSystem> owner =
+          pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
+      assertTrue(entered.await(10, TimeUnit.SECONDS));
+
+      Thread waiter =
+          new Thread(
+              () -> {
+                GravitinoRuntimeException e =
+                    assertThrows(
+                        GravitinoRuntimeException.class,
+                        () -> ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
+                assertTrue(e.getMessage().contains(HDFS_PATH.toString()), e.getMessage());
+                assertTrue(e.getCause() instanceof InterruptedException);
+                interruptedFlagObserved.set(Thread.currentThread().isInterrupted());
+              });
+      waiter.start();
+      awaitInFlightWaiter(ops, properties);
+      waiter.interrupt();
+      waiter.join(10_000);
+      assertTrue(interruptedFlagObserved.get());
+
+      release.countDown();
+      assertNotNull(owner.get(10, TimeUnit.SECONDS));
+      assertEquals(1, ops.resolved.size());
+      assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  private static void awaitInFlightWaiter(BaseGVFSOperations ops, Map<String, String> properties)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (System.nanoTime() < deadline) {
+      CompletableFuture<BaseGVFSOperations.HdfsLogin> inFlight =
+          ops.inFlightHdfsLoginResolutions.get(properties);
+      if (inFlight != null && inFlight.getNumberOfDependents() > 0) {
+        return;
+      }
+      Thread.sleep(5);
+    }
+    throw new AssertionError("Timed out waiting for second thread to join in-flight resolution");
   }
 
   @Test

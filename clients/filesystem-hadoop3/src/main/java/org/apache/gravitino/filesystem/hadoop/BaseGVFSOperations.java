@@ -164,7 +164,8 @@ public abstract class BaseGVFSOperations implements Closeable {
 
   // Concurrent misses for the same properties share one in-flight resolution so an older read
   // cannot finish later and overwrite newer cached settings.
-  private final ConcurrentMap<Map<String, String>, CompletableFuture<HdfsLogin>>
+  @VisibleForTesting
+  final ConcurrentMap<Map<String, String>, CompletableFuture<HdfsLogin>>
       inFlightHdfsLoginResolutions = new ConcurrentHashMap<>();
 
   private final ScheduledThreadPoolExecutor cacheCleaner =
