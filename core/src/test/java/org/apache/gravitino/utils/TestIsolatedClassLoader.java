@@ -192,6 +192,9 @@ public class TestIsolatedClassLoader {
       Assertions.assertSame(
           KeytabNames.class,
           loader.withClassLoader(cl -> cl.loadClass(KeytabNames.class.getName())));
+      Assertions.assertSame(
+          SharedCloseExecutor.class,
+          loader.withClassLoader(cl -> cl.loadClass(SharedCloseExecutor.class.getName())));
     }
   }
 

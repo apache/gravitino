@@ -1235,6 +1235,62 @@ public class TestHDFSFileSystemProxy {
     assertTrue(conf.getBoolean(Constants.FS_DISABLE_CACHE, false));
   }
 
+  @Test
+  public void testLoginSettingsExpandVariables(@TempDir File resourceDir) throws Exception {
+    assertFalse(
+        HDFSFileSystemProxy.loginSettingsExpandVariables(
+            HDFSFileSystemProxy.hadoopConfiguration(KERBEROS_CONFIG)));
+    // Each Hadoop property the settings come from, set to a variable that expands to kerberos.
+    for (String key :
+        new String[] {
+          HADOOP_SECURITY_AUTHENTICATION,
+          Constants.HADOOP_SECURITY_PRINCIPAL,
+          Constants.HADOOP_SECURITY_KEYTAB,
+          Constants.HADOOP_KRB5_CONF
+        }) {
+      Map<String, String> config =
+          ImmutableMap.<String, String>builder()
+              .putAll(KERBEROS_CONFIG)
+              .put(FileSystemProvider.GRAVITINO_BYPASS + "auth", "kerberos")
+              .put(FileSystemProvider.GRAVITINO_BYPASS + key, "${auth}")
+              .build();
+      assertTrue(
+          HDFSFileSystemProxy.loginSettingsExpandVariables(
+              HDFSFileSystemProxy.hadoopConfiguration(config)),
+          key);
+    }
+
+    // A variable that expands to another spelling of kerberos is still seen, though the value is
+    // normalized for the login.
+    Map<String, String> upperCase =
+        ImmutableMap.<String, String>builder()
+            .putAll(KERBEROS_CONFIG)
+            .put(FileSystemProvider.GRAVITINO_BYPASS + "auth", "KERBEROS")
+            .put(FileSystemProvider.GRAVITINO_BYPASS + HADOOP_SECURITY_AUTHENTICATION, "${auth}")
+            .build();
+    Configuration normalized = HDFSFileSystemProxy.hadoopConfiguration(upperCase);
+    assertTrue(HDFSFileSystemProxy.loginSettingsExpandVariables(normalized));
+    assertEquals("kerberos", normalized.get(HADOOP_SECURITY_AUTHENTICATION));
+
+    // A variable in a config.resources file counts too.
+    File resource = new File(resourceDir, "login-site.xml");
+    Files.write(
+        resource.toPath(),
+        ("<configuration><property><name>"
+                + Constants.HADOOP_SECURITY_PRINCIPAL
+                + "</name><value>svc@${realm}</value></property></configuration>")
+            .getBytes(StandardCharsets.UTF_8));
+    Map<String, String> fromResource =
+        ImmutableMap.of(
+            AuthenticationConfig.AUTH_TYPE_KEY,
+            "kerberos",
+            Constants.CONFIG_RESOURCES,
+            resource.getAbsolutePath());
+    assertTrue(
+        HDFSFileSystemProxy.loginSettingsExpandVariables(
+            HDFSFileSystemProxy.hadoopConfiguration(fromResource)));
+  }
+
   // A keytab with one AES-128 key of the given version for test@EXAMPLE.COM.
   private static void writeKeytab(File file, int version) throws IOException {
     ByteArrayOutputStream entry = new ByteArrayOutputStream();

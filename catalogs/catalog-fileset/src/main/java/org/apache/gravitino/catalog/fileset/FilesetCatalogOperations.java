@@ -31,7 +31,7 @@ import static org.apache.gravitino.file.Fileset.PROPERTY_SCHEMA_PLACEHOLDER;
 import static org.apache.gravitino.metrics.MetricNames.FILESYSTEM_CACHE;
 
 import com.codahale.metrics.caffeine.MetricsStatsCounter;
-import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.AsyncCache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Scheduler;
 import com.google.common.annotations.VisibleForTesting;
@@ -56,22 +56,26 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
+import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -141,11 +145,13 @@ import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.gravitino.utils.RenameUtils;
+import org.apache.gravitino.utils.SharedCloseExecutor;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.RemoteIterator;
+import org.apache.hadoop.util.ShutdownHookManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -190,29 +196,39 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
   // TODO: Move the file system cache to the module of hadoop-common and reuse it in the
   // BaseGVFSOperations
-  @VisibleForTesting Cache<FileSystemCacheKey, FileSystem> fileSystemCache;
+  @VisibleForTesting AsyncCache<FileSystemCacheKey, FileSystem> fileSystemCache;
 
-  // Resolving the HDFS login settings parses XML, so the settings are cached by the whole
-  // configuration. Like the file systems, they expire an hour after their last use, so a lookup
-  // whose file system is cached does not read the config.resources files again, up to 1000
-  // configurations. A file system created under cached settings reads them to check those settings
-  // before it logs in. The keys may hold resolved secrets, so expired ones are removed on a
-  // schedule rather than at the next lookup.
-  // TODO: Share the settings across filesets that resolve to the same login, instead of caching one
-  // entry per fileset configuration, see #15669.
+  // Resolving the HDFS login settings parses XML, so the settings are cached and expire an hour
+  // after their last use, up to 1000 entries. Configurations that differ only in their fileset
+  // identifier share one entry here when no login Hadoop property expands variables; otherwise an
+  // empty entry sends lookups to hdfsLoginSettingsCache below.
   @VisibleForTesting
-  final Cache<Map<String, String>, HdfsLogin> hdfsLoginSettingsCache =
+  final AsyncCache<ConfKey, Optional<HdfsLogin>> sharedHdfsLoginSettingsCache =
       Caffeine.newBuilder()
           .maximumSize(1000)
           .expireAfterAccess(1, TimeUnit.HOURS)
           .scheduler(Scheduler.systemScheduler())
-          .build();
+          .buildAsync();
 
-  // Concurrent misses for the same configuration share one in-flight resolution. Entries are
-  // removed when the resolution finishes, fails, or loses its last waiter.
+  // Per-configuration fallback for HDFS login settings when Hadoop variable expansion is used.
+  // The keys may hold resolved secrets, so expired ones are removed on a schedule.
   @VisibleForTesting
-  final ConcurrentMap<Map<String, String>, InFlightHdfsLogin> inFlightHdfsLoginResolutions =
-      new ConcurrentHashMap<>();
+  final AsyncCache<ConfKey, HdfsLogin> hdfsLoginSettingsCache =
+      Caffeine.newBuilder()
+          .maximumSize(1000)
+          .expireAfterAccess(1, TimeUnit.HOURS)
+          .scheduler(Scheduler.systemScheduler())
+          .buildAsync();
+
+  @VisibleForTesting final Set<Thread> runningWorkers = ConcurrentHashMap.newKeySet();
+
+  private final Set<TimedTask<?>> activeTasks = ConcurrentHashMap.newKeySet();
+
+  private final AtomicBoolean closed = new AtomicBoolean();
+
+  private final AtomicBoolean closedFileSystems = new AtomicBoolean();
+
+  @VisibleForTesting Executor resultCloser = SharedCloseExecutor.executor();
 
   @VisibleForTesting
   final ThreadPoolExecutor fileSystemExecutor =
@@ -229,6 +245,16 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           new ThreadPoolExecutor.AbortPolicy()) {
         {
           allowCoreThreadTimeOut(true);
+        }
+
+        @Override
+        protected void beforeExecute(Thread thread, Runnable task) {
+          startTask(thread);
+        }
+
+        @Override
+        protected void afterExecute(Runnable task, Throwable failure) {
+          runningWorkers.remove(Thread.currentThread());
         }
       };
 
@@ -249,6 +275,16 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           new ThreadPoolExecutor.AbortPolicy()) {
         {
           allowCoreThreadTimeOut(true);
+        }
+
+        @Override
+        protected void beforeExecute(Thread thread, Runnable task) {
+          startTask(thread);
+        }
+
+        @Override
+        protected void afterExecute(Runnable task, Throwable failure) {
+          runningWorkers.remove(Thread.currentThread());
         }
       };
 
@@ -325,14 +361,23 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     final Map<String, String> settings;
     // The settings serialized once, to build the authority of a cache key on every lookup.
     final String encodedSettings;
+    final boolean expandsVariables;
     // Ensures concurrent callers that share one resolution never hand the same mutable
     // Configuration instance to two concurrent FileSystem creations.
     private final AtomicBoolean configurationTaken = new AtomicBoolean();
 
     HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings) {
+      this(configuration, settings, false);
+    }
+
+    HdfsLogin(
+        @Nullable Configuration configuration,
+        Map<String, String> settings,
+        boolean expandsVariables) {
       this.configuration = configuration;
       this.settings = settings;
       this.encodedSettings = HDFSFileSystemProxy.encodeLoginSettings(settings);
+      this.expandsVariables = expandsVariables;
     }
 
     @Nullable
@@ -343,27 +388,320 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     }
   }
 
-  static final class InFlightHdfsLogin {
-    final CompletableFuture<HdfsLogin> result = new CompletableFuture<>();
-    final FutureTask<Void> task;
-    // Updated only inside inFlightHdfsLoginResolutions computations for this key.
-    @VisibleForTesting final AtomicInteger waiters = new AtomicInteger(1);
+  /**
+   * Key for the HDFS login-settings caches, optionally ignoring {@link StringIdentifier#ID_KEY} so
+   * filesets differing only in identifier share one resolved entry.
+   */
+  static final class ConfKey {
+    final Map<String, String> conf;
+    private final boolean withoutIdentifier;
+    private final int hashCode;
 
-    InFlightHdfsLogin(
-        Map<String, String> conf,
-        ConcurrentMap<Map<String, String>, InFlightHdfsLogin> inFlightMap,
-        Consumer<InFlightHdfsLogin> resolver) {
-      this.task =
-          new FutureTask<Void>(() -> resolver.accept(this), null) {
-            @Override
-            protected void done() {
-              if (isCancelled()) {
-                inFlightMap.computeIfPresent(
-                    conf, (key, current) -> current == InFlightHdfsLogin.this ? null : current);
-                result.completeExceptionally(new CancellationException());
-              }
+    private ConfKey(Map<String, String> conf, boolean withoutIdentifier) {
+      this.conf = conf;
+      this.withoutIdentifier = withoutIdentifier;
+      int hash = conf.hashCode();
+      if (withoutIdentifier && conf.containsKey(StringIdentifier.ID_KEY)) {
+        // The hash code of a map is the sum of those of its entries.
+        hash -=
+            StringIdentifier.ID_KEY.hashCode()
+                ^ Objects.hashCode(conf.get(StringIdentifier.ID_KEY));
+      }
+      this.hashCode = hash;
+    }
+
+    static ConfKey of(Map<String, String> conf) {
+      return new ConfKey(conf, false);
+    }
+
+    static ConfKey withoutIdentifier(Map<String, String> conf) {
+      return new ConfKey(conf, true);
+    }
+
+    ConfKey copy() {
+      return new ConfKey(Collections.unmodifiableMap(new HashMap<>(conf)), withoutIdentifier);
+    }
+
+    private boolean ignores(String key) {
+      return withoutIdentifier && StringIdentifier.ID_KEY.equals(key);
+    }
+
+    private int size() {
+      return withoutIdentifier && conf.containsKey(StringIdentifier.ID_KEY)
+          ? conf.size() - 1
+          : conf.size();
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (!(o instanceof ConfKey)) {
+        return false;
+      }
+      ConfKey that = (ConfKey) o;
+      if (withoutIdentifier != that.withoutIdentifier
+          || hashCode != that.hashCode
+          || size() != that.size()) {
+        return false;
+      }
+      for (Map.Entry<String, String> entry : conf.entrySet()) {
+        if (ignores(entry.getKey())) {
+          continue;
+        }
+        String value = that.conf.get(entry.getKey());
+        if (!Objects.equals(entry.getValue(), value)
+            || (value == null && !that.conf.containsKey(entry.getKey()))) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    @Override
+    public int hashCode() {
+      return hashCode;
+    }
+  }
+
+  /**
+   * The result of a task on a pool, which fails at a deadline. Caffeine logs every entry whose load
+   * fails with an exception other than a timeout, so a task that fails completes with null, which
+   * removes an entry silently, and keeps its failure here.
+   */
+  static class TimedTask<T> extends CompletableFuture<T> {
+    private final long deadlineNanos;
+    @Nullable private volatile Throwable failure;
+
+    private TimedTask(long deadlineNanos) {
+      this.deadlineNanos = deadlineNanos;
+    }
+
+    static <T> TimedTask<T> start(
+        ExecutorService executor,
+        ScheduledExecutorService timer,
+        Executor closer,
+        Callable<T> task,
+        long deadlineNanos) {
+      return start(executor, timer, closer, null, () -> false, task, deadlineNanos);
+    }
+
+    // When the deadline passes first, the task leaves the queue or is interrupted off-thread, and
+    // any late result is closed. Uses the catalog's own timer so CompletableFuture's JVM-wide
+    // delay scheduler is not started with the catalog class loader.
+    static <T> TimedTask<T> start(
+        ExecutorService executor,
+        @Nullable ScheduledExecutorService timer,
+        Executor closer,
+        @Nullable Set<TimedTask<?>> activeTasks,
+        BooleanSupplier isClosed,
+        Callable<T> task,
+        long deadlineNanos) {
+      TimedTask<T> timed = new TimedTask<>(deadlineNanos);
+      if (activeTasks != null) {
+        activeTasks.add(timed);
+        if (isClosed.getAsBoolean()) {
+          activeTasks.remove(timed);
+          throw new RejectedExecutionException("The fileset catalog is closed");
+        }
+      }
+      long timeoutNanos = deadlineNanos - System.nanoTime();
+      if (timeoutNanos <= 0) {
+        if (activeTasks != null) {
+          activeTasks.remove(timed);
+        }
+        // The caller has no time left, so it starts no task that it would not wait for.
+        timed.completeExceptionally(new TimeoutException());
+        return timed;
+      }
+      // Timed before it is submitted, so that a call made after close() has stopped the timer
+      // submits no task.
+      ScheduledFuture<?> timeout = null;
+      if (timer != null) {
+        try {
+          timeout =
+              timer.schedule(
+                  () -> timed.completeExceptionally(new TimeoutException()),
+                  timeoutNanos,
+                  TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException | Error e) {
+          if (activeTasks != null) {
+            activeTasks.remove(timed);
+          }
+          timed.completeExceptionally(e);
+          throw e;
+        }
+      }
+      Future<?> running;
+      try {
+        running =
+            executor.submit(
+                () -> {
+                  T result;
+                  try {
+                    result = task.call();
+                  } catch (Throwable t) {
+                    timed.failure = t;
+                    timed.complete(null);
+                    return;
+                  }
+                  // close() may have interrupted this thread, and completing runs stages that
+                  // close the result after close().
+                  Thread.interrupted();
+                  if (isClosed.getAsBoolean()) {
+                    timed.completeExceptionally(
+                        new RejectedExecutionException("The fileset catalog is closed"));
+                    SharedCloseExecutor.closeLater(closer, result);
+                  } else if (!timed.complete(result)) {
+                    SharedCloseExecutor.closeLater(closer, result);
+                  }
+                });
+      } catch (RejectedExecutionException | Error e) {
+        if (activeTasks != null) {
+          activeTasks.remove(timed);
+        }
+        // An Error may come after the pool queued the task, which then closes its result once it
+        // returns.
+        timed.completeExceptionally(e);
+        if (timeout != null) {
+          timeout.cancel(false);
+        }
+        throw e;
+      }
+      ScheduledFuture<?> scheduledTimeout = timeout;
+      timed.whenComplete(
+          (result, e) -> {
+            if (activeTasks != null) {
+              activeTasks.remove(timed);
+            }
+            if (scheduledTimeout != null) {
+              scheduledTimeout.cancel(false);
+            }
+            if (e == null) {
+              return;
+            }
+            // A task that has not started leaves the queue, so that it takes no room from others.
+            if (executor instanceof ThreadPoolExecutor
+                && ((ThreadPoolExecutor) executor).getQueue().remove(running)) {
+              return;
+            }
+            // Interrupting a thread reading through an interruptible channel waits until the read
+            // returns, so neither the caller nor the timer does it.
+            startInterrupter("gravitino-fileset-task-canceller", () -> running.cancel(true));
+          });
+      return timed;
+    }
+
+    // Releasing the catalog class loader interrupts threads whose context class loader or Runnable
+    // belongs to it and waits up to 500 ms. Use a JDK FutureTask with a null context class loader.
+    static boolean startInterrupter(String name, Runnable interrupt) {
+      Runnable logged =
+          () -> {
+            try {
+              interrupt.run();
+            } catch (Throwable t) {
+              LOG.warn("Failed to interrupt in the thread {}", name, t);
             }
           };
+      try {
+        Thread thread = new Thread(new FutureTask<>(logged, null), name);
+        thread.setDaemon(true);
+        thread.setContextClassLoader(null);
+        thread.start();
+        return true;
+      } catch (Throwable t) {
+        LOG.warn("Failed to start the thread {}", name, t);
+        return false;
+      }
+    }
+
+    // Waits for the result until the deadline. A task that failed at the deadline of the caller
+    // that started it fails with a timeout here too.
+    @Nullable
+    static <T> T await(CompletableFuture<T> future, LongSupplier deadlineNanos)
+        throws InterruptedException, ExecutionException, TimeoutException {
+      T result;
+      if (future.isDone() && !future.isCompletedExceptionally()) {
+        result = future.join();
+      } else {
+        long deadline = deadlineNanos.getAsLong();
+        try {
+          result = future.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+          // The task is due too when this caller started it. Failing it now closes a late result
+          // instead of caching it.
+          if (future instanceof TimedTask && ((TimedTask<?>) future).deadlineNanos == deadline) {
+            future.completeExceptionally(new TimeoutException());
+          }
+          throw e;
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw e;
+        } catch (ExecutionException e) {
+          if (e.getCause() instanceof TimeoutException) {
+            throw (TimeoutException) e.getCause();
+          }
+          if (e.getCause() instanceof RejectedExecutionException) {
+            throw (RejectedExecutionException) e.getCause();
+          }
+          throw e;
+        }
+      }
+      Throwable failure = future instanceof TimedTask ? ((TimedTask<?>) future).failure : null;
+      if (failure != null) {
+        throw new ExecutionException(failure);
+      }
+      return result;
+    }
+
+    @Nullable
+    static <K, V> V awaitEntry(
+        AsyncCache<K, V> cache,
+        K key,
+        BiFunction<? super K, Executor, CompletableFuture<V>> load,
+        LongSupplier deadlineNanos)
+        throws InterruptedException, ExecutionException, TimeoutException {
+      return awaitEntry(cache, key, null, load, deadlineNanos);
+    }
+
+    // Gets the entry, loading it on a miss, and waits until the caller's deadline. Retries when a
+    // shared load fails at an earlier caller's deadline or fails for another caller's config.
+    @Nullable
+    static <K, V> V awaitEntry(
+        AsyncCache<K, V> cache,
+        K key,
+        @Nullable Supplier<K> storedKey,
+        BiFunction<? super K, Executor, CompletableFuture<V>> load,
+        LongSupplier deadlineNanos)
+        throws InterruptedException, ExecutionException, TimeoutException {
+      while (true) {
+        AtomicBoolean started = new AtomicBoolean();
+        CompletableFuture<V> entry = storedKey == null ? null : cache.getIfPresent(key);
+        if (entry == null) {
+          entry =
+              cache.get(
+                  storedKey == null ? key : storedKey.get(),
+                  (k, executor) -> {
+                    started.set(true);
+                    return load.apply(k, executor);
+                  });
+        }
+        try {
+          return await(entry, deadlineNanos);
+        } catch (TimeoutException e) {
+          if (!entry.isCompletedExceptionally()
+              || deadlineNanos.getAsLong() - System.nanoTime() <= 0) {
+            throw e;
+          }
+        } catch (ExecutionException e) {
+          if (started.get() || deadlineNanos.getAsLong() - System.nanoTime() <= 0) {
+            throw e;
+          }
+        }
+        // Caffeine removes a failed entry once it completes, maybe after this caller wakes up.
+        cache.asMap().remove(key, entry);
+      }
     }
   }
 
@@ -407,6 +745,13 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     }
 
     if (!disableFSOps) {
+      // Hadoop adds its shutdown hook on the thread that first uses it, with that thread's context
+      // class loader, by which the class loader cleaner removes it on release.
+      if (Thread.currentThread().getContextClassLoader()
+          == ShutdownHookManager.class.getClassLoader()) {
+        ShutdownHookManager.get();
+      }
+
       this.fileSystemProvidersMap =
           ImmutableMap.<String, FileSystemProvider>builder()
               .putAll(FileSystemUtils.getFileSystemProviders())
@@ -428,6 +773,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                   .setDaemon(true)
                   .setNameFormat("file-system-cache-for-fileset" + "-%d")
                   .build());
+      // It also times the tasks on the pools, whose timeouts are cancelled once they complete.
+      scheduler.setRemoveOnCancelPolicy(true);
 
       Caffeine<Object, Object> cacheBuilder =
           Caffeine.newBuilder()
@@ -444,10 +791,14 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                         cacheKey == null ? null : withoutLoginSettings(cacheKey.authority),
                         cacheKey == null ? null : cacheKey.currentUser,
                         cause);
+                    if (value == null) {
+                      return;
+                    }
+                    // Runs in a stage that nothing reads, so a failure is only logged here.
                     try {
                       ((FileSystem) value).close();
-                    } catch (IOException e) {
-                      LOG.warn("Failed to close FileSystem instance in cache", e);
+                    } catch (Throwable t) {
+                      LOG.warn("Failed to close FileSystem instance in cache", t);
                     }
                   })
               .scheduler(Scheduler.forScheduledExecutorService(scheduler));
@@ -459,7 +810,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                 new MetricsStatsCounter(
                     catalogMetricsSource.getMetricRegistry(), FILESYSTEM_CACHE));
       }
-      this.fileSystemCache = cacheBuilder.build();
+      this.fileSystemCache = cacheBuilder.buildAsync();
     }
 
     try {
@@ -1158,41 +1509,82 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
   @Override
   public void close() throws IOException {
-    // do nothing
+    closed.set(true);
     if (scheduler != null) {
       scheduler.shutdownNow();
     }
 
-    if (!fileSystemExecutor.isShutdown()) {
-      cancel(fileSystemExecutor.shutdownNow());
+    // Interrupting a thread reading through an interruptible channel waits until the read returns,
+    // so running workers are interrupted off-thread while queued tasks fail waiting callers now.
+    fileSystemExecutor.shutdown();
+    loginSettingsExecutor.shutdown();
+    for (TimedTask<?> task : activeTasks) {
+      task.completeExceptionally(new RejectedExecutionException("The fileset catalog is closed"));
     }
-    if (!loginSettingsExecutor.isShutdown()) {
-      cancel(loginSettingsExecutor.shutdownNow());
+    fileSystemExecutor.getQueue().clear();
+    loginSettingsExecutor.getQueue().clear();
+    for (Thread worker : runningWorkers) {
+      releaseFromCatalog(worker);
+      TimedTask.startInterrupter("gravitino-fileset-close-interrupter", worker::interrupt);
     }
-    // The keys hold merged configurations, which may carry resolved secrets. Cleared after the pool
-    // is shut down: runHdfsLoginResolution skips or removes what it puts once it sees the pool shut
-    // down.
-    hdfsLoginSettingsCache.invalidateAll();
 
-    if (fileSystemCache != null) {
+    if (fileSystemCache != null && closedFileSystems.compareAndSet(false, true)) {
+      // Also closes file systems still being created if any completed right before close().
       fileSystemCache
           .asMap()
+          .values()
           .forEach(
-              (k, v) -> {
-                try {
-                  v.close();
-                } catch (IOException | RuntimeException e) {
-                  // Goes on with the others, which would otherwise keep their logins open.
-                  LOG.warn("Failed to close FileSystem instance in cache", e);
+              entry -> {
+                if (entry.isDone()) {
+                  if (!entry.isCompletedExceptionally()) {
+                    FileSystem fs = entry.getNow(null);
+                    if (fs != null) {
+                      try {
+                        fs.close();
+                      } catch (IOException | RuntimeException e) {
+                        // Goes on with the others, which would otherwise keep their logins open.
+                        LOG.warn("Failed to close FileSystem instance in cache", e);
+                      }
+                    }
+                  }
+                } else {
+                  entry.thenAccept(
+                      fs -> {
+                        if (fs != null) {
+                          SharedCloseExecutor.closeLater(resultCloser, fs);
+                        }
+                      });
                 }
               });
-      fileSystemCache.cleanUp();
+      fileSystemCache.synchronous().cleanUp();
     }
+    // The keys hold merged configurations, which may carry resolved secrets.
+    sharedHdfsLoginSettingsCache.synchronous().invalidateAll();
+    hdfsLoginSettingsCache.synchronous().invalidateAll();
 
     // Metrics System could be null in UT.
     MetricsSystem metricsSystem = GravitinoEnv.getInstance().metricsSystem();
     if (metricsSystem != null) {
       metricsSystem.unregister(catalogMetricsSource);
+    }
+  }
+
+  // Either close() sees the thread among the running workers, or the thread sees closed.
+  private void startTask(Thread thread) {
+    runningWorkers.add(thread);
+    if (closed.get()) {
+      releaseFromCatalog(thread);
+      // Interrupting itself waits for no read.
+      thread.interrupt();
+    }
+  }
+
+  // Releasing the catalog class loader interrupts threads whose context class loader is the
+  // catalog's. A child loader is not matched while still finding the same classes and services.
+  private static void releaseFromCatalog(Thread worker) {
+    ClassLoader loader = worker.getContextClassLoader();
+    if (loader != null) {
+      worker.setContextClassLoader(new ClassLoader(loader) {});
     }
   }
 
@@ -1611,6 +2003,9 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     // provider of the file system that is used, whatever it is.
     FileSystemProvider provider =
         scheme != null ? fileSystemProvidersMap.get(scheme) : defaultFileSystemProvider;
+    // Resolving the settings and creating the file system share one connection timeout, decoded
+    // only on a miss so cached lookups do not parse the timeout property.
+    LongSupplier deadlineNanos = lazyDeadlineNanos(conf);
     // Only an HDFS file system logs in with the settings of the configuration, see
     // createFileSystem.
     // TODO: Let a FileSystemProvider tell whether it logs in with settings of the configuration,
@@ -1621,22 +2016,23 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       // HDFSFileSystemProxy#loginSettingsToAuthority.
       String authority =
           HDFSFileSystemProxy.loginSettingsToAuthority(fullAuthority(provider, path, conf), "");
-      return cachedFileSystem(path, conf, new FileSystemCacheKey(scheme, authority), null);
+      return cachedFileSystem(
+          path, conf, new FileSystemCacheKey(scheme, authority), null, deadlineNanos);
     }
 
     // A file system is cached only under the settings of the configuration it is created with.
-    HdfsLogin login = hdfsLoginSettings(path, conf);
+    HdfsLogin login = hdfsLoginSettings(path, conf, deadlineNanos);
     FileSystem fs =
-        cachedFileSystem(path, conf, hdfsCacheKey(scheme, provider, path, login), login);
+        cachedFileSystem(
+            path, conf, hdfsCacheKey(scheme, provider, path, login), login, deadlineNanos);
     if (fs == null) {
       // The config.resources files no longer resolve to these settings. Newer settings that
       // another lookup cached meanwhile are kept.
-      Map<String, String> stale = login.settings;
-      hdfsLoginSettingsCache
-          .asMap()
-          .computeIfPresent(conf, (k, cached) -> cached.settings.equals(stale) ? null : cached);
-      login = hdfsLoginSettings(path, conf);
-      fs = cachedFileSystem(path, conf, hdfsCacheKey(scheme, provider, path, login), login);
+      removeIfLoginSettingsMatch(conf, login.settings);
+      login = hdfsLoginSettings(path, conf, deadlineNanos);
+      fs =
+          cachedFileSystem(
+              path, conf, hdfsCacheKey(scheme, provider, path, login), login, deadlineNanos);
     }
     if (fs == null) {
       throw new GravitinoRuntimeException(
@@ -1645,6 +2041,52 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           path);
     }
     return fs;
+  }
+
+  private LongSupplier lazyDeadlineNanos(Map<String, String> conf) {
+    return new LongSupplier() {
+      private boolean computed;
+      private long deadlineNanos;
+
+      @Override
+      public long getAsLong() {
+        if (!computed) {
+          deadlineNanos =
+              System.nanoTime() + TimeUnit.SECONDS.toNanos(connectionTimeoutSeconds(conf));
+          computed = true;
+        }
+        return deadlineNanos;
+      }
+    };
+  }
+
+  private void removeIfLoginSettingsMatch(Map<String, String> conf, Map<String, String> stale) {
+    sharedHdfsLoginSettingsCache
+        .asMap()
+        .computeIfPresent(
+            ConfKey.withoutIdentifier(conf),
+            (key, future) -> {
+              if (future.isDone() && !future.isCompletedExceptionally()) {
+                Optional<HdfsLogin> cached = future.getNow(null);
+                if (cached != null && cached.isPresent() && cached.get().settings.equals(stale)) {
+                  return null;
+                }
+              }
+              return future;
+            });
+    hdfsLoginSettingsCache
+        .asMap()
+        .computeIfPresent(
+            ConfKey.of(conf),
+            (key, future) -> {
+              if (future.isDone() && !future.isCompletedExceptionally()) {
+                HdfsLogin cached = future.getNow(null);
+                if (cached != null && cached.settings.equals(stale)) {
+                  return null;
+                }
+              }
+              return future;
+            });
   }
 
   private static String fullAuthority(
@@ -1675,173 +2117,138 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   // login. A null result caches nothing; the cache statistics count it as a failed load.
   @Nullable
   private FileSystem cachedFileSystem(
-      Path path, Map<String, String> conf, FileSystemCacheKey key, @Nullable HdfsLogin login) {
-    return fileSystemCache.get(
-        key,
-        cacheKey -> {
-          fileSystemProvider(path);
-          try {
-            // Create the file system for the user it is cached under, within the connection
-            // timeout as before.
-            return executeFileSystemTask(
+      Path path,
+      Map<String, String> conf,
+      FileSystemCacheKey key,
+      @Nullable HdfsLogin login,
+      LongSupplier deadlineNanos) {
+    if (closed.get()) {
+      throw new GravitinoRuntimeException(
+          fileSystemFailure(
+              path, conf, new RejectedExecutionException("The fileset catalog is closed")),
+          "Failed to get FileSystem for fileset: path: %s",
+          path);
+    }
+    try {
+      return TimedTask.awaitEntry(
+          fileSystemCache,
+          key,
+          (cacheKey, executor) -> {
+            fileSystemProvider(path);
+            // The creation may outlive this caller, whose configuration is not copied on a hit.
+            Map<String, String> keptConf = new HashMap<>(conf);
+            // Create the file system for the user it is cached under.
+            return startTimedTask(
                 fileSystemExecutor,
-                () -> createFileSystemIfLoginMatches(path, conf, cacheKey.currentUser, login),
-                connectionTimeoutSeconds(conf));
-          } catch (TimeoutException
-              | InterruptedException
-              | RejectedExecutionException
-              | ExecutionException e) {
-            throw new GravitinoRuntimeException(
-                fileSystemFailure(path, conf, e),
-                "Failed to get FileSystem for fileset: path: %s",
-                path);
-          }
-        });
+                () -> {
+                  FileSystem fs =
+                      createFileSystemIfLoginMatches(path, keptConf, cacheKey.currentUser, login);
+                  if (fs != null && closed.get()) {
+                    SharedCloseExecutor.closeLater(resultCloser, fs);
+                    throw new IOException("The fileset catalog is closed");
+                  }
+                  return fs;
+                },
+                deadlineNanos.getAsLong());
+          },
+          deadlineNanos);
+    } catch (TimeoutException
+        | InterruptedException
+        | RejectedExecutionException
+        | ExecutionException e) {
+      throw new GravitinoRuntimeException(
+          fileSystemFailure(path, conf, e), "Failed to get FileSystem for fileset: path: %s", path);
+    }
   }
 
-  // Reading the config.resources files may hang, so on a miss the settings are resolved on a pool
-  // within the connection timeout, outside the cache, whose loads hold a lock that lookups of other
-  // configurations may wait on. Concurrent misses for the same configuration share one in-flight
-  // resolution.
-  private HdfsLogin hdfsLoginSettings(Path path, Map<String, String> conf) {
-    // A hit uses the caller's map as it is. A miss resolves a copy, which it keeps as the cache
-    // key.
-    HdfsLogin cached = hdfsLoginSettingsCache.getIfPresent(conf);
-    if (cached != null) {
-      return cached;
-    }
-    int timeoutSeconds = connectionTimeoutSeconds(conf);
-    if (timeoutSeconds <= 0) {
-      // Waiting would time out at once, and the task could start with nobody to take its result.
-      throw loginSettingsTimeout(path, timeoutSeconds, new TimeoutException());
-    }
-    Map<String, String> keptConf = Collections.unmodifiableMap(new HashMap<>(conf));
-    AtomicReference<HdfsLogin> hit = new AtomicReference<>();
-    AtomicBoolean owner = new AtomicBoolean();
-    InFlightHdfsLogin inFlight =
-        inFlightHdfsLoginResolutions.compute(
-            keptConf,
-            (key, current) -> {
-              if (current != null) {
-                current.waiters.incrementAndGet();
-                return current;
+  private HdfsLogin hdfsLoginSettings(
+      Path path, Map<String, String> conf, LongSupplier deadlineNanos) {
+    // Holds the freshly resolved HdfsLogin (with its Configuration) only for the caller that
+    // started the load, so the AsyncCache never retains Configuration instances.
+    AtomicReference<HdfsLogin> fresh = new AtomicReference<>();
+    Optional<HdfsLogin> shared =
+        awaitLoginSettings(
+            path,
+            conf,
+            sharedHdfsLoginSettingsCache,
+            ConfKey.withoutIdentifier(conf),
+            keptConf -> {
+              HdfsLogin login = resolveHdfsLogin(keptConf);
+              fresh.set(login);
+              if (login.expandsVariables) {
+                return Optional.empty();
               }
-              HdfsLogin existing = hdfsLoginSettingsCache.getIfPresent(key);
-              if (existing != null) {
-                hit.set(existing);
-                return null;
-              }
-              owner.set(true);
-              return new InFlightHdfsLogin(
-                  key,
-                  inFlightHdfsLoginResolutions,
-                  resolution -> runHdfsLoginResolution(key, resolution));
-            });
-    if (hit.get() != null) {
-      return hit.get();
+              return Optional.of(new HdfsLogin(null, login.settings, false));
+            },
+            deadlineNanos);
+    if (shared.isPresent()) {
+      return fresh.get() != null ? fresh.get() : shared.get();
     }
-    if (owner.get()) {
-      try {
-        loginSettingsExecutor.execute(inFlight.task);
-      } catch (Throwable t) {
-        inFlightHdfsLoginResolutions.computeIfPresent(
-            keptConf, (key, current) -> current == inFlight ? null : current);
-        inFlight.result.completeExceptionally(t);
-        if (t instanceof RejectedExecutionException) {
-          throw loginSettingsRejected(path, (RejectedExecutionException) t);
-        }
-        throw t;
-      }
+    if (fresh.get() != null) {
+      return fresh.get();
     }
-    boolean completedNormally = false;
+    HdfsLogin cached =
+        awaitLoginSettings(
+            path,
+            conf,
+            hdfsLoginSettingsCache,
+            ConfKey.of(conf),
+            keptConf -> {
+              HdfsLogin login = resolveHdfsLogin(keptConf);
+              fresh.set(login);
+              return new HdfsLogin(null, login.settings, login.expandsVariables);
+            },
+            deadlineNanos);
+    return fresh.get() != null ? fresh.get() : cached;
+  }
+
+  // Reading the config.resources files may hang, so the login is resolved on a pool under the
+  // deadline. Concurrent misses for the same key share one in-flight TimedTask.
+  private <T> T awaitLoginSettings(
+      Path path,
+      Map<String, String> conf,
+      AsyncCache<ConfKey, T> cache,
+      ConfKey key,
+      Function<Map<String, String>, T> resolve,
+      LongSupplier deadlineNanos) {
+    if (closed.get()) {
+      throw loginSettingsRejected(
+          path, new RejectedExecutionException("The fileset catalog is closed"));
+    }
     try {
-      HdfsLogin login = inFlight.result.get(timeoutSeconds, TimeUnit.SECONDS);
-      completedNormally = true;
-      return login;
+      // The load resolves a copy of the configuration, never the caller's map.
+      return TimedTask.awaitEntry(
+          cache,
+          key,
+          key::copy,
+          (keptKey, executor) ->
+              startTimedTask(
+                  loginSettingsExecutor,
+                  () -> resolve.apply(keptKey.conf),
+                  deadlineNanos.getAsLong()),
+          deadlineNanos);
+    } catch (RejectedExecutionException e) {
+      throw loginSettingsRejected(path, e);
     } catch (TimeoutException e) {
-      throw loginSettingsTimeout(path, timeoutSeconds, e);
+      throw loginSettingsTimeout(path, connectionTimeoutSeconds(conf), e);
     } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
       throw ExceptionMessages.wrap(
           "Interrupted when resolving the login settings for path: " + path, e);
-    } catch (CancellationException e) {
-      // close() dropped the task before it started.
-      throw loginSettingsRejected(
-          path, new RejectedExecutionException("The fileset catalog is closed", e));
     } catch (ExecutionException e) {
       Throwable cause = e.getCause();
-      if (cause instanceof CancellationException) {
-        cause = new RejectedExecutionException("The fileset catalog is closed", cause);
-      }
       if (cause instanceof RejectedExecutionException) {
         throw loginSettingsRejected(path, (RejectedExecutionException) cause);
       }
+      // Other filesets may share the settings, so each caller reports its own path.
       throw new GravitinoRuntimeException(
           cause, "Failed to resolve the login settings for path: %s", path);
-    } finally {
-      if (!completedNormally) {
-        leaveInFlightHdfsLoginResolution(keptConf, inFlight);
-      }
-    }
-  }
-
-  private void runHdfsLoginResolution(Map<String, String> conf, InFlightHdfsLogin inFlight) {
-    try {
-      HdfsLogin login = resolveHdfsLogin(conf);
-      // Publish only while this resolution is still the active in-flight one. A timed-out or
-      // abandoned resolution was already removed from the map and must not overwrite newer
-      // settings (or repopulate an evicted or expired entry).
-      inFlightHdfsLoginResolutions.computeIfPresent(
-          conf,
-          (key, current) -> {
-            if (current != inFlight) {
-              return current;
-            }
-            if (!loginSettingsExecutor.isShutdown()) {
-              hdfsLoginSettingsCache.put(key, new HdfsLogin(null, login.settings));
-              if (loginSettingsExecutor.isShutdown()) {
-                // close() may have cleared the cache before this resolution cached its settings.
-                hdfsLoginSettingsCache.invalidate(key);
-              }
-            }
-            return null;
-          });
-      inFlight.result.complete(login);
-    } catch (Throwable t) {
-      inFlightHdfsLoginResolutions.computeIfPresent(
-          conf, (key, current) -> current == inFlight ? null : current);
-      inFlight.result.completeExceptionally(t);
-    }
-  }
-
-  private void leaveInFlightHdfsLoginResolution(
-      Map<String, String> conf, InFlightHdfsLogin inFlight) {
-    AtomicBoolean cancel = new AtomicBoolean();
-    inFlightHdfsLoginResolutions.computeIfPresent(
-        conf,
-        (key, current) -> {
-          if (current != inFlight) {
-            return current;
-          }
-          if (current.waiters.decrementAndGet() > 0) {
-            return current;
-          }
-          cancel.set(true);
-          return null;
-        });
-    if (cancel.get()) {
-      // The last waiter left, so cancel the task and remove it from the queue if it has not
-      // started. Removing the entry above already prevents a task that started from publishing
-      // stale settings after it finishes.
-      inFlight.task.cancel(true);
-      loginSettingsExecutor.remove(inFlight.task);
     }
   }
 
   private GravitinoRuntimeException loginSettingsRejected(Path path, RejectedExecutionException e) {
     return new GravitinoRuntimeException(
         e,
-        loginSettingsExecutor.isShutdown()
+        closed.get() || loginSettingsExecutor.isShutdown()
             ? "Failed to resolve the login settings for path: %s, the fileset catalog is closed"
             : "Failed to start resolving the login settings for path: %s, the queue is full",
         path);
@@ -1875,7 +2282,10 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     // Other settings in these files, such as HA name services, may decide which cluster is reached.
     // The same settings given as properties are not in the key, as before.
     settings.put(CONFIG_RESOURCES, conf.getOrDefault(CONFIG_RESOURCES, ""));
-    return new HdfsLogin(hadoopConf, Collections.unmodifiableMap(settings));
+    return new HdfsLogin(
+        hadoopConf,
+        Collections.unmodifiableMap(settings),
+        HDFSFileSystemProxy.loginSettingsExpandVariables(hadoopConf));
   }
 
   @VisibleForTesting
@@ -1895,10 +2305,21 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     // Read the user here: a pool thread keeps the Subject of the request that started it.
     String user = PrincipalUtils.getCurrentUserName();
     fileSystemProvider(path);
+    if (closed.get()) {
+      throw fileSystemFailure(
+          path, config, new RejectedExecutionException("The fileset catalog is closed"));
+    }
     try {
       return executeFileSystemTask(
           fileSystemExecutor,
-          () -> createFileSystemIfLoginMatches(path, config, user, null),
+          () -> {
+            FileSystem fs = createFileSystemIfLoginMatches(path, config, user, null);
+            if (fs != null && closed.get()) {
+              SharedCloseExecutor.closeLater(resultCloser, fs);
+              throw new IOException("The fileset catalog is closed");
+            }
+            return fs;
+          },
           connectionTimeoutSeconds(config));
     } catch (TimeoutException
         | InterruptedException
@@ -1961,8 +2382,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
             ? path.toUri().getScheme()
             : defaultFileSystemProvider.scheme();
     FileSystemProvider provider = fileSystemProvidersMap.get(scheme);
-    int timeoutSeconds = connectionTimeoutSeconds(config);
     if (e instanceof TimeoutException) {
+      int timeoutSeconds = connectionTimeoutSeconds(config);
       LOG.warn(
           "Timeout when getting FileSystem for path: {}, scheme: {}, provider: {} within {} seconds",
           path,
@@ -1992,7 +2413,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     }
     if (e instanceof RejectedExecutionException) {
       return new IOException(
-          fileSystemExecutor.isShutdown()
+          closed.get() || fileSystemExecutor.isShutdown()
               ? "Failed to get FileSystem for path: " + path + ", the fileset catalog is closed"
               : "Failed to start creating FileSystem for path: " + path + ", the queue is full",
           e);
@@ -2012,44 +2433,25 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                 conf, FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
   }
 
-  // The lookups waiting for queued tasks fail now, rather than when they time out.
-  private static void cancel(List<Runnable> queued) {
-    for (Runnable task : queued) {
-      if (task instanceof Future) {
-        ((Future<?>) task).cancel(false);
-      }
-    }
+  private <T> TimedTask<T> startTimedTask(
+      ExecutorService executor, Callable<T> task, long deadlineNanos) {
+    return TimedTask.start(
+        executor, scheduler, resultCloser, activeTasks, closed::get, task, deadlineNanos);
   }
 
   @Nullable
   private <T> T executeFileSystemTask(
-      ThreadPoolExecutor executor, Callable<T> task, int timeoutSeconds)
+      ExecutorService executor, Callable<T> task, int timeoutSeconds)
       throws InterruptedException, ExecutionException, TimeoutException {
-    if (timeoutSeconds <= 0) {
-      // Waiting would time out at once, and the task could start with nobody to take its result.
-      throw new TimeoutException();
-    }
-    Future<T> future;
+    long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+    TimedTask<T> timed = startTimedTask(executor, task, deadlineNanos);
     try {
-      future = executor.submit(task);
-    } catch (RejectedExecutionException e) {
-      if (executor.isShutdown()) {
-        throw new RejectedExecutionException("The fileset catalog is closed", e);
+      return TimedTask.await(timed, () -> deadlineNanos);
+    } catch (TimeoutException | InterruptedException e) {
+      // Nobody else waits for the result. A task that has just returned it hands it over here.
+      if (!timed.cancel(false) && !timed.isCompletedExceptionally()) {
+        SharedCloseExecutor.closeLater(resultCloser, timed.join());
       }
-      throw e;
-    }
-    try {
-      return future.get(timeoutSeconds, TimeUnit.SECONDS);
-    } catch (TimeoutException e) {
-      future.cancel(true);
-      // A task that has not started leaves the queue, so that it takes no place of another one.
-      executor.remove((Runnable) future);
-      throw e;
-    } catch (CancellationException e) {
-      // close() dropped the task before it started.
-      throw new RejectedExecutionException("The fileset catalog is closed", e);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
       throw e;
     }
   }
