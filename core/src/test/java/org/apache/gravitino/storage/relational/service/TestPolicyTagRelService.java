@@ -188,8 +188,7 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
     deleted = deleteError == null;
     bound = bindError == null;
     Assertions.assertTrue(
-        deleted ^ bound,
-        () -> "deleteError=" + deleteError + ", bindError=" + bindError);
+        deleted ^ bound, () -> "deleteError=" + deleteError + ", bindError=" + bindError);
     if (bound) {
       Assertions.assertInstanceOf(InUseException.class, deleteError);
     } else {
