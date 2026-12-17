@@ -57,7 +57,18 @@ To run one class or method, add `--tests` to its lane:
 
 If the class is not in that lane, Gradle fails with "No tests found for given includes".
 
-`coreMySQLTest` and `corePostgreSQLTest` run their test JVM with the system property `gravitino.test.db.disposableData=true`, so the MySQL and PostgreSQL containers keep their data in memory (`tmpfs`, 2 GB) and skip syncing commits to disk. No other task sets it. Other tasks run MySQL with the image's default settings and PostgreSQL with the Testcontainers module's default, `fsync=off`.
+`coreMySQLTest` and `corePostgreSQLTest` run their test JVM with the system property `gravitino.test.db.disposableData=true`, so the MySQL and PostgreSQL containers keep their data in memory (`tmpfs`, 2 GB) and skip syncing commits to disk. The backend lanes of other modules (see below) set it too; no other task does. Other tasks run MySQL with the image's default settings and PostgreSQL with the Testcontainers module's default, `fsync=off`.
+
+#### `TestJDBCBackend` tests outside core
+
+A module other than `core` can also have test classes that extend `TestJDBCBackend`, for example `plugins/maintenance` and `iceberg/iceberg-rest-server`. In such a module, `test` runs these classes on H2 only, so it starts no database container. Two more tasks run them on the other databases, like core's lanes:
+
+| Task | Runs | Database | Needs Docker |
+| --- | --- | --- | --- |
+| `./gradlew :<module>:backendMySQLTest -PskipDockerTests=false` | classes tagged for MySQL | MySQL | yes |
+| `./gradlew :<module>:backendPostgreSQLTest -PskipDockerTests=false` | classes tagged for PostgreSQL | PostgreSQL | yes |
+
+`build` does not run them. In CI, the `core-test (17, mysql)` and `core-test (17, postgresql)` checks run them for every such module. Gradle finds these modules by scanning the test sources that `test` runs for classes that extend `TestJDBCBackend`, directly or through an abstract base class. A class that carries a JUnit tag that `test` excludes is not counted.
 
 #### Database reuse and reset
 
