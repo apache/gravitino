@@ -39,6 +39,7 @@ public class ArticleRevisionResponse extends BaseResponse implements ArticleRevi
   private final ArticleDTO article;
 
   private final ArticleBodyDTO body;
+
   /**
    * Creates a revision response.
    *
@@ -72,11 +73,13 @@ public class ArticleRevisionResponse extends BaseResponse implements ArticleRevi
   public long revision() {
     return revision;
   }
+
   /** {@inheritDoc} */
   @Override
   public ArticleMetadata article() {
     return article;
   }
+
   /** {@inheritDoc} */
   @Override
   public ArticleBody body() {

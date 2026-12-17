@@ -49,6 +49,7 @@ public interface KnowledgeBaseArticleMapper {
           articleComment, synonyms, source_reference AS sourceReference, properties, revision,
           audit_info AS auditInfo
       """;
+
   /** Predicate for live rows in the selected metalake. */
   String LIVE = " FROM kb_article_meta WHERE metalake_id=#{metalakeId} AND deleted_at=0";
 

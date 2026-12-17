@@ -99,8 +99,8 @@ class TestGlossaryRelations extends TestJDBCBackend {
                   GlossaryTermMetaMapper.class,
                   query -> {
                     switch (query.getMethod().getName()) {
-                      case "idsByKeys" -> lookupSizes.add(
-                          query.<List<String>>getArgument(1).size());
+                      case "idsByKeys" ->
+                          lookupSizes.add(query.<List<String>>getArgument(1).size());
                       case "getIds" -> lookupSizes.add(1);
                       default -> {}
                     }
