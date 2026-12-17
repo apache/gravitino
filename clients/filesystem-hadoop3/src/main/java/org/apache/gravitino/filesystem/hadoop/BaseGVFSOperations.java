@@ -53,10 +53,15 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
@@ -72,8 +77,6 @@ import org.apache.gravitino.catalog.hadoop.fs.FileSystemProvider;
 import org.apache.gravitino.catalog.hadoop.fs.GravitinoFileSystemCredentialsProvider;
 import org.apache.gravitino.catalog.hadoop.fs.HDFSFileSystemProxy;
 import org.apache.gravitino.catalog.hadoop.fs.SupportsCredentialVending;
-import org.apache.gravitino.catalog.hadoop.fs.kerberos.AuthenticationConfig;
-import org.apache.gravitino.catalog.hadoop.fs.kerberos.KerberosConfig;
 import org.apache.gravitino.client.GravitinoClient;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.SupportsCredentials;
@@ -157,7 +160,12 @@ public abstract class BaseGVFSOperations implements Closeable {
   // cached by the whole merged properties and expire like the file systems. The keys may hold
   // secrets, so expired ones are removed on a schedule, timed by the same cleaner as the file
   // system cache.
-  private final Cache<Map<String, String>, Map<String, String>> hdfsLoginSettingsCache;
+  private final Cache<Map<String, String>, HdfsLogin> hdfsLoginSettingsCache;
+
+  // Concurrent misses for the same properties share one in-flight resolution so an older read
+  // cannot finish later and overwrite newer cached settings.
+  private final ConcurrentMap<Map<String, String>, CompletableFuture<HdfsLogin>>
+      inFlightHdfsLoginResolutions = new ConcurrentHashMap<>();
 
   private final ScheduledThreadPoolExecutor cacheCleaner =
       new ScheduledThreadPoolExecutor(1, newDaemonThreadFactory("gvfs-filesystem-cache-cleaner"));
@@ -193,25 +201,14 @@ public abstract class BaseGVFSOperations implements Closeable {
   private final ThreadLocal<OperationScope> currentScope = new ThreadLocal<>();
 
   /**
-   * A key class for caching FileSystem instances based on scheme, authority, user and, for HDFS,
-   * the login settings.
+   * A key class for caching FileSystem instances based on scheme, authority, and user. For HDFS,
+   * the authority also carries the encoded login settings and {@code config.resources} paths of the
+   * properties, see {@link HDFSFileSystemProxy#loginSettingsToAuthority}.
    */
   public static class FileSystemCacheKey {
     private final String scheme;
     private final String authority;
     private final UserGroupInformation ugi;
-    private final Map<String, String> loginSettings;
-
-    /**
-     * Constructor for FileSystemCacheKey with no login settings.
-     *
-     * @param scheme the scheme of the filesystem
-     * @param authority the authority of the filesystem
-     * @param ugi the user group information
-     */
-    FileSystemCacheKey(String scheme, String authority, UserGroupInformation ugi) {
-      this(scheme, authority, ugi, Collections.emptyMap());
-    }
 
     /**
      * Constructor for FileSystemCacheKey.
@@ -219,19 +216,11 @@ public abstract class BaseGVFSOperations implements Closeable {
      * @param scheme the scheme of the filesystem
      * @param authority the authority of the filesystem
      * @param ugi the user group information
-     * @param loginSettings the settings an HDFS file system logs in with, empty for other schemes;
-     *     must not change after the key is built
      */
-    FileSystemCacheKey(
-        String scheme,
-        String authority,
-        UserGroupInformation ugi,
-        Map<String, String> loginSettings) {
-      Preconditions.checkNotNull(loginSettings, "loginSettings");
+    FileSystemCacheKey(String scheme, String authority, UserGroupInformation ugi) {
       this.scheme = scheme;
       this.authority = authority;
       this.ugi = ugi;
-      this.loginSettings = loginSettings;
     }
 
     /**
@@ -261,45 +250,46 @@ public abstract class BaseGVFSOperations implements Closeable {
       return ugi;
     }
 
-    /**
-     * Get the settings the file system logs in with: for HDFS the authentication type,
-     * impersonation and config.resources paths, plus the Kerberos principal, keytab URI and
-     * krb5.conf with Kerberos authentication. Empty for other schemes.
-     *
-     * @return the login settings
-     */
-    public Map<String, String> loginSettings() {
-      return loginSettings;
-    }
-
     @Override
     public boolean equals(Object o) {
       if (!(o instanceof FileSystemCacheKey)) return false;
       FileSystemCacheKey that = (FileSystemCacheKey) o;
       return Objects.equals(scheme, that.scheme)
           && Objects.equals(authority, that.authority)
-          && Objects.equals(ugi, that.ugi)
-          && Objects.equals(loginSettings, that.loginSettings);
+          && Objects.equals(ugi, that.ugi);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(scheme, authority, ugi, loginSettings);
+      return Objects.hash(scheme, authority, ugi);
     }
   }
 
   /**
    * The login settings of HDFS properties and the Hadoop configuration they were resolved from,
-   * which a file system logs in with; no configuration for settings found in the cache.
+   * which at most one file system logs in with, or null for settings found in the cache.
    */
   @VisibleForTesting
   static class HdfsLogin {
     @Nullable final Configuration configuration;
     final Map<String, String> settings;
+    // The settings serialized once, to build the authority of a cache key on every lookup.
+    final String encodedSettings;
+    // Ensures concurrent callers that share one resolution never hand the same mutable
+    // Configuration instance to two concurrent FileSystem creations.
+    private final AtomicBoolean configurationTaken = new AtomicBoolean();
 
     HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings) {
       this.configuration = configuration;
       this.settings = settings;
+      this.encodedSettings = HDFSFileSystemProxy.encodeLoginSettings(settings);
+    }
+
+    @Nullable
+    Configuration takeConfiguration() {
+      return configuration != null && configurationTaken.compareAndSet(false, true)
+          ? configuration
+          : null;
     }
   }
 
@@ -990,7 +980,7 @@ public abstract class BaseGVFSOperations implements Closeable {
   }
 
   @VisibleForTesting
-  Cache<Map<String, String>, Map<String, String>> internalLoginSettingsCache() {
+  Cache<Map<String, String>, HdfsLogin> internalLoginSettingsCache() {
     return hdfsLoginSettingsCache;
   }
 
@@ -1044,7 +1034,6 @@ public abstract class BaseGVFSOperations implements Closeable {
         StringUtils.isNotBlank(scheme), "Scheme of the actual file location cannot be null.");
 
     FileSystemProvider provider = getFileSystemProviderByScheme(scheme);
-    String authority = provider.getFullAuthority(actualFilePath, allProperties);
     UserGroupInformation ugi;
     try {
       ugi = UserGroupInformation.getCurrentUser();
@@ -1054,6 +1043,7 @@ public abstract class BaseGVFSOperations implements Closeable {
     }
     if (!scheme.equals(SCHEME_HDFS)) {
       // Only an HDFS file system logs in with the settings of the properties.
+      String authority = provider.getFullAuthority(actualFilePath, allProperties);
       return cachedFileSystem(
           actualFilePath,
           allProperties,
@@ -1068,19 +1058,23 @@ public abstract class BaseGVFSOperations implements Closeable {
             actualFilePath,
             allProperties,
             provider,
-            new FileSystemCacheKey(scheme, authority, ugi, login.settings),
+            hdfsCacheKey(scheme, provider, actualFilePath, ugi, login),
             login);
     if (fs == null) {
       // The properties no longer resolve to the cached settings. Newer settings that another
       // lookup cached meanwhile are kept.
-      hdfsLoginSettingsCache.asMap().remove(allProperties, login.settings);
+      Map<String, String> stale = login.settings;
+      hdfsLoginSettingsCache
+          .asMap()
+          .computeIfPresent(
+              allProperties, (k, cached) -> cached.settings.equals(stale) ? null : cached);
       login = hdfsLogin(actualFilePath, allProperties);
       fs =
           cachedFileSystem(
               actualFilePath,
               allProperties,
               provider,
-              new FileSystemCacheKey(scheme, authority, ugi, login.settings),
+              hdfsCacheKey(scheme, provider, actualFilePath, ugi, login),
               login);
     }
     if (fs == null) {
@@ -1090,6 +1084,31 @@ public abstract class BaseGVFSOperations implements Closeable {
           actualFilePath);
     }
     return fs;
+  }
+
+  // The authority is built from the resolved settings, not from the properties alone, and ends
+  // with the encoded settings, so the key stays (scheme, authority, user) whatever the login is.
+  private static FileSystemCacheKey hdfsCacheKey(
+      String scheme,
+      FileSystemProvider provider,
+      Path path,
+      UserGroupInformation ugi,
+      HdfsLogin login) {
+    String authority =
+        HDFSFileSystemProxy.loginSettingsToAuthority(
+            provider.getFullAuthority(path, login.settings), login.encodedSettings);
+    return new FileSystemCacheKey(scheme, authority, ugi);
+  }
+
+  // Drops the encoded login settings that every HDFS cache-key authority ends with.
+  @VisibleForTesting
+  @Nullable
+  static String withoutLoginSettings(@Nullable String authority) {
+    if (authority == null) {
+      return null;
+    }
+    int separator = authority.lastIndexOf(HDFSFileSystemProxy.LOGIN_SETTINGS_SEPARATOR);
+    return separator < 0 ? authority : authority.substring(0, separator);
   }
 
   // Returns null if the properties no longer resolve to the cached settings of the login. A null
@@ -1134,28 +1153,87 @@ public abstract class BaseGVFSOperations implements Closeable {
         });
   }
 
-  // The configuration to log in with: the one the settings were resolved from, or for settings
-  // found in the cache one resolved again here, or null if it no longer has those settings.
+  // The configuration to log in with: the one the settings were resolved from (claimed at most
+  // once), or for settings found in the cache / already claimed one resolved again here, or null if
+  // it no longer has those settings.
   @Nullable
   private Configuration checkedLoginConfiguration(
       Path path, Map<String, String> properties, HdfsLogin login) {
-    if (login.configuration != null) {
-      return login.configuration;
+    Configuration conf = login.takeConfiguration();
+    if (conf != null) {
+      return conf;
     }
     HdfsLogin current = resolveHdfsLoginForPath(path, properties);
-    return current.settings.equals(login.settings) ? current.configuration : null;
+    return current.settings.equals(login.settings) ? current.takeConfiguration() : null;
   }
 
-  // A hit uses the caller's map as it is; a miss keeps a copy as the key.
+  // A hit uses the caller's map as it is; a miss keeps a copy as the key. Concurrent misses for
+  // the same properties share one in-flight resolution.
   private HdfsLogin hdfsLogin(Path path, Map<String, String> properties) {
-    Map<String, String> cached = hdfsLoginSettingsCache.getIfPresent(properties);
+    HdfsLogin cached = hdfsLoginSettingsCache.getIfPresent(properties);
     if (cached != null) {
-      return new HdfsLogin(null, cached);
+      return cached;
     }
     Map<String, String> kept = Collections.unmodifiableMap(new HashMap<>(properties));
-    HdfsLogin login = resolveHdfsLoginForPath(path, kept);
-    putLoginSettings(kept, login.settings);
-    return login;
+    AtomicReference<HdfsLogin> hit = new AtomicReference<>();
+    AtomicBoolean owner = new AtomicBoolean();
+    CompletableFuture<HdfsLogin> inFlight =
+        inFlightHdfsLoginResolutions.compute(
+            kept,
+            (key, current) -> {
+              if (current != null) {
+                return current;
+              }
+              HdfsLogin existing = hdfsLoginSettingsCache.getIfPresent(key);
+              if (existing != null) {
+                hit.set(existing);
+                return null;
+              }
+              owner.set(true);
+              return new CompletableFuture<>();
+            });
+    if (hit.get() != null) {
+      return hit.get();
+    }
+    if (owner.get()) {
+      try {
+        HdfsLogin login = resolveHdfsLogin(kept);
+        inFlightHdfsLoginResolutions.computeIfPresent(
+            kept,
+            (key, current) -> {
+              if (current != inFlight) {
+                return current;
+              }
+              putLoginSettings(key, new HdfsLogin(null, login.settings));
+              return null;
+            });
+        inFlight.complete(login);
+        return login;
+      } catch (Throwable t) {
+        inFlightHdfsLoginResolutions.computeIfPresent(
+            kept, (key, current) -> current == inFlight ? null : current);
+        inFlight.completeExceptionally(t);
+        if (t instanceof RuntimeException) {
+          throw new GravitinoRuntimeException(
+              t, "Failed to resolve the login settings for path: %s", path);
+        }
+        throw t;
+      }
+    }
+    try {
+      return inFlight.get();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new GravitinoRuntimeException(
+          e, "Interrupted when resolving the login settings for path: %s", path);
+    } catch (ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof Error) {
+        throw (Error) cause;
+      }
+      throw new GravitinoRuntimeException(
+          cause, "Failed to resolve the login settings for path: %s", path);
+    }
   }
 
   // Reading the config.resources files and expanding Hadoop variables can fail; Errors are left
@@ -1171,10 +1249,12 @@ public abstract class BaseGVFSOperations implements Closeable {
 
   // Every put goes through here. Puts first and then reads the flag, while close() sets the flag
   // and then clears, so either the lookup sees the flag or close() sees the entry.
-  private void putLoginSettings(Map<String, String> properties, Map<String, String> settings) {
-    hdfsLoginSettingsCache.put(properties, settings);
-    if (closed) {
-      hdfsLoginSettingsCache.invalidate(properties);
+  private void putLoginSettings(Map<String, String> properties, HdfsLogin login) {
+    if (!closed) {
+      hdfsLoginSettingsCache.put(properties, login);
+      if (closed) {
+        hdfsLoginSettingsCache.invalidate(properties);
+      }
     }
   }
 
@@ -1267,18 +1347,19 @@ public abstract class BaseGVFSOperations implements Closeable {
                       cacheKey == null || cacheKey.ugi() == null
                           ? null
                           : cacheKey.ugi().getUserName();
+                  // For HDFS, the encoded login settings after the last separator may hold a
+                  // keytab URI, so only what comes before them is logged.
+                  String loggedAuthority =
+                      cacheKey == null
+                          ? null
+                          : SCHEME_HDFS.equals(cacheKey.scheme())
+                              ? withoutLoginSettings(cacheKey.authority())
+                              : cacheKey.authority();
                   LOG.debug(
-                      "Removing FileSystem from cache: scheme={}, authority={}, user={}, "
-                          + "authentication={}, principal={}, cause={}",
+                      "Removing FileSystem from cache: scheme={}, authority={}, user={}, cause={}",
                       cacheKey == null ? null : cacheKey.scheme(),
-                      cacheKey == null ? null : cacheKey.authority(),
+                      loggedAuthority,
                       user,
-                      cacheKey == null
-                          ? null
-                          : cacheKey.loginSettings().get(AuthenticationConfig.AUTH_TYPE_KEY),
-                      cacheKey == null
-                          ? null
-                          : cacheKey.loginSettings().get(KerberosConfig.PRINCIPAL_KEY),
                       cause);
                   if (closeOnEviction) {
                     FileSystem fs = (FileSystem) value;
@@ -1289,17 +1370,10 @@ public abstract class BaseGVFSOperations implements Closeable {
                         fs.close();
                       } catch (IOException e) {
                         LOG.error(
-                            "Failed to close cached FileSystem: scheme={}, authority={}, user={}, "
-                                + "authentication={}, principal={}, cause={}",
+                            "Failed to close cached FileSystem: scheme={}, authority={}, user={}, cause={}",
                             cacheKey == null ? null : cacheKey.scheme(),
-                            cacheKey == null ? null : cacheKey.authority(),
+                            loggedAuthority,
                             user,
-                            cacheKey == null
-                                ? null
-                                : cacheKey.loginSettings().get(AuthenticationConfig.AUTH_TYPE_KEY),
-                            cacheKey == null
-                                ? null
-                                : cacheKey.loginSettings().get(KerberosConfig.PRINCIPAL_KEY),
                             cause,
                             e);
                       }

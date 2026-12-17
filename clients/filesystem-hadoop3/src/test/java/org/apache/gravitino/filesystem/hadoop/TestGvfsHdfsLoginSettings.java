@@ -43,6 +43,12 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 import org.apache.gravitino.catalog.hadoop.fs.Constants;
 import org.apache.gravitino.catalog.hadoop.fs.HDFSFileSystemProxy;
@@ -102,12 +108,15 @@ public class TestGvfsHdfsLoginSettings {
       FileSystem fs = ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(variant));
       assertTrue(seen.add(fs), "Shared a file system with " + variant);
     }
+    // The five Kerberos variants all share one authority before the separator, while simple drops
+    // the Kerberos principal from its resolved settings.
     assertEquals(
-        1,
+        2,
         ops.internalFileSystemCache().asMap().keySet().stream()
-            .map(BaseGVFSOperations.FileSystemCacheKey::authority)
+            .map(key -> BaseGVFSOperations.withoutLoginSettings(key.authority()))
             .distinct()
             .count());
+    assertEquals(6, ops.internalFileSystemCache().asMap().size());
 
     // A principal that only a config.resources file holds, through a variable of the properties.
     File resource =
@@ -128,8 +137,25 @@ public class TestGvfsHdfsLoginSettings {
         ops.getActualFileSystemByPath(HDFS_PATH, with(fromResources, "gvfs.test.host", "b"));
     assertNotSame(hostA, hostB);
 
-    // The same settings share one file system.
+    // The same settings share one file system, including auth type differing only in case.
     assertSame(base, ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(kerberos)));
+    assertSame(
+        base,
+        ops.getActualFileSystemByPath(
+            HDFS_PATH, with(kerberos, AuthenticationConfig.AUTH_TYPE_KEY, "KERBEROS")));
+  }
+
+  @Test
+  public void testAbsentAuthorityAndLiteralNullAuthorityStayDistinct() {
+    LoginTrackingOps ops = newOps();
+    Map<String, String> simple = ImmutableMap.of(AuthenticationConfig.AUTH_TYPE_KEY, "simple");
+
+    FileSystem absent = ops.getActualFileSystemByPath(new Path("hdfs:///fileset/a"), simple);
+    FileSystem literalNull =
+        ops.getActualFileSystemByPath(new Path("hdfs://null/fileset/a"), simple);
+
+    assertNotSame(absent, literalNull);
+    assertEquals(2, ops.internalFileSystemCache().asMap().size());
   }
 
   @Test
@@ -144,9 +170,10 @@ public class TestGvfsHdfsLoginSettings {
     assertTrue(ops.resolved.isEmpty());
     assertTrue(ops.created.isEmpty());
     assertEquals(0, ops.internalLoginSettingsCache().asMap().size());
-    assertEquals(
-        Collections.emptyMap(),
-        Iterables.getOnlyElement(ops.internalFileSystemCache().asMap().keySet()).loginSettings());
+    String authority =
+        Iterables.getOnlyElement(ops.internalFileSystemCache().asMap().keySet()).authority();
+    assertTrue(
+        authority == null || authority.indexOf(HDFSFileSystemProxy.LOGIN_SETTINGS_SEPARATOR) < 0);
   }
 
   @Test
@@ -220,12 +247,14 @@ public class TestGvfsHdfsLoginSettings {
         "svc/b@A.COM",
         ops.internalLoginSettingsCache()
             .getIfPresent(properties)
+            .settings
             .get(KerberosConfig.PRINCIPAL_KEY));
+    String authority =
+        Iterables.getOnlyElement(ops.internalFileSystemCache().asMap().keySet()).authority();
+    assertTrue(authority.contains("svc%2Fb%40A.COM"), authority);
     assertEquals(
-        "svc/b@A.COM",
-        Iterables.getOnlyElement(ops.internalFileSystemCache().asMap().keySet())
-            .loginSettings()
-            .get(KerberosConfig.PRINCIPAL_KEY));
+        "svc/b@localhost:8020?impersonation_enabled=false",
+        BaseGVFSOperations.withoutLoginSettings(authority));
   }
 
   @Test
@@ -233,14 +262,20 @@ public class TestGvfsHdfsLoginSettings {
     Map<String, String> properties = ImmutableMap.copyOf(kerberosProperties());
     LoginTrackingOps ops = newOps();
     ops.internalLoginSettingsCache()
-        .put(properties, ImmutableMap.of(AuthenticationConfig.AUTH_TYPE_KEY, "stale"));
+        .put(
+            properties,
+            new BaseGVFSOperations.HdfsLogin(
+                null, ImmutableMap.of(AuthenticationConfig.AUTH_TYPE_KEY, "stale")));
     // As if another lookup cached stale settings again while this one checked the first ones, so
     // the retry fails the check too.
     ops.beforeResolve =
         () -> {
           ops.beforeResolve = null;
           ops.internalLoginSettingsCache()
-              .put(properties, ImmutableMap.of(AuthenticationConfig.AUTH_TYPE_KEY, "stale again"));
+              .put(
+                  properties,
+                  new BaseGVFSOperations.HdfsLogin(
+                      null, ImmutableMap.of(AuthenticationConfig.AUTH_TYPE_KEY, "stale again")));
         };
 
     GravitinoRuntimeException e =
@@ -372,6 +407,109 @@ public class TestGvfsHdfsLoginSettings {
     }
   }
 
+  @Test
+  public void testConcurrentMissesShareOneLoginSettingsResolution() throws Exception {
+    LoginTrackingOps ops = newOps();
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ops.beforeResolve =
+        () -> {
+          entered.countDown();
+          try {
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+          }
+        };
+
+    Map<String, String> properties = kerberosProperties();
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      Future<FileSystem> first =
+          pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
+      assertTrue(entered.await(10, TimeUnit.SECONDS));
+      Future<FileSystem> second =
+          pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
+      // Give the second thread time to join the in-flight resolution.
+      Thread.sleep(100);
+      release.countDown();
+
+      FileSystem fs1 = first.get(10, TimeUnit.SECONDS);
+      FileSystem fs2 = second.get(10, TimeUnit.SECONDS);
+      assertSame(fs1, fs2);
+      assertEquals(1, ops.resolved.size());
+      assertEquals(1, ops.created.size());
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  public void testConcurrentCallersSharingOneResolutionDoNotShareOneConfiguration()
+      throws Exception {
+    LoginTrackingOps ops = newOps();
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ops.beforeResolve =
+        () -> {
+          ops.beforeResolve = null;
+          entered.countDown();
+          try {
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+          }
+        };
+
+    // Two distinct HDFS paths with the same properties: both share the single-flight login
+    // resolution, then miss distinct file system cache keys and must each log in with their own
+    // Configuration instance.
+    Map<String, String> properties = kerberosProperties();
+    Path pathA = new Path("hdfs://nn1:8020/fileset/a");
+    Path pathB = new Path("hdfs://nn2:8020/fileset/b");
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      Future<FileSystem> first =
+          pool.submit(() -> ops.getActualFileSystemByPath(pathA, new HashMap<>(properties)));
+      assertTrue(entered.await(10, TimeUnit.SECONDS));
+      Future<FileSystem> second =
+          pool.submit(() -> ops.getActualFileSystemByPath(pathB, new HashMap<>(properties)));
+      Thread.sleep(100);
+      release.countDown();
+
+      FileSystem fs1 = first.get(10, TimeUnit.SECONDS);
+      FileSystem fs2 = second.get(10, TimeUnit.SECONDS);
+      assertNotSame(fs1, fs2);
+      assertEquals(2, ops.created.size());
+      assertNotSame(ops.created.get(0), ops.created.get(1));
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  public void testWithoutLoginSettingsStripsEncodedSettings() {
+    Map<String, String> settings =
+        ImmutableMap.of(
+            AuthenticationConfig.AUTH_TYPE_KEY,
+            "kerberos",
+            KerberosConfig.PRINCIPAL_KEY,
+            "svc@A.COM",
+            KerberosConfig.KEY_TAB_URI_KEY,
+            "http://secret:token@host/svc.keytab");
+    String encoded = HDFSFileSystemProxy.encodeLoginSettings(settings);
+    String authority =
+        HDFSFileSystemProxy.loginSettingsToAuthority(
+            "svc@localhost:8020?impersonation_enabled=false", encoded);
+
+    assertEquals(
+        "svc@localhost:8020?impersonation_enabled=false",
+        BaseGVFSOperations.withoutLoginSettings(authority));
+    assertNull(BaseGVFSOperations.withoutLoginSettings(null));
+  }
+
   private LoginTrackingOps newOps() {
     LoginTrackingOps ops = new LoginTrackingOps(newConf());
     opened.add(ops);
@@ -418,10 +556,10 @@ public class TestGvfsHdfsLoginSettings {
 
   /** Records the configurations resolved and logged in with, and creates no real file system. */
   private static class LoginTrackingOps extends DefaultGVFSOperations {
-    private final List<Configuration> resolved = new ArrayList<>();
-    private final List<Configuration> created = new ArrayList<>();
-    @Nullable private Runnable beforeResolve;
-    @Nullable private RuntimeException createFailure;
+    private final List<Configuration> resolved = new CopyOnWriteArrayList<>();
+    private final List<Configuration> created = new CopyOnWriteArrayList<>();
+    @Nullable private volatile Runnable beforeResolve;
+    @Nullable private volatile RuntimeException createFailure;
 
     LoginTrackingOps(Configuration configuration) {
       super(configuration);
