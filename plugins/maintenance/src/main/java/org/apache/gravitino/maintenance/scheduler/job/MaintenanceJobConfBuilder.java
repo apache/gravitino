@@ -78,7 +78,8 @@ public final class MaintenanceJobConfBuilder {
           "retain_last",
           "stream_results",
           "location",
-          "dry_run");
+          "dry_run",
+          "prefix_listing");
 
   private final Config gravitinoConfig;
 

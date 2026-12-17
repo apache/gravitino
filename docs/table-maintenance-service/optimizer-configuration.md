@@ -458,6 +458,7 @@ Submit `builtin-iceberg-remove-orphan-files` with the shared Spark and catalog k
 | `older_than`       | Timestamp; explicit values must be at least 24 hours old                              | Three days ago (Iceberg default) |
 | `location`         | Scan only this directory within the table's storage location                          | Table location                   |
 | `dry_run`          | `true` logs candidate paths without deleting; `false` deletes                         | `false`                          |
+| `prefix_listing`   | Force Iceberg `prefix_listing`; omit to auto-enable when `table.io()` supports it     | Auto (`true` when FileIO supports prefix ops) |
 | `spark_conf`       | JSON string containing custom Spark settings, including the Iceberg runtime if needed | None                             |
 
 For direct template submission, supply `older_than: ""` and `location: ""` to use the defaults,
