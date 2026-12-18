@@ -45,6 +45,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.bean.JdbcIndexBean;
+import org.apache.gravitino.catalog.jdbc.config.JdbcConfig;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcExceptionConverter;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
@@ -88,6 +89,10 @@ public abstract class JdbcTableOperations implements TableOperation {
 
   protected JdbcColumnDefaultValueConverter columnDefaultValueConverter;
 
+  // Query timeout in seconds applied to catalog DDL statements. 0 means no timeout. Bounds a DDL
+  // statement that waits on a lock held in the source database (see issue #14838).
+  protected int ddlStatementTimeoutSeconds;
+
   // The driver version is fixed for a data source. It is cached so that column parsing in load,
   // which holds a connection, does not borrow another one to read it. A driver may report a null
   // version, so a separate flag records that it was read; written after the version, it publishes
@@ -112,6 +117,7 @@ public abstract class JdbcTableOperations implements TableOperation {
     this.exceptionMapper = exceptionMapper;
     this.typeConverter = jdbcTypeConverter;
     this.columnDefaultValueConverter = jdbcColumnDefaultValueConverter;
+    this.ddlStatementTimeoutSeconds = new JdbcConfig(conf).getStatementTimeoutSeconds();
   }
 
   protected void appendDefaultValue(JdbcColumn column, StringBuilder sqlBuilder) {
@@ -183,7 +189,7 @@ public abstract class JdbcTableOperations implements TableOperation {
             indexes,
             sortOrders);
     try (Connection connection = getConnection(databaseName)) {
-      JdbcConnectorUtils.executeUpdate(connection, sql);
+      JdbcConnectorUtils.executeUpdate(connection, sql, ddlStatementTimeoutSeconds);
       LOG.info("Created table {} in database {} with SQL:\n{}", tableName, databaseName, sql);
     } catch (final SQLException se) {
       throw this.exceptionMapper.toGravitinoException(se);
@@ -404,7 +410,9 @@ public abstract class JdbcTableOperations implements TableOperation {
         newTableName);
     try (Connection connection = this.getConnection(databaseName)) {
       JdbcConnectorUtils.executeUpdate(
-          connection, this.generateRenameTableSql(oldTableName, newTableName));
+          connection,
+          this.generateRenameTableSql(oldTableName, newTableName),
+          ddlStatementTimeoutSeconds);
       LOG.info(
           "Renamed table {}/{} to {}/{}", databaseName, oldTableName, databaseName, newTableName);
     } catch (final SQLException se) {
@@ -426,7 +434,7 @@ public abstract class JdbcTableOperations implements TableOperation {
     }
     validateAlterTableTarget(databaseName, tableName);
     try (Connection connection = getConnection(databaseName)) {
-      JdbcConnectorUtils.executeUpdate(connection, sql);
+      JdbcConnectorUtils.executeUpdate(connection, sql, ddlStatementTimeoutSeconds);
       LOG.info("Alter table {} from database {}", tableName, databaseName);
     } catch (final SQLException se) {
       throw this.exceptionMapper.toGravitinoException(se);
@@ -459,7 +467,8 @@ public abstract class JdbcTableOperations implements TableOperation {
   protected void purgeTable(String databaseName, String tableName) {
     LOG.info("Attempting to purge table {} from database {}", tableName, databaseName);
     try (Connection connection = getConnection(databaseName)) {
-      JdbcConnectorUtils.executeUpdate(connection, generatePurgeTableSql(databaseName, tableName));
+      JdbcConnectorUtils.executeUpdate(
+          connection, generatePurgeTableSql(databaseName, tableName), ddlStatementTimeoutSeconds);
       LOG.info("Purge table {} from database {}", tableName, databaseName);
     } catch (final SQLException se) {
       throw this.exceptionMapper.toGravitinoException(se);
@@ -469,7 +478,8 @@ public abstract class JdbcTableOperations implements TableOperation {
   protected void dropTable(String databaseName, String tableName) {
     LOG.info("Attempting to delete table {} from database {}", tableName, databaseName);
     try (Connection connection = getConnection(databaseName)) {
-      JdbcConnectorUtils.executeUpdate(connection, generateDropTableSql(tableName));
+      JdbcConnectorUtils.executeUpdate(
+          connection, generateDropTableSql(tableName), ddlStatementTimeoutSeconds);
     } catch (final SQLException se) {
       throw this.exceptionMapper.toGravitinoException(se);
     }

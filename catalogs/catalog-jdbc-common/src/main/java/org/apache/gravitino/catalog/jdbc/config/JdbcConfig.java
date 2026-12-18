@@ -147,6 +147,21 @@ public class JdbcConfig extends Config {
               "The value must be a positive number not greater than " + Integer.MAX_VALUE)
           .createWithDefault(30000L);
 
+  public static final ConfigEntry<Integer> STATEMENT_TIMEOUT_SECONDS =
+      new ConfigBuilder("jdbc-statement-timeout-seconds")
+          .doc(
+              "The query timeout applied to catalog DDL statements (create, alter, rename, drop "
+                  + "and purge table), in seconds. 0 (the default) means no timeout and preserves "
+                  + "the existing behavior; a positive value bounds a statement that waits on a "
+                  + "source-side lock so it fails with a clear error instead of waiting as long as "
+                  + "the source does.")
+          .version(ConfigConstants.VERSION_2_0_0)
+          .intConf()
+          .checkValue(
+              value -> value >= 0 && value <= Integer.MAX_VALUE,
+              "The value must be a non-negative number not greater than " + Integer.MAX_VALUE)
+          .createWithDefault(0);
+
   /**
    * Whether a relational JDBC catalog verifies that its backend is reachable at create time. When
    * {@code true} (the default, and when absent) the catalog runs a bounded connection probe during
@@ -218,6 +233,15 @@ public class JdbcConfig extends Config {
    */
   public long getConnectTimeoutMs() {
     return get(CONNECT_TIMEOUT_MS);
+  }
+
+  /**
+   * Returns the query timeout applied to catalog DDL statements, in seconds.
+   *
+   * @return the DDL statement timeout in seconds; 0 means no timeout
+   */
+  public int getStatementTimeoutSeconds() {
+    return get(STATEMENT_TIMEOUT_SECONDS);
   }
 
   /**

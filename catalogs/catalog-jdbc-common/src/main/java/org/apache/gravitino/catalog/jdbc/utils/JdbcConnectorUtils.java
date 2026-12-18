@@ -94,7 +94,26 @@ public final class JdbcConnectorUtils {
    */
   public static int executeUpdate(final Connection connection, final String sql)
       throws SQLException {
+    return executeUpdate(connection, sql, 0);
+  }
+
+  /**
+   * Execute a SQL update statement against the given connection, optionally bounding it with a
+   * query timeout.
+   *
+   * @param connection The connection to attempt to execute an update against
+   * @param sql The sql to execute
+   * @param timeoutSeconds The statement timeout in seconds; a value of 0 or less applies no
+   *     timeout, preserving the driver default
+   * @return The number of rows updated or exception
+   * @throws SQLException on error during execution, including once the statement timeout expires
+   */
+  public static int executeUpdate(
+      final Connection connection, final String sql, final int timeoutSeconds) throws SQLException {
     try (final Statement statement = connection.createStatement()) {
+      if (timeoutSeconds > 0) {
+        statement.setQueryTimeout(timeoutSeconds);
+      }
       return statement.executeUpdate(sql);
     }
   }
