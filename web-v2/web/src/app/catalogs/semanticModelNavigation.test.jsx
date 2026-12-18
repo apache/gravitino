@@ -230,3 +230,10 @@ it('loads policies for the active Semantic Model', async () => {
     )
   ).toBe(true)
 })
+
+it('loads the model for a mappings deep link', async () => {
+  await navigate({ semanticModel: 'first', semanticModelTab: 'Mappings' })
+  expect(responses.has('first')).toBe(true)
+  await act(async () => responses.get('first')({ semanticModel: { name: 'first', definition: { datasets: [] } } }))
+  expect(store.getState().metalakes.activatedDetails.name).toBe('first')
+})
