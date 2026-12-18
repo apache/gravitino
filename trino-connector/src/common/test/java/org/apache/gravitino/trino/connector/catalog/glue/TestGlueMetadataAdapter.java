@@ -253,6 +253,37 @@ class TestGlueMetadataAdapter {
   }
 
   @Test
+  void testGetTableMetadataShowsCompleteIcebergFieldPaths() {
+    String[] idPath = {"point", "nested", "id"};
+    String[] datePath = {"point", "event.date"};
+    Table mockTable =
+        mockTable(
+            "tbl",
+            new Column[] {Column.of("point", Types.LongType.get())},
+            Map.of("table_type", "ICEBERG", "location", "s3://b/t"),
+            new Transform[] {
+              Transforms.identity(idPath),
+              Transforms.day(datePath),
+              Transforms.bucket(4, idPath),
+              Transforms.truncate(8, idPath)
+            },
+            new SortOrder[] {SortOrders.ascending(NamedReference.field(idPath))},
+            Distributions.NONE);
+
+    Map<String, Object> properties =
+        adapter.getTableMetadata(new GravitinoTable("db", "tbl", mockTable)).getProperties();
+
+    assertEquals(
+        List.of(
+            "point.nested.id",
+            "day(point.event.date)",
+            "bucket(point.nested.id, 4)",
+            "truncate(point.nested.id, 8)"),
+        properties.get("partitioned_by"));
+    assertEquals(List.of("\"point.nested.id\""), properties.get("sorted_by"));
+  }
+
+  @Test
   void testGetTableMetadataShowsIcebergTransformSortOrder() {
     Map<String, String> properties = Map.of("table_type", "ICEBERG", "location", "s3://b/t");
     Table mockTable =
