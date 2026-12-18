@@ -171,7 +171,7 @@ export default function TableDetailsPage({ ...props }) {
 
   const tagContent = (
     <div>
-      <Tags readOnly={true} metadataObjectType={'table'} metadataObjectFullName={`${catalog}.${schema}.${table}`} />
+      <Tags readOnly={true} tags={store.currentEntityTags} />
     </div>
   )
 

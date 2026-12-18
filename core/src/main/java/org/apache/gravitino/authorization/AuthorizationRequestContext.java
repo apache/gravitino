@@ -156,18 +156,50 @@ public class AuthorizationRequestContext {
       new ConcurrentHashMap<>();
   @Nullable private final String resolvedMetalake;
   @Nullable private final Function<MetadataObject, Optional<Long>> targetIdResolver;
+  private final boolean storedMetadataOnly;
 
   /** Creates a context for ordinary name-based authorization. */
   public AuthorizationRequestContext() {
     resolvedMetalake = null;
     targetIdResolver = null;
+    storedMetadataOnly = false;
   }
 
   /** Uses the operation's observed identities when authorizing targets in this metalake. */
   public AuthorizationRequestContext(
       String metalake, Function<MetadataObject, Optional<Long>> targetIdResolver) {
+    this(metalake, targetIdResolver, false);
+  }
+
+  private AuthorizationRequestContext(
+      String metalake,
+      Function<MetadataObject, Optional<Long>> targetIdResolver,
+      boolean storedMetadataOnly) {
     this.resolvedMetalake = Preconditions.checkNotNull(metalake, "metalake");
     this.targetIdResolver = Preconditions.checkNotNull(targetIdResolver, "targetIdResolver");
+    this.storedMetadataOnly = storedMetadataOnly;
+  }
+
+  /**
+   * Creates an authorization context for a read using exact stored metadata names.
+   *
+   * @param metalake the metalake containing the requested objects
+   * @param resolver the resolver for exact stored identities
+   * @return a context for authorization without connector normalization
+   */
+  public static AuthorizationRequestContext forStoredMetadata(
+      String metalake, Function<MetadataObject, Optional<Long>> resolver) {
+    return new AuthorizationRequestContext(metalake, resolver, true);
+  }
+
+  /**
+   * Returns whether authorization uses stored names for targets and role scopes in this metalake.
+   *
+   * @param metalake the metalake being authorized
+   * @return whether to use stored names
+   */
+  public boolean usesStoredMetadata(String metalake) {
+    return storedMetadataOnly && metalake.equals(resolvedMetalake);
   }
 
   /** Returns the operation's resolver for this metalake, or null for ordinary name resolution. */
