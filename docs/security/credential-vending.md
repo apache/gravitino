@@ -432,21 +432,28 @@ A storage account key grants full access to every container in the storage accou
 
 Gravitino returns a token scoped to the requested storage paths using a [Credential Access Boundary](https://cloud.google.com/iam/docs/downscoping-short-lived-credentials).
 
-By default, Gravitino downscopes the base credential from `gcs-service-account-file` or Application Default Credentials (ADC). To vend tokens as a dedicated service account, configure the catalog as follows:
+By default, Gravitino downscopes the base credential from `gcs-service-account-file` or Application Default Credentials (ADC).
+
+Only the [static Iceberg REST configuration provider](../iceberg-rest-service.md#gcs) supports impersonation. To vend tokens as a dedicated service account, set these properties in the Iceberg REST server configuration.
 
 ```properties
-credential-providers=gcs-token
-gcs-impersonate-service-account=warehouse-data@my-project.iam.gserviceaccount.com
+gravitino.iceberg-rest.credential-providers=gcs-token
+gravitino.iceberg-rest.gcs-impersonate-service-account=warehouse-data@my-project.iam.gserviceaccount.com
 ```
 
-Enable the IAM Service Account Credentials API and grant the base identity **Service Account Token Creator** (`roles/iam.serviceAccountTokenCreator`) on the target service account. Grant the target account **Storage Object User** (`roles/storage.objectUser`) on the warehouse bucket, or **Storage Object Viewer** (`roles/storage.objectViewer`) for read-only access. Gravitino impersonates that account before applying the access boundary. See Google's [service account impersonation setup](https://cloud.google.com/iam/docs/create-short-lived-credentials-direct).
+For a named static catalog, use the prefix `gravitino.iceberg-rest.catalog.<catalog-name>.` for both settings. Gravitino rejects targets supplied through catalog properties, including dynamic Iceberg REST catalogs.
 
-Iceberg server-side FileIO uses the base credential, so grant that identity the permissions its own operations require, such as reading and writing table metadata. When vending directly with the base identity, grant the required storage permissions to that identity.
+Enable the IAM Service Account Credentials API and grant the base identity **Service Account Token Creator** (`roles/iam.serviceAccountTokenCreator`) on the target account. Gravitino [impersonates the target](https://cloud.google.com/iam/docs/create-short-lived-credentials-direct) before applying the access boundary. Iceberg server-side FileIO still uses the base identity, which needs permissions for its own operations, such as reading and writing table metadata.
 
-| Property                          | Description                                              | Default value                   | Required |
-|-----------------------------------|----------------------------------------------------------|---------------------------------|----------|
-| `gcs-service-account-file`        | Path to a credential JSON file readable by the server.   | Application Default Credentials | No       |
-| `gcs-impersonate-service-account` | Email of the service account used to vend scoped tokens. | (none)                          | No       |
+Grant the following permissions on the warehouse bucket to the identity being downscoped (the target account when impersonating, otherwise the base identity).
+
+- For object access, grant **Storage Object Viewer** (`roles/storage.objectViewer`) for read-only access or **Storage Object User** (`roles/storage.objectUser`) for reads and writes.
+- Clients that also read bucket metadata need [`storage.buckets.get`](https://cloud.google.com/storage/docs/access-control/iam-permissions) on that bucket. Without it, Hadoop's `getFileStatus` at the bucket root can return HTTP 403 even when listing objects succeeds.
+
+| Property                          | Description                                            | Default value                   | Required |
+|-----------------------------------|--------------------------------------------------------|---------------------------------|----------|
+| `gcs-service-account-file`        | Path to a credential JSON file readable by the server. | Application Default Credentials | No       |
+| `gcs-impersonate-service-account` | Target account for static Iceberg REST catalogs only.  | (none)                          | No       |
 
 ## Requesting Vended Credentials
 

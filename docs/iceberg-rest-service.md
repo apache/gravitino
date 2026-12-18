@@ -798,11 +798,11 @@ Please set the `gravitino.iceberg-rest.warehouse` parameter to `oss://{bucket_na
 
 Supports using static GCS credential file or generating GCS token to access GCS data.
 
-| Configuration item                                | Description                                                                                                                  | Default value                           | Required |
-|---------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|----------|
-| `gravitino.iceberg-rest.io-impl`                  | The IO implementation for `FileIO` in Iceberg. Set it to `org.apache.iceberg.gcp.gcs.GCSFileIO` to explicitly use GCSFileIO. | `org.apache.iceberg.io.ResolvingFileIO` | No       |
-| `gravitino.iceberg-rest.gcs-service-account-file` | Path of the GCS service account JSON file. Used for server-side FileIO and for `gcs-token` credential vending.               | GCS Application default credential.     | No       |
-| `gravitino.iceberg-rest.gcs-impersonate-service-account` | Email of the service account to impersonate for `gcs-token` vending. | (none) | No |
+| Configuration item                                       | Description                                                                                                                  | Default value                           | Required |
+|----------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|----------|
+| `gravitino.iceberg-rest.io-impl`                         | The IO implementation for `FileIO` in Iceberg. Set it to `org.apache.iceberg.gcp.gcs.GCSFileIO` to explicitly use GCSFileIO. | `org.apache.iceberg.io.ResolvingFileIO` | No       |
+| `gravitino.iceberg-rest.gcs-service-account-file`        | Path of the GCS service account JSON file. Used for server-side FileIO and for `gcs-token` credential vending.               | GCS Application default credential.     | No       |
+| `gravitino.iceberg-rest.gcs-impersonate-service-account` | Target service account email for `gcs-token` vending. Only supported with the static configuration provider.                 | (none)                                  | No       |
 
 For other Iceberg GCS properties not managed by Gravitino like `gcs.project-id`, you could config it directly by `gravitino.iceberg-rest.gcs.project-id`.
 
@@ -1069,6 +1069,7 @@ For cloud or remote storage, configure the corresponding [storage](#storage) set
 | `GRAVITINO_ICEBERG_REST_REST_CLIENT_SOCKET_TIMEOUT_MS`     | `gravitino.iceberg-rest.rest-client-socket-timeout-ms`     |
 | `GRAVITINO_ICEBERG_REST_CREDENTIAL_PROVIDERS`              | `gravitino.iceberg-rest.credential-providers`              |
 | `GRAVITINO_ICEBERG_REST_GCS_SERVICE_ACCOUNT_FILE`          | `gravitino.iceberg-rest.gcs-service-account-file`          |
+| `GRAVITINO_ICEBERG_REST_GCS_IMPERSONATE_SERVICE_ACCOUNT`   | `gravitino.iceberg-rest.gcs-impersonate-service-account`   |
 | `GRAVITINO_ICEBERG_REST_S3_ACCESS_KEY`                     | `gravitino.iceberg-rest.s3-access-key-id`                  |
 | `GRAVITINO_ICEBERG_REST_S3_SECRET_KEY`                     | `gravitino.iceberg-rest.s3-secret-access-key`              |
 | `GRAVITINO_ICEBERG_REST_S3_ENDPOINT`                       | `gravitino.iceberg-rest.s3-endpoint`                       |
