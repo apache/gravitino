@@ -222,7 +222,7 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
         continue;
       }
       try (Connection connection = getConnection(databaseName)) {
-        JdbcConnectorUtils.executeUpdate(connection, sql);
+        JdbcConnectorUtils.executeUpdate(connection, sql, ddlStatementTimeoutSeconds);
       } catch (final SQLException se) {
         throw this.exceptionMapper.toGravitinoException(se);
       }

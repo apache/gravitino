@@ -141,7 +141,8 @@ public class DorisTableOperations extends JdbcTableOperations {
                 + quote(tableName)
                 + " MODIFY COMMENT \""
                 + escapeSqlLiteral(comment, '"')
-                + "\"");
+                + "\"",
+            ddlStatementTimeoutSeconds);
       }
     } catch (SQLException | NoSuchTableException e) {
       throw new GravitinoRuntimeException(

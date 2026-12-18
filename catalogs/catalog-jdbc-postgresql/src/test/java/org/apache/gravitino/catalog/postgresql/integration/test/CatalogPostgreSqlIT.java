@@ -25,8 +25,10 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.io.IOException;
+import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -36,6 +38,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -209,6 +213,101 @@ public class CatalogPostgreSqlIT extends BaseIT {
     Schema loadSchema = catalog.asSchemas().loadSchema(schemaName);
     Assertions.assertEquals(createdSchema.name(), loadSchema.name());
     Assertions.assertEquals(createdSchema.comment(), loadSchema.comment());
+  }
+
+  @Test
+  void testDropTableHonorsStatementTimeoutWhenLockHeld() throws Exception {
+    // Regression for the DDL statement-timeout feature (#14838). PostgreSqlTableOperations
+    // overrides dropTable, so it must pass the configured timeout through to executeUpdate the
+    // same way the base class does. A DROP TABLE blocked on an ACCESS EXCLUSIVE lock held by
+    // another session must fail once the timeout expires, leaving the table in place, rather
+    // than the caller waiting for the lock to release.
+    // Names must not start with "pg_"; PostgreSQL reserves that prefix for system objects.
+    String timeoutCatalogName = GravitinoITUtils.genRandomName("gvt_timeout_catalog");
+    Map<String, String> props = Maps.newHashMap();
+    props.put(
+        JdbcConfig.JDBC_DRIVER.getKey(), POSTGRESQL_CONTAINER.getDriverClassName(TEST_DB_NAME));
+    props.put(JdbcConfig.JDBC_URL.getKey(), POSTGRESQL_CONTAINER.getJdbcUrl(TEST_DB_NAME));
+    props.put(JdbcConfig.JDBC_DATABASE.getKey(), TEST_DB_NAME.toString());
+    props.put(JdbcConfig.USERNAME.getKey(), POSTGRESQL_CONTAINER.getUsername());
+    props.put(JdbcConfig.PASSWORD.getKey(), POSTGRESQL_CONTAINER.getPassword());
+    props.put(JdbcConfig.STATEMENT_TIMEOUT_SECONDS.getKey(), "1");
+
+    metalake.createCatalog(timeoutCatalogName, Catalog.Type.RELATIONAL, provider, "comment", props);
+    Catalog timeoutCatalog = metalake.loadCatalog(timeoutCatalogName);
+
+    String timeoutSchema = GravitinoITUtils.genRandomName("gvt_timeout_schema");
+    String timeoutTable = GravitinoITUtils.genRandomName("gvt_timeout_table");
+    NameIdentifier tableId = NameIdentifier.of(timeoutSchema, timeoutTable);
+    CountDownLatch locked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Thread holder = null;
+
+    try {
+      timeoutCatalog.asSchemas().createSchema(timeoutSchema, "comment", Collections.emptyMap());
+      TableCatalog tableCatalog = timeoutCatalog.asTableCatalog();
+      tableCatalog.createTable(
+          tableId,
+          new Column[] {Column.of("id", Types.IntegerType.get(), "id")},
+          "comment",
+          Collections.emptyMap());
+
+      String lockSql =
+          "LOCK TABLE \"" + timeoutSchema + "\".\"" + timeoutTable + "\" IN ACCESS EXCLUSIVE MODE";
+      holder =
+          new Thread(
+              () -> {
+                try (Connection connection =
+                    DriverManager.getConnection(
+                        POSTGRESQL_CONTAINER.getJdbcUrl(TEST_DB_NAME),
+                        POSTGRESQL_CONTAINER.getUsername(),
+                        POSTGRESQL_CONTAINER.getPassword())) {
+                  connection.setAutoCommit(false);
+                  try (Statement statement = connection.createStatement()) {
+                    statement.execute(lockSql);
+                  }
+                  locked.countDown();
+                  // Hold the lock while the main thread runs its assertions, but never
+                  // indefinitely: the cap keeps the test bounded if an assertion throws early.
+                  release.await(60, TimeUnit.SECONDS);
+                  connection.rollback();
+                } catch (Exception e) {
+                  throw new RuntimeException(e);
+                }
+              });
+      holder.setDaemon(true);
+      holder.start();
+
+      Assertions.assertTrue(locked.await(30, TimeUnit.SECONDS), "lock was not acquired in time");
+
+      long start = System.nanoTime();
+      Assertions.assertThrows(Exception.class, () -> tableCatalog.dropTable(tableId));
+      long elapsedSeconds = (System.nanoTime() - start) / 1_000_000_000L;
+
+      // The drop must have been bounded by the 1s timeout, not left waiting on the lock.
+      Assertions.assertTrue(
+          elapsedSeconds < 30,
+          "dropTable waited " + elapsedSeconds + "s; the statement timeout was not applied");
+      Assertions.assertTrue(
+          tableCatalog.tableExists(tableId), "table must survive a timed-out drop");
+    } finally {
+      release.countDown();
+      if (holder != null) {
+        holder.join(TimeUnit.SECONDS.toMillis(30));
+      }
+      try {
+        timeoutCatalog.asTableCatalog().dropTable(tableId);
+      } catch (Exception ignored) {
+        // best-effort cleanup
+      }
+      try {
+        timeoutCatalog.asSchemas().dropSchema(timeoutSchema, true);
+      } catch (Exception ignored) {
+        // best-effort cleanup
+      }
+      metalake.disableCatalog(timeoutCatalogName);
+      metalake.dropCatalog(timeoutCatalogName);
+    }
   }
 
   private Column[] createColumns() {
