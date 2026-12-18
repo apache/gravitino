@@ -37,6 +37,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
@@ -551,15 +552,15 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         GlueConstants.TABLE_FORMAT,
         GlueConstants.TABLE_TYPE_PARAM);
 
-    validateColumns(columns);
+    Set<String> columnNames = validateColumns(columns);
     // Iceberg tables delegate partitioning and ordering to GlueIcebergTableHelper.
     if (!isIceberg) {
       for (Column column : columns) {
         Preconditions.checkArgument(column.nullable(), HIVE_NOT_NULL_UNSUPPORTED, column.name());
       }
-      validateHivePartitioning(columns, partitions);
-      validateHiveDistribution(distribution);
-      validateHiveSortOrders(sortOrders);
+      Set<String> partitionColumnNames = validateHivePartitioning(columns, partitions);
+      validateHiveDistribution(columnNames, partitionColumnNames, distribution);
+      validateHiveSortOrders(columnNames, partitionColumnNames, sortOrders);
     }
 
     if (isIceberg && props.containsKey(GlueConstants.METADATA_LOCATION)) {
@@ -1349,8 +1350,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         .toArray(Column[]::new);
   }
 
-  /** Checks the column options Glue cannot store and the names Glue would fold together. */
-  private static void validateColumns(Column[] columns) {
+  /** Validates column options and returns the distinct column names as Glue stores them. */
+  private static Set<String> validateColumns(Column[] columns) {
     Set<String> names = new HashSet<>();
     for (Column column : columns) {
       Preconditions.checkArgument(
@@ -1363,19 +1364,20 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
           "Duplicate column name: %s; Glue column names are case-insensitive",
           column.name());
     }
+    return names;
   }
 
   /**
    * Checks that a Hive-format table is partitioned by identity transforms on distinct primitive
-   * columns that are the last columns of the table, in partitioning order, because Glue stores the
-   * partition columns as a separate trailing list.
+   * trailing columns in partitioning order and returns their names as Glue stores them.
    */
-  private static void validateHivePartitioning(Column[] columns, Transform[] partitions) {
+  private static Set<String> validateHivePartitioning(Column[] columns, Transform[] partitions) {
     Preconditions.checkArgument(
         columns.length >= partitions.length,
         "The table has %s columns but %s partition columns",
         columns.length,
         partitions.length);
+    Set<String> partitionColumnNames = new HashSet<>();
     int firstPartitionColumn = columns.length - partitions.length;
     for (int i = 0; i < partitions.length; i++) {
       Transform t = partitions[i];
@@ -1387,8 +1389,9 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       Preconditions.checkArgument(
           fieldName.length == 1, "Glue catalog does not support nested field partitioning");
       Column column = columns[firstPartitionColumn + i];
+      String columnName = column.name().toLowerCase(Locale.ROOT);
       Preconditions.checkArgument(
-          column.name().equalsIgnoreCase(fieldName[0]),
+          columnName.equals(StringUtils.toRootLowerCase(fieldName[0])),
           "Partition column %s must be at position %s: partition columns must be the last columns"
               + " of the table, in partitioning order",
           fieldName[0],
@@ -1402,14 +1405,26 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
           "Partition column %s has type %s; Glue partition columns must have a primitive type",
           column.name(),
           type.simpleString());
+      partitionColumnNames.add(columnName);
     }
+    return partitionColumnNames;
   }
 
-  /** Checks that a distribution is one Glue can store: hash bucketing on plain columns. */
-  private static void validateHiveDistribution(Distribution distribution) {
-    if (distribution == null || distribution.strategy() == Strategy.NONE) {
+  /**
+   * Checks that a distribution is one Glue can store: hash bucketing on plain data columns, each of
+   * them a column of the table that is not a partition column, since the names become the table's
+   * bucket columns in Glue's storage descriptor.
+   */
+  private static void validateHiveDistribution(
+      Set<String> columnNames,
+      Set<String> partitionColumnNames,
+      @Nullable Distribution distribution) {
+    if (Distributions.isNone(distribution)) {
       return;
     }
+    Preconditions.checkArgument(
+        distribution.strategy() != Strategy.NONE,
+        "Glue NONE distribution requires zero buckets and no expressions");
     Preconditions.checkArgument(
         distribution.strategy() == Strategy.HASH,
         "Glue only supports hash distribution (bucketing), got: %s",
@@ -1426,11 +1441,25 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
               && ((NamedReference.FieldReference) e).fieldName().length == 1,
           "Glue only supports bucketing on plain columns, got: %s",
           e);
+      String name = ((NamedReference.FieldReference) e).fieldName()[0];
+      String normalizedName = StringUtils.toRootLowerCase(name);
+      Preconditions.checkArgument(
+          !partitionColumnNames.contains(normalizedName),
+          "Bucket column %s is a partition column; Glue buckets by data columns only",
+          name);
+      Preconditions.checkArgument(
+          columnNames.contains(normalizedName),
+          "Bucket column %s is not a column of the table",
+          name);
     }
   }
 
-  /** Checks that sort orders are ones Glue can store: plain columns with the default nulls. */
-  private static void validateHiveSortOrders(SortOrder[] sortOrders) {
+  /**
+   * Checks that sort orders are ones Glue can store: plain data columns of the table with the
+   * default nulls, since the names become the table's sort columns in Glue's storage descriptor.
+   */
+  private static void validateHiveSortOrders(
+      Set<String> columnNames, Set<String> partitionColumnNames, @Nullable SortOrder[] sortOrders) {
     if (sortOrders == null) {
       return;
     }
@@ -1440,6 +1469,16 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
               && ((NamedReference.FieldReference) so.expression()).fieldName().length == 1,
           "Glue only supports sort orders on plain columns, got: %s",
           so.expression());
+      String name = ((NamedReference.FieldReference) so.expression()).fieldName()[0];
+      String normalizedName = StringUtils.toRootLowerCase(name);
+      Preconditions.checkArgument(
+          !partitionColumnNames.contains(normalizedName),
+          "Sort column %s is a partition column; Glue sorts by data columns only",
+          name);
+      Preconditions.checkArgument(
+          columnNames.contains(normalizedName),
+          "Sort column %s is not a column of the table",
+          name);
       // Glue stores only the sort direction; the null ordering is implied by it.
       Preconditions.checkArgument(
           so.nullOrdering() == so.direction().defaultNullOrdering(),
@@ -1579,7 +1618,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
 
     List<String> bucketCols = Collections.emptyList();
     int numBuckets = 0;
-    if (distribution != null && distribution != Distributions.NONE) {
+    if (!Distributions.isNone(distribution)) {
       numBuckets = distribution.number();
       bucketCols =
           Arrays.stream(distribution.expressions())
