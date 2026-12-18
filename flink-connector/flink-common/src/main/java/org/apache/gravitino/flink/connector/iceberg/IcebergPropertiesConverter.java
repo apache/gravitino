@@ -24,6 +24,7 @@ import com.google.common.collect.Maps;
 import java.util.HashMap;
 import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.flink.configuration.Configuration;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergPropertiesUtils;
 import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
@@ -55,6 +56,33 @@ public class IcebergPropertiesConverter
   @Override
   public String transformPropertyToGravitinoCatalog(String configKey) {
     return IcebergPropertiesUtils.ICEBERG_CATALOG_CONFIG_TO_GRAVITINO.get(configKey);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Map<String, String> toGravitinoCatalogProperties(Configuration flinkConf) {
+    Map<String, String> gravitinoProperties =
+        CatalogPropertiesConverter.super.toGravitinoCatalogProperties(flinkConf);
+    Map<String, String> options = flinkConf.toMap();
+    String catalogType =
+        options.getOrDefault(
+            IcebergPropertiesConstants.ICEBERG_CATALOG_TYPE,
+            options.get(IcebergPropertiesConstants.GRAVITINO_ICEBERG_CATALOG_BACKEND));
+    String dataAccessKey = IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS;
+    String dataAccess = options.get(dataAccessKey);
+    if (dataAccess != null
+        && !options.containsKey(IcebergPropertiesConstants.ICEBERG_CATALOG_IMPL)
+        && IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST.equalsIgnoreCase(catalogType)) {
+      String bypassKey = FLINK_PROPERTY_PREFIX + dataAccessKey;
+      if (options.containsKey(bypassKey)) {
+        gravitinoProperties.put(bypassKey, options.get(bypassKey));
+      } else {
+        gravitinoProperties.remove(bypassKey);
+      }
+      // The standard key conversion already stored the explicit Iceberg header, when supplied.
+      gravitinoProperties.putIfAbsent(dataAccessKey, dataAccess);
+    }
+    return gravitinoProperties;
   }
 
   @Override

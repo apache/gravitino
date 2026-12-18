@@ -122,6 +122,10 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
     // property conversion, so catalogBackend is null even for a REST/JDBC catalog. This
     // normalizes the CREATE CATALOG case so both paths converge on the same catalog-type key.
     String catalogType = normalizeCatalogType(icebergCatalogOptions, catalogBackend);
+    if (!icebergCatalogOptions.containsKey(IcebergPropertiesConstants.ICEBERG_CATALOG_IMPL)
+        && IcebergPropertiesConstants.ICEBERG_CATALOG_BACKEND_REST.equalsIgnoreCase(catalogType)) {
+      renameDataAccess(icebergCatalogOptions);
+    }
     // catalogType (not catalogBackend, which is unreliable as explained above) must be used for
     // every backend check from here on, or it silently no-ops on the USE CATALOG path -- this was
     // the root cause of #11601 (REST auth never propagated when loading a persisted catalog).
@@ -131,6 +135,19 @@ public abstract class GravitinoIcebergCatalogFactory implements BaseCatalogFacto
     // `catalog-type=iceberg` when building the native Iceberg catalog instance.
     icebergCatalogOptions.put(CommonCatalogOptions.CATALOG_TYPE.key(), "iceberg");
     return icebergCatalogOptions;
+  }
+
+  // The options of CREATE CATALOG are not converted, so data-access can arrive here under its
+  // Gravitino name; a catalog that was stored with it as a bypass property is loaded with that
+  // name as well. The Iceberg catalog of a REST backend takes the property under its Iceberg name,
+  // header.X-Iceberg-Access-Delegation. An Iceberg name that is given as well is kept.
+  private static void renameDataAccess(Map<String, String> icebergCatalogOptions) {
+    String dataAccess =
+        icebergCatalogOptions.remove(IcebergPropertiesConstants.GRAVITINO_ICEBERG_DATA_ACCESS);
+    if (dataAccess != null) {
+      icebergCatalogOptions.putIfAbsent(
+          IcebergPropertiesConstants.ICEBERG_ACCESS_DELEGATION, dataAccess);
+    }
   }
 
   // Copies catalog-backend into catalog-type so the CREATE CATALOG path lines up with the
