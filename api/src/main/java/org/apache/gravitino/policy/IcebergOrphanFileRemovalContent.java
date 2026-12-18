@@ -57,6 +57,9 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
   /** Preview mode option key shared with the job adapter. */
   public static final String DRY_RUN_KEY = "dryRun";
 
+  /** Iceberg {@code prefix_listing} option key shared with the job adapter. */
+  public static final String PREFIX_LISTING_KEY = "prefixListing";
+
   /** Maximum retention, approximately 100 years, to keep cleanup timestamps practical. */
   public static final long MAX_OLDER_THAN_DAYS = 36500;
 
@@ -81,24 +84,35 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
   private final long olderThanDays;
   @Nullable private final String location;
   private final boolean dryRun;
+  @Nullable private final Boolean prefixListing;
 
   private IcebergOrphanFileRemovalContent() {
-    this(DEFAULT_OLDER_THAN_DAYS, null, DEFAULT_DRY_RUN, PolicyExecutionSpec.empty());
+    this(DEFAULT_OLDER_THAN_DAYS, null, DEFAULT_DRY_RUN, null, PolicyExecutionSpec.empty());
   }
 
   IcebergOrphanFileRemovalContent(long olderThanDays, @Nullable String location, boolean dryRun) {
-    this(olderThanDays, location, dryRun, PolicyExecutionSpec.empty());
+    this(olderThanDays, location, dryRun, null, PolicyExecutionSpec.empty());
   }
 
   IcebergOrphanFileRemovalContent(
       long olderThanDays,
       @Nullable String location,
       boolean dryRun,
+      @Nullable Boolean prefixListing) {
+    this(olderThanDays, location, dryRun, prefixListing, PolicyExecutionSpec.empty());
+  }
+
+  IcebergOrphanFileRemovalContent(
+      long olderThanDays,
+      @Nullable String location,
+      boolean dryRun,
+      @Nullable Boolean prefixListing,
       @Nullable PolicyExecutionSpec executionSpec) {
     super(executionSpec);
     this.olderThanDays = olderThanDays;
     this.location = location;
     this.dryRun = dryRun;
+    this.prefixListing = prefixListing;
   }
 
   /**
@@ -123,6 +137,17 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
     return dryRun;
   }
 
+  /**
+   * Optional Iceberg {@code prefix_listing} override. {@code null} leaves the job to auto-enable
+   * when {@code table.io()} supports prefix operations.
+   *
+   * @return forced value, or {@code null} for auto
+   */
+  @Nullable
+  public Boolean prefixListing() {
+    return prefixListing;
+  }
+
   @Override
   public Set<MetadataObject.Type> supportedObjectTypes() {
     return ImmutableSet.of(
@@ -145,6 +170,9 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
     rules.put(JOB_OPTIONS_PREFIX + DRY_RUN_KEY, dryRun);
     if (location != null) {
       rules.put(JOB_OPTIONS_PREFIX + LOCATION_KEY, location);
+    }
+    if (prefixListing != null) {
+      rules.put(JOB_OPTIONS_PREFIX + PREFIX_LISTING_KEY, prefixListing);
     }
     return Collections.unmodifiableMap(rules);
   }
@@ -221,11 +249,12 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
     return executionFieldsEqual(that)
         && olderThanDays == that.olderThanDays
         && dryRun == that.dryRun
-        && Objects.equals(location, that.location);
+        && Objects.equals(location, that.location)
+        && Objects.equals(prefixListing, that.prefixListing);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(executionFieldsHashCode(), olderThanDays, location, dryRun);
+    return Objects.hash(executionFieldsHashCode(), olderThanDays, location, dryRun, prefixListing);
   }
 }
