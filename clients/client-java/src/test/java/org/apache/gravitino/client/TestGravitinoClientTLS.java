@@ -40,13 +40,22 @@ import org.apache.gravitino.server.ServerConfig;
 import org.apache.gravitino.server.web.JettyServerConfig;
 import org.apache.gravitino.server.web.TestTlsServerUtils;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
 public class TestGravitinoClientTLS {
+  @TempDir static Path tlsDirectory;
+
   private TestGravitinoServer testServer;
   private GravitinoAdminClient adminClient;
   private boolean cleanupMetalake = false;
+
+  @BeforeAll
+  static void generateTlsMaterial() throws Exception {
+    TestTlsServerUtils.generateTlsMaterial(tlsDirectory);
+  }
 
   @AfterEach
   void tearDown() throws Exception {
@@ -159,16 +168,12 @@ public class TestGravitinoClientTLS {
   public TLSConfigurer createTestTlsConfigurer(Boolean clientAuth) throws Exception {
     if (clientAuth) {
       return TLSConfigurers.builder()
-          .trustStore(
-              TestTlsServerUtils.testResource("test-client-truststore.p12"), TEST_STORE_PASSWORD)
-          .keyStore(
-              TestTlsServerUtils.testResource("test-trusted-client-keystore.p12"),
-              TEST_STORE_PASSWORD)
+          .trustStore(tlsDirectory.resolve("test-client-truststore.p12"), TEST_STORE_PASSWORD)
+          .keyStore(tlsDirectory.resolve("test-trusted-client-keystore.p12"), TEST_STORE_PASSWORD)
           .build();
     } else {
       return TLSConfigurers.builder()
-          .trustStore(
-              TestTlsServerUtils.testResource("test-client-truststore.p12"), TEST_STORE_PASSWORD)
+          .trustStore(tlsDirectory.resolve("test-client-truststore.p12"), TEST_STORE_PASSWORD)
           .build();
     }
   }
@@ -218,7 +223,7 @@ public class TestGravitinoClientTLS {
 
       configs.put(
           GravitinoServer.WEBSERVER_CONF_PREFIX + JettyServerConfig.SSL_KEYSTORE_PATH.getKey(),
-          TestTlsServerUtils.testResource("test-server-keystore.p12").toString());
+          tlsDirectory.resolve("test-server-keystore.p12").toString());
 
       configs.put(
           GravitinoServer.WEBSERVER_CONF_PREFIX + JettyServerConfig.SSL_KEYSTORE_PASSWORD.getKey(),
@@ -235,7 +240,7 @@ public class TestGravitinoClientTLS {
       if (clientAuth) {
         configs.put(
             GravitinoServer.WEBSERVER_CONF_PREFIX + JettyServerConfig.SSL_TRUST_STORE_PATH.getKey(),
-            TestTlsServerUtils.testResource("test-server-truststore.p12").toString());
+            tlsDirectory.resolve("test-server-truststore.p12").toString());
 
         configs.put(
             GravitinoServer.WEBSERVER_CONF_PREFIX
