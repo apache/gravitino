@@ -43,6 +43,7 @@ public class MysqlTypeConverter extends JdbcTypeConverter {
   static final String DECIMAL_UNSIGNED = "decimal unsigned";
   static final String CHAR = "char";
   static final String BINARY = "binary";
+  private static final String LONGBLOB = "longblob";
   static final String DATETIME = "datetime";
 
   @Override
@@ -101,6 +102,10 @@ public class MysqlTypeConverter extends JdbcTypeConverter {
       case TEXT:
         return Types.StringType.get();
       case BINARY:
+        // ALTER statements rebuild column definitions. Keep native fixed widths intact.
+        Integer width = typeBean.getColumnSize();
+        return Types.ExternalType.of(width == null || width < 1 ? BINARY : "binary(" + width + ")");
+      case LONGBLOB:
         return Types.BinaryType.get();
       default:
         return Types.ExternalType.of(typeBean.getTypeName());
@@ -155,11 +160,11 @@ public class MysqlTypeConverter extends JdbcTypeConverter {
     } else if (type instanceof Types.DecimalType) {
       return type.simpleString();
     } else if (type instanceof Types.VarCharType) {
-      return type.simpleString();
+      return characterType(VARCHAR, ((Types.VarCharType) type).length(), 65535);
     } else if (type instanceof Types.FixedCharType) {
-      return type.simpleString();
+      return characterType(CHAR, ((Types.FixedCharType) type).length(), 255);
     } else if (type instanceof Types.BinaryType) {
-      return type.simpleString();
+      return LONGBLOB;
     } else if (type instanceof Types.BooleanType) {
       return BIT;
     } else if (type instanceof Types.ExternalType) {

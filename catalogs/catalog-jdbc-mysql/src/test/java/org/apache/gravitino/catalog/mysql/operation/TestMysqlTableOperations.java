@@ -69,6 +69,44 @@ public class TestMysqlTableOperations extends TestMysql {
   private static final Type INT = Types.IntegerType.get();
 
   @Test
+  void testVariableLengthBinary() throws Exception {
+    String schema = TEST_DB_NAME.toString();
+    String name = RandomNameUtils.genRandomName("binary_");
+    Type binary = Types.BinaryType.get();
+    JdbcColumn column = JdbcColumn.builder().withName("created").withType(binary).build();
+    TABLE_OPERATIONS.create(
+        schema,
+        name,
+        new JdbcColumn[] {column},
+        null,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.NONE,
+        Indexes.EMPTY_INDEXES);
+    try {
+      TABLE_OPERATIONS.alterTable(
+          schema, name, TableChange.addColumn(new String[] {"added"}, binary));
+      var loaded = TABLE_OPERATIONS.load(schema, name).columns();
+      Assertions.assertEquals(binary, loaded[0].dataType());
+      Assertions.assertEquals(binary, loaded[1].dataType());
+      try (BasicDataSource source =
+              (BasicDataSource) DataSourceUtils.createDataSource(getMySQLCatalogProperties());
+          Connection connection = source.getConnection();
+          Statement statement = connection.createStatement()) {
+        connection.setCatalog(schema);
+        statement.executeUpdate("INSERT INTO `" + name + "` VALUES (0x0102, 0x000102)");
+        try (ResultSet row = statement.executeQuery("SELECT * FROM `" + name + "`")) {
+          Assertions.assertTrue(row.next());
+          Assertions.assertArrayEquals(new byte[] {1, 2}, row.getBytes(1));
+          Assertions.assertArrayEquals(new byte[] {0, 1, 2}, row.getBytes(2));
+        }
+      }
+    } finally {
+      TABLE_OPERATIONS.drop(schema, name);
+    }
+  }
+
+  @Test
   void testNativeQuotedTableAndColumnLifecycle() {
     String schema = TEST_DB_NAME.toString();
     String tableName = "native`table ; --";
@@ -1550,10 +1588,15 @@ public class TestMysqlTableOperations extends TestMysql {
     Assertions.assertEquals(Types.ExternalType.of("set('x','y','z')"), typeByColumn.get("c_set"));
     Assertions.assertEquals(Types.ExternalType.of("bit(8)"), typeByColumn.get("c_bit"));
     Assertions.assertEquals(Types.ExternalType.of("binary(16)"), typeByColumn.get("c_binary"));
-    // BIT(1) still maps to boolean, and a default-width BINARY(1) already round-trips correctly
-    // as Types.BinaryType, so neither must be affected by this fix.
     Assertions.assertEquals(Types.BooleanType.get(), typeByColumn.get("c_bit1"));
-    Assertions.assertEquals(Types.BinaryType.get(), typeByColumn.get("c_binary1"));
+    Assertions.assertEquals(Types.ExternalType.of("binary(1)"), typeByColumn.get("c_binary1"));
+    TABLE_OPERATIONS.alterTable(
+        TEST_DB_NAME.toString(),
+        tableName,
+        TableChange.updateColumnComment(new String[] {"c_binary1"}, "fixed width"));
+    Assertions.assertEquals(
+        Types.ExternalType.of("binary(1)"),
+        TABLE_OPERATIONS.load(TEST_DB_NAME.toString(), tableName).columns()[6].dataType());
 
     TABLE_OPERATIONS.drop(TEST_DB_NAME.toString(), tableName);
   }

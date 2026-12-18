@@ -212,11 +212,11 @@ public class MysqlTableOperations extends JdbcTableOperations {
   }
 
   /**
-   * VARBINARY/ENUM/SET fall back to a bare Types.ExternalType, BIT/BINARY of any width both
-   * collapse to plain Types.BinaryType, and the fractional seconds precision of TIME/DATETIME/
-   * TIMESTAMP is unknown when the driver predates 8.0.16, because JdbcTypeConverter only sees
+   * VARBINARY/ENUM/SET fall back to a bare Types.ExternalType, multi-bit BIT and LONGBLOB both map
+   * to Types.BinaryType, and the fractional seconds precision of TIME/DATETIME/ TIMESTAMP is
+   * unknown when the driver predates 8.0.16, because JdbcTypeConverter only sees
    * TYPE_NAME/COLUMN_SIZE. If any column needs it, this queries information_schema.columns once for
-   * the whole table to recover the full declaration (e.g. "enum('a','b','c')", "binary(16)",
+   * the whole table to recover the full declaration (e.g. "enum('a','b','c')", "bit(8)",
    * "datetime(6)") and fixes those columns.
    */
   private static void correctLossyTypeColumns(
@@ -264,7 +264,7 @@ public class MysqlTableOperations extends JdbcTableOperations {
       // MySQL leaves the precision out of the declaration when it is 0, e.g. "datetime".
       return copyWithType(column, withDatetimePrecision(type, parseLength(fullType, 0)));
     }
-    // A plain BINARY(1) (or unspecified length) already round-trips to Types.BinaryType as-is.
+    // Keep LONGBLOB as Binary while preserving the native width of multi-bit BIT columns.
     if (type instanceof Types.BinaryType && parseLength(fullType, 1) <= 1) {
       return column;
     }
