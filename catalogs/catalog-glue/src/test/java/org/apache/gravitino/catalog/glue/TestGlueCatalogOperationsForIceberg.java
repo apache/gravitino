@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -36,11 +37,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
@@ -56,6 +61,7 @@ import org.apache.iceberg.Table;
 import org.apache.iceberg.Transaction;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.types.Types.NestedField;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -316,6 +322,189 @@ class TestGlueCatalogOperationsForIceberg {
     assertTrue(e.getMessage().contains("S3 denied access"), e.getMessage());
     assertTrue(e.getMessage().contains("Iceberg metadata of table " + TABLE), e.getMessage());
     assertFalse(e.getMessage().contains("Glue error"), e.getMessage());
+  }
+
+  @Test
+  void testLoadIcebergTableWhoseGlueColumnsShareAName() {
+    // The SDK stores the columns of every schema of the metadata in Glue, so after a column was
+    // renamed from ID to id the Glue table has both, while the table has only id.
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table icebergTable = mockIcebergTable();
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(icebergTable);
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(icebergGlueTable(metadataLocation, "id", "ID"))
+                .build());
+
+    GlueTable table = ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE));
+
+    assertEquals(1, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    assertEquals(metadataLocation, table.properties().get(METADATA_LOCATION));
+  }
+
+  @Test
+  void testLoadIcebergTableReportsAMissingMetadataLocationBeforeDuplicateNames() {
+    // The error the Iceberg catalog gives for a table without metadata_location is reported, not
+    // the duplicate names.
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), null))
+        .thenCallRealMethod();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(
+                    icebergGlueTable(LOCATION + "/metadata/00001.metadata.json", "ID", "id")
+                        .toBuilder()
+                        .parameters(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE))
+                        .build())
+                .build());
+
+    NoSuchTableException e =
+        assertThrows(
+            NoSuchTableException.class,
+            () -> ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE)));
+
+    assertTrue(e.getMessage().contains("has no metadata location"), e.getMessage());
+  }
+
+  @Test
+  void testLoadIcebergTableRefusesColumnNamesSharedInTheIcebergSchema() {
+    // Two columns of the Iceberg schema that differ only in case cannot be represented. The
+    // Glue table lists one of them only, as after the other was removed from it by hand.
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table icebergTable = caseTwinIcebergTable();
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(icebergTable);
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder().table(icebergGlueTable(metadataLocation, "ID")).build());
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE)));
+
+    assertTrue(e.getMessage().contains("more than one column named id"), e.getMessage());
+    assertTrue(e.getMessage().contains("rename a column in the Iceberg schema"), e.getMessage());
+  }
+
+  @Test
+  void testLoadIcebergTableRefusesACaseTwinSchemaTheGlueTableListsToo() {
+    // The same table as the SDK writes it into Glue, with both names.
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table icebergTable = caseTwinIcebergTable();
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(icebergTable);
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(icebergGlueTable(metadataLocation, "ID", "id"))
+                .build());
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE)));
+
+    assertTrue(e.getMessage().contains("more than one column named id"), e.getMessage());
+  }
+
+  @Test
+  void testLoadIcebergTableReportsUnreadableMetadataBeforeDuplicateNames() {
+    // The names of an Iceberg table are checked on the columns of its metadata, so a metadata
+    // file that cannot be read is reported first.
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenThrow(
+            new org.apache.iceberg.exceptions.NotFoundException(
+                "Location does not exist: %s", metadataLocation));
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(icebergGlueTable(metadataLocation, "ID", "id"))
+                .build());
+
+    NotFoundException e =
+        assertThrows(
+            NotFoundException.class,
+            () -> ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE)));
+
+    assertTrue(e.getMessage().contains(metadataLocation), e.getMessage());
+  }
+
+  @Test
+  void testRegisterIcebergTableWhoseGlueColumnsShareAName() {
+    String metadataLocation = LOCATION + "/metadata/00001.metadata.json";
+    Table registered = mockIcebergTable();
+    when(mockIcebergCatalog.registerTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+    // Glue holds both names from the registration on; the table has only id.
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(
+            GetTableResponse.builder()
+                .table(icebergGlueTable(metadataLocation, "id", "ID"))
+                .build());
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(registered);
+
+    GlueTable table =
+        ops.createTable(
+            NameIdentifier.of("cat", "ns", DB, TABLE),
+            new Column[0],
+            "registered",
+            Map.of(GlueConstants.TABLE_FORMAT, "iceberg", METADATA_LOCATION, metadataLocation),
+            new Transform[0],
+            Distributions.NONE,
+            null,
+            Indexes.EMPTY_INDEXES);
+
+    assertEquals(1, table.columns().length);
+    assertEquals("id", table.columns()[0].name());
+    // The marker was written for it, and the registration was not undone.
+    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
+    verify(mockClient).updateTable(captor.capture());
+    assertEquals(
+        "true",
+        captor
+            .getValue()
+            .tableInput()
+            .parameters()
+            .get(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM));
+    verify(mockIcebergCatalog, never()).dropTable(any(TableIdentifier.class), anyBoolean());
+  }
+
+  /** An Iceberg table whose schema has the columns ID and id, which differ only in case. */
+  private static Table caseTwinIcebergTable() {
+    Table icebergTable = mockIcebergTable();
+    when(icebergTable.schema())
+        .thenReturn(
+            new Schema(
+                NestedField.required(1, "ID", org.apache.iceberg.types.Types.LongType.get()),
+                NestedField.required(2, "id", org.apache.iceberg.types.Types.LongType.get())));
+    return icebergTable;
+  }
+
+  /** An Iceberg table as the SDK registers it in Glue, with the given Glue columns. */
+  private static software.amazon.awssdk.services.glue.model.Table icebergGlueTable(
+      String metadataLocation, String... columnNames) {
+    List<software.amazon.awssdk.services.glue.model.Column> columns =
+        Arrays.stream(columnNames)
+            .map(
+                name ->
+                    software.amazon.awssdk.services.glue.model.Column.builder()
+                        .name(name)
+                        .type("bigint")
+                        .build())
+            .collect(Collectors.toList());
+    return software.amazon.awssdk.services.glue.model.Table.builder()
+        .name(TABLE)
+        .versionId("1")
+        .parameters(
+            Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE, METADATA_LOCATION, metadataLocation))
+        .storageDescriptor(StorageDescriptor.builder().location(LOCATION).columns(columns).build())
+        .build();
   }
 
   @Test
