@@ -148,6 +148,33 @@ jobs:
         run: |
           ./gradlew assemble -PskipWeb=true
 
+  # Checks that every module publishes, on its own runner so the build job does not wait for it.
+  # It is not part of the build job's Gradle invocation: several tasks copy jars into build/libs,
+  # next to the jars publishing reads, without declaring dependencies on each other.
+  publish-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: changes
+    if: needs.changes.outputs.source_changes == 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/checkout-and-sync
+        with:
+          base-ref: ${{ inputs.base-ref }}
+          base-sha: ${{ inputs.base-sha }}
+          head-repository: ${{ inputs.head-repository }}
+          head-sha: ${{ inputs.head-sha }}
+          sync: ${{ inputs.sync }}
+
+      - uses: ./.github/actions/setup-java-toolchains
+        with:
+          java-version: 17
+
+      - name: Test publish to local
+        run: ./gradlew publishToMavenLocal -PskipWeb=true -x test
+
   # To check the spark-connector is compatible with scala2.13
   spark-connector-build:
     runs-on: ubuntu-latest
@@ -215,9 +242,6 @@ jobs:
         with:
           java-version: ${{ matrix.java-version }}
 
-      - name: Test publish to local
-        run: ./gradlew publishToMavenLocal -PskipWeb=true -x test
-
       - name: Free up disk space
         run: |
           dev/ci/util_free_space.sh
@@ -250,7 +274,10 @@ jobs:
 
           gradle_args=(
             build
-            --max-workers=2
+            # At most two test JVMs at once. The third worker runs compile, jar and Javadoc tasks
+            # next to them; four workers leave too little CPU and memory for the test JVMs.
+            --max-workers=3
+            -PmaxParallelTestTasks=2
             -PskipWeb=true
             -PskipITs
             -PskipDockerTests=false

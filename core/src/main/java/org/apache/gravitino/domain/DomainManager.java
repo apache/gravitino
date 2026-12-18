@@ -140,8 +140,11 @@ public class DomainManager implements DomainDispatcher {
       @Nullable Map<String, String> properties,
       TagValue backingTag,
       boolean createBackingTag)
-      throws DomainAlreadyExistsException, NoSuchTagException, TagAlreadyExistsException,
-          BackingTagAlreadyBoundException, IllegalArgumentException {
+      throws DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          IllegalArgumentException {
     return insertDomain(metalake, null, name, comment, properties, backingTag, createBackingTag);
   }
 
@@ -154,8 +157,12 @@ public class DomainManager implements DomainDispatcher {
       @Nullable Map<String, String> properties,
       TagValue backingTag,
       boolean createBackingTag)
-      throws NoSuchDomainException, DomainAlreadyExistsException, NoSuchTagException,
-          TagAlreadyExistsException, BackingTagAlreadyBoundException, IllegalArgumentException {
+      throws NoSuchDomainException,
+          DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          IllegalArgumentException {
     checkParentName(name, parent);
     return insertDomain(metalake, parent, name, comment, properties, backingTag, createBackingTag);
   }
@@ -244,7 +251,9 @@ public class DomainManager implements DomainDispatcher {
 
   @Override
   public DomainEntity updateBackingTag(String metalake, String name, @Nullable TagValue backingTag)
-      throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,
+      throws NoSuchDomainException,
+          NoSuchTagException,
+          BackingTagAlreadyBoundException,
           IllegalArgumentException {
     checkMetalake(NameIdentifierUtil.ofMetalake(metalake), entityStore);
     try {

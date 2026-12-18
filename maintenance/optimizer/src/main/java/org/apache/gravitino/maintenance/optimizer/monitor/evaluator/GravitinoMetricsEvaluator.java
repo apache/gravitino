@@ -319,15 +319,12 @@ public class GravitinoMetricsEvaluator implements MetricsEvaluator {
   private static OptionalDouble aggregate(List<MetricSample> metrics, AggregationOp operation) {
     try {
       return switch (operation) {
-        case MAX -> metrics.stream()
-            .mapToDouble(GravitinoMetricsEvaluator::metricNumericValue)
-            .max();
-        case MIN -> metrics.stream()
-            .mapToDouble(GravitinoMetricsEvaluator::metricNumericValue)
-            .min();
-        case AVG -> metrics.stream()
-            .mapToDouble(GravitinoMetricsEvaluator::metricNumericValue)
-            .average();
+        case MAX ->
+            metrics.stream().mapToDouble(GravitinoMetricsEvaluator::metricNumericValue).max();
+        case MIN ->
+            metrics.stream().mapToDouble(GravitinoMetricsEvaluator::metricNumericValue).min();
+        case AVG ->
+            metrics.stream().mapToDouble(GravitinoMetricsEvaluator::metricNumericValue).average();
         case LATEST -> latest(metrics);
       };
     } catch (Exception e) {

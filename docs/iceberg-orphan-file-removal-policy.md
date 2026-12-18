@@ -26,11 +26,12 @@ triggers only; `commitTrigger=true` and `minIntervalMs` are rejected (`minInterv
 
 The typed content for `system_iceberg_orphan_file_removal` supports the following fields:
 
-| Field           | Required | Default        | Description                                                                                                                              |
-| --------------- | -------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `olderThanDays` | No       | `3`            | Minimum age of orphan files eligible for removal, in days. Must be between `1` and `36500`.                                              |
-| `location`      | No       | Table location | Optional absolute scan path within the table. Must be a valid absolute URI path without query, fragment, `..`, `\`, or percent-encoding. |
-| `dryRun`        | No       | `false`        | When `true`, list candidates without deleting. JSON boolean only.                                                                        |
+| Field           | Required | Default        | Description                                                                                                                                                                          |
+| --------------- | -------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `olderThanDays` | No       | `3`            | Minimum age of orphan files eligible for removal, in days. Must be between `1` and `36500`.                                                                                          |
+| `location`      | No       | Table location | Optional absolute scan path within the table. Must be a valid absolute URI path without query, fragment, `..`, `\`, or percent-encoding.                                             |
+| `dryRun`        | No       | `false`        | When `true`, list candidates without deleting. JSON boolean only.                                                                                                                    |
+| `prefixListing` | No       | Omitted        | Optional Iceberg `prefix_listing` override. When omitted, the job auto-enables it if `table.io()` implements `SupportsPrefixOperations` (for example `S3FileIO`). JSON boolean only. |
 
 ## Generated Rules and Properties
 
@@ -55,6 +56,7 @@ Derived rules:
 - `job.options.olderThanDays=<olderThanDays>`
 - `job.options.dryRun=<dryRun>`
 - `job.options.location=<location>` when `location` is set
+- `job.options.prefixListing=<prefixListing>` when `prefixListing` is set
 
 The optimizer or TMS schedule decides when to submit the job. Once the Spark job starts, it
 always runs the orphan-cleanup procedure (`trigger-expr=true`); there is no extra metric gate

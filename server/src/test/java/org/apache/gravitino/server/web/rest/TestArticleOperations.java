@@ -412,7 +412,8 @@ class TestArticleOperations extends BaseOperationsTest {
         terms.queryParam("limit", 1).queryParam("offset", 42).request().get()) {
       assertEquals(
           JsonUtils.objectMapper()
-              .readTree("""
+              .readTree(
+                  """
           {"code":0,"terms":[],"hasMore":false}
           """),
           success(response));
@@ -435,13 +436,15 @@ class TestArticleOperations extends BaseOperationsTest {
                 .get()) {
       assertEquals(
           JsonUtils.objectMapper()
-              .readTree("""
+              .readTree(
+                  """
           {"code":0,"names":["Salary"],"hasMore":true}
           """),
           success(response));
       assertEquals(
           JsonUtils.objectMapper()
-              .readTree("""
+              .readTree(
+                  """
           {"code":0,"names":["Hours"],"hasMore":false}
           """),
           success(offset));
@@ -490,7 +493,8 @@ class TestArticleOperations extends BaseOperationsTest {
     try (Response response = objects.request(V1).get()) {
       assertEquals(
           JsonUtils.objectMapper()
-              .readTree("""
+              .readTree(
+                  """
           {"code":0,"objects":[],"hasMore":false}
           """),
           success(response));
