@@ -985,3 +985,28 @@ tests:
       - equal:
           path: spec.template.spec.topologySpreadConstraints[0].whenUnsatisfiable
           value: DoNotSchedule
+
+  - it: renders lifecycle hooks when set
+    template: deployment.yaml
+    release:
+      name: gravitino
+    set:
+      lifecycle:
+        preStop:
+          exec:
+            command: ["sh", "-c", "sleep 10"]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
+          value: ["sh", "-c", "sleep 10"]
+
+  - it: renders terminationGracePeriodSeconds when set
+    template: deployment.yaml
+    release:
+      name: gravitino
+    set:
+      terminationGracePeriodSeconds: 60
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
