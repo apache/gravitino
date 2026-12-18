@@ -673,6 +673,43 @@ class TestGlueIcebergTableHelper {
     return catalog;
   }
 
+  @Test
+  void testToGlueTableReportsWhatGlueHoldsAboutTheTable() {
+    // What Glue holds about the table is not reported from the definition, as it is not from the
+    // metadata on a load. table_type and the registered marker can reach a definition with a
+    // request; table-format and metadata_location never reach one, and are put here to show that
+    // they are not reported either.
+    String location = "s3://bucket/db1/t1";
+    Map<String, String> props = new HashMap<>();
+    props.put("k", "v");
+    props.put(GlueConstants.TABLE_TYPE_PARAM, "hive");
+    props.put(GlueConstants.TABLE_FORMAT, "HIVE");
+    props.put(GlueConstants.METADATA_LOCATION, location + "/metadata/00000.metadata.json");
+    props.put(GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM, "true");
+    GlueIcebergTableHelper.IcebergTableDefinition definition =
+        new GlueIcebergTableHelper.IcebergTableDefinition(
+            new Schema(NestedField.required(1, "id", LongType.get())),
+            PartitionSpec.unpartitioned(),
+            SortOrder.unsorted(),
+            props,
+            location);
+
+    GlueTable table =
+        GlueIcebergTableHelper.toGlueTable(definition, "db", "t", new GlueTypeConverter());
+
+    assertEquals(
+        Map.of(
+            "k",
+            "v",
+            GlueConstants.TABLE_TYPE_PARAM,
+            GlueConstants.ICEBERG_TABLE_TYPE_VALUE,
+            GlueConstants.TABLE_FORMAT,
+            "ICEBERG",
+            GlueConstants.LOCATION,
+            location),
+        table.properties());
+  }
+
   private static Schema partitionTestSchema() {
     return new Schema(
         NestedField.optional(1, "id", LongType.get()),
