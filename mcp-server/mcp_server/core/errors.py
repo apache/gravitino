@@ -35,6 +35,10 @@ from mcp.types import ErrorData
 
 from mcp_server.client.plain.exception import GravitinoException
 from mcp_server.core.context import ServiceIdentityFallbackDisabled
+from mcp_server.core.kerberos import (
+    KerberosAuthenticationError,
+    KerberosUnavailable,
+)
 from mcp_server.core.oauth import (
     OAuthTokenEndpointError,
     OAuthTokenResponseError,
@@ -333,7 +337,14 @@ def classify_error(exc: BaseException, method: str = "") -> ErrorClassification:
         rule = _UNAUTHORIZED_RULE
     elif isinstance(root, (PermissionError, AuthorizationError)):
         rule = _PERMISSION_DENIED_RULE
-    elif isinstance(root, OAuthTokenResponseError):
+    elif isinstance(
+        root,
+        (
+            OAuthTokenResponseError,
+            KerberosAuthenticationError,
+            KerberosUnavailable,
+        ),
+    ):
         rule = _INTERNAL_ERROR_RULE
     elif isinstance(root, (ValueError, TypeError, FastMCPValidationError)):
         rule = _INVALID_PARAMS_RULE
