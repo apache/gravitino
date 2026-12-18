@@ -205,7 +205,7 @@ public class JdbcColumnDefaultValueConverter {
    * @return the trimmed value
    * @throws IllegalArgumentException if the value is not a valid number
    */
-  protected static String validateNumericLiteral(String value) {
+  public static String validateNumericLiteral(String value) {
     String trimmed = value.trim();
     try {
       new BigDecimal(trimmed);

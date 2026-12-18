@@ -79,7 +79,8 @@ public class TestStarRocksTableOperationsLookup {
 
   @ParameterizedTest
   @NullSource
-  @ValueSource(strings = {"0", "-123.4500", "12345678901234567890123456789012345.6789"})
+  @ValueSource(
+      strings = {"0", "-123.4500", "0001.2300", "12345678901234567890123456789012345.6789"})
   void testLoadAndReorderWideDecimal(String value) throws SQLException {
     DataSource source = Mockito.mock(DataSource.class);
     Connection connection = Mockito.mock(Connection.class);
@@ -133,7 +134,7 @@ public class TestStarRocksTableOperationsLookup {
     Mockito.doReturn(table).when(operations).load("shop", "orders");
     Assertions.assertEquals(
         "ALTER TABLE `orders`\nMODIFY COLUMN `amount` decimal(39,4) NOT NULL"
-            + (value == null ? "" : " DEFAULT " + value)
+            + (value == null ? "" : " DEFAULT '" + value + "'")
             + " FIRST;",
         operations.generateAlterTableSql(
             "shop",

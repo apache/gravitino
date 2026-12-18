@@ -25,7 +25,9 @@ import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcExceptionConverter;
+import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
 import org.apache.gravitino.catalog.jdbc.utils.ConnectionCountingDataSource;
+import org.apache.gravitino.catalog.oceanbase.converter.OceanBaseColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.oceanbase.converter.OceanBaseTypeConverter;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
@@ -38,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestOceanBaseTableOperationsSqlGeneration {
 
@@ -194,6 +197,71 @@ public class TestOceanBaseTableOperationsSqlGeneration {
         "Should contain DEFAULT value but was: " + sql);
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"0", "-123.4500", "0001.2300", "12345678901234567890123456789012345.6789"})
+  void testAlterPreservesWideDecimalDefault(String value) {
+    TestableOceanBaseTableOperations ops = operationsWithTable(wideDecimal(value));
+    String[] name = {"amount"};
+    String definition = " decimal(39,4) NOT NULL DEFAULT " + value + " ";
+    Assertions.assertEquals(
+        "ALTER TABLE `test_table`\nCHANGE COLUMN `amount` `total`" + definition + ";",
+        ops.generateAlterTableSql(
+            "database", "test_table", TableChange.renameColumn(name, "total")));
+    Assertions.assertEquals(
+        "ALTER TABLE `test_table`\nMODIFY COLUMN `amount`" + definition + "FIRST;",
+        ops.generateAlterTableSql(
+            "database",
+            "test_table",
+            TableChange.updateColumnPosition(name, TableChange.ColumnPosition.first())));
+    Assertions.assertEquals(
+        "ALTER TABLE `test_table`\nMODIFY COLUMN `amount`" + definition + "COMMENT 'price' ;",
+        ops.generateAlterTableSql(
+            "database", "test_table", TableChange.updateColumnComment(name, "price")));
+  }
+
+  @Test
+  void testAlterRejectsNonNumericWideDecimalDefault() {
+    TestableOceanBaseTableOperations ops = operationsWithTable(wideDecimal("0 + 1"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            ops.generateAlterTableSql(
+                "database",
+                "test_table",
+                TableChange.renameColumn(new String[] {"amount"}, "total")));
+  }
+
+  @Test
+  void testUnparsedDecimalDefaultIsOnlyRestatedForExistingColumns() {
+    JdbcColumn column = wideDecimal("0");
+    TestableOceanBaseTableOperations ops = operationsWithTable(column);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> ops.createTableSql("test_table", new JdbcColumn[] {column}));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            ops.generateAlterTableSql(
+                "database",
+                "test_table",
+                TableChange.updateColumnDefaultValue(
+                    new String[] {"amount"}, column.defaultValue())));
+  }
+
+  private static JdbcColumn wideDecimal(String value) {
+    JdbcTypeConverter.JdbcTypeBean type = new JdbcTypeConverter.JdbcTypeBean("decimal");
+    type.setColumnSize(39);
+    type.setScale(4);
+    return JdbcColumn.builder()
+        .withName("amount")
+        .withType(new OceanBaseTypeConverter().toGravitino(type))
+        .withNullable(false)
+        .withDefaultValue(
+            new OceanBaseColumnDefaultValueConverter().toGravitino(type, value, false, false))
+        .build();
+  }
+
   private static JdbcColumn column(String comment) {
     return JdbcColumn.builder()
         .withName("col1")
@@ -204,11 +272,15 @@ public class TestOceanBaseTableOperationsSqlGeneration {
   }
 
   private static TestableOceanBaseTableOperations operationsWithTable() {
+    return operationsWithTable(column("old comment"));
+  }
+
+  private static TestableOceanBaseTableOperations operationsWithTable(JdbcColumn column) {
     JdbcTable table =
         JdbcTable.builder()
             .withName("test_table")
             .withComment("old comment")
-            .withColumns(new JdbcColumn[] {column("old comment")})
+            .withColumns(new JdbcColumn[] {column})
             .build();
     return new TestableOceanBaseTableOperations() {
       /** Returns the table fixture without accessing a database. */
