@@ -42,12 +42,14 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
+import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
 import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
@@ -95,7 +97,7 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
           .append(column.name())
           .append(BACK_QUOTE);
 
-      appendColumnDefinition(column, sqlBuilder);
+      appendColumnDefinition(column, sqlBuilder, false);
       // Add a comma for the next column, unless it's the last one
       if (i < columns.length - 1) {
         sqlBuilder.append(",\n");
@@ -360,7 +362,7 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
         + BACK_QUOTE
         + col
         + BACK_QUOTE
-        + appendColumnDefinition(updateColumn, new StringBuilder());
+        + appendColumnDefinition(updateColumn, new StringBuilder(), true);
   }
 
   @VisibleForTesting
@@ -387,7 +389,7 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
         + BACK_QUOTE
         + col
         + BACK_QUOTE
-        + appendColumnDefinition(updateColumn, new StringBuilder());
+        + appendColumnDefinition(updateColumn, new StringBuilder(), true);
   }
 
   @VisibleForTesting
@@ -446,7 +448,7 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
         + BACK_QUOTE
         + col
         + BACK_QUOTE
-        + appendColumnDefinition(updateColumn, new StringBuilder());
+        + appendColumnDefinition(updateColumn, new StringBuilder(), true);
   }
 
   private String addColumnFieldDefinition(TableChange.AddColumn addColumn) {
@@ -538,7 +540,7 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
             .withNullable(column.nullable())
             .withAutoIncrement(column.autoIncrement())
             .build();
-    return appendColumnDefinition(newColumn, sqlBuilder).toString();
+    return appendColumnDefinition(newColumn, sqlBuilder, true).toString();
   }
 
   private String updateColumnPositionFieldDefinition(
@@ -550,7 +552,7 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
     JdbcColumn column = getJdbcColumnFromTable(jdbcTable, col);
     StringBuilder columnDefinition = new StringBuilder();
     columnDefinition.append(MODIFY_COLUMN).append(BACK_QUOTE).append(col).append(BACK_QUOTE);
-    appendColumnDefinition(column, columnDefinition);
+    appendColumnDefinition(column, columnDefinition, true);
     if (updateColumnPosition.getPosition() instanceof TableChange.First) {
       columnDefinition.append("FIRST");
     } else if (updateColumnPosition.getPosition() instanceof TableChange.After) {
@@ -603,7 +605,7 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
     JdbcColumn column = getJdbcColumnFromTable(jdbcTable, col);
     StringBuilder sqlBuilder = new StringBuilder(MODIFY_COLUMN + BACK_QUOTE + col + BACK_QUOTE);
     JdbcColumn newColumn = withPendingDefaultValueAndNullability(column, changes);
-    return appendColumnDefinition(newColumn, sqlBuilder).toString();
+    return appendColumnDefinition(newColumn, sqlBuilder, false).toString();
   }
 
   private String updateColumnTypeFieldDefinition(
@@ -623,10 +625,11 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
             .withNullable(column.nullable())
             .withAutoIncrement(column.autoIncrement())
             .build();
-    return appendColumnDefinition(newColumn, sqlBuilder).toString();
+    return appendColumnDefinition(newColumn, sqlBuilder, false).toString();
   }
 
-  private StringBuilder appendColumnDefinition(JdbcColumn column, StringBuilder sqlBuilder) {
+  private StringBuilder appendColumnDefinition(
+      JdbcColumn column, StringBuilder sqlBuilder, boolean restateDefault) {
     // Add data type
     sqlBuilder.append(SPACE).append(typeConverter.fromGravitino(column.dataType())).append(SPACE);
 
@@ -637,8 +640,18 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
       sqlBuilder.append("NOT NULL ");
     }
 
-    // Add DEFAULT value if specified
-    appendDefaultValue(column, sqlBuilder);
+    // CHANGE and MODIFY must repeat the existing default, even when its precision exceeds 38.
+    if (restateDefault
+        && column.defaultValue() instanceof UnparsedExpression value
+        && sizedExternalDecimal(column.dataType()) != null) {
+      sqlBuilder
+          .append("DEFAULT ")
+          .append(
+              JdbcColumnDefaultValueConverter.validateNumericLiteral(value.unparsedExpression()))
+          .append(SPACE);
+    } else {
+      appendDefaultValue(column, sqlBuilder);
+    }
 
     // Add column auto_increment if specified
     if (column.autoIncrement()) {
