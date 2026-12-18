@@ -562,6 +562,15 @@ public class TestClickHouseTableOperationsUnit {
   }
 
   @Test
+  void testGetIndexesDecodesEscapedPrimaryKeyNames() throws Exception {
+    // ClickHouse reports the columns a`b and c\d of PRIMARY KEY (`a``b`, `c\\d`) as
+    // "`a\`b`, `c\\d`".
+    Assertions.assertArrayEquals(
+        new String[][] {{"a`b"}, {"c\\d"}},
+        getPrimaryKeys("`a\\`b`, `c\\\\d`").get(0).fieldNames());
+  }
+
+  @Test
   void testGetIndexesKeepsDifferentPrimaryKeyNamesSeparate() throws Exception {
     ResultSet primaryKeyResultSet = Mockito.mock(ResultSet.class);
     ResultSet secondaryIndexResultSet = Mockito.mock(ResultSet.class);
@@ -1959,6 +1968,35 @@ public class TestClickHouseTableOperationsUnit {
   @Test
   void testGetIndexesOmitsFixedTextIndexGranularity() throws Exception {
     // ClickHouse 25.12+ stores every text index with GRANULARITY 100000000, ignoring the DDL.
+    for (int[] version : new int[][] {{25, 12}, {26, 11}}) {
+      List<Index> indexes = getTextIndexesOnServer(version[0], version[1]);
+      Assertions.assertEquals(Map.of("tokenizer", "tokens"), indexes.get(0).properties());
+      Assertions.assertEquals(
+          Map.of("tokenizer", "ngrams", "ngram_size", "3"), indexes.get(1).properties());
+      // Only the fixed value is omitted.
+      Assertions.assertEquals(
+          Map.of("tokenizer", "tokens", GRANULARITY, "4"), indexes.get(2).properties());
+      // Other index types still report a non-default granularity.
+      Assertions.assertEquals(Map.of(GRANULARITY, "100000000"), indexes.get(3).properties());
+    }
+  }
+
+  @Test
+  void testGetIndexesKeepsTextIndexGranularityBefore2512() throws Exception {
+    // Before 25.12 ClickHouse stores the DDL value, so an explicit GRANULARITY 100000000 is kept.
+    for (int[] version : new int[][] {{25, 11}, {25, 8}}) {
+      List<Index> indexes = getTextIndexesOnServer(version[0], version[1]);
+      Assertions.assertEquals(
+          Map.of("tokenizer", "tokens", GRANULARITY, "100000000"), indexes.get(0).properties());
+      Assertions.assertEquals(
+          Map.of("tokenizer", "ngrams", "ngram_size", "3", GRANULARITY, "100000000"),
+          indexes.get(1).properties());
+      Assertions.assertEquals(
+          Map.of("tokenizer", "tokens", GRANULARITY, "4"), indexes.get(2).properties());
+    }
+  }
+
+  private List<Index> getTextIndexesOnServer(int majorVersion, int minorVersion) throws Exception {
     ExposedClickHouseTableOperations ops = newOps();
 
     PreparedStatement primaryKeyStmt = Mockito.mock(PreparedStatement.class);
@@ -1983,22 +2021,18 @@ public class TestClickHouseTableOperationsUnit {
     Mockito.when(secondaryRs.getLong("granularity"))
         .thenReturn(100_000_000L, 100_000_000L, 4L, 100_000_000L);
 
+    DatabaseMetaData metaData = Mockito.mock(DatabaseMetaData.class);
+    Mockito.when(metaData.getDatabaseMajorVersion()).thenReturn(majorVersion);
+    Mockito.when(metaData.getDatabaseMinorVersion()).thenReturn(minorVersion);
     Connection connection = Mockito.mock(Connection.class);
+    Mockito.when(connection.getMetaData()).thenReturn(metaData);
     Mockito.when(connection.prepareStatement(Mockito.anyString()))
         .thenReturn(primaryKeyStmt)
         .thenReturn(secondaryStmt);
 
     List<Index> indexes = ops.callGetIndexes(connection, "db", "tbl");
-
     Assertions.assertEquals(4, indexes.size());
-    Assertions.assertEquals(Map.of("tokenizer", "tokens"), indexes.get(0).properties());
-    Assertions.assertEquals(
-        Map.of("tokenizer", "ngrams", "ngram_size", "3"), indexes.get(1).properties());
-    // Before 25.12 a text index keeps the granularity from its DDL.
-    Assertions.assertEquals(
-        Map.of("tokenizer", "tokens", GRANULARITY, "4"), indexes.get(2).properties());
-    // Other index types still report a non-default granularity.
-    Assertions.assertEquals(Map.of(GRANULARITY, "100000000"), indexes.get(3).properties());
+    return indexes;
   }
 
   @Test

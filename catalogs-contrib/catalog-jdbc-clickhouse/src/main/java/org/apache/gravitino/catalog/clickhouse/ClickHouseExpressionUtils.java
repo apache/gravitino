@@ -101,10 +101,11 @@ public final class ClickHouseExpressionUtils {
   /**
    * Returns the name inside a backtick-quoted identifier, or null if the value is not exactly one
    * quoted identifier. {@code `a-b`} gives {@code a-b}; {@code `a-b` + `x-y`} gives null, because
-   * its first backtick is closed before the end.
+   * its first backtick is closed before the end. Escapes are decoded the way ClickHouse writes
+   * them, so the reported {@code `a\`b`} gives the column name {@code a`b}.
    *
    * @param value the value, possibly null
-   * @return the text between the backticks, or null
+   * @return the decoded name between the backticks, or null
    */
   @Nullable
   public static String unquoteIdentifier(@Nullable String value) {
@@ -115,9 +116,38 @@ public final class ClickHouseExpressionUtils {
     if (trimmed.length() >= 2
         && trimmed.charAt(0) == '`'
         && closingQuote(trimmed, 0) == trimmed.length() - 1) {
-      return trimmed.substring(1, trimmed.length() - 1);
+      return unescape(trimmed.substring(1, trimmed.length() - 1));
     }
     return null;
+  }
+
+  // Decodes the escapes ClickHouse writes in quoted names: \b, \f, \n, \r, \t and \0 stand for
+  // control characters, a backslash before any other character stands for that character, and a
+  // doubled backtick stands for one backtick.
+  private static String unescape(String quoted) {
+    StringBuilder result = new StringBuilder(quoted.length());
+    for (int i = 0; i < quoted.length(); i++) {
+      char current = quoted.charAt(i);
+      if (current == '\\' && i + 1 < quoted.length()) {
+        i++;
+        char escaped = quoted.charAt(i);
+        switch (escaped) {
+          case 'b' -> result.append('\b');
+          case 'f' -> result.append('\f');
+          case 'n' -> result.append('\n');
+          case 'r' -> result.append('\r');
+          case 't' -> result.append('\t');
+          case '0' -> result.append('\0');
+          default -> result.append(escaped);
+        }
+      } else if (current == '`' && i + 1 < quoted.length() && quoted.charAt(i + 1) == '`') {
+        result.append('`');
+        i++;
+      } else {
+        result.append(current);
+      }
+    }
+    return result.toString();
   }
 
   private static String strip(@Nullable String expression, boolean keepTuples) {

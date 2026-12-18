@@ -496,7 +496,7 @@ final class ClickHouseTableSqlUtils {
    */
   @Nullable
   static String extractInnermostField(@Nullable String expression) {
-    String current = StringUtils.trim(expression);
+    String current = ClickHouseExpressionUtils.stripEnclosingParentheses(expression);
     for (int depth = 0; depth < 10 && StringUtils.isNotBlank(current); depth++) {
       String identifier = extractPartitionIdentifier(current);
       if (identifier != null) {
@@ -506,7 +506,7 @@ final class ClickHouseTableSqlUtils {
       if (!matcher.matches() || !StringUtils.equalsIgnoreCase(matcher.group(1), "toDate")) {
         return null;
       }
-      current = StringUtils.trim(matcher.group(2));
+      current = ClickHouseExpressionUtils.stripEnclosingParentheses(matcher.group(2));
     }
     return null;
   }
@@ -646,7 +646,7 @@ final class ClickHouseTableSqlUtils {
     if (identifier != null) {
       return identifier;
     }
-    String trimmed = StringUtils.trim(expression);
+    String trimmed = ClickHouseExpressionUtils.stripEnclosingParentheses(expression);
     Matcher matcher = TO_DATETIME_PATTERN.matcher(trimmed);
     if (!matcher.matches()) {
       return null;
@@ -663,7 +663,9 @@ final class ClickHouseTableSqlUtils {
    */
   @Nullable
   private static String extractPartitionIdentifier(String expression) {
-    String trimmed = StringUtils.trim(expression);
+    // Since 26.5 ClickHouse keeps parentheses around function arguments: PARTITION BY
+    // toYYYYMM((day)) is reported as "toYYYYMM((day))", which leaves "(day)" here.
+    String trimmed = ClickHouseExpressionUtils.stripEnclosingParentheses(expression);
     if (StringUtils.startsWith(trimmed, "`")) {
       String inner = ClickHouseExpressionUtils.unquoteIdentifier(trimmed);
       return StringUtils.isNotBlank(inner) ? inner : null;

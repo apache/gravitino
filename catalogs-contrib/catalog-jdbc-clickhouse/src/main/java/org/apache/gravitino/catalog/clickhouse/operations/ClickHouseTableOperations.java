@@ -2004,6 +2004,14 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
     }
   }
 
+  private static boolean storesFixedTextIndexGranularity(Connection connection)
+      throws SQLException {
+    // The driver reads the server version when it connects, so this runs no query.
+    DatabaseMetaData metaData = connection.getMetaData();
+    int majorVersion = metaData.getDatabaseMajorVersion();
+    return majorVersion > 25 || (majorVersion == 25 && metaData.getDatabaseMinorVersion() >= 12);
+  }
+
   private List<Index> querySecondaryIndexes(
       Connection connection,
       String databaseName,
@@ -2136,9 +2144,11 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
                   : DEFAULT_INDEX_GRANULARITY;
           // Since 25.12 ClickHouse stores every text index with GRANULARITY 100000000, whatever
           // the DDL says, so that value carries no information about the index.
+          // Earlier versions store the DDL value, so it is kept there.
           boolean isFixedTextIndexGranularity =
               indexType == Index.IndexType.DATA_SKIPPING_TEXT
-                  && granularity == FIXED_TEXT_INDEX_GRANULARITY;
+                  && granularity == FIXED_TEXT_INDEX_GRANULARITY
+                  && storesFixedTextIndexGranularity(connection);
           if ((granularity != defaultGranularity && !isFixedTextIndexGranularity)
               || isLegacyAnnUsearchIndex(indexType)) {
             properties.put(GRANULARITY, String.valueOf(granularity));

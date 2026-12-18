@@ -29,7 +29,7 @@ ClickHouse catalog is not included in the standard Gravitino server distribution
 | Metadata/DDL      | Supports JDBC-based metadata management and DDL                                                                                                                                                               |
 | Column defaults   | Supports column default values                                                                                                                                                                                |
 | Drivers           | Requires user-provided ClickHouse JDBC driver in `${GRAVITINO_HOME}/catalogs/jdbc-clickhouse/libs`, download the jar from [link](https://repo1.maven.org/maven2/com/clickhouse/clickhouse-jdbc/0.7.1/)        |
-| Supported version | Tested with ClickHouse `24.8.14`, `25.8.14`, `26.8` and `26.11`. ClickHouse 26.x needs extra connection settings; see [ClickHouse 26.x](#clickhouse-26x). Report to the community if something does not work as expected. |
+| Supported version | Tested with ClickHouse `24.8.14`, `25.8.14`, `25.11`, `26.8` and `26.11`. ClickHouse 25.10 and later need extra connection settings; see [ClickHouse 25.10 and later](#clickhouse-2510-and-later). Report to the community if something does not work as expected. |
 
 ### ClickHouse Server and JDBC Driver Compatibility Matrix
 
@@ -37,7 +37,7 @@ ClickHouse catalog is not included in the standard Gravitino server distribution
 |--------------------------------|-------------------------------------------|
 | `24.8.x` (including `24.8.14`) | `0.7.1 ~ 0.8.4`                           |
 | `25.8.x` (tested `25.8.14`)    | `0.7.1`                                   |
-| `26.x` (tested `26.8`, `26.11`) | `0.7.1`, with the settings in [ClickHouse 26.x](#clickhouse-26x) |
+| `25.10` and later (tested `25.11`, `26.8`, `26.11`) | `0.7.1`, with the settings in [ClickHouse 25.10 and later](#clickhouse-2510-and-later) |
 
 The `DATA_SKIPPING_VECTOR_SIMILARITY` index requires ClickHouse `25.8` or later. This feature-specific requirement does not change the compatibility baseline for other catalog capabilities.
 
@@ -46,12 +46,12 @@ For other ClickHouse versions, the required JDBC driver version may be different
 Use your staging validation results and the official ClickHouse documentation as the final reference.
 :::
 
-#### ClickHouse 26.x
+#### ClickHouse 25.10 and later
 
-ClickHouse 26.x changed the defaults of `network_compression_method` to `ZSTD` and
-`enable_http_compression` to `1`. clickhouse-jdbc `0.7.1` cannot read such responses, so every query
-fails with `java.io.IOException: Magic is not correct - expect [-126] but got [-52]`. Restore the
-earlier defaults in `jdbc-url`:
+ClickHouse 25.10 changed the default of `enable_http_compression` to `1`, and 26.9 changed the default
+of `network_compression_method` to `ZSTD`. clickhouse-jdbc `0.7.1` cannot read such responses, so every
+query fails with `java.io.IOException: Magic is not correct - expect [-126] but got [...]`, where the
+last number depends on the server version. Restore the earlier defaults in `jdbc-url`:
 
 ```text
 jdbc:clickhouse://localhost:8123?custom_settings=network_compression_method=LZ4,enable_http_compression=0

@@ -86,7 +86,13 @@ public class TestClickHouseExpressionUtils {
   void testUnquoteIdentifier() {
     Assertions.assertEquals("a-b", ClickHouseExpressionUtils.unquoteIdentifier(" `a-b` "));
     Assertions.assertEquals("x,y", ClickHouseExpressionUtils.unquoteIdentifier("`x,y`"));
-    Assertions.assertEquals("a\\`b", ClickHouseExpressionUtils.unquoteIdentifier("`a\\`b`"));
+    // ClickHouse reports the column a`b as `a\`b` and c\d as `c\\d`.
+    Assertions.assertEquals("a`b", ClickHouseExpressionUtils.unquoteIdentifier("`a\\`b`"));
+    Assertions.assertEquals("a`b", ClickHouseExpressionUtils.unquoteIdentifier("`a``b`"));
+    Assertions.assertEquals("c\\d", ClickHouseExpressionUtils.unquoteIdentifier("`c\\\\d`"));
+    Assertions.assertEquals(
+        "n\nl\tt\0z", ClickHouseExpressionUtils.unquoteIdentifier("`n\\nl\\tt\\0z`"));
+    Assertions.assertEquals("e'f", ClickHouseExpressionUtils.unquoteIdentifier("`e'f`"));
     Assertions.assertNull(ClickHouseExpressionUtils.unquoteIdentifier("`a-b` + `x-y`"));
     Assertions.assertNull(ClickHouseExpressionUtils.unquoteIdentifier("a"));
     Assertions.assertNull(ClickHouseExpressionUtils.unquoteIdentifier("`"));

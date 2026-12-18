@@ -180,6 +180,27 @@ public class TestClickHouseTableSqlUtils {
   }
 
   @Test
+  void testParsePartitioningParenthesizedFunctionArguments() {
+    // ClickHouse 26.5+ reports PARTITION BY toYYYYMM((day)) as "toYYYYMM((day))".
+    Map<String, String> types = Map.of("day", "Date", "event-time", "Date", "ts", "DateTime");
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.month("day")},
+        ClickHouseTableSqlUtils.parsePartitioning("toYYYYMM((day))", types));
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.month("day"), Transforms.year("day")},
+        ClickHouseTableSqlUtils.parsePartitioning("(toYYYYMM((day)), toYear(((day))))", types));
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.day("event-time")},
+        ClickHouseTableSqlUtils.parsePartitioning("toYYYYMMDD((`event-time`))", types));
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.month("day")},
+        ClickHouseTableSqlUtils.parsePartitioning("toYYYYMM((toDate((day))))", types));
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.year("ts")},
+        ClickHouseTableSqlUtils.parsePartitioning("toYear((toDateTime((ts))))", types));
+  }
+
+  @Test
   void testParsePartitioningParenthesizedElements() {
     // ClickHouse 26.5+ reports PARTITION BY ((a), (b)) as "((a), (b))".
     for (String key : new String[] {"((a), (b))", "(a), (b)", "(a, (b))"}) {

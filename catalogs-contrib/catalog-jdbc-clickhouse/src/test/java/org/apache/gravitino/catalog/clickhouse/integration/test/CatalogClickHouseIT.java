@@ -4126,6 +4126,50 @@ public class CatalogClickHouseIT extends BaseIT {
 
   @Test
   @Tag("gravitino-docker-test")
+  void testLoadNativePrimaryKeyWithEscapedColumnNames() {
+    // ClickHouse reports these key columns as "`a\\`b`, `c\\\\d`". The loaded key fields must
+    // equal the loaded column names a`b and c\d.
+    String tableName = GravitinoITUtils.genRandomName("ch_escaped_pk_");
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`a``b` Int32, `c\\\\d` Int32) ENGINE = MergeTree "
+                + "ORDER BY (`a``b`, `c\\\\d`)",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(NameIdentifier.of(schemaName, tableName));
+
+    String[][] columnNames =
+        Arrays.stream(loaded.columns())
+            .map(column -> new String[] {column.name()})
+            .toArray(String[][]::new);
+    Assertions.assertArrayEquals(new String[][] {{"a`b"}, {"c\\d"}}, columnNames);
+    Index primaryKey =
+        Arrays.stream(loaded.index())
+            .filter(index -> index.type() == Index.IndexType.PRIMARY_KEY)
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertArrayEquals(columnNames, primaryKey.fieldNames());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
+  void testLoadNativeTableWithParenthesizedPartitionArgument() {
+    // ClickHouse 26.5+ reports PARTITION BY toYYYYMM((day)) as "toYYYYMM((day))"; earlier versions
+    // report "toYYYYMM(day)". Both must load as month(day).
+    String tableName = GravitinoITUtils.genRandomName("ch_paren_arg_");
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`id` UInt32, `day` Date) ENGINE = MergeTree "
+                + "PARTITION BY toYYYYMM((`day`)) ORDER BY `id`",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(NameIdentifier.of(schemaName, tableName));
+
+    Assertions.assertArrayEquals(new Transform[] {Transforms.month("day")}, loaded.partitioning());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
   void testLoadNativeTextDataSkippingIndexes() {
     String tableName = GravitinoITUtils.genRandomName("ch_text_idx_");
     NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);
@@ -4150,11 +4194,13 @@ public class CatalogClickHouseIT extends BaseIT {
                 + "  `id` UInt64,\n"
                 + "  `token_text` String,\n"
                 + "  `ngram_text` String,\n"
+                + "  `big_text` String,\n"
                 + "  INDEX `idx_tokens` `token_text` TYPE %s GRANULARITY 1,\n"
-                + "  INDEX `idx_ngrams` `ngram_text` TYPE %s GRANULARITY 1\n"
+                + "  INDEX `idx_ngrams` `ngram_text` TYPE %s GRANULARITY 1,\n"
+                + "  INDEX `idx_big` `big_text` TYPE %s GRANULARITY 100000000\n"
                 + ") ENGINE = MergeTree ORDER BY `id` COMMENT 'text index IT' "
                 + "SETTINGS allow_experimental_full_text_index = 1",
-            schemaName, tableName, tokensType, ngramsType));
+            schemaName, tableName, tokensType, ngramsType, tokensType));
 
     Table loaded = catalog.asTableCatalog().loadTable(tableIdentifier);
     Index loadedTokens =
@@ -4175,6 +4221,20 @@ public class CatalogClickHouseIT extends BaseIT {
     Assertions.assertArrayEquals(new String[][] {{"ngram_text"}}, loadedNgrams.fieldNames());
     Assertions.assertEquals(
         Map.of("tokenizer", "ngrams", "ngram_size", "3"), loadedNgrams.properties());
+
+    // Since 25.12 every text index is stored with GRANULARITY 100000000, so the value is omitted.
+    // Earlier versions store the DDL value, so an explicit 100000000 is kept.
+    boolean fixedTextGranularity = majorVersion > 25 || (majorVersion == 25 && minorVersion >= 12);
+    Index loadedBig =
+        Arrays.stream(loaded.index())
+            .filter(index -> Objects.equals(index.name(), "idx_big"))
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertEquals(
+        fixedTextGranularity
+            ? Map.of("tokenizer", "tokens")
+            : Map.of("tokenizer", "tokens", GRANULARITY, "100000000"),
+        loadedBig.properties());
   }
 
   @Test
