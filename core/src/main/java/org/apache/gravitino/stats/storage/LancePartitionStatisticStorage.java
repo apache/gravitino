@@ -22,15 +22,19 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.channels.Channels;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import org.apache.arrow.c.ArrowArrayStream;
+import org.apache.arrow.c.Data;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.FieldVector;
@@ -39,6 +43,8 @@ import org.apache.arrow.vector.UInt8Vector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowReader;
+import org.apache.arrow.vector.ipc.ArrowStreamReader;
+import org.apache.arrow.vector.ipc.ArrowStreamWriter;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
@@ -52,21 +58,17 @@ import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.stats.PartitionRange;
 import org.apache.gravitino.stats.PartitionStatisticsDrop;
-import org.apache.gravitino.stats.PartitionStatisticsModification;
 import org.apache.gravitino.stats.PartitionStatisticsUpdate;
 import org.apache.gravitino.stats.StatisticValue;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.lance.Dataset;
-import org.lance.Fragment;
-import org.lance.FragmentMetadata;
 import org.lance.ReadOptions;
 import org.lance.Session;
-import org.lance.SourcedTransaction;
 import org.lance.WriteParams;
 import org.lance.ipc.LanceScanner;
 import org.lance.ipc.ScanOptions;
-import org.lance.operation.Append;
+import org.lance.merge.MergeInsertParams;
 
 /** LancePartitionStatisticStorage is based on Lance format files. */
 public class LancePartitionStatisticStorage implements PartitionStatisticStorage {
@@ -106,7 +108,6 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
               Field.notNullable(STATISTIC_VALUE_COLUMN, new ArrowType.LargeUtf8()),
               Field.notNullable(AUDIT_INFO_COLUMN, new ArrowType.Utf8())));
 
-  private final Map<String, String> properties;
   private final String location;
   private final BufferAllocator allocator;
   private final int maxRowsPerFile;
@@ -169,7 +170,6 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
         maxStatisticsPerUpdate > 0,
         "Lance partition statistics storage maxStatisticsPerUpdate must be positive");
 
-    this.properties = properties;
     // Share Lance's index and metadata caches across per-operation datasets through a single
     // storage-scoped session. Each operation opens and closes its own short-lived dataset, so
     // there is no cached dataset that a concurrent eviction could close underneath an in-flight
@@ -225,56 +225,54 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
         maxStatisticsPerUpdate);
 
     try {
-      //  TODO: The small updates and deletion may cause performance issues. The storage need to add
-      // compaction operations.
       for (MetadataObjectStatisticsUpdate objectUpdate : statisticsToUpdate) {
         NameIdentifier identifier =
             MetadataObjectUtil.toEntityIdent(metalake, objectUpdate.metadataObject());
         Entity.EntityType type = MetadataObjectUtil.toEntityType(objectUpdate.metadataObject());
 
         Long tableId = entityStore.get(identifier, type, TableEntity.class).id();
-        List<PartitionStatisticsDrop> partitionDrops =
-            objectUpdate.partitionUpdates().stream()
-                .map(
-                    partitionStatisticsUpdate ->
-                        PartitionStatisticsModification.drop(
-                            partitionStatisticsUpdate.partitionName(),
-                            Lists.newArrayList(partitionStatisticsUpdate.statistics().keySet())))
-                .collect(Collectors.toList());
-
-        // TODO: Lance Java API doesn't support the upsert operations although Python API has
-        // already supported it. We should push Lance community to support it, otherwise  we can't
-        // accomplish update operation in one transaction.
-        dropStatisticsImpl(tableId, partitionDrops);
-        appendStatisticsImpl(tableId, objectUpdate.partitionUpdates());
+        mergeStatisticsImpl(tableId, objectUpdate.partitionUpdates());
       }
     } catch (IOException ioe) {
       throw new RuntimeException(ioe);
     }
   }
 
-  private void appendStatisticsImpl(Long tableId, List<PartitionStatisticsUpdate> updates)
-      throws JsonProcessingException {
-    Dataset datasetRead = null;
-    Dataset newDataset = null;
+  private void mergeStatisticsImpl(Long tableId, List<PartitionStatisticsUpdate> updates)
+      throws IOException {
+    Dataset dataset = open(getFilePath(tableId));
+    ArrowArrayStream stream = null;
     try {
-      datasetRead = open(getFilePath(tableId));
-      List<FragmentMetadata> fragmentMetas = createFragmentMetadata(tableId, updates);
-
-      SourcedTransaction appendTxn =
-          datasetRead
-              .newTransactionBuilder()
-              .operation(Append.builder().fragments(fragmentMetas).build())
-              .transactionProperties(Collections.emptyMap())
-              .build();
-      newDataset = appendTxn.commit();
+      stream = createArrowArrayStream(tableId, updates);
+      dataset.mergeInsert(
+          new MergeInsertParams(
+                  Arrays.asList(TABLE_ID_COLUMN, PARTITION_NAME_COLUMN, STATISTIC_NAME_COLUMN))
+              .withMatchedUpdateAll()
+              .withNotMatched(MergeInsertParams.WhenNotMatched.InsertAll)
+              .withConflictRetries(3),
+          stream);
     } finally {
-      if (datasetRead != null) {
-        datasetRead.close();
+      if (stream != null) {
+        stream.close();
       }
-      if (newDataset != null) {
-        newDataset.close();
-      }
+      dataset.close();
+    }
+  }
+
+  private ArrowArrayStream createArrowArrayStream(
+      Long tableId, List<PartitionStatisticsUpdate> updates) throws IOException {
+    try (VectorSchemaRoot root = createStatisticsRoot(tableId, updates);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ArrowStreamWriter writer = new ArrowStreamWriter(root, null, Channels.newChannel(output))) {
+      writer.start();
+      writer.writeBatch();
+      writer.end();
+
+      ArrowReader reader =
+          new ArrowStreamReader(new ByteArrayInputStream(output.toByteArray()), allocator);
+      ArrowArrayStream stream = ArrowArrayStream.allocateNew(allocator);
+      Data.exportArrayStream(allocator, reader, stream);
+      return stream;
     }
   }
 
@@ -283,16 +281,14 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
     try {
       List<String> partitionSQLs = Lists.newArrayList();
       for (PartitionStatisticsDrop drop : drops) {
-        List<String> statistics = drop.statisticNames();
-        String partition = drop.partitionName();
         partitionSQLs.add(
             "table_id = "
                 + tableId
                 + " AND partition_name = '"
-                + escapeSqlLiteral(partition)
+                + escapeSqlLiteral(drop.partitionName())
                 + "' AND statistic_name IN ("
-                + statistics.stream()
-                    .map(str -> "'" + escapeSqlLiteral(str) + "'")
+                + drop.statisticNames().stream()
+                    .map(statistic -> "'" + escapeSqlLiteral(statistic) + "'")
                     .collect(Collectors.joining(", "))
                 + ")");
       }
@@ -301,13 +297,13 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
         dataset.delete(partitionSQLs.get(0));
       } else if (partitionSQLs.size() > 1) {
         String filterSQL =
-            partitionSQLs.stream().map(str -> "(" + str + ")").collect(Collectors.joining(" OR "));
+            partitionSQLs.stream()
+                .map(partitionSQL -> "(" + partitionSQL + ")")
+                .collect(Collectors.joining(" OR "));
         dataset.delete(filterSQL);
       }
     } finally {
-      if (dataset != null) {
-        dataset.close();
-      }
+      dataset.close();
     }
   }
 
@@ -325,74 +321,57 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
     return location + "/" + tableId + ".lance";
   }
 
-  private List<FragmentMetadata> createFragmentMetadata(
+  private VectorSchemaRoot createStatisticsRoot(
       Long tableId, List<PartitionStatisticsUpdate> updates) throws JsonProcessingException {
-    List<FragmentMetadata> fragmentMetas;
     int count = 0;
-    try (VectorSchemaRoot root = VectorSchemaRoot.create(SCHEMA, allocator)) {
-      for (PartitionStatisticsUpdate update : updates) {
-        count += update.statistics().size();
-      }
-
-      for (FieldVector vector : root.getFieldVectors()) {
-        vector.setInitialCapacity(count);
-      }
-      root.allocateNew();
-      int index = 0;
-
-      UInt8Vector tableIdVector = (UInt8Vector) root.getVector(TABLE_ID_COLUMN);
-      VarCharVector partitionNameVector = (VarCharVector) root.getVector(PARTITION_NAME_COLUMN);
-      VarCharVector statisticNameVector = (VarCharVector) root.getVector(STATISTIC_NAME_COLUMN);
-      LargeVarCharVector statisticValueVector =
-          (LargeVarCharVector) root.getVector(STATISTIC_VALUE_COLUMN);
-      VarCharVector auditInfoVector = (VarCharVector) root.getVector(AUDIT_INFO_COLUMN);
-
-      for (PartitionStatisticsUpdate updatePartitionStatistic : updates) {
-        String partitionName = updatePartitionStatistic.partitionName();
-        for (Map.Entry<String, StatisticValue<?>> statistic :
-            updatePartitionStatistic.statistics().entrySet()) {
-          String statisticName = statistic.getKey();
-          String statisticValue =
-              JsonUtils.anyFieldMapper().writeValueAsString(statistic.getValue());
-
-          tableIdVector.set(index, tableId);
-          partitionNameVector.setSafe(index, partitionName.getBytes(StandardCharsets.UTF_8));
-          statisticNameVector.setSafe(index, statisticName.getBytes(StandardCharsets.UTF_8));
-          statisticValueVector.setSafe(index, statisticValue.getBytes(StandardCharsets.UTF_8));
-          AuditInfo auditInfo =
-              AuditInfo.builder()
-                  .withCreator(PrincipalUtils.getCurrentUserName())
-                  .withCreateTime(Instant.now())
-                  .withLastModifier(PrincipalUtils.getCurrentUserName())
-                  .withLastModifiedTime(Instant.now())
-                  .build();
-          auditInfoVector.setSafe(
-              index,
-              JsonUtils.anyFieldMapper()
-                  .writeValueAsString(auditInfo)
-                  .getBytes(StandardCharsets.UTF_8));
-
-          index++;
-        }
-      }
-
-      root.setRowCount(index);
-
-      fragmentMetas =
-          Fragment.write()
-              .datasetUri(getFilePath(tableId))
-              .allocator(allocator)
-              .data(root)
-              .writeParams(
-                  new WriteParams.Builder()
-                      .withMaxRowsPerFile(maxRowsPerFile)
-                      .withMaxBytesPerFile(maxBytesPerFile)
-                      .withMaxRowsPerGroup(maxRowsPerGroup)
-                      .withStorageOptions(properties)
-                      .build())
-              .execute();
-      return fragmentMetas;
+    VectorSchemaRoot root = VectorSchemaRoot.create(SCHEMA, allocator);
+    for (PartitionStatisticsUpdate update : updates) {
+      count += update.statistics().size();
     }
+
+    for (FieldVector vector : root.getFieldVectors()) {
+      vector.setInitialCapacity(count);
+    }
+    root.allocateNew();
+    int index = 0;
+
+    UInt8Vector tableIdVector = (UInt8Vector) root.getVector(TABLE_ID_COLUMN);
+    VarCharVector partitionNameVector = (VarCharVector) root.getVector(PARTITION_NAME_COLUMN);
+    VarCharVector statisticNameVector = (VarCharVector) root.getVector(STATISTIC_NAME_COLUMN);
+    LargeVarCharVector statisticValueVector =
+        (LargeVarCharVector) root.getVector(STATISTIC_VALUE_COLUMN);
+    VarCharVector auditInfoVector = (VarCharVector) root.getVector(AUDIT_INFO_COLUMN);
+
+    for (PartitionStatisticsUpdate updatePartitionStatistic : updates) {
+      String partitionName = updatePartitionStatistic.partitionName();
+      for (Map.Entry<String, StatisticValue<?>> statistic :
+          updatePartitionStatistic.statistics().entrySet()) {
+        String statisticName = statistic.getKey();
+        String statisticValue = JsonUtils.anyFieldMapper().writeValueAsString(statistic.getValue());
+
+        tableIdVector.set(index, tableId);
+        partitionNameVector.setSafe(index, partitionName.getBytes(StandardCharsets.UTF_8));
+        statisticNameVector.setSafe(index, statisticName.getBytes(StandardCharsets.UTF_8));
+        statisticValueVector.setSafe(index, statisticValue.getBytes(StandardCharsets.UTF_8));
+        AuditInfo auditInfo =
+            AuditInfo.builder()
+                .withCreator(PrincipalUtils.getCurrentUserName())
+                .withCreateTime(Instant.now())
+                .withLastModifier(PrincipalUtils.getCurrentUserName())
+                .withLastModifiedTime(Instant.now())
+                .build();
+        auditInfoVector.setSafe(
+            index,
+            JsonUtils.anyFieldMapper()
+                .writeValueAsString(auditInfo)
+                .getBytes(StandardCharsets.UTF_8));
+
+        index++;
+      }
+    }
+
+    root.setRowCount(index);
+    return root;
   }
 
   private static String getPartitionFilter(PartitionRange range) {
