@@ -36,6 +36,7 @@ import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.FunctionExpression;
 import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.literals.Literals;
@@ -479,6 +480,176 @@ class TestGlueIcebergTableHelper {
   }
 
   @Test
+  void testPartitionFunctionsAreTakenAsTheirTypedTransforms() {
+    Schema schema = partitionFunctionSchema();
+    NamedReference.FieldReference id = NamedReference.field("id");
+    NamedReference.FieldReference name = NamedReference.field("name");
+    NamedReference.FieldReference ts = NamedReference.field("ts");
+    NamedReference.FieldReference day = NamedReference.field("d");
+    // Each partition written as a function, and the typed transform it stands for.
+    Transform[][] samePartition = {
+      {function("identity", id), Transforms.identity("id")},
+      {function("year", ts), Transforms.year("ts")},
+      {function("month", ts), Transforms.month("ts")},
+      {function("day", day), Transforms.day("d")},
+      {function("hour", ts), Transforms.hour("ts")},
+      {
+        function("bucket", Literals.integerLiteral(4), id),
+        Transforms.bucket(4, new String[] {"id"})
+      },
+      // The REST DTO keeps an integer literal's value as text after decoding its type.
+      {
+        function("bucket", Literals.of("8", Types.IntegerType.get()), id),
+        Transforms.bucket(8, new String[] {"id"})
+      },
+      {
+        function("truncate", Literals.integerLiteral(5), name),
+        Transforms.truncate(5, new String[] {"name"})
+      },
+      {
+        function("identity", NamedReference.field(new String[] {"s", "b"})),
+        Transforms.identity(new String[] {"s", "b"})
+      },
+    };
+    for (Transform[] same : samePartition) {
+      assertEquals(
+          GlueIcebergTableHelper.toPartitionSpec(schema, new Transform[] {same[1]}),
+          GlueIcebergTableHelper.toPartitionSpec(schema, new Transform[] {same[0]}),
+          same[0].name());
+    }
+
+    // Like a sort function's, the name is read without regard to case.
+    assertEquals(
+        GlueIcebergTableHelper.toPartitionSpec(schema, new Transform[] {Transforms.year("ts")}),
+        GlueIcebergTableHelper.toPartitionSpec(schema, new Transform[] {function("YEAR", ts)}));
+  }
+
+  @Test
+  void testPartitionFunctionIcebergHasNoTransformForIsRefused() {
+    // Holds before the change as well: a guard that other functions are still refused.
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                GlueIcebergTableHelper.toPartitionSpec(
+                    partitionFunctionSchema(),
+                    new Transform[] {function("date", NamedReference.field("ts"))}));
+    assertTrue(e.getMessage().contains("date(ts)"), e.getMessage());
+    assertTrue(
+        e.getMessage()
+            .contains(
+                "Iceberg supports identity, bucket, truncate, year, month, day and hour partitions"),
+        e.getMessage());
+  }
+
+  @Test
+  void testPartitionFunctionWithoutANameIsRefused() {
+    // Like any function Iceberg has no transform for, naming the partition as it was sent.
+    assertInvalidPartition(
+        partitionFunctionSchema(),
+        "Invalid partition null(ts): Iceberg supports identity, bucket, truncate, year, month, day"
+            + " and hour partitions",
+        function(null, NamedReference.field("ts")));
+  }
+
+  @Test
+  void testPartitionFunctionWithWrongArgumentsIsRefused() {
+    Schema schema = partitionFunctionSchema();
+    NamedReference.FieldReference id = NamedReference.field("id");
+    assertInvalidPartition(schema, "year takes one column", function("year"));
+    assertInvalidPartition(schema, "identity takes one column", function("identity", id, id));
+    assertInvalidPartition(
+        schema, "bucket takes a bucket count and a column", function("bucket", id));
+    // The refusal names the partition as it was sent, also when its arguments are wrong.
+    IllegalArgumentException swapped =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                GlueIcebergTableHelper.toPartitionSpec(
+                    schema, new Transform[] {function("bucket", id, Literals.integerLiteral(4))}));
+    assertEquals(
+        "Invalid partition bucket(id, 4): expected an integer, got id", swapped.getMessage());
+    assertInvalidPartition(
+        schema,
+        "truncate takes a width and a column",
+        function("truncate", Literals.integerLiteral(5)));
+    assertInvalidPartition(
+        schema,
+        "bucket takes a bucket count and a column",
+        function("bucket", Literals.integerLiteral(4), id, NamedReference.field("name")));
+    assertInvalidPartition(
+        schema,
+        "truncate takes a width and a column",
+        function("truncate", Literals.integerLiteral(5), NamedReference.field("name"), id));
+    assertInvalidPartition(
+        schema, "expected a column, got 1", function("identity", Literals.integerLiteral(1)));
+  }
+
+  @Test
+  void testPartitionFunctionRejectsStringSizeLiterals() {
+    Schema schema = partitionFunctionSchema();
+    assertInvalidPartition(
+        schema,
+        "expected an integer, got 4",
+        function("bucket", Literals.stringLiteral("4"), NamedReference.field("id")));
+    assertInvalidPartition(
+        schema,
+        "expected an integer, got 5",
+        function("truncate", Literals.stringLiteral("5"), NamedReference.field("name")));
+  }
+
+  @Test
+  void testFunctionWithANullArgumentIsRefused() {
+    Schema schema = partitionFunctionSchema();
+    // Rendering a null argument, or one that names no column, used to end in a
+    // NullPointerException instead.
+    assertInvalidPartition(
+        schema,
+        "Invalid partition year(null): expected a column, got null",
+        function("year", (Expression) null));
+    assertInvalidPartition(
+        schema,
+        "Invalid partition year(null): expected a column, got null",
+        function("year", NamedReference.field((String[]) null)));
+    IllegalArgumentException sort =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                GlueIcebergTableHelper.toSortOrder(
+                    schema,
+                    new org.apache.gravitino.rel.expressions.sorts.SortOrder[] {
+                      SortOrders.ascending(FunctionExpression.of("year", (Expression) null))
+                    }));
+    assertEquals("Invalid sort order year(null): expected a column, got null", sort.getMessage());
+    IllegalArgumentException sortOfNameless =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                GlueIcebergTableHelper.toSortOrder(
+                    schema,
+                    new org.apache.gravitino.rel.expressions.sorts.SortOrder[] {
+                      SortOrders.ascending(
+                          FunctionExpression.of("year", NamedReference.field((String[]) null)))
+                    }));
+    assertEquals(
+        "Invalid sort order year(null): expected a column, got null", sortOfNameless.getMessage());
+  }
+
+  @Test
+  void testSortFunctionIsStillSortedByItsColumn() {
+    // Holds before the change as well: the column of a sort function is still found.
+    SortOrder order =
+        GlueIcebergTableHelper.toSortOrder(
+            partitionFunctionSchema(),
+            new org.apache.gravitino.rel.expressions.sorts.SortOrder[] {
+              SortOrders.ascending(FunctionExpression.of("year", NamedReference.field("ts")))
+            });
+    assertEquals(1, order.fields().size());
+    assertEquals("year", order.fields().get(0).transform().toString());
+    assertEquals("ts", order.schema().findField(order.fields().get(0).sourceId()).name());
+  }
+
+  @Test
   void testInvalidSortOrderIsRefusedWithTheRequestedTerm() {
     Schema schema = partitionTestSchema();
     IllegalArgumentException year =
@@ -677,6 +848,33 @@ class TestGlueIcebergTableHelper {
     return new Schema(
         NestedField.optional(1, "id", LongType.get()),
         NestedField.optional(2, "name", StringType.get()));
+  }
+
+  /**
+   * Columns that each of the seven partition transforms can be built on, and a struct for a nested
+   * field.
+   */
+  private static Schema partitionFunctionSchema() {
+    return new Schema(
+        NestedField.optional(1, "id", LongType.get()),
+        NestedField.optional(2, "name", StringType.get()),
+        NestedField.optional(3, "ts", TimestampType.withoutZone()),
+        NestedField.optional(4, "d", DateType.get()),
+        NestedField.optional(5, "s", StructType.of(NestedField.optional(6, "b", LongType.get()))));
+  }
+
+  /** A partition written as a function, the way a client may send it. */
+  private static Transform function(String name, Expression... arguments) {
+    return Transforms.apply(name, arguments);
+  }
+
+  private static void assertInvalidPartition(
+      Schema schema, String expectedText, Transform transform) {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> GlueIcebergTableHelper.toPartitionSpec(schema, new Transform[] {transform}));
+    assertTrue(e.getMessage().contains(expectedText), e.getMessage());
   }
 
   private static Column column(String name, org.apache.gravitino.rel.types.Type type) {
