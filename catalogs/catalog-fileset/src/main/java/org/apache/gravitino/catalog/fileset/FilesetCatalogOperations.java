@@ -274,8 +274,9 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
   static class FileSystemCacheKey {
     /**
-     * When the path is a path without scheme such as 'file','hdfs', etc., then the scheme and
-     * authority are both null
+     * A scheme-less path keeps a null scheme in the cache key. The cache authority appends {@code
+     * |} and the encoded login settings to the resolved authority, even when the resolved authority
+     * is empty.
      *
      * <p>NOTE: The filesystem cache key includes the scheme, authority and current user. For HDFS,
      * the authority also carries the encoded login settings and {@code config.resources} paths of
