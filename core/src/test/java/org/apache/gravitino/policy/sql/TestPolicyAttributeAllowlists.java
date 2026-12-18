@@ -29,35 +29,34 @@ import org.apache.gravitino.auth.ActiveRoles;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-class TestPolicyAttributeMappings {
+class TestPolicyAttributeAllowlists {
   @Test
-  void testRejectInvalidMappings() {
+  void testRejectAliasesAndInvalidClaimNames() {
     Config config = new Config(false) {};
-    Assertions.assertFalse(new PolicyAttributeMappings(config).enabled());
-    for (String invalid :
-        List.of("country", "=code", "country= ", "a=1, a=2", "a=1,", "region=aud")) {
+    Assertions.assertFalse(new PolicyAttributeAllowlists(config).enabled());
+    for (String invalid : List.of("country=country_code", "a, a", "a,", "a, ,b", "aud")) {
       config.set(Configs.OAUTH_USER_ATTRIBUTES, invalid);
       Assertions.assertThrows(
-          IllegalArgumentException.class, () -> new PolicyAttributeMappings(config), invalid);
+          IllegalArgumentException.class, () -> new PolicyAttributeAllowlists(config), invalid);
     }
     config.set(Configs.OAUTH_USER_ATTRIBUTES, "");
-    for (String invalid : List.of("client_id=aud", "tool=client_id", "Client_id=azp")) {
+    for (String invalid : List.of("client_id=azp", "tool", "Client_id", "aud")) {
       config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, invalid);
       Assertions.assertThrows(
-          IllegalArgumentException.class, () -> new PolicyAttributeMappings(config), invalid);
+          IllegalArgumentException.class, () -> new PolicyAttributeAllowlists(config), invalid);
     }
   }
 
   @Test
   void testSnapshotUsesExactTopLevelClaimsAndSurvivesPrincipalCopies() {
     Config config = new Config(false) {};
-    config.set(Configs.OAUTH_USER_ATTRIBUTES, "key=org.key=1,Country=country");
-    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, "client_id=azp");
-    PolicyAttributeMappings mappings = new PolicyAttributeMappings(config);
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, "org.key, country");
+    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, "azp");
+    PolicyAttributeAllowlists allowlists = new PolicyAttributeAllowlists(config);
     Map<String, Object> claims =
         new HashMap<>(
             Map.of(
-                "org.key=1",
+                "org.key",
                 "private-value",
                 "Country",
                 "US",
@@ -65,16 +64,18 @@ class TestPolicyAttributeMappings {
                 "private-client",
                 "client_id",
                 "other"));
-    UserPrincipal principal = (UserPrincipal) mappings.attach(new UserPrincipal("alice"), claims);
+    UserPrincipal principal = (UserPrincipal) allowlists.attach(new UserPrincipal("alice"), claims);
     claims.clear();
     UserPrincipal copy =
         principal.withAccessToken("private-token").withActiveRoles(ActiveRoles.none());
     Assertions.assertTrue(copy.getActiveRoles().isNone());
-    Assertions.assertEquals(Optional.of("private-value"), copy.userAttribute("key"));
-    Assertions.assertEquals(Optional.of("private-client"), copy.requestAttribute("client_id"));
+    Assertions.assertEquals(Optional.of("private-value"), copy.userAttribute("org.key"));
+    Assertions.assertEquals(Optional.of("private-client"), copy.requestAttribute("azp"));
+    Assertions.assertTrue(copy.requestAttribute("client_id").isEmpty());
+    Assertions.assertTrue(copy.userAttribute("country").isEmpty());
     Assertions.assertTrue(copy.userAttribute("Country").isEmpty());
     Assertions.assertTrue(copy.userAttribute("client_id").isEmpty());
-    Assertions.assertTrue(copy.requestAttribute("key").isEmpty());
+    Assertions.assertTrue(copy.requestAttribute("org.key").isEmpty());
     Assertions.assertFalse(copy.toString().contains("private-"));
     Assertions.assertEquals(new UserPrincipal("alice"), copy);
   }
@@ -82,8 +83,8 @@ class TestPolicyAttributeMappings {
   @Test
   void testInvalidValuesAreUnavailableWithoutRejectingUnrelatedClaims() {
     Config config = new Config(false) {};
-    config.set(Configs.OAUTH_USER_ATTRIBUTES, "country=code,department=dept");
-    PolicyAttributeMappings mappings = new PolicyAttributeMappings(config);
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, "country,department");
+    PolicyAttributeAllowlists allowlists = new PolicyAttributeAllowlists(config);
     for (Object invalid :
         List.of(
             "",
@@ -97,8 +98,9 @@ class TestPolicyAttributeMappings {
             Map.of("key", "CA"))) {
       UserPrincipal result =
           (UserPrincipal)
-              mappings.attach(
-                  new UserPrincipal("alice"), Map.of("code", invalid, "dept", "é".repeat(2048)));
+              allowlists.attach(
+                  new UserPrincipal("alice"),
+                  Map.of("country", invalid, "department", "é".repeat(2048)));
       Assertions.assertTrue(result.userAttribute("country").isEmpty());
       Assertions.assertTrue(result.userAttribute("department").isPresent());
     }

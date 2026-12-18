@@ -45,7 +45,7 @@ import org.apache.gravitino.auth.PrincipalMapper;
 import org.apache.gravitino.auth.PrincipalMapperFactory;
 import org.apache.gravitino.exceptions.TokenExpiredException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
-import org.apache.gravitino.policy.sql.PolicyAttributeMappings;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -64,14 +64,14 @@ public class JwksTokenValidator implements OAuthTokenValidator {
   private List<String> principalFields;
   private List<String> groupsFields;
   private long allowSkewSeconds;
-  private PolicyAttributeMappings attributeMappings;
+  private PolicyAttributeAllowlists attributeAllowlists;
   private PrincipalMapper principalMapper;
   private GroupMapper groupMapper;
   private JWKSource<SecurityContext> jwkSource;
 
   @Override
   public void initialize(Config config) {
-    this.attributeMappings = OAuthConfig.attributeMappings(config);
+    this.attributeAllowlists = OAuthConfig.attributeAllowlists(config);
     this.jwksUri = config.get(OAuthConfig.JWKS_URI);
     this.expectedIssuer = config.get(OAuthConfig.AUTHORITY);
     this.principalFields = config.get(OAuthConfig.PRINCIPAL_FIELDS);
@@ -150,7 +150,7 @@ public class JwksTokenValidator implements OAuthTokenValidator {
           new DefaultJWTClaimsVerifier<>(
               acceptedAudiences,
               exactMatchClaims,
-              attributeMappings.enabled() ? Collections.singleton("exp") : null,
+              attributeAllowlists.enabled() ? Collections.singleton("exp") : null,
               null);
 
       // Set clock skew tolerance
@@ -173,7 +173,7 @@ public class JwksTokenValidator implements OAuthTokenValidator {
         List<UserGroup> mappedGroups = groupMapper.map(groups);
         userPrincipal = new UserPrincipal(userPrincipal.getName(), mappedGroups);
       }
-      return attributeMappings.attach(userPrincipal, validatedClaims.getClaims());
+      return attributeAllowlists.attach(userPrincipal, validatedClaims.getClaims());
 
     } catch (ExpiredJWTException e) {
       throw new TokenExpiredException(e, "Authentication token is expired");

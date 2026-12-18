@@ -78,8 +78,8 @@ public class TestJwksTokenValidator {
   void testVerifiedAttributesAndRequiredIssuer() throws Exception {
     Map<String, String> properties = new HashMap<>();
     properties.put("gravitino.authenticator.oauth.jwksUri", validJwksUri);
-    properties.put("gravitino.authenticator.oauth.userAttributes", "department=dept,invalid=roles");
-    properties.put("gravitino.authenticator.oauth.requestAttributes", "client_id=client_id");
+    properties.put("gravitino.authenticator.oauth.userAttributes", "dept,roles");
+    properties.put("gravitino.authenticator.oauth.requestAttributes", "client_id");
     assertThrows(
         IllegalArgumentException.class, () -> validator.initialize(createConfig(properties)));
     properties.put("gravitino.authenticator.oauth.authority", "https://issuer.test");
@@ -103,8 +103,8 @@ public class TestJwksTokenValidator {
       String token = sign(rsa, claims.build());
       UserPrincipal principal = (UserPrincipal) validator.validateToken(token, serviceAudience);
       assertEquals(grouped ? 1 : 0, principal.getGroups().size());
-      assertEquals("HR", principal.userAttribute("department").orElseThrow());
-      assertTrue(principal.userAttribute("invalid").isEmpty());
+      assertEquals("HR", principal.userAttribute("dept").orElseThrow());
+      assertTrue(principal.userAttribute("roles").isEmpty());
       assertEquals(grouped ? "portal" : null, principal.requestAttribute("client_id").orElse(null));
       assertThrows(UnauthorizedException.class, () -> validator.validateToken(token, "wrong"));
     }

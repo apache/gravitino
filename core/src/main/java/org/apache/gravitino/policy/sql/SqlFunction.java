@@ -24,9 +24,9 @@ import java.util.Locale;
 public enum SqlFunction {
   /** Returns the trusted effective user's name. */
   CURRENT_USER,
-  /** Returns a mapped string attribute of the effective user. */
+  /** Returns an allowlisted string attribute of the effective user. */
   USER_ATTRIBUTE,
-  /** Returns a mapped string attribute of the authenticated request. */
+  /** Returns an allowlisted string attribute of the authenticated request. */
   REQUEST_ATTRIBUTE,
   /** Tests the effective user's flat membership in a named group. */
   IS_GROUP_MEMBER,

@@ -49,7 +49,7 @@ import org.apache.gravitino.auth.PrincipalMapperFactory;
 import org.apache.gravitino.auth.SignatureAlgorithmFamilyType;
 import org.apache.gravitino.exceptions.TokenExpiredException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
-import org.apache.gravitino.policy.sql.PolicyAttributeMappings;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,7 +66,7 @@ public class StaticSignKeyValidator implements OAuthTokenValidator {
   @Nullable private String expectedIssuer;
   private long allowSkewSeconds;
   private Key defaultSigningKey;
-  private PolicyAttributeMappings attributeMappings;
+  private PolicyAttributeAllowlists attributeAllowlists;
   private PrincipalMapper principalMapper;
   private List<String> principalFields;
   private GroupMapper groupMapper;
@@ -74,8 +74,8 @@ public class StaticSignKeyValidator implements OAuthTokenValidator {
 
   @Override
   public void initialize(Config config) {
-    this.attributeMappings = OAuthConfig.attributeMappings(config);
-    this.expectedIssuer = attributeMappings.enabled() ? config.get(OAuthConfig.AUTHORITY) : null;
+    this.attributeAllowlists = OAuthConfig.attributeAllowlists(config);
+    this.expectedIssuer = attributeAllowlists.enabled() ? config.get(OAuthConfig.AUTHORITY) : null;
     this.allowSkewSeconds = config.get(OAuthConfig.ALLOW_SKEW_SECONDS);
     String configuredSignKey = config.get(OAuthConfig.DEFAULT_SIGN_KEY);
     Preconditions.checkArgument(
@@ -146,7 +146,7 @@ public class StaticSignKeyValidator implements OAuthTokenValidator {
         List<UserGroup> mappedGroups = groupMapper.map(groups);
         userPrincipal = new UserPrincipal(userPrincipal.getName(), mappedGroups);
       }
-      return attributeMappings.attach(userPrincipal, jwt.getBody());
+      return attributeAllowlists.attach(userPrincipal, jwt.getBody());
     } catch (ExpiredJwtException e) {
       throw new TokenExpiredException(e, "Authentication token is expired");
     } catch (UnsupportedJwtException

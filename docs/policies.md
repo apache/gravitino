@@ -250,8 +250,9 @@ is unsupported.
 
 `user_attribute('country')` and `request_attribute('client_id')` return
 non-null STRING values from [configured OAuth claims](security/how-to-authenticate.md#read-restriction-attributes).
-Each takes one nonblank string literal. Keys and values are case-sensitive. Gravitino checks
-all keys when creating or replacing policy content, including keys in unselected CASE branches.
+Use the exact claim name from the administrator's `userAttributes` or `requestAttributes`
+list as a nonblank string literal. Names and values are case-sensitive. Gravitino checks
+every name against its list when creating or replacing policy content, even in unselected CASE branches.
 At table load, only evaluated calls require values. Missing, blank, malformed, non-string or
 oversized values (over 4096 UTF-8 bytes) fail the load. Implicit string-to-number conversions
 are unsupported.

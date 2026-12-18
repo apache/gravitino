@@ -116,7 +116,7 @@ import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.metalake.MetalakeDispatcher;
-import org.apache.gravitino.policy.sql.PolicyAttributeMappings;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.types.Types;
@@ -652,10 +652,10 @@ public class TestPolicyManager {
   @Test
   void testAttributeAllowlistsApplyOnlyToPolicyContentWrites() {
     Config config = new Config(false) {};
-    config.set(Configs.OAUTH_USER_ATTRIBUTES, "country=country_code");
-    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, "client_id=azp");
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, "country");
+    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, "client_id");
     PolicyManager configured =
-        new PolicyManager(idGenerator, entityStore, new PolicyAttributeMappings(config));
+        new PolicyManager(idGenerator, entityStore, new PolicyAttributeAllowlists(config));
     String name = "attributes_" + UUID.randomUUID().toString().replace("-", "");
     PolicyContent row =
         PolicyContents.rowFilter(
@@ -676,6 +676,7 @@ public class TestPolicyManager {
           "user_attribute('Country')",
           "user_attribute('country_code')",
           "user_attribute('client_id')",
+          "request_attribute('azp')",
           "request_attribute('country')"
         }) {
       PolicyContent invalid =

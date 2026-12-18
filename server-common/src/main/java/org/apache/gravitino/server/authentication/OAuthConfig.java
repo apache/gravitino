@@ -27,7 +27,7 @@ import org.apache.gravitino.Config;
 import org.apache.gravitino.config.ConfigBuilder;
 import org.apache.gravitino.config.ConfigConstants;
 import org.apache.gravitino.config.ConfigEntry;
-import org.apache.gravitino.policy.sql.PolicyAttributeMappings;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 
 public interface OAuthConfig {
 
@@ -202,11 +202,11 @@ public interface OAuthConfig {
           .createWithDefault("^(.*)$");
 
   /** Requires an explicit trusted issuer before exposing OAuth claims to read restrictions. */
-  static PolicyAttributeMappings attributeMappings(Config config) {
-    PolicyAttributeMappings mappings = new PolicyAttributeMappings(config);
+  static PolicyAttributeAllowlists attributeAllowlists(Config config) {
+    PolicyAttributeAllowlists allowlists = new PolicyAttributeAllowlists(config);
     Preconditions.checkArgument(
-        !mappings.enabled() || StringUtils.isNotBlank(config.get(AUTHORITY)),
+        !allowlists.enabled() || StringUtils.isNotBlank(config.get(AUTHORITY)),
         "gravitino.authenticator.oauth.authority is required for policy attributes");
-    return mappings;
+    return allowlists;
   }
 }

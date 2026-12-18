@@ -141,21 +141,25 @@ matching the token issuer and a token expiration when either list is enabled.
 
 ```properties
 gravitino.authenticator.oauth.authority=https://issuer.example.com
-gravitino.authenticator.oauth.userAttributes=country=country_code,department=department
-gravitino.authenticator.oauth.requestAttributes=client_id=client_id
+gravitino.authenticator.oauth.userAttributes=country,department
+gravitino.authenticator.oauth.requestAttributes=client_id
 ```
 
-Each comma-separated entry maps a case-sensitive policy key to an exact top-level JWT claim.
-The first `=` separates the names. Blank names, duplicate keys and malformed entries are rejected.
-Only `client_id` is supported for requests. Set `client_id=azp` only if your issuer uses `azp`
-as its access-token client ID. To distinguish tools behind a shared gateway, use separate
-client registrations and forward each client identity. The token audience (`aud`) is reserved for
-service validation and cannot be mapped.
+Share the two lists with policy authors. Each entry is the exact, case-sensitive name
+of a top-level JWT claim. For example, `user_attribute('department')` reads `department`.
+If the issuer uses `dept`, add `dept` to `userAttributes` and use `user_attribute('dept')`.
+Gravitino rejects blank entries, duplicates within a list and `alias=claim` entries at startup.
 
-Map only issuer-controlled strings that readers may see. A resolved row filter can contain
-the claim value. Never trust user-editable fields for access decisions. Upgrade all servers
-before enabling these policies. Replace dependent policies before removing a mapping or
-loads that need it will fail.
+The request list accepts `client_id` and `azp`. Only allow `azp` if your issuer documents
+it as the access-token client ID. Use `request_attribute('azp')` in that case.
+Neither claim falls back to the other. The token audience (`aud`) is reserved for service
+validation. To distinguish tools behind a gateway, use separate client registrations
+and forward each client identity.
+
+Only allow issuer-controlled strings that readers may see. A resolved row filter can
+contain the claim value. Never trust user-editable fields for access decisions.
+Upgrade all servers before enabling these policies. Replace dependent policies
+before removing a claim from an allowlist or loads that need it will fail.
 
 #### OAuth2 Client Authentication Method
 
@@ -400,8 +404,8 @@ Gravitino server and Gravitino Iceberg REST server share the same configuration 
 | `gravitino.authenticator.oauth.scope`                            | OAuth scopes for Web UI authentication (space-separated).                                                                                                                                                                                                               | (none)                                                              | Yes if provider is `oidc`                                                                       |
 | `gravitino.authenticator.oauth.jwksUri`                          | JWKS URI for server-side OAuth token validation. Required when using JWKS-based validation.                                                                                                                                                                             | (none)                                                              | Yes if `tokenValidatorClass` is `org.apache.gravitino.server.authentication.JwksTokenValidator` |
 | `gravitino.authenticator.oauth.principalFields`                  | JWT claim field(s) to use as principal identity. Comma-separated list for fallback in order (e.g., 'preferred_username,email,sub').                                                                                                                                     | `sub`                                                               | No                                                                                              |
-| `gravitino.authenticator.oauth.userAttributes`                   | User attribute keys and verified claim names for read restrictions.                                                                                                                                                                                                     | (none)                                                              | No                                                                                              |
-| `gravitino.authenticator.oauth.requestAttributes`                | OAuth client ID mapping for read restrictions.                                                                                                                                                                                                                          | (none)                                                              | No                                                                                              |
+| `gravitino.authenticator.oauth.userAttributes`                   | Comma-separated claim names allowed in `user_attribute`.                                                                                                                                                                                                                | (none)                                                              | No                                                                                              |
+| `gravitino.authenticator.oauth.requestAttributes`                | Allowed request claim names (`client_id`, `azp`).                                                                                                                                                                                                                       | (none)                                                              | No                                                                                              |
 | `gravitino.authenticator.oauth.groupsFields`                     | JWT claim field(s) to use as group membership. Comma-separated list for fallback in order (e.g., 'groups,roles').                                                                                                                                                       | `groups`                                                            | No                                                                                              |
 | `gravitino.authenticator.oauth.tokenValidatorClass`              | Fully qualified class name of the OAuth token validator implementation. Use `org.apache.gravitino.server.authentication.JwksTokenValidator` for JWKS-based validation or `org.apache.gravitino.server.authentication.StaticSignKeyValidator` for static key validation. | `org.apache.gravitino.server.authentication.StaticSignKeyValidator` | No                                                                                              |
 | `gravitino.authenticator.oauth.principalMapper`                  | Principal mapper type for OAuth. Use 'regex' for regex-based mapping, or provide a fully qualified class name implementing `org.apache.gravitino.auth.PrincipalMapper`.                                                                                                 | `regex`                                                             | No                                                                                              |

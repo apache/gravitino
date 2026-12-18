@@ -22,31 +22,33 @@ import com.google.common.base.Preconditions;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.UserPrincipal;
 
-/** Allowlisted attribute keys and their exact top-level OAuth claim names. */
-public final class PolicyAttributeMappings {
+/** Exact top-level OAuth claim names available to read restrictions. */
+public final class PolicyAttributeAllowlists {
   /** No user or request attributes are available by default. */
-  public static final PolicyAttributeMappings EMPTY = new PolicyAttributeMappings("", "");
+  public static final PolicyAttributeAllowlists EMPTY = new PolicyAttributeAllowlists("", "");
 
-  private final Map<String, String> user;
-  private final Map<String, String> request;
+  private final Set<String> user;
+  private final Set<String> request;
 
   /** Reads and validates both attribute lists at startup. */
-  public PolicyAttributeMappings(Config config) {
+  public PolicyAttributeAllowlists(Config config) {
     this(config.get(Configs.OAUTH_USER_ATTRIBUTES), config.get(Configs.OAUTH_REQUEST_ATTRIBUTES));
   }
 
-  private PolicyAttributeMappings(@Nullable String user, @Nullable String request) {
+  private PolicyAttributeAllowlists(@Nullable String user, @Nullable String request) {
     this.user = parse(user);
     this.request = parse(request);
     Preconditions.checkArgument(
-        this.request.keySet().stream().allMatch("client_id"::equals),
-        "Only client_id is supported as a request attribute");
+        Set.of("client_id", "azp").containsAll(this.request),
+        "Only client_id and azp are supported as request attributes");
   }
 
   /** Returns whether either list requires verified OAuth claims. */
@@ -61,16 +63,15 @@ public final class PolicyAttributeMappings {
       if (call.function() == SqlFunction.USER_ATTRIBUTE
           || call.function() == SqlFunction.REQUEST_ATTRIBUTE) {
         String key = ((Literal) call.arguments().get(0)).value();
-        Map<String, String> allowed =
-            call.function() == SqlFunction.USER_ATTRIBUTE ? user : request;
+        Set<String> allowed = call.function() == SqlFunction.USER_ATTRIBUTE ? user : request;
         Preconditions.checkArgument(
-            allowed.containsKey(key), "Unconfigured attribute key for %s", call.function());
+            allowed.contains(key), "Unconfigured attribute key for %s", call.function());
       }
     }
     expression.children().forEach(this::validate);
   }
 
-  /** Attaches only mapped values from an already verified token for this principal. */
+  /** Attaches only allowlisted values from an already verified token for this principal. */
   public Principal attach(Principal principal, Map<String, ?> claims) {
     if (!enabled()) {
       return principal;
@@ -91,35 +92,31 @@ public final class PolicyAttributeMappings {
         && value.getBytes(StandardCharsets.UTF_8).length <= RestrictedSqlLimits.MAX_STRING_BYTES;
   }
 
-  private static Map<String, String> parse(@Nullable String entries) {
+  private static Set<String> parse(@Nullable String entries) {
     if (entries == null || entries.isEmpty()) {
-      return Map.of();
+      return Set.of();
     }
-    Map<String, String> mappings = new HashMap<>();
+    Set<String> names = new HashSet<>();
     for (String entry : entries.split(",", -1)) {
-      int separator = entry.indexOf('=');
-      Preconditions.checkArgument(separator > 0, "Expected an attribute key=claim mapping");
-      String key = entry.substring(0, separator).strip();
-      String claim = entry.substring(separator + 1).strip();
+      String name = entry.strip();
       Preconditions.checkArgument(
-          !key.isEmpty() && !claim.isEmpty(), "Blank attribute key or claim");
+          !name.isEmpty() && !name.contains("="),
+          "Expected a comma-separated list of OAuth claim names without aliases");
       Preconditions.checkArgument(
-          !claim.equals("aud"), "The OAuth audience cannot be a policy attribute");
-      Preconditions.checkArgument(
-          mappings.putIfAbsent(key, claim) == null, "Duplicate attribute key");
+          !name.equals("aud"), "The OAuth audience cannot be a policy attribute");
+      Preconditions.checkArgument(names.add(name), "Duplicate attribute name");
     }
-    return Map.copyOf(mappings);
+    return Set.copyOf(names);
   }
 
-  private static Map<String, String> resolve(Map<String, String> mappings, Map<String, ?> claims) {
+  private static Map<String, String> resolve(Set<String> names, Map<String, ?> claims) {
     Map<String, String> result = new HashMap<>();
-    mappings.forEach(
-        (key, claim) -> {
-          Object value = claims.get(claim);
-          if (value instanceof String && isValidValue((String) value)) {
-            result.put(key, (String) value);
-          }
-        });
+    for (String name : names) {
+      Object value = claims.get(name);
+      if (value instanceof String && isValidValue((String) value)) {
+        result.put(name, (String) value);
+      }
+    }
     return result;
   }
 }

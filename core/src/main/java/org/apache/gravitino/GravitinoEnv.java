@@ -116,7 +116,7 @@ import org.apache.gravitino.metrics.MetricsSystem;
 import org.apache.gravitino.metrics.source.JVMMetricsSource;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.PolicyManager;
-import org.apache.gravitino.policy.sql.PolicyAttributeMappings;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SecretPropertyOperationDispatcher;
 import org.apache.gravitino.secret.SecretPropertyUtils;
@@ -983,7 +983,7 @@ public class GravitinoEnv {
 
     this.internalTagDispatcher = new TagManager(idGenerator, entityStore);
     this.internalPolicyDispatcher =
-        new PolicyManager(idGenerator, entityStore, new PolicyAttributeMappings(config));
+        new PolicyManager(idGenerator, entityStore, new PolicyAttributeAllowlists(config));
     this.glossaryManager =
         new GlossaryManager(
             idGenerator, config.get(Configs.ENABLE_AUTHORIZATION), TermPublicationPolicy.load());

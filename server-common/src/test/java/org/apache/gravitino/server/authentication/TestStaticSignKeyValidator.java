@@ -80,9 +80,8 @@ public class TestStaticSignKeyValidator {
   void testAttributesRequireVerifiedIssuerAndSurviveForwarding() {
     Map<String, String> properties = createBaseConfig();
     properties.put("gravitino.authenticator.oauth.serviceAudience", serviceAudience);
-    properties.put(
-        "gravitino.authenticator.oauth.userAttributes", "country=country_code,number=number");
-    properties.put("gravitino.authenticator.oauth.requestAttributes", "client_id=azp");
+    properties.put("gravitino.authenticator.oauth.userAttributes", "country_code,number");
+    properties.put("gravitino.authenticator.oauth.requestAttributes", "azp");
     assertThrows(
         IllegalArgumentException.class, () -> validator.initialize(createConfig(properties)));
     properties.put("gravitino.authenticator.oauth.authority", "trusted");
@@ -107,8 +106,10 @@ public class TestStaticSignKeyValidator {
           (UserPrincipal) authenticator.authenticateToken(header.getBytes(StandardCharsets.UTF_8));
       assertEquals(header, principal.getAccessToken().orElseThrow());
       assertEquals(grouped ? 1 : 0, principal.getGroups().size());
-      assertEquals("CA", principal.userAttribute("country").orElseThrow());
-      assertEquals("hr-portal", principal.requestAttribute("client_id").orElseThrow());
+      assertEquals("CA", principal.userAttribute("country_code").orElseThrow());
+      assertEquals("hr-portal", principal.requestAttribute("azp").orElseThrow());
+      assertTrue(principal.requestAttribute("client_id").isEmpty());
+      assertTrue(principal.userAttribute("country").isEmpty());
       assertTrue(principal.userAttribute("number").isEmpty());
     }
     validator.initialize(createConfig(properties));

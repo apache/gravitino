@@ -35,7 +35,7 @@ import org.apache.gravitino.policy.sql.FunctionCall;
 import org.apache.gravitino.policy.sql.InputReference;
 import org.apache.gravitino.policy.sql.Literal;
 import org.apache.gravitino.policy.sql.LiteralType;
-import org.apache.gravitino.policy.sql.PolicyAttributeMappings;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.policy.sql.SqlDefinition;
 import org.apache.gravitino.policy.sql.SqlExpression;
 import org.apache.gravitino.policy.sql.SqlFunction;
@@ -126,7 +126,7 @@ final class SqlRestrictionBinding {
         return new Literal(
             LiteralType.STRING,
             value
-                .filter(PolicyAttributeMappings::isValidValue)
+                .filter(PolicyAttributeAllowlists::isValidValue)
                 .orElseThrow(
                     () ->
                         new IllegalArgumentException(

@@ -82,8 +82,8 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
             ",",
             Paths.get(experimentalServerHome, "build", "libs").toString(),
             Paths.get(experimentalServerHome, "build", "dependencies").toString()));
-    customConfigs.put("gravitino.authenticator.oauth.userAttributes", "country=country_code");
-    customConfigs.put("gravitino.authenticator.oauth.requestAttributes", "client_id=client_id");
+    customConfigs.put("gravitino.authenticator.oauth.userAttributes", "country");
+    customConfigs.put("gravitino.authenticator.oauth.requestAttributes", "client_id");
     super.startIntegrationTest();
     // Limit retries when table loads are expected to fail.
     sql("SET `spark.sql.catalog.%s.rest.client.max-retries`=1", SPARK_CATALOG_NAME);
