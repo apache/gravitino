@@ -760,6 +760,14 @@ EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
 SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'fileset_meta' AND column_name = 'state'),
+    'SELECT 1',
+    'ALTER TABLE `fileset_meta` ADD COLUMN `state` VARCHAR(32) NOT NULL DEFAULT ''ACTIVE'' COMMENT ''fileset lifecycle state'' AFTER `type`');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.columns
     WHERE table_schema = DATABASE() AND table_name = 'policy_meta' AND column_name = 'occ_version'),
     'SELECT 1',
     'ALTER TABLE `policy_meta` ADD COLUMN `occ_version` INT UNSIGNED NOT NULL DEFAULT 1 COMMENT ''policy optimistic concurrency version'' AFTER `last_version`');
