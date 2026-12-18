@@ -218,13 +218,13 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     assertEquals(
         1,
         IcebergRemoveOrphanFilesJob.execute(
-                spark, "test_catalog", table, "2024-01-01 00:00:00", null, true)
+                spark, "test_catalog", table, "2024-01-01 00:00:00", null, true, null)
             .size());
     assertTrue(Files.exists(old));
     assertEquals(
         1,
         IcebergRemoveOrphanFilesJob.execute(
-                spark, "test_catalog", table, "2024-01-01 00:00:00", null, false)
+                spark, "test_catalog", table, "2024-01-01 00:00:00", null, false, null)
             .size());
     assertFalse(Files.exists(old));
     assertTrue(Files.exists(newer));
@@ -233,12 +233,12 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
   private static List<Row> execute(String table, String olderThan, String location, boolean dryRun)
       throws IOException {
     return IcebergRemoveOrphanFilesJob.execute(
-        spark, "test_catalog", "db." + table, olderThan, location, dryRun);
+        spark, "test_catalog", "db." + table, olderThan, location, dryRun, null);
   }
 
   private static IcebergRemoveOrphanFilesJob.OrphanCleanupResult executeWithMetrics(
       String table, String olderThan, String location, boolean dryRun) throws IOException {
     return IcebergRemoveOrphanFilesJob.executeWithMetrics(
-        spark, "test_catalog", "db." + table, olderThan, location, dryRun);
+        spark, "test_catalog", "db." + table, olderThan, location, dryRun, null);
   }
 }
