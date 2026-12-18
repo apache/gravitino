@@ -53,10 +53,12 @@ import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
+import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.lance.common.utils.LancePropertiesUtils;
+import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
@@ -233,6 +235,12 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
    * A provider failing to unprovision is logged at WARN rather than propagated, for the same reason
    * as for a table: the schema is already gone.
    *
+   * <p>The schema is removed only if it is still the one that was read before the cascade, compared
+   * by ID inside the metadata delete. If another request dropped it and created a schema of the
+   * same name in the meantime, the replacement is left in place, the provider is not notified, and
+   * false is returned, as for a schema that no longer exists. Only functions are removed together
+   * with the schema; anything else still in it at that point fails the drop.
+   *
    * @param ident the identifier of the schema to drop
    * @param cascade whether to drop the tables contained in the schema
    * @return true if the schema was dropped, false if it did not exist
@@ -255,7 +263,13 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
           "Schema %s is not empty, cannot drop it without cascade", ident);
     }
 
-    Schema schema = loadSchema(ident);
+    Schema schema;
+    try {
+      schema = loadSchema(ident);
+    } catch (NoSuchSchemaException e) {
+      // Dropped by another request after its tables were listed.
+      return false;
+    }
     // Built before anything is removed, so that a schema whose context cannot be built fails the
     // request while it is still there.
     SchemaLocationContext context = schemaLocationContext(ident, schema.properties());
@@ -268,11 +282,37 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
       dropOrPurgeTable(tableIdent, false /* purge */, schema);
     }
 
-    boolean dropped = schemaOps.dropSchema(ident, cascade);
-    if (dropped) {
-      unprovisionSchemaLocation(context);
+    Optional<SchemaEntity> deleted;
+    try {
+      deleted =
+          store.deleteSchemaAndGet(
+              ident,
+              cascade /* cascadeFunctions */,
+              snapshot -> {
+                // Runs before the delete commits, so throwing rolls it back.
+                if (snapshot.id() != context.schemaId()) {
+                  throw new SchemaReplacedException(snapshot.id());
+                }
+              });
+    } catch (SchemaReplacedException e) {
+      LOG.info(
+          "Schema {} (id {}) was dropped and replaced by schema id {} before this drop removed it, "
+              + "so the replacement is left in place.",
+          ident,
+          context.schemaId(),
+          e.replacementId);
+      return false;
+    } catch (NonEmptyEntityException e) {
+      throw new NonEmptySchemaException(e, "Schema %s is not empty", ident);
+    } catch (IOException e) {
+      throw new RuntimeException("Failed to delete schema " + ident, e);
     }
-    return dropped;
+
+    if (deleted.isEmpty()) {
+      return false;
+    }
+    unprovisionSchemaLocation(context);
+    return true;
   }
 
   @Override
@@ -677,6 +717,19 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
           provider.name(),
           location,
           e);
+    }
+  }
+
+  /**
+   * Thrown inside a schema delete to roll it back when the schema found is not the one expected.
+   */
+  private static final class SchemaReplacedException extends RuntimeException {
+
+    private final long replacementId;
+
+    private SchemaReplacedException(long replacementId) {
+      super(null, null, false, false);
+      this.replacementId = replacementId;
     }
   }
 }
