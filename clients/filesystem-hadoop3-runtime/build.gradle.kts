@@ -51,6 +51,10 @@ tasks.withType<ShadowJar>(ShadowJar::class.java) {
   isZip64 = true
   configurations = listOf(shadedDependencies)
   archiveClassifier.set("")
+  // Exclude multi-release classes (such as jackson-core's Java 9 module-info and Java 11/17/21
+  // helpers, where Java 21 classes also fail shadow's ASM reader). The shaded jar manifest does not
+  // set Multi-Release: true, so nothing under META-INF/versions/ is ever loaded.
+  exclude("META-INF/versions/**")
 
   // Strip shaded slf4j-api brought in by :clients:client-java-runtime — Hadoop classpaths
   // usually ship slf4j 1.7.x, and bundling 2.x here breaks that binding at runtime.

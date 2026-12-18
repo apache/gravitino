@@ -18,9 +18,11 @@
  */
 package org.apache.gravitino.maintenance;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -34,6 +36,8 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.authorization.GravitinoAuthorizer;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.job.JobOperationDispatcher;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
@@ -47,6 +51,7 @@ import org.apache.gravitino.utils.PrincipalUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.mockito.ArgumentCaptor;
 
 /**
  * Unit and JDBC-backed coverage for {@link MaintenanceJobManager}, including the GROUP-owned
@@ -62,10 +67,14 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
   void constructorRequiresJobSubmitterWhenAuthorizationEnabled() {
     JobOperationDispatcher jobs = mock(JobOperationDispatcher.class);
     Assertions.assertThrows(
-        IllegalArgumentException.class, () -> new MaintenanceJobManager(jobs, true, null));
+        IllegalArgumentException.class,
+        () -> new MaintenanceJobManager(jobs, true, null, allowAllAuthorizer()));
     Assertions.assertThrows(
-        IllegalArgumentException.class, () -> new MaintenanceJobManager(jobs, true, "  "));
-    Assertions.assertDoesNotThrow(() -> new MaintenanceJobManager(jobs, false, null));
+        IllegalArgumentException.class,
+        () -> new MaintenanceJobManager(jobs, true, "  ", allowAllAuthorizer()));
+    Assertions.assertThrows(
+        NullPointerException.class, () -> new MaintenanceJobManager(jobs, true, SUBMITTER, null));
+    Assertions.assertDoesNotThrow(() -> new MaintenanceJobManager(jobs, false, null, null));
   }
 
   @Test
@@ -76,7 +85,7 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
             eq(METALAKE), eq(MaintenanceJobTemplates.ICEBERG_MAINTENANCE_TEMPLATE), anyMap()))
         .thenReturn(job);
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, false, null);
+    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, false, null, null);
     Map<String, String> conf = new HashMap<>();
     Assertions.assertSame(job, manager.runIcebergMaintenanceJob(METALAKE, conf));
     verify(jobs)
@@ -97,10 +106,22 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
               return job;
             });
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, true, SUBMITTER);
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, allowAllAuthorizer());
     Map<String, String> conf = new HashMap<>();
     Assertions.assertSame(job, manager.runIcebergMaintenanceJob(METALAKE, conf));
     Assertions.assertEquals(SUBMITTER, principalDuringRun.get());
+  }
+
+  @Test
+  void submitterWithoutRunJobPrivilegeIsRejected() {
+    JobOperationDispatcher jobs = mock(JobOperationDispatcher.class);
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, denyAllAuthorizer());
+
+    Assertions.assertThrows(
+        ForbiddenException.class, () -> manager.runIcebergMaintenanceJob(METALAKE, Map.of()));
+    verify(jobs, never()).runJob(any(), any(), anyMap());
   }
 
   /**
@@ -116,19 +137,30 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
     JobEntity job = mock(JobEntity.class);
     when(job.id()).thenReturn(JOB_ID);
     AtomicReference<String> principalDuringRun = new AtomicReference<>();
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> confCaptor = ArgumentCaptor.forClass(Map.class);
     when(jobs.runJob(
-            eq(metalake), eq(MaintenanceJobTemplates.ICEBERG_MAINTENANCE_TEMPLATE), anyMap()))
+            eq(metalake),
+            eq(MaintenanceJobTemplates.ICEBERG_MAINTENANCE_TEMPLATE),
+            confCaptor.capture()))
         .thenAnswer(
             invocation -> {
               principalDuringRun.set(PrincipalUtils.getCurrentUserName());
               return job;
             });
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, true, SUBMITTER);
-    Optional<Long> bound = manager.submitAndBind(metalake, new HashMap<>(), List.of(claim));
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, allowAllAuthorizer());
+    Optional<Long> bound =
+        manager.submitAndBind(metalake, jobConfWithoutActionId(), List.of(claim));
 
     Assertions.assertEquals(Optional.of(JOB_ID), bound);
     Assertions.assertEquals(SUBMITTER, principalDuringRun.get());
+    Assertions.assertTrue(
+        confCaptor
+            .getValue()
+            .get(MaintenanceJobTemplates.TASKS_KEY)
+            .contains("\"action_id\":" + claim.actionId()));
     Assertions.assertEquals(
         JOB_ID, TableMaintenanceActionMetaService.getInstance().getById(claim.actionId()).jobId());
   }
@@ -150,8 +182,9 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
               return job;
             });
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, false, null);
-    Optional<Long> bound = manager.submitAndBind(metalake, new HashMap<>(), List.of(claim));
+    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, false, null, null);
+    Optional<Long> bound =
+        manager.submitAndBind(metalake, jobConfWithoutActionId(), List.of(claim));
 
     Assertions.assertEquals(Optional.of(JOB_ID + 1), bound);
     Assertions.assertEquals(PrincipalUtils.ANONYMOUS_PRINCIPAL.getName(), principalDuringRun.get());
@@ -170,12 +203,56 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
             eq(metalake), eq(MaintenanceJobTemplates.ICEBERG_MAINTENANCE_TEMPLATE), anyMap()))
         .thenThrow(new RuntimeException("submit failed"));
 
-    MaintenanceJobManager manager = new MaintenanceJobManager(jobs, true, SUBMITTER);
-    Optional<Long> bound = manager.submitAndBind(metalake, new HashMap<>(), List.of(claim));
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, allowAllAuthorizer());
+    Optional<Long> bound =
+        manager.submitAndBind(metalake, jobConfWithoutActionId(), List.of(claim));
 
     Assertions.assertEquals(Optional.empty(), bound);
     Assertions.assertNull(
         TableMaintenanceActionMetaService.getInstance().getById(claim.actionId()));
+  }
+
+  @TestTemplate
+  void submitAndBindReleasesClaimWhenRunJobPrivilegeDenied() throws IOException {
+    String metalake = "maint_job_submit_ml_denied";
+    OccupancyClaim claim = acquireClaim(metalake, "job-submit-policy-denied");
+
+    JobOperationDispatcher jobs = mock(JobOperationDispatcher.class);
+    MaintenanceJobManager manager =
+        new MaintenanceJobManager(jobs, true, SUBMITTER, denyAllAuthorizer());
+    Optional<Long> bound =
+        manager.submitAndBind(metalake, jobConfWithoutActionId(), List.of(claim));
+
+    Assertions.assertEquals(Optional.empty(), bound);
+    verify(jobs, never()).runJob(any(), any(), anyMap());
+    Assertions.assertNull(
+        TableMaintenanceActionMetaService.getInstance().getById(claim.actionId()));
+  }
+
+  private static GravitinoAuthorizer allowAllAuthorizer() {
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    when(authorizer.authorize(any(), any(), any(), any(), any())).thenReturn(true);
+    when(authorizer.isOwner(any(), any(), any(), any())).thenReturn(false);
+    when(authorizer.deny(any(), any(), any(), any(), any())).thenReturn(false);
+    return authorizer;
+  }
+
+  private static GravitinoAuthorizer denyAllAuthorizer() {
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    when(authorizer.authorize(any(), any(), any(), any(), any())).thenReturn(false);
+    when(authorizer.isOwner(any(), any(), any(), any())).thenReturn(false);
+    when(authorizer.deny(any(), any(), any(), any(), any())).thenReturn(false);
+    return authorizer;
+  }
+
+  private static Map<String, String> jobConfWithoutActionId() {
+    Map<String, String> conf = new HashMap<>();
+    conf.put(
+        MaintenanceJobTemplates.TASKS_KEY,
+        "[{\"table_id\":1,\"policy_type\":\"system_iceberg_compaction\",\"policy_id\":1,"
+            + "\"params\":{\"catalog_name\":\"c\",\"table_identifier\":\"db.t\"},\"rules\":{}}]");
+    return conf;
   }
 
   private OccupancyClaim acquireClaim(String metalake, String policyName) throws IOException {

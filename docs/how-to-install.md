@@ -54,6 +54,7 @@ The Gravitino binary distribution package contains the following files:
     |── logs/                                   # Gravitino server and Gravitino Iceberg REST server logs. Automatically created after the server starts.
     |── data/                                   # Default directory for the Gravitino server to store data.
     |── iceberg-rest-server/                    # Gravitino Iceberg REST server package and dependencies libraries.
+    |── shared-libs/                            # Library groups shared by several catalogs and authorization plugins, named in their `libs/shared-libs.txt`.
     └── scripts/                                # Extra scripts for Gravitino.
 ```
 

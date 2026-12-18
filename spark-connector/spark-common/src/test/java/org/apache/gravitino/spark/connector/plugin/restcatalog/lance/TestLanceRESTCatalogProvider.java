@@ -86,10 +86,12 @@ public class TestLanceRESTCatalogProvider {
 
   @Test
   void testUsesConfiguredNamespaceDelimiter() {
+    List<String> paths = new CopyOnWriteArrayList<>();
     List<String> rawQueries = new CopyOnWriteArrayList<>();
     server.createContext(
-        "/lance/v1/namespace/$/list",
+        "/lance/v1/namespace/",
         exchange -> {
+          paths.add(exchange.getRequestURI().getPath());
           rawQueries.add(String.valueOf(exchange.getRequestURI().getRawQuery()));
           respond(exchange, 200, "{\"namespaces\":[\"catalog_a\"]}");
         });
@@ -103,8 +105,24 @@ public class TestLanceRESTCatalogProvider {
                     LanceRESTCatalogProvider.NAMESPACE_DELIMITER_PROPERTY, "#"));
 
     assertEquals(Collections.singletonList("catalog_a"), catalogs);
+    assertEquals(Collections.singletonList("/lance/v1/namespace/#/list"), paths);
     assertEquals(1, rawQueries.size());
     assertTrue(rawQueries.get(0).contains("delimiter=%23"));
+  }
+
+  @Test
+  void testNormalizesOnlyHeaderPropertiesCaseInsensitively() {
+    Map<String, String> properties = new LinkedHashMap<>();
+    properties.put(null, "untouched");
+    properties.put("headers", "ordinary property");
+    properties.put("HEADERS.X-Test", "value");
+
+    new LanceRESTCatalogProvider().normalizeCatalogProperties(properties);
+
+    assertEquals("untouched", properties.get(null));
+    assertEquals("ordinary property", properties.get("headers"));
+    assertEquals("value", properties.get("headers.x-test"));
+    assertFalse(properties.containsKey("HEADERS.X-Test"));
   }
 
   @Test

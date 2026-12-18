@@ -79,10 +79,10 @@ public class MysqlTypeConverter extends JdbcTypeConverter {
         return Optional.ofNullable(typeBean.getDatetimePrecision())
             .map(Types.TimeType::of)
             .orElseGet(Types.TimeType::get);
-        // MySQL converts TIMESTAMP values from the current time zone to UTC for storage, and back
-        // from UTC to the current time zone for retrieval. (This does not occur for other types
-        // such as DATETIME.) see more details:
-        // https://dev.mysql.com/doc/refman/8.0/en/datetime.html
+      // MySQL converts TIMESTAMP values from the current time zone to UTC for storage, and back
+      // from UTC to the current time zone for retrieval. (This does not occur for other types
+      // such as DATETIME.) see more details:
+      // https://dev.mysql.com/doc/refman/8.0/en/datetime.html
       case TIMESTAMP:
         return Optional.ofNullable(typeBean.getDatetimePrecision())
             .map(Types.TimestampType::withTimeZone)

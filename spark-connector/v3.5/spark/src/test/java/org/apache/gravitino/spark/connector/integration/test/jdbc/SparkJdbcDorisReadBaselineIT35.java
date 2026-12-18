@@ -29,6 +29,7 @@ import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.Date;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -80,7 +81,8 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
   private static final String ORDINARY_TYPES_TABLE_NAME = "read_ordinary_types";
   private static final String PATTERN_MATCH_TABLE_NAME = "readxbaseline";
   private static final String OTHER_DATABASE_NAME = "doris_spark_baseline_other_it";
-  private static final String UNSUPPORTED_TABLE_NAME = "unsupported_json";
+  private static final String JSON_TABLE_NAME = "read_json";
+  private static final String UNSUPPORTED_TABLE_NAME = "unsupported_char";
   private static final String QUERY_TABLE_NAME = "query_read_contract";
   private static final String JDBC_DRIVER = "com.mysql.cj.jdbc.Driver";
   private static final DorisImageName DORIS_IMAGE = DorisImageName.VERSION_3_0;
@@ -133,10 +135,14 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
         "CREATE TABLE "
             + dorisTable(TABLE_NAME)
             + " (id INT NOT NULL, name VARCHAR(64)) DISTRIBUTED BY HASH(id) BUCKETS 1",
+        "DROP TABLE IF EXISTS " + dorisTable(JSON_TABLE_NAME),
+        "CREATE TABLE "
+            + dorisTable(JSON_TABLE_NAME)
+            + " (id INT NOT NULL, payload JSON) DISTRIBUTED BY HASH(id) BUCKETS 1",
         "DROP TABLE IF EXISTS " + dorisTable(UNSUPPORTED_TABLE_NAME),
         "CREATE TABLE "
             + dorisTable(UNSUPPORTED_TABLE_NAME)
-            + " (id INT NOT NULL, payload JSON) DISTRIBUTED BY HASH(id) BUCKETS 1",
+            + " (id INT NOT NULL, value CHAR(4)) DISTRIBUTED BY HASH(id) BUCKETS 1",
         "INSERT INTO " + dorisTable(TABLE_NAME) + " VALUES (1, 'one'), (2, 'two')");
   }
 
@@ -165,6 +171,55 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
     Assertions.assertEquals("one", rows.get(0)[1]);
     Assertions.assertEquals(2, rows.get(1)[0]);
     Assertions.assertEquals("two", rows.get(1)[1]);
+  }
+
+  @Test
+  void testReadJsonColumn() throws Exception {
+    executeJdbcSql(
+        "INSERT INTO "
+            + dorisTable(JSON_TABLE_NAME)
+            + " VALUES (1, '{\"key\":\"value\",\"nested\":{\"n\":1}}'),"
+            + " (2, '[1,2]'), (3, '42'), (4, '\"text\"'), (5, 'null'), (6, NULL)");
+    try (Connection connection = DriverManager.getConnection(jdbcUrl, jdbcUser, jdbcPassword);
+        PreparedStatement statement =
+            connection.prepareStatement(
+                "INSERT INTO " + dorisTable(JSON_TABLE_NAME) + " VALUES (?, ?)")) {
+      statement.setInt(1, 7);
+      statement.setString(2, "{\"quote\":\"a\\\"b\",\"unicode\":\"\\u4e2d\"}");
+      statement.executeUpdate();
+    }
+    List<Row> expected = new ArrayList<>();
+    try (Connection connection = DriverManager.getConnection(jdbcUrl, jdbcUser, jdbcPassword);
+        Statement statement = connection.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT id, payload FROM " + dorisTable(JSON_TABLE_NAME) + " ORDER BY id")) {
+      while (result.next()) {
+        expected.add(RowFactory.create(result.getInt(1), result.getString(2)));
+      }
+    }
+    Dataset<Row> result =
+        getSparkSession()
+            .sql("SELECT id, payload FROM " + sparkTable(JSON_TABLE_NAME) + " ORDER BY id");
+    Assertions.assertEquals(DataTypes.StringType, result.schema().fields()[1].dataType());
+    Assertions.assertEquals(7, expected.size());
+    Assertions.assertEquals(expected, result.collectAsList());
+    Assertions.assertTrue(expected.get(5).isNullAt(1));
+
+    SparkSession pushdownSession = getSparkSession().newSession();
+    pushdownSession.conf().set("spark.sql.catalog." + CATALOG_NAME + ".pushDownPredicate", "true");
+    Dataset<Row> filtered =
+        pushdownSession.sql(
+            "SELECT id FROM "
+                + sparkTable(JSON_TABLE_NAME)
+                + " WHERE payload = '"
+                + expected.get(1).getString(1)
+                + "' ORDER BY id LIMIT 1");
+    Assertions.assertEquals(List.of(RowFactory.create(2)), filtered.collectAsList());
+    JDBCScan scan = jdbcScan(filtered);
+    Assertions.assertTrue(scan.relation().jdbcOptions().pushDownPredicate());
+    Assertions.assertEquals(0, scan.pushedPredicates().length);
+    Assertions.assertTrue(filtered.queryExecution().optimizedPlan().toString().contains("Filter"));
   }
 
   @Test

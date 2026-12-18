@@ -26,7 +26,6 @@ from gravitino.api.auditable import Auditable
 from gravitino.api.domain.domain_member import DomainMember
 from gravitino.api.domain.domain_member_filter import DomainMemberFilter
 from gravitino.api.domain.domain_relation import DomainRelation
-from gravitino.api.tag.tag_value import TagValue
 
 
 class Domain(Auditable):
@@ -71,8 +70,13 @@ class Domain(Auditable):
         raise NotImplementedError
 
     @abstractmethod
-    def backing_tag(self) -> Optional[TagValue]:
-        """Return the backing tag, or None when removed or deleted."""
+    def backing_tag(self) -> Optional[str]:
+        """Return the backing tag name, or None when removed or deleted.
+
+        Objects that carry the tag without a value are members; an assignment
+        with a value does not make an object a member. A tag backs at most one
+        domain.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -97,7 +101,7 @@ class Domain(Auditable):
 
     @abstractmethod
     def attach_to_parent(self, parent: str) -> Domain:
-        """Attach or move to a parent and return a new snapshot."""
+        """Set the parent and return a new snapshot. General stays top-level."""
         raise NotImplementedError
 
     @abstractmethod
@@ -106,8 +110,13 @@ class Domain(Auditable):
         raise NotImplementedError
 
     @abstractmethod
-    def update_backing_tag(self, backing_tag: Optional[TagValue]) -> Domain:
-        """Bind an existing tag, or remove with None, returning a new snapshot."""
+    def update_backing_tag(self, backing_tag: Optional[str]) -> Domain:
+        """Bind an existing tag by name, or remove with None, returning a new snapshot.
+
+        When the binding changes, the tag must accept an assignment without a
+        value; a tag with allowed values raises IllegalArgumentException.
+        Setting the current backing tag again is a no-op.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -116,10 +125,14 @@ class Domain(Auditable):
         name: str,
         comment: Optional[str],
         properties: Optional[dict[str, str]],
-        backing_tag: TagValue,
+        backing_tag: str,
         create_backing_tag: bool,
     ) -> Domain:
-        """Create a draft subdomain with an explicit backing tag."""
+        """Create a draft subdomain with an explicit backing tag name.
+
+        An existing tag must accept an assignment without a value; a tag with
+        allowed values raises IllegalArgumentException.
+        """
         raise NotImplementedError
 
     @abstractmethod

@@ -55,7 +55,20 @@ dependencies {
   implementation(libs.h2db)
   implementation(libs.jackson.databind)
   implementation(libs.jackson.dataformat.yaml)
+  implementation(libs.json.schema.validator) {
+    // Use the Jackson versions already supplied by Gravitino's distribution.
+    exclude(group = "com.fasterxml.jackson.core", module = "jackson-databind")
+    exclude(group = "com.fasterxml.jackson.dataformat", module = "jackson-dataformat-yaml")
+  }
   implementation(libs.jackson.jaxrs.json.provider) // This is required by lance
+  // lance-core brings arrow-memory-netty, which pins netty-buffer and netty-common to an older
+  // patch release. Constraints (unlike a platform) only raise the version of the artifacts that are
+  // already in the dependency graph and are published to the modules that depend on core, so the
+  // server distribution ends up with the single Netty version of the build.
+  constraints {
+    implementation(libs.netty.buffer)
+    implementation(libs.netty.common)
+  }
   implementation(libs.lance) {
     exclude(group = "com.fasterxml.jackson.core", module = "*") // provided by gravitino
     exclude(group = "com.fasterxml.jackson.datatype", module = "*") // provided by gravitino
@@ -81,10 +94,12 @@ dependencies {
     exclude(group = "io.opentelemetry", module = "*")
   }
   implementation(libs.mybatis)
+  implementation(libs.owasp.html.sanitizer)
 
   annotationProcessor(libs.lombok)
 
   compileOnly(libs.lombok)
+  compileOnly(libs.postgresql.driver)
   compileOnly(libs.servlet) // fix error-prone compile error
 
   testAnnotationProcessor(libs.lombok)
@@ -244,6 +259,10 @@ listOf("coreUnitTest", "test").forEach {
   }
 }
 
+// TestArrowNettyMemory asserts the Netty version that lance-core's Arrow memory backend runs on.
+tasks.withType<Test>().configureEach {
+  systemProperty("gravitino.expected.netty.version", libs.versions.netty.get())
+}
 tasks.test {
   doFirst {
     logger.warn(

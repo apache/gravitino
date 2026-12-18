@@ -28,12 +28,15 @@ import java.io.IOException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.ConcurrentModificationException;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -44,6 +47,8 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.SecurableObject;
+import org.apache.gravitino.exceptions.IllegalRoleException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchRoleException;
@@ -54,6 +59,7 @@ import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.mapper.GroupRoleRelMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.PolicyRoleRelMapper;
 import org.apache.gravitino.storage.relational.mapper.RoleMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
 import org.apache.gravitino.storage.relational.mapper.UserRoleRelMapper;
@@ -153,6 +159,183 @@ public class RoleMetaService {
               }
             })
         .collect(Collectors.toList());
+  }
+
+  /**
+   * Lists roles with direct privileges on the requested resource only.
+   *
+   * @param identifier the resource identifier
+   * @param entityType the storage entity type
+   * @return roles containing only the requested resource's privilege entry
+   */
+  public List<RoleEntity> listRolesWithResourcePrivileges(
+      NameIdentifier identifier, Entity.EntityType entityType) {
+    MetadataObject object = NameIdentifierUtil.toMetadataObjectForRead(identifier, entityType);
+    long objectId = EntityIdService.getEntityId(identifier, entityType);
+    List<RolePO> roles =
+        SessionUtils.getWithoutCommitFresh(
+            RoleMetaMapper.class,
+            mapper -> mapper.listRolesWithResourcePrivileges(objectId, object.type().name()));
+    Namespace namespace =
+        AuthorizationUtils.ofRoleNamespace(NameIdentifierUtil.getMetalake(identifier));
+    return roles.stream()
+        .map(
+            role ->
+                POConverters.fromRolePO(
+                    role,
+                    role.requireSecurableObjectPOs().stream()
+                        .map(
+                            po ->
+                                POConverters.fromSecurableObjectPO(
+                                    object.fullName(), po, object.type()))
+                        .collect(Collectors.toList()),
+                    namespace))
+        .collect(Collectors.toList());
+  }
+
+  /**
+   * Applies resource-scoped privilege transformations and commits all changed relations together.
+   *
+   * @param resource the affected resource
+   * @param type the resource type
+   * @param changes per-role transformations
+   * @return errors keyed by role name
+   */
+  public Map<String, Exception> updateResourcePrivileges(
+      NameIdentifier resource,
+      Entity.EntityType type,
+      Map<String, Function<RoleEntity, RoleEntity>> changes) {
+    Map<String, Exception> failures = new LinkedHashMap<>();
+    if (changes.isEmpty()) {
+      return failures;
+    }
+    String metalake = NameIdentifierUtil.getMetalake(resource);
+    NamespacedEntityId identity = EntityIdService.getEntityIds(resource, type);
+    long metalakeId =
+        EntityIdService.getEntityId(NameIdentifier.of(metalake), Entity.EntityType.METALAKE);
+    MetadataObject object = NameIdentifierUtil.toMetadataObjectForRead(resource, type);
+    List<String> names = Lists.newArrayList(changes.keySet());
+    List<RolePO> snapshots =
+        SessionUtils.getWithoutCommitFresh(
+            RoleMetaMapper.class, mapper -> mapper.listRolePrivilegeSnapshots(metalakeId, names));
+    Map<String, RolePO> byName =
+        snapshots.stream().collect(Collectors.toMap(RolePO::getRoleName, role -> role));
+    List<RolePO> updated = Lists.newArrayList();
+    List<SecurableObjectPO> added = Lists.newArrayList();
+    List<SecurableObjectPO> removed = Lists.newArrayList();
+    for (String name : names) {
+      try {
+        RolePO snapshot = byName.get(name);
+        if (snapshot == null) {
+          throw new NoSuchRoleException("Role %s does not exist in metalake %s", name, metalake);
+        }
+        RoleEntity before =
+            POConverters.fromRolePO(
+                snapshot,
+                listSecurableObjects(snapshot),
+                AuthorizationUtils.ofRoleNamespace(metalake));
+        RoleEntity after = changes.get(name).apply(before);
+        if (after.equals(before)) {
+          continue;
+        }
+        RolePO write = POConverters.updateRolePOWithVersion(snapshot, after);
+        after.securableObjects().stream()
+            .filter(
+                grant ->
+                    grant.type() == object.type() && grant.fullName().equals(object.fullName()))
+            .findFirst()
+            .ifPresent(
+                grant ->
+                    added.add(
+                        POConverters.initializeSecurablePOBuilderWithVersion(
+                                before.id(), grant, getType(grant))
+                            .withMetadataObjectId(identity.entityId())
+                            .build()));
+        snapshot.requireSecurableObjectPOs().stream()
+            .filter(
+                grant ->
+                    Objects.equals(grant.getMetadataObjectId(), identity.entityId())
+                        && grant.getType().equals(object.type().name()))
+            .forEach(removed::add);
+        updated.add(
+            RolePO.builder()
+                .withRoleId(snapshot.getRoleId())
+                .withCurrentVersion(snapshot.getCurrentVersion())
+                .withAuditInfo(write.getAuditInfo())
+                .withRoleName(name)
+                .withMetalakeId(metalakeId)
+                .withLastVersion(snapshot.getLastVersion())
+                .withDeletedAt(snapshot.getDeletedAt())
+                .build());
+      } catch (Exception e) {
+        failures.put(name, e);
+      }
+    }
+    try {
+      writeResourcePrivilegeBatch(resource, type, identity, updated, removed, added);
+    } catch (ConcurrentModificationException conflict) {
+      for (RolePO role : updated) {
+        failures.put(
+            role.getRoleName(),
+            new ConcurrentModificationException(
+                "Privilege batch rolled back because a role version changed; reread and retry",
+                conflict));
+      }
+    }
+    return failures;
+  }
+
+  /**
+   * Writes prepared privilege changes for a single resource in one transaction. The supplied role
+   * snapshots carry the observed versions and updated audit information.
+   *
+   * @param resource the affected resource
+   * @param resourceType the storage type of the resource
+   * @param observedResource the resource identity observed when preparing the changes
+   * @param roles the changed roles, excluding no-op items
+   * @param removed the obsolete privilege relations
+   * @param added the replacement or new privilege relations
+   */
+  void writeResourcePrivilegeBatch(
+      NameIdentifier resource,
+      Entity.EntityType resourceType,
+      NamespacedEntityId observedResource,
+      List<RolePO> roles,
+      List<SecurableObjectPO> removed,
+      List<SecurableObjectPO> added) {
+    if (roles.isEmpty()) {
+      return;
+    }
+    String metalake = NameIdentifierUtil.getMetalake(resource);
+    long metalakeId =
+        EntityIdService.getEntityId(NameIdentifier.of(metalake), Entity.EntityType.METALAKE);
+    SessionUtils.doMultipleWithCommit(
+        () ->
+            LiveEndpointService.lockLiveEndpoint(
+                NameIdentifier.of(metalake),
+                Entity.EntityType.METALAKE,
+                new NamespacedEntityId(metalakeId)),
+        () -> {
+          int updated =
+              SessionUtils.getWithoutCommit(
+                  RoleMetaMapper.class, mapper -> mapper.batchCompareAndSetPrivileges(roles));
+          if (updated != roles.size()) {
+            throw new ConcurrentModificationException(
+                "A role changed while preparing the resource privilege batch");
+          }
+        },
+        new EndpointLock(resource, resourceType, observedResource),
+        () -> {
+          if (!removed.isEmpty()) {
+            SessionUtils.doWithoutCommit(
+                SecurableObjectMapper.class,
+                mapper -> mapper.batchSoftDeleteSecurableObjects(removed));
+          }
+          if (!added.isEmpty()) {
+            SessionUtils.doWithoutCommit(
+                SecurableObjectMapper.class, mapper -> mapper.batchInsertSecurableObjects(added));
+          }
+        });
   }
 
   @Monitored(
@@ -359,6 +542,64 @@ public class RoleMetaService {
     }
   }
 
+  /**
+   * Requires every role an access control policy names to exist, and holds those roles until the
+   * surrounding policy write commits.
+   *
+   * <p>A role cannot be deleted while a policy names it, so a policy cannot name a missing role
+   * either. Each name is resolved to its live role, whose row is then locked in share mode and read
+   * again. Role deletion locks the same row exclusively before it looks for references, so the two
+   * serialize. If the policy write locks first, the deletion waits and then sees the committed
+   * reference. If the deletion locks first, the row is gone once it commits and the policy write
+   * fails. Shared locks let policies naming the same role be written at the same time; H2 uses
+   * exclusive locks instead.
+   *
+   * <p>Call after locking the metalake and before writing the policy row. Policy writes, role
+   * deletion and metalake deletion then all lock in the order metalake, role, policy. Roles are
+   * locked in ascending ID order.
+   *
+   * @param metalakeId the ID of the policy's metalake
+   * @param policy the policy being written, used only in the error
+   * @param roleNames the role names the policy content names
+   * @throws IllegalRoleException if a named role does not exist in the metalake
+   * @throws IllegalStateException if called outside a transaction
+   */
+  void lockRolesNamedByPolicy(
+      Long metalakeId, NameIdentifier policy, Collection<String> roleNames) {
+    Preconditions.checkState(
+        SessionUtils.isInTransaction(), "Policy role locks require an active transaction");
+    // A name lookup earlier in the caller's transaction may still be in MyBatis's session cache.
+    SessionUtils.clearSessionCache();
+    Map<Long, RolePO> resolved = new TreeMap<>();
+    for (String roleName : roleNames) {
+      RolePO role =
+          SessionUtils.getWithoutCommit(
+              RoleMetaMapper.class,
+              mapper -> mapper.selectRoleMetaByMetalakeIdAndName(metalakeId, roleName));
+      // MySQL's collation ignores trailing spaces, so "analyst " finds the role "analyst". The
+      // policy keeps the name as written and matches roles by exact name, so require an exact one.
+      if (role == null || !roleName.equals(role.getRoleName())) {
+        throw missingPolicyRole(policy, roleName);
+      }
+      resolved.putIfAbsent(role.getRoleId(), role);
+    }
+
+    for (RolePO role : resolved.values()) {
+      RolePO locked =
+          SessionUtils.getWithoutCommit(
+              RoleMetaMapper.class, mapper -> mapper.selectRoleMetaByIdForShare(role.getRoleId()));
+      if (locked == null || !isSameRole(locked, role)) {
+        throw missingPolicyRole(policy, role.getRoleName());
+      }
+    }
+  }
+
+  private static IllegalRoleException missingPolicyRole(NameIdentifier policy, String roleName) {
+    return new IllegalRoleException(
+        "Policy %s names role %s, which does not exist in metalake %s",
+        policy.name(), roleName, policy.namespace().level(0));
+  }
+
   private List<SecurableObjectPO> toSecurableObjectPOs(
       Set<SecurableObject> deleteObjects, RoleEntity oldRoleEntity, String metalake) {
     List<SecurableObjectPO> securableObjectPOs = Lists.newArrayList();
@@ -408,16 +649,43 @@ public class RoleMetaService {
   }
 
   /**
+   * Deletes a role and returns it, securable objects included, as it was before the deletion. Run
+   * inside a caller's transaction, the role stays locked until that transaction ends, so the caller
+   * can act on the deleted role before committing.
+   *
+   * @param identifier the role identifier
+   * @return the deleted role
+   * @throws InUseException if an access control policy names the role
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "deleteRoleAndGet")
+  public RoleEntity deleteRoleAndGet(NameIdentifier identifier) {
+    AuthorizationUtils.checkRole(identifier);
+
+    Long metalakeId =
+        MetalakeMetaService.getInstance().getMetalakeIdByName(identifier.namespace().level(0));
+    RolePO rolePO = getRolePOByMetalakeIdAndName(metalakeId, identifier.name(), true);
+    RoleEntity role =
+        POConverters.fromRolePO(rolePO, listSecurableObjects(rolePO), identifier.namespace());
+
+    deleteRoleWithVersion(identifier, rolePO);
+    return role;
+  }
+
+  /**
    * Deletes the role whose version matches {@code observedRolePO}, together with its role and owner
    * relations. Package-private so tests can hand in a deliberately stale PO; callers outside this
    * class go through {@link #deleteRole(NameIdentifier)}, which reads the row first.
    *
    * @param identifier the role being deleted, used only to build the error
    * @param observedRolePO the role row the caller observed, carrying the version to match
+   * @throws InUseException if an access control policy names the role
    */
   void deleteRoleWithVersion(NameIdentifier identifier, RolePO observedRolePO) {
     Long roleId = observedRolePO.getRoleId();
     SessionUtils.doMultipleWithCommit(
+        () -> lockUnreferencedRole(identifier, observedRolePO),
         () ->
             OccWriteSupport.deleteWithVersion(
                 () ->
@@ -613,9 +881,48 @@ public class RoleMetaService {
                 RoleMetaMapper.class,
                 mapper -> mapper.selectRoleMetaByIdForUpdate(observedRolePO.getRoleId())),
         null,
-        current ->
-            Objects.equals(current.getRoleName(), observedRolePO.getRoleName())
-                && Objects.equals(current.getMetalakeId(), observedRolePO.getMetalakeId()));
+        current -> isSameRole(current, observedRolePO));
+  }
+
+  /**
+   * Locks the role for deletion and refuses the deletion while an access control policy names it.
+   *
+   * <p>The metalake row is locked in share mode first. That keeps the metalake name the reference
+   * lookup uses from changing until commit, and keeps the metalake, role, policy lock order. The
+   * role row is then locked exclusively, which waits for any policy write holding it (see {@link
+   * #lockRolesNamedByPolicy}), so the references read afterwards include what that write committed.
+   * The policies are not named in the error, since the caller may not be allowed to see them.
+   */
+  private void lockUnreferencedRole(NameIdentifier identifier, RolePO observedRolePO) {
+    String metalake = identifier.namespace().level(0);
+    LiveEndpointService.lockLiveEndpoint(
+        NameIdentifier.of(metalake),
+        Entity.EntityType.METALAKE,
+        new NamespacedEntityId(observedRolePO.getMetalakeId()));
+
+    RolePO locked =
+        SessionUtils.getWithoutCommit(
+            RoleMetaMapper.class,
+            mapper -> mapper.selectRoleMetaByIdForUpdate(observedRolePO.getRoleId()));
+    if (locked == null || !isSameRole(locked, observedRolePO)) {
+      throw roleWriteFailure(identifier, observedRolePO);
+    }
+
+    // Read the references only now, past the lock, and from the database rather than the cache.
+    SessionUtils.clearSessionCache();
+    boolean referenced =
+        !SessionUtils.getWithoutCommit(
+                PolicyRoleRelMapper.class,
+                mapper -> mapper.listByRoleName(metalake, locked.getRoleName()))
+            .isEmpty();
+    if (referenced) {
+      throw new InUseException(AuthorizationUtils.ROLE_IN_USE_MSG, identifier.name(), metalake);
+    }
+  }
+
+  private static boolean isSameRole(RolePO current, RolePO observed) {
+    return Objects.equals(current.getRoleName(), observed.getRoleName())
+        && Objects.equals(current.getMetalakeId(), observed.getMetalakeId());
   }
 
   private static MetadataObject.Type getType(String type) {

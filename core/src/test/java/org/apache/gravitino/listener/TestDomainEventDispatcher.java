@@ -54,6 +54,8 @@ import org.apache.gravitino.SupportsDomainOperations.LockedDomainState;
 import org.apache.gravitino.audit.JsonAuditFormatter;
 import org.apache.gravitino.audit.SimpleFormatter;
 import org.apache.gravitino.audit.v2.SimpleFormatterV2;
+import org.apache.gravitino.domain.DefinitionMember;
+import org.apache.gravitino.domain.DefinitionMemberPage;
 import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.domain.DomainChange;
 import org.apache.gravitino.domain.DomainDispatcher;
@@ -90,6 +92,9 @@ import org.apache.gravitino.listener.api.event.domain.DetachDomainPreEvent;
 import org.apache.gravitino.listener.api.event.domain.GetDomainEvent;
 import org.apache.gravitino.listener.api.event.domain.GetDomainFailureEvent;
 import org.apache.gravitino.listener.api.event.domain.GetDomainPreEvent;
+import org.apache.gravitino.listener.api.event.domain.ListDomainDefinitionMembersEvent;
+import org.apache.gravitino.listener.api.event.domain.ListDomainDefinitionMembersFailureEvent;
+import org.apache.gravitino.listener.api.event.domain.ListDomainDefinitionMembersPreEvent;
 import org.apache.gravitino.listener.api.event.domain.ListDomainMembersEvent;
 import org.apache.gravitino.listener.api.event.domain.ListDomainMembersFailureEvent;
 import org.apache.gravitino.listener.api.event.domain.ListDomainMembersPreEvent;
@@ -245,6 +250,28 @@ class TestDomainEventDispatcher {
   }
 
   @Test
+  void testNullBackingTagEmitsFailure() {
+    DomainDispatcher delegate = mock(DomainDispatcher.class);
+    when(delegate.createDomain(metalake, name, comment, properties, null, false))
+        .thenThrow(new IllegalArgumentException("null backing tag"));
+    when(delegate.createSubdomain(metalake, parent, name, comment, properties, null, false))
+        .thenThrow(new IllegalArgumentException("null backing tag"));
+    DomainEventDispatcher events = new DomainEventDispatcher(bus, delegate);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> events.createDomain(metalake, name, comment, properties, null, false));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> events.createSubdomain(metalake, parent, name, comment, properties, null, false));
+    assertEquals(4, observed.size());
+    for (int i = 0; i < 4; i += 2) {
+      CreateDomainPreEvent pre = (CreateDomainPreEvent) observed.get(i);
+      assertFalse(pre.domainInfo().backingTag().isPresent());
+      assertInstanceOf(CreateDomainFailureEvent.class, observed.get(i + 1));
+    }
+  }
+
+  @Test
   void testCreateDomain() {
     verifyOperation(
         d -> d.createDomain(metalake, name, comment, properties, backingTag, createBackingTag),
@@ -379,6 +406,57 @@ class TestDomainEventDispatcher {
   }
 
   @Test
+  void testListDefinitionMembers() {
+    DomainDispatcher delegate = mock(DomainDispatcher.class);
+    var dispatcher = new DomainEventDispatcher(bus, delegate);
+    var page = new DefinitionMemberPage(List.of(mock(DefinitionMember.class)), true);
+    Consumer<DomainEntity> authorize = ignored -> {};
+    var denied = new ForbiddenException("Access denied");
+    when(delegate.listDefinitionMembers(metalake, name, 1, 2, authorize))
+        .thenReturn(page)
+        .thenThrow(denied);
+
+    var identifier = NameIdentifierUtil.ofDomain(metalake, name);
+    var operation = OperationType.LIST_DOMAIN_DEFINITION_MEMBERS;
+    assertSame(page, dispatcher.listDefinitionMembers(metalake, name, 1, 2, authorize));
+    assertEquals(2, observed.size());
+    assertEvent(
+        observed.get(0),
+        ListDomainDefinitionMembersPreEvent.class,
+        operation,
+        identifier,
+        OperationStatus.UNPROCESSED);
+    assertEvent(
+        observed.get(1),
+        ListDomainDefinitionMembersEvent.class,
+        operation,
+        identifier,
+        OperationStatus.SUCCESS);
+    assertEquals(1, ((ListEvent) observed.get(1)).resultCount());
+
+    observed.clear();
+    assertSame(
+        denied,
+        assertThrows(
+            ForbiddenException.class,
+            () -> dispatcher.listDefinitionMembers(metalake, name, 1, 2, authorize)));
+    assertEquals(2, observed.size());
+    assertEvent(
+        observed.get(0),
+        ListDomainDefinitionMembersPreEvent.class,
+        operation,
+        identifier,
+        OperationStatus.UNPROCESSED);
+    assertEvent(
+        observed.get(1),
+        ListDomainDefinitionMembersFailureEvent.class,
+        operation,
+        identifier,
+        OperationStatus.FAILURE);
+    assertSame(denied, ((FailureEvent) observed.get(1)).exception());
+  }
+
+  @Test
   void testListMembers() {
     verifyOperation(
         d -> d.listMembers(metalake, name, filter),
@@ -440,6 +518,15 @@ class TestDomainEventDispatcher {
     assertNull(((UpdateDomainBackingTagEvent) observed.get(1)).backingTag());
     assertFalse(
         ((UpdateDomainBackingTagEvent) observed.get(1)).domainInfo().backingTag().isPresent());
+    observed.clear();
+    when(delegate.updateBackingTag(metalake, name, backingTag)).thenReturn(domain);
+    dispatcher.updateBackingTag(metalake, name, backingTag);
+    assertEquals(
+        backingTag.name(), ((UpdateDomainBackingTagPreEvent) observed.get(0)).backingTag());
+    assertEquals(backingTag.name(), ((UpdateDomainBackingTagEvent) observed.get(1)).backingTag());
+    assertEquals(
+        backingTag.name(),
+        ((UpdateDomainBackingTagEvent) observed.get(1)).domainInfo().backingTag().orElse(null));
     observed.clear();
     when(delegate.attachDomain(metalake, name, parent)).thenReturn(domain);
     dispatcher.attachDomain(metalake, name, parent);
@@ -672,7 +759,7 @@ class TestDomainEventDispatcher {
     assertEquals(properties, info.properties());
     assertEquals(status, info.status());
     assertEquals(expectedParent, info.parent().orElse(null));
-    assertEquals(backingTag, info.backingTag().orElse(null));
+    assertEquals(backingTag.name(), info.backingTag().orElse(null));
     assertEquals(audit, info.auditInfo());
   }
 }

@@ -51,6 +51,10 @@ tasks.withType(ShadowJar::class.java) {
   includeEmptyDirs = false
   configurations = listOf(project.configurations.runtimeClasspath.get())
   archiveClassifier.set("")
+  // Exclude multi-release classes (such as jackson-core's Java 9 module-info and Java 11/17/21
+  // helpers, where Java 21 classes also fail shadow's ASM reader). The shaded jar manifest does not
+  // set Multi-Release: true, so nothing under META-INF/versions/ is ever loaded.
+  exclude("META-INF/versions/**")
 
   dependencies {
     exclude(dependency("org.slf4j:slf4j-api"))

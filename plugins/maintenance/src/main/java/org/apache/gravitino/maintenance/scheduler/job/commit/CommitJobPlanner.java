@@ -54,7 +54,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Plans a {@code commit-job}: resolve the table, skip if already queued, collect the onCommit
- * chain, drop cool-down members, check auth, and build {@link MaintenanceJobSpec}.
+ * chain, drop in-flight or cooling-down members, check auth, and build {@link MaintenanceJobSpec}.
  */
 public class CommitJobPlanner {
 
@@ -150,7 +150,7 @@ public class CommitJobPlanner {
         if (!Boolean.TRUE.equals(commitTrigger)) {
           continue;
         }
-        if (MaintenanceJobTemplates.maintenanceType(policy.policyType()).isEmpty()) {
+        if (!MaintenanceJobTemplates.isIcebergMaintenance(policy.policyType())) {
           continue;
         }
         chain.add(policy);
@@ -160,36 +160,33 @@ public class CommitJobPlanner {
         return Optional.empty();
       }
 
-      long nowMs = System.currentTimeMillis();
-      List<PolicyEntity> due = new ArrayList<>();
+      List<PolicyEntity> readyPolicies = new ArrayList<>();
       for (PolicyEntity policy : chain) {
-        Long contentMinInterval = null;
-        if (policy.content() instanceof ExecutablePolicyContent) {
-          contentMinInterval =
-              ((ExecutablePolicyContent) policy.content()).executionSpec().minIntervalMs();
-        }
-        long minIntervalMs =
-            MaintenanceMinIntervalConfigs.resolve(
-                gravitinoConfig, policy.policyType(), contentMinInterval);
-        if (actionManager.isCoolingDown(tableId, policy.id(), minIntervalMs, nowMs)) {
+        long minIntervalMs = MaintenanceMinIntervalConfigs.minIntervalMs(gravitinoConfig, policy);
+        if (!actionManager.canStart(tableId, policy.id(), minIntervalMs)) {
           LOG.debug(
-              "Dropping type {} policy {} from commit-job schedule for table {} (within minIntervalMs={})",
+              "Dropping type {} policy {} from commit-job schedule for table {} (in-flight or within minIntervalMs={})",
               policy.policyType(),
               policy.id(),
               tableId,
               minIntervalMs);
           continue;
         }
-        due.add(policy);
+        readyPolicies.add(policy);
       }
-      if (due.isEmpty()) {
+      if (readyPolicies.isEmpty()) {
         LOG.debug(
-            "Skipping commit-job schedule for table {}: all onCommit types within minIntervalMs",
+            "Skipping commit-job schedule for table {}: all onCommit types in-flight or within minIntervalMs",
             tableId);
         return Optional.empty();
       }
 
-      MaintenanceAuthConsistency.requireSameAuth(due, gravitinoConfig);
+      if (!MaintenanceAuthConsistency.hasSameAuth(gravitinoConfig, readyPolicies)) {
+        LOG.error(
+            "Skipping commit-job schedule for {}: onCommit policies disagree on effective auth",
+            identifier);
+        return Optional.empty();
+      }
       return Optional.of(
           specFactory.forCommit(
               List.of(
@@ -197,12 +194,9 @@ public class CommitJobPlanner {
                       tableId,
                       MaintenanceJobSpecFactory.catalogName(identifier),
                       MaintenanceJobSpecFactory.sparkTableIdentifier(identifier),
-                      due))));
+                      readyPolicies))));
     } catch (NoSuchEntityException e) {
       LOG.debug("No Gravitino table for IRC update {}: {}", identifier, e.getMessage());
-      return Optional.empty();
-    } catch (IllegalArgumentException e) {
-      LOG.error("Skipping commit-job schedule for {}: {}", identifier, e.getMessage());
       return Optional.empty();
     } catch (RuntimeException e) {
       LOG.warn("Failed to plan commit-job for IRC update {}: {}", identifier, e.toString());

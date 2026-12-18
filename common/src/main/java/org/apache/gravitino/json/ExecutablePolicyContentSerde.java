@@ -28,7 +28,6 @@ import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.google.common.base.Preconditions;
 import java.io.IOException;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
@@ -222,6 +221,9 @@ public final class ExecutablePolicyContentSerde {
         gen.writeStringField("location", value.location());
       }
       gen.writeBooleanField("dryRun", value.dryRun());
+      if (value.prefixListing() != null) {
+        gen.writeBooleanField("prefixListing", value.prefixListing());
+      }
       writeExecutionPeerFields(value.executionSpec(), gen);
       gen.writeEndObject();
     }
@@ -251,6 +253,7 @@ public final class ExecutablePolicyContentSerde {
               olderThanDays,
               textOrNull(node, "location"),
               dryRun,
+              booleanOrNull(node, "prefixListing"),
               textOrNull(node, "timeTrigger"),
               booleanOrNull(node, "commitTrigger"),
               longOrNull(node, "minIntervalMs"),
@@ -267,9 +270,7 @@ public final class ExecutablePolicyContentSerde {
         IcebergRewriteManifestsContent value, JsonGenerator gen, SerializerProvider serializers)
         throws IOException {
       gen.writeStartObject();
-      gen.writeNumberField("manifestCountCritical", value.manifestCountCritical());
-      gen.writeNumberField("manifestCountWarning", value.manifestCountWarning());
-      gen.writeNumberField("avgManifestSizeThresholdBytes", value.avgManifestSizeThresholdBytes());
+      gen.writeNumberField("manifestCountThreshold", value.manifestCountThreshold());
       if (value.specId() != null) {
         gen.writeNumberField("specId", value.specId());
       }
@@ -293,9 +294,7 @@ public final class ExecutablePolicyContentSerde {
           "Cannot parse rewrite-manifests content from invalid JSON: %s",
           node);
       return PolicyContents.icebergRewriteManifests(
-          longOrNull(node, "manifestCountCritical"),
-          longOrNull(node, "manifestCountWarning"),
-          longOrNull(node, "avgManifestSizeThresholdBytes"),
+          longOrNull(node, "manifestCountThreshold"),
           integerOrNull(node, "specId"),
           booleanOrNull(node, "useCaching"),
           textOrNull(node, "timeTrigger"),
@@ -386,9 +385,7 @@ public final class ExecutablePolicyContentSerde {
     Preconditions.checkArgument(
         mapNode.isObject(), "Cannot parse string map property %s from: %s", property, mapNode);
     Map<String, String> map = new LinkedHashMap<>();
-    Iterator<Map.Entry<String, JsonNode>> fields = mapNode.fields();
-    while (fields.hasNext()) {
-      Map.Entry<String, JsonNode> entry = fields.next();
+    for (Map.Entry<String, JsonNode> entry : mapNode.properties()) {
       map.put(entry.getKey(), entry.getValue().isNull() ? null : entry.getValue().asText());
     }
     return map;

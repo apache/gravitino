@@ -40,6 +40,8 @@ import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.authorization.AuthorizationRequestContext;
+import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.json.PolicyAssociationSelectorSerde;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
@@ -73,6 +75,34 @@ public class TestObjectPolicyResolver {
     effectiveTagResolver = mock(EffectiveTagResolver.class);
     when(entityStore.relationOperations()).thenReturn(relationOperations);
     resolver = new ObjectPolicyResolver(entityStore, effectiveTagResolver);
+  }
+
+  /** Verifies OR, case-sensitive, valueless and inherited matching without duplicate policies. */
+  @Test
+  public void testResolveNamedValuesSelector() throws Exception {
+    PolicyEntity selected = policy(10L, "selected", true);
+    for (String[] values :
+        new String[][] {{"finance"}, {"misc", "risk"}, {"finance", "risk"}, {"Finance"}, {}}) {
+      TagAssignment assignment =
+          values.length == 0 ? TagAssignment.noValue() : TagAssignment.ofValues(values);
+      TagEntity tagged = tag(1L, "domain", assignment).copyWithInherited(true);
+      when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT))
+          .thenReturn(new ResolvedTag[] {new ResolvedTag(tagged, CATALOG)});
+      when(relationOperations.batchListEntitiesByRelation(
+              SupportsRelationOperations.Type.POLICY_TAG_REL,
+              List.of(tagged.nameIdentifier()),
+              Entity.EntityType.TAG))
+          .thenReturn(List.of(relation(tagged, selected, TagValuesSelector.of("finance", "risk"))));
+      ObjectPolicyResolver.Match[] matches = resolver.resolveMatches(METALAKE, OBJECT);
+      boolean expected =
+          Arrays.stream(values).anyMatch(value -> value.equals("finance") || value.equals("risk"));
+      Assertions.assertEquals(expected ? 1 : 0, matches.length);
+      if (expected) {
+        Assertions.assertEquals("selected", matches[0].policy().name());
+        Assertions.assertTrue(matches[0].policy().inherited().orElseThrow());
+        Assertions.assertEquals(List.of(CATALOG), matches[0].sources());
+      }
+    }
   }
 
   @Test
@@ -109,6 +139,61 @@ public class TestObjectPolicyResolver {
     Assertions.assertEquals(List.of(OBJECT, CATALOG), matches[0].sources());
   }
 
+  /** Resolves policy bindings saved before strict value validation without normalizing values. */
+  @Test
+  public void testResolveLegacyStoredSelector() throws Exception {
+    TagEntity tag = tag(1L, "domain", TagAssignment.ofValues("finance "));
+    PolicyEntity selected = policy(10L, "selected", true);
+    when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT))
+        .thenReturn(new ResolvedTag[] {new ResolvedTag(tag, OBJECT)});
+    when(relationOperations.batchListEntitiesByRelation(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            List.of(tag.nameIdentifier()),
+            Entity.EntityType.TAG))
+        .thenReturn(
+            List.of(
+                new RelationalEntity<>(
+                    SupportsRelationOperations.Type.POLICY_TAG_REL,
+                    tag.nameIdentifier(),
+                    Entity.EntityType.TAG,
+                    selected,
+                    "{\"type\":\"TAG_VALUE\",\"value\":\"finance \"}")));
+    Assertions.assertArrayEquals(new PolicyEntity[] {selected}, resolver.resolve(METALAKE, OBJECT));
+  }
+
+  @Test
+  void testRequestResolutionCachesOnlyMatchedAccessPolicies() throws Exception {
+    AuthorizationRequestContext context = new AuthorizationRequestContext();
+    TagEntity domain = tag(1L, "domain", TagAssignment.ofValues("finance"));
+    PolicyEntity access =
+        PolicyEntity.builder()
+            .withId(11L)
+            .withName("read_finance")
+            .withNamespace(NamespaceUtil.ofPolicy(METALAKE))
+            .withPolicyType(Policy.BuiltInType.ACCESS_CONTROL)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.accessControl(
+                    List.of(Privilege.Name.SELECT_TABLE), List.of("analyst")))
+            .withAuditInfo(audit())
+            .build();
+    when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT, context))
+        .thenReturn(new ResolvedTag[] {new ResolvedTag(domain, OBJECT)});
+    when(relationOperations.batchListEntitiesByRelation(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            List.of(domain.nameIdentifier()),
+            Entity.EntityType.TAG))
+        .thenReturn(
+            List.of(
+                relation(domain, policy(10L, "custom", true), AllValuesSelector.get()),
+                relation(domain, access, TagValueSelector.of("finance"))));
+
+    List<PolicyEntity> policies = resolver.resolve(METALAKE, OBJECT, context);
+    Assertions.assertEquals(List.of(access), policies);
+    Assertions.assertSame(policies, resolver.resolve(METALAKE, OBJECT, context));
+    verify(effectiveTagResolver).resolveWithSources(METALAKE, OBJECT, context);
+  }
+
   @Test
   public void testResolveMissingSelectorAsAllValues() throws Exception {
     TagEntity domain = tag(1L, "domain", TagAssignment.ofValues("finance")).copyWithInherited(true);
@@ -133,6 +218,26 @@ public class TestObjectPolicyResolver {
     Assertions.assertTrue(policies[0].inherited().orElseThrow());
     Assertions.assertEquals(
         List.of(CATALOG), resolver.resolveMatches(METALAKE, OBJECT)[0].sources());
+  }
+
+  @Test
+  public void testSameTagNameFromAnotherMetalakeDoesNotMatch() throws Exception {
+    TagEntity domain = tag(1L, "domain", TagAssignment.noValue());
+    when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT))
+        .thenReturn(new ResolvedTag[] {new ResolvedTag(domain, OBJECT)});
+    when(relationOperations.batchListEntitiesByRelation(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            List.of(domain.nameIdentifier()),
+            Entity.EntityType.TAG))
+        .thenReturn(
+            List.of(
+                new RelationalEntity<>(
+                    SupportsRelationOperations.Type.POLICY_TAG_REL,
+                    NameIdentifierUtil.ofTag("other", "domain"),
+                    Entity.EntityType.TAG,
+                    policy(10L, "policy", true),
+                    null)));
+    Assertions.assertEquals(0, resolver.resolve(METALAKE, OBJECT).length);
   }
 
   @Test

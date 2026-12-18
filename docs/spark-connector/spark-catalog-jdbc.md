@@ -15,15 +15,21 @@ The Apache Gravitino Spark connector offers the capability to read JDBC tables, 
 
 ## Capabilities
 
-Supports MySQL and PostgreSQL. OceanBase, which is MySQL-compatible, can use the MySQL driver as a workaround. Apache Doris supports an opt-in, read-only governed path described below; when that path is disabled, `jdbc-doris` keeps the generic JDBC behavior.
+The generic JDBC catalog supports the `jdbc-mysql`, `jdbc-doris`, `jdbc-starrocks`, and
+`jdbc-oceanbase` providers. PostgreSQL uses a dedicated catalog path. OceanBase, which is
+MySQL-compatible, can use the MySQL driver as a workaround. Apache Doris supports an opt-in,
+read-only governed path described below; when that path is disabled, `jdbc-doris` keeps the
+generic JDBC behavior. Other JDBC providers require a separate Spark connector extension.
 
 ### Governed Apache Doris batch reads
 
 Set `spark.sql.gravitino.enableDorisSupport=true` to select the specialized Spark 3.5 / Scala 2.12 Doris read path for a `jdbc-doris` catalog. The specialized path requires a catalog-managed `jdbc-url` and `jdbc-driver`, plus a vended JDBC credential. The generic JDBC credential behavior remains unchanged for other providers and when specialized Doris support is disabled.
 
-The specialized path validates the Gravitino logical schema against Doris FE and JDBC metadata, rejects schema drift and unsupported Doris types, and checks Gravitino authorization before physical access. Queries use the existing Spark JDBC V2 delegate for supported pushdowns and partitioned reads. See [JDBC query consistency](spark-connector.md#jdbc-query-consistency) for pushdown behavior and source-dependent semantics. Doris-specific optimizations, native tablet reads, and special-type normalization are not provided.
+The specialized path validates the Gravitino logical schema against Doris FE and JDBC metadata, rejects schema drift and unsupported Doris types, and checks Gravitino authorization before physical access. Queries use the existing Spark JDBC V2 delegate for supported pushdowns and partitioned reads. See [JDBC query consistency](spark-connector.md#jdbc-query-consistency) for pushdown behavior and source-dependent semantics. Doris-specific optimizations and native tablet reads are not provided.
 
 Ordinary scalar reads require agreement among the FE, JDBC, Gravitino, and Spark schemas. Supported type families are `BIGINT`, `BOOLEAN`, `DATE`/`DATEV2`, `DATETIME`/`DATETIMEV2`, `DECIMAL`/`DECIMALV3`, `DOUBLE`, `INT`/`INTEGER`, `SMALLINT`, `STRING`/`TEXT`, `TINYINT`, and `VARCHAR`. Precision, scale, length, and nullability must match the available metadata. `CHAR` and `FLOAT` are rejected because their Gravitino logical types differ from the types exposed by Spark JDBC. `DATETIME` uses Spark `TimestampType`, so string rendering follows `spark.sql.session.timeZone`.
+
+Doris `JSON` columns are exposed as Spark `StringType` using the JSON text returned by JDBC. Formatting and object-key order may differ from the original input. Spark evaluates expressions on JSON columns as string operations; users can parse the text with Spark JSON functions.
 
 With Spark 3.5.3, MySQL Connector/J 8.0.33, and Doris 3.0.6.2, `SMALLINT` retains Spark `ShortType` for reading despite the initial JDBC schema using `IntegerType`. This compatibility rule is limited to matching FE and JDBC `SMALLINT` metadata. See Spark's versioned [JDBC type mapping](https://github.com/apache/spark/blob/v3.5.3/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/jdbc/JdbcUtils.scala) and [MySQL dialect](https://github.com/apache/spark/blob/v3.5.3/sql/core/src/main/scala/org/apache/spark/sql/jdbc/MySQLDialect.scala).
 
@@ -63,7 +69,8 @@ Spark and driver diagnostic logs and executor failures are controlled by the app
 - `SELECT`
 - `INSERT`
 
-For the specialized Doris path, only `SELECT` batch reads are supported. Spark writes and catalog DDL are rejected. The generic MySQL and PostgreSQL JDBC paths retain their existing behavior.
+For the specialized Doris path, only `SELECT` batch reads are supported. Spark writes and catalog
+DDL are rejected. The generic JDBC paths retain their existing behavior.
 
   :::info
   JDBCTable does not support distributed transaction. When writing data to RDBMS, each task is an independent transaction. If some tasks of spark succeed and some tasks fail, dirty data is generated.
@@ -102,6 +109,24 @@ SELECT * FROM employee WHERE date(hire_date) = '2021-01-01';
 
 
 ```
+
+Connection option names after `spark.bypass.` are case-insensitive. If both `spark.bypass.URL`
+and `jdbc-url` are configured, `jdbc-url` takes precedence. Earlier connector versions could
+select the bypass value when the names differed in case. Check for conflicting settings before
+upgrading. Explicit Spark catalog options take precedence over catalog properties, and vended
+JDBC credentials take precedence over configured user names and passwords.
+
+## Changes during a Spark session
+
+Spark keeps a JDBC catalog's connection settings for the lifetime of the session. The connector
+checks the effective URL, user, password, and catalog creation time when resolving a JDBC table,
+before creating or altering a table, and when building a scan or write or accessing table indexes.
+If the settings change or the catalog is recreated, restart the Spark session before retrying.
+
+A DataFrame resolved before the change is checked when Spark builds its scan. A physical plan or
+writer already built can continue using the original connection. Finish in-flight jobs before
+rotating credentials or switching databases. The metadata check and the JDBC operation are separate
+requests, so a concurrent catalog change can also occur between them.
 
 ## Catalog Properties
 

@@ -127,6 +127,11 @@ public class EventBus {
     return asyncQueueListeners.stream().anyMatch(AsyncQueueListener::isHighWatermark);
   }
 
+  /** Returns whether any synchronous or asynchronous listener is registered. */
+  boolean hasListeners() {
+    return !eventListeners.isEmpty();
+  }
+
   /**
    * Retrieves the list of registered post-event listeners. This method is primarily intended for
    * testing purposes to verify the correct registration and functioning of event listeners.

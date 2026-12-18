@@ -29,12 +29,15 @@ public class COSTokenCredential implements Credential {
 
   /** COS STS token credential type. */
   public static final String COS_TOKEN_CREDENTIAL_TYPE = "cos-token";
+
   /** The session access key ID (a.k.a. TmpSecretId in Tencent Cloud) used to access COS data. */
   public static final String GRAVITINO_COS_SESSION_ACCESS_KEY_ID = "cos-access-key-id";
+
   /**
    * The session secret access key (a.k.a. TmpSecretKey in Tencent Cloud) used to access COS data.
    */
   public static final String GRAVITINO_COS_SESSION_SECRET_ACCESS_KEY = "cos-secret-access-key";
+
   /** The COS security token (a.k.a. SessionToken in Tencent Cloud). */
   public static final String GRAVITINO_COS_SESSION_TOKEN = "cos-security-token";
 

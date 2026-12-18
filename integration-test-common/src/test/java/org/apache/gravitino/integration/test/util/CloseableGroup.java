@@ -15,7 +15,8 @@
 // core/trino-main/src/main/java/io/trino/util/AutoCloseableCloser.java
 package org.apache.gravitino.integration.test.util;
 
-import static com.google.common.base.Throwables.propagateIfPossible;
+import static com.google.common.base.Throwables.throwIfInstanceOf;
+import static com.google.common.base.Throwables.throwIfUnchecked;
 import static java.util.Objects.requireNonNull;
 
 import java.util.ArrayDeque;
@@ -37,6 +38,17 @@ public final class CloseableGroup implements AutoCloseable {
     return closeable;
   }
 
+  /**
+   * Removes a closeable registered earlier, so that {@link #close()} does not close it again. Use
+   * it when the caller closes the resource itself before the group is closed.
+   *
+   * @param closeable the closeable to remove
+   * @return true if the closeable was registered
+   */
+  public boolean unregister(AutoCloseable closeable) {
+    return stack.remove(closeable);
+  }
+
   @Override
   public void close() throws Exception {
     Throwable rootCause = null;
@@ -54,7 +66,8 @@ public final class CloseableGroup implements AutoCloseable {
       }
     }
     if (rootCause != null) {
-      propagateIfPossible(rootCause, Exception.class);
+      throwIfInstanceOf(rootCause, Exception.class);
+      throwIfUnchecked(rootCause);
       // not possible
       throw new AssertionError(rootCause);
     }

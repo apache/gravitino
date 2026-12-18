@@ -245,12 +245,15 @@ public class HiveExceptionConverter {
       Throwable cause, ExceptionTarget target, String rawMessage) {
     TargetType objectType = target.type();
     return switch (objectType) {
-      case PARTITION -> new PartitionAlreadyExistsException(
-          cause, "Hive partition %s already exists in Hive Metastore", target.name());
-      case TABLE -> new TableAlreadyExistsException(
-          cause, "Hive table %s already exists in Hive Metastore", target.name());
-      case SCHEMA -> new SchemaAlreadyExistsException(
-          cause, "Hive schema %s already exists in Hive Metastore", target.name());
+      case PARTITION ->
+          new PartitionAlreadyExistsException(
+              cause, "Hive partition %s already exists in Hive Metastore", target.name());
+      case TABLE ->
+          new TableAlreadyExistsException(
+              cause, "Hive table %s already exists in Hive Metastore", target.name());
+      case SCHEMA ->
+          new SchemaAlreadyExistsException(
+              cause, "Hive schema %s already exists in Hive Metastore", target.name());
       default -> new AlreadyExistsException(cause, "%s", rawMessage);
     };
   }
@@ -258,12 +261,15 @@ public class HiveExceptionConverter {
   private static RuntimeException toNoSuchObjectException(
       Throwable cause, ExceptionTarget target, String rawMessage) {
     return switch (target.type()) {
-      case PARTITION -> new NoSuchPartitionException(
-          cause, "Hive partition %s does not exist in Hive Metastore", target.name());
-      case TABLE -> new NoSuchTableException(
-          cause, "Hive table %s does not exist in Hive Metastore", target.name());
-      case SCHEMA -> new NoSuchSchemaException(
-          cause, "Hive schema %s does not exist in Hive Metastore", target.name());
+      case PARTITION ->
+          new NoSuchPartitionException(
+              cause, "Hive partition %s does not exist in Hive Metastore", target.name());
+      case TABLE ->
+          new NoSuchTableException(
+              cause, "Hive table %s does not exist in Hive Metastore", target.name());
+      case SCHEMA ->
+          new NoSuchSchemaException(
+              cause, "Hive schema %s does not exist in Hive Metastore", target.name());
       default -> new NoSuchEntityException(cause, "%s", rawMessage);
     };
   }

@@ -351,6 +351,9 @@ class DTOConverters:
         Returns:
             TagUpdateRequestBase: the TagUpdateRequestBase corresponding to the change.
         """
+        if isinstance(change, TagChange.AddAllowedValues):
+            return TagUpdateRequest.AddAllowedValuesRequest(list(change.values))
+
         if isinstance(change, TagChange.RenameTag):
             return TagUpdateRequest.RenameTagRequest(change.new_name)
 
@@ -453,11 +456,7 @@ class DTOConverters:
         if isinstance(content, IcebergRewriteManifestsContent):
             spec = content.execution_spec()
             return IcebergRewriteManifestsContentDTO(
-                _manifest_count_critical=content.manifest_count_critical(),
-                _manifest_count_warning=content.manifest_count_warning(),
-                _avg_manifest_size_threshold_bytes=(
-                    content.avg_manifest_size_threshold_bytes()
-                ),
+                _manifest_count_threshold=content.manifest_count_threshold(),
                 _spec_id=content.spec_id(),
                 _use_caching=content.use_caching(),
                 _time_trigger=spec.time_trigger(),

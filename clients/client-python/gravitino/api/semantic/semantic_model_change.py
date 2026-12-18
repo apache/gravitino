@@ -31,9 +31,17 @@ class SemanticModelChange(ABC):
     """
 
     @staticmethod
-    def rename(new_name: str) -> "RenameSemanticModel":
-        """Create a change for renaming a Semantic Model."""
-        return RenameSemanticModel(new_name)
+    def rename(
+        new_name: str, new_schema_name: Optional[str] = None
+    ) -> "RenameSemanticModel":
+        """Create a change for renaming a Semantic Model.
+
+        Args:
+            new_name: The new Semantic Model name.
+            new_schema_name: The target schema in the same catalog, or None to keep
+                the current schema.
+        """
+        return RenameSemanticModel(new_name, new_schema_name)
 
     @staticmethod
     def update_comment(new_comment: Optional[str]) -> "UpdateComment":
@@ -60,29 +68,44 @@ class SemanticModelChange(ABC):
 
 @dataclass(frozen=True)
 class RenameSemanticModel(SemanticModelChange):
-    """A SemanticModelChange to rename a Semantic Model."""
+    """A SemanticModelChange to rename a Semantic Model, optionally moving it to
+    another schema in the same catalog."""
 
     _new_name: str
+    _new_schema_name: Optional[str] = None
 
     def __post_init__(self):
         Precondition.check_string_not_empty(
             self._new_name, "New name must not be null or blank"
         )
+        if self._new_schema_name is not None:
+            Precondition.check_string_not_empty(
+                self._new_schema_name, "New schema name must not be blank"
+            )
 
     def new_name(self) -> str:
         """Returns the new Semantic Model name."""
         return self._new_name
 
+    def new_schema_name(self) -> Optional[str]:
+        """Returns the target schema name, or None to keep the current schema."""
+        return self._new_schema_name
+
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, RenameSemanticModel):
             return False
-        return self._new_name == other.new_name()
+        return (
+            self._new_name == other.new_name()
+            and self._new_schema_name == other.new_schema_name()
+        )
 
     def __hash__(self) -> int:
-        return hash(self._new_name)
+        return hash((self._new_name, self._new_schema_name))
 
     def __str__(self) -> str:
-        return f"RENAMESEMANTICMODEL {self._new_name}"
+        if self._new_schema_name is None:
+            return f"RENAMESEMANTICMODEL {self._new_name}"
+        return f"RENAMESEMANTICMODEL {self._new_schema_name}.{self._new_name}"
 
 
 @dataclass(frozen=True)

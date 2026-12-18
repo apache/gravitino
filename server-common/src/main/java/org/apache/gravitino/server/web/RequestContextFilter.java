@@ -25,11 +25,14 @@ import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import javax.annotation.Nullable;
+import javax.servlet.DispatcherType;
 import javax.servlet.Filter;
 import javax.servlet.FilterChain;
 import javax.servlet.FilterConfig;
@@ -40,7 +43,11 @@ import javax.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.audit.AuditLogRedactor;
 import org.apache.gravitino.listener.EventBus;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.utils.RequestContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 /**
  * A servlet filter that captures the client remote address and (raw, unredacted) query parameters
@@ -73,7 +80,15 @@ import org.apache.gravitino.utils.RequestContext;
  * #TRUNCATED_SUFFIX}) — a caller cannot grow every event constructed during a request, and every
  * audit line written for it, by attaching an arbitrarily large query string.
  *
+ * <p>Allowlisted request headers are captured independently of the event bus, under {@code
+ * request.header.<lowercase-name>} in SLF4J MDC. Events snapshot the same sanitized values. Only
+ * this filter's MDC keys are restored after the request, preserving unrelated logging context.
+ *
  * <p>The stored values are always cleared in a {@code finally} block to prevent thread-pool leaks.
+ *
+ * <p>An SQL session still open after the request returns is rolled back and closed on this thread.
+ * A nested dispatch shares its caller's session. Only the outermost dispatch on the thread performs
+ * cleanup, and a forward into this filter preserves a session opened by its caller.
  */
 public class RequestContextFilter implements Filter {
 
@@ -86,8 +101,14 @@ public class RequestContextFilter implements Filter {
   /** Appended to a value that was cut short at {@link #MAX_VALUE_LENGTH}. */
   static final String TRUNCATED_SUFFIX = "...(truncated)";
 
+  private static final Logger LOG = LoggerFactory.getLogger(RequestContextFilter.class);
+
+  // Different URL mappings can have different filter instances on the same dispatch stack.
+  private static final ThreadLocal<Boolean> IN_FILTER = new ThreadLocal<>();
+
   private final Optional<EventBus> eventBus;
   private final ClientAddressResolver clientAddressResolver;
+  private final RequestHeaderCapture requestHeaderCapture;
 
   /**
    * Constructs a {@code RequestContextFilter} that never captures query parameters and trusts no
@@ -118,6 +139,22 @@ public class RequestContextFilter implements Filter {
    */
   public RequestContextFilter(
       @Nullable EventBus eventBus, ClientAddressResolver clientAddressResolver) {
+    this(eventBus, clientAddressResolver, new RequestHeaderCapture(Collections.emptyList()));
+  }
+
+  /**
+   * Constructs a filter that captures allowlisted headers before downstream authentication runs.
+   *
+   * @param eventBus the audit event bus, or {@code null} when auditing is disabled
+   * @param clientAddressResolver the client address resolver
+   * @param requestHeaderCapture validated policy for header capture, including when auditing is
+   *     disabled
+   */
+  public RequestContextFilter(
+      @Nullable EventBus eventBus,
+      ClientAddressResolver clientAddressResolver,
+      RequestHeaderCapture requestHeaderCapture) {
+    this.requestHeaderCapture = requestHeaderCapture;
     this.eventBus = Optional.ofNullable(eventBus);
     this.clientAddressResolver = clientAddressResolver;
   }
@@ -128,9 +165,29 @@ public class RequestContextFilter implements Filter {
   @Override
   public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
       throws IOException, ServletException {
+    boolean outermost = IN_FILTER.get() == null;
+    boolean cleanUpSession =
+        outermost
+            && (request.getDispatcherType() == DispatcherType.REQUEST
+                || !SqlSessions.hasActiveSession());
+    if (outermost) {
+      IN_FILTER.set(true);
+    }
+    Map<String, String> previousMdc = new HashMap<>();
     try {
       if (request instanceof HttpServletRequest) {
         HttpServletRequest httpRequest = (HttpServletRequest) request;
+        Map<String, String> headers = requestHeaderCapture.capture(httpRequest);
+        RequestContext.setRequestHeaders(headers);
+        for (String name : requestHeaderCapture.headerNames()) {
+          String key = RequestContext.REQUEST_HEADER_PREFIX + name;
+          previousMdc.put(key, MDC.get(key));
+          if (headers.containsKey(name)) {
+            MDC.put(key, headers.get(name));
+          } else {
+            MDC.remove(key);
+          }
+        }
         RequestContext.setRemoteAddress(clientAddressResolver.resolve(httpRequest));
         if (eventBus.isPresent()) {
           RequestContext.setRequestQueryParams(parseQueryString(httpRequest.getQueryString()));
@@ -138,7 +195,30 @@ public class RequestContextFilter implements Filter {
       }
       chain.doFilter(request, response);
     } finally {
-      RequestContext.clear();
+      try {
+        if (cleanUpSession && SqlSessions.hasActiveSession()) {
+          LOG.warn("Rolling back an SQL session that was still open after the request finished");
+          while (SqlSessions.hasActiveSession()) {
+            SqlSessions.rollbackAndCloseSqlSession();
+          }
+        }
+      } catch (RuntimeException | Error e) {
+        ServerHealth.getInstance().recordFailure(e);
+        LOG.warn("Failed to roll back an SQL session left open by the request", e);
+      } finally {
+        if (outermost) {
+          IN_FILTER.remove();
+        }
+        previousMdc.forEach(
+            (key, value) -> {
+              if (value == null) {
+                MDC.remove(key);
+              } else {
+                MDC.put(key, value);
+              }
+            });
+        RequestContext.clear();
+      }
     }
   }
 

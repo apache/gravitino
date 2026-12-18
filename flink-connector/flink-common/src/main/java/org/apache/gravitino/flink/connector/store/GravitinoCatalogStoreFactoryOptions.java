@@ -66,11 +66,32 @@ public class GravitinoCatalogStoreFactoryOptions {
                   + "are never loaded, modified, or dropped by this session. Only valid when "
                   + "'gravitino.enableSessionCatalogSupport' is true.");
 
+  /**
+   * Whether a session catalog that a Flink session explicitly creates can shadow a Gravitino
+   * catalog with the same name in that session. The Gravitino catalog is never loaded, modified, or
+   * dropped by the session while it is shadowed. Only valid when {@link
+   * #GRAVITINO_ENABLE_SESSION_CATALOG_SUPPORT} is {@code true}.
+   */
+  public static final ConfigOption<Boolean> GRAVITINO_ENABLE_SESSION_CATALOG_SHADOWING =
+      ConfigOptions.key("gravitino.enableSessionCatalogShadowing")
+          .booleanType()
+          .defaultValue(false)
+          .withDescription(
+              "Whether a session catalog created in a Flink session can use the name of a "
+                  + "Gravitino catalog that the session has not accessed yet. The session catalog "
+                  + "shadows the Gravitino catalog in this session only, and the Gravitino "
+                  + "catalog is never loaded, modified, or dropped while it is shadowed. Only "
+                  + "valid when 'gravitino.enableSessionCatalogSupport' is true.");
+
   public static final ConfigOption<Map<String, String>> GRAVITINO_CLIENT_CONFIG =
       ConfigOptions.key("gravitino.client")
           .mapType()
           .defaultValue(ImmutableMap.of())
           .withDescription("The config of Gravitino client");
+
+  /** Prefix for custom HTTP headers sent to the Gravitino server. */
+  public static final String GRAVITINO_CLIENT_REQUEST_HEADER_PREFIX =
+      "gravitino.client.request.header.";
 
   public static final String AUTH_TYPE = "gravitino.client.auth.type";
   public static final String OAUTH2 = "oauth2";

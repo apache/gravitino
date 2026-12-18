@@ -38,6 +38,7 @@ import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.TagEventDispatcher;
 import org.apache.gravitino.listener.api.info.TagInfo;
 import org.apache.gravitino.tag.Tag;
+import org.apache.gravitino.tag.TagAssociationResult;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagDispatcher;
 import org.apache.gravitino.tag.TagValue;
@@ -660,6 +661,16 @@ public class TestTagEvent {
     when(dispatcher.associateTagsForMetadataObject(
             any(String.class), any(MetadataObject.class), any(String[].class), any(String[].class)))
         .thenReturn(new String[] {"tag1", "tag2"});
+
+    when(dispatcher.associateTagValuesWithResult(
+            any(String.class),
+            any(MetadataObject.class),
+            any(TagValue[].class),
+            any(TagValue[].class)))
+        .thenAnswer(
+            invocation ->
+                new TagAssociationResult(
+                    tagNames, invocation.getArgument(2), invocation.getArgument(3)));
 
     when(dispatcher.listTagsForMetadataObject(any(String.class), any(MetadataObject.class)))
         .thenReturn(new String[] {"tag1", "tag2"});

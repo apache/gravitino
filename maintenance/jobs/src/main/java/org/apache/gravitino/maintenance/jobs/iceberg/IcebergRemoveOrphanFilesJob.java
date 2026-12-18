@@ -25,10 +25,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
-import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -36,7 +33,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
@@ -45,6 +41,8 @@ import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfig
 import org.apache.gravitino.maintenance.optimizer.common.util.OrphanFileLocationUtils;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.io.FileIO;
+import org.apache.iceberg.io.SupportsPrefixOperations;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
 import org.slf4j.Logger;
@@ -108,8 +106,9 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
    * Runs orphan file cleanup using named arguments.
    *
    * <p>Required: {@code --catalog name --table db.table}. Optional: {@code --older-than 'yyyy-MM-dd
-   * HH:mm:ss'}, {@code --location path}, {@code --dry-run true|false}, and {@code --spark-conf
-   * json}.
+   * HH:mm:ss'}, {@code --location path}, {@code --dry-run true|false}, {@code --prefix-listing
+   * true|false}, and {@code --spark-conf json}. When {@code --prefix-listing} is omitted, the job
+   * enables Iceberg {@code prefix_listing} when {@code table.io()} supports prefix operations.
    *
    * @param args named command-line arguments
    */
@@ -127,7 +126,13 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
               args,
               new HashSet<>(
                   Arrays.asList(
-                      "catalog", "table", "older-than", "location", "dry-run", "spark-conf")),
+                      "catalog",
+                      "table",
+                      "older-than",
+                      "location",
+                      "dry-run",
+                      "prefix-listing",
+                      "spark-conf")),
               new HashSet<>(Arrays.asList("catalog", "table")));
       boolean dryRun = parseDryRun(argMap.get("dry-run"));
       Map<String, String> configs =
@@ -145,7 +150,8 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
                 argMap.get("table"),
                 IcebergJobUtils.nullIfUnresolvedPlaceholder(argMap.get("older-than")),
                 IcebergJobUtils.nullIfUnresolvedPlaceholder(argMap.get("location")),
-                dryRun);
+                dryRun,
+                IcebergJobUtils.nullIfUnresolvedPlaceholder(argMap.get("prefix-listing")));
         LOG.info(
             "Orphan file cleanup completed: {} files {}, table {}.{}",
             results.size(),
@@ -173,13 +179,20 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       String tableIdentifier,
       @Nullable String olderThan,
       @Nullable String location,
-      boolean dryRun)
+      boolean dryRun,
+      @Nullable String prefixListing)
       throws IOException {
     IcebergJobUtils.requireEscapedStringLiteralsDisabled(spark);
-    String normalizedLocation =
-        resolveAndValidateLocation(spark, catalogName, tableIdentifier, location);
+    Table table = IcebergJobUtils.loadIcebergTable(spark, catalogName, tableIdentifier);
+    String normalizedLocation = resolveAndValidateLocation(table, location);
     return callRemoveOrphanFiles(
-        spark, catalogName, tableIdentifier, olderThan, normalizedLocation, dryRun);
+        spark,
+        catalogName,
+        tableIdentifier,
+        olderThan,
+        normalizedLocation,
+        dryRun,
+        resolvePrefixListing(prefixListing, table));
   }
 
   /**
@@ -192,14 +205,22 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       String tableIdentifier,
       @Nullable String olderThan,
       @Nullable String location,
-      boolean dryRun)
+      boolean dryRun,
+      @Nullable String prefixListing)
       throws IOException {
     IcebergJobUtils.requireEscapedStringLiteralsDisabled(spark);
     Table table = IcebergJobUtils.loadIcebergTable(spark, catalogName, tableIdentifier);
-    String normalizedLocation = resolveAndValidateLocation(spark, table, location);
+    String normalizedLocation = resolveAndValidateLocation(table, location);
+    Boolean resolvedPrefixListing = resolvePrefixListing(prefixListing, table);
     List<Row> listed =
         callRemoveOrphanFiles(
-            spark, catalogName, tableIdentifier, olderThan, normalizedLocation, true);
+            spark,
+            catalogName,
+            tableIdentifier,
+            olderThan,
+            normalizedLocation,
+            true,
+            resolvedPrefixListing);
     List<String> orphanPaths = new ArrayList<>(listed.size());
     long bytes = 0L;
     for (Row row : listed) {
@@ -212,7 +233,13 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
     }
     if (!dryRun && !orphanPaths.isEmpty()) {
       callRemoveOrphanFiles(
-          spark, catalogName, tableIdentifier, olderThan, normalizedLocation, false);
+          spark,
+          catalogName,
+          tableIdentifier,
+          olderThan,
+          normalizedLocation,
+          false,
+          resolvedPrefixListing);
     }
     LOG.info(
         "Orphan file cleanup completed: {} files {}, {} bytes, table {}.{}",
@@ -230,9 +257,11 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       String tableIdentifier,
       @Nullable String olderThan,
       String normalizedLocation,
-      boolean dryRun) {
+      boolean dryRun,
+      @Nullable Boolean prefixListing) {
     String sql =
-        buildProcedureCall(catalogName, tableIdentifier, olderThan, normalizedLocation, dryRun);
+        buildProcedureCall(
+            catalogName, tableIdentifier, olderThan, normalizedLocation, dryRun, prefixListing);
     LOG.info("Executing Iceberg remove_orphan_files: {}", sql);
     return spark.sql(sql).collectAsList();
   }
@@ -244,7 +273,10 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
 
   @Override
   public TableSnapshotMetrics collectBeforeMetrics(
-      SparkSession spark, String catalogName, String tableIdentifier) {
+      SparkSession spark,
+      String catalogName,
+      String tableIdentifier,
+      Map<String, String> argsByName) {
     throw new IllegalStateException("Orphan cleanup must not sample before-metrics");
   }
 
@@ -268,7 +300,8 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
             tableIdentifier,
             IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("older-than")),
             IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("location")),
-            parseDryRun(IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("dry-run"))));
+            parseDryRun(IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("dry-run"))),
+            IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("prefix-listing")));
     Map<String, Object> metrics = new HashMap<>();
     metrics.put(IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC, orphan.filesRemoved());
     metrics.put(IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC, orphan.bytesReclaimed());
@@ -281,20 +314,23 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       String table,
       @Nullable String olderThan,
       @Nullable String location,
-      boolean dryRun) {
+      boolean dryRun,
+      @Nullable Boolean prefixListing) {
     // Render string literals using Spark so quotes and backslashes round-trip correctly.
-    StringBuilder sql =
-        new StringBuilder("CALL ")
-            .append(IcebergJobUtils.escapeSqlIdentifier(catalog))
-            .append(".system.remove_orphan_files(table => ")
-            .append(lit(table).expr().sql());
-    if (olderThan != null && !olderThan.isEmpty()) {
-      sql.append(", older_than => TIMESTAMP ").append(lit(olderThan).expr().sql());
+    StringBuilder sql = IcebergJobUtils.beginSystemProcedureCall(catalog, "remove_orphan_files");
+    sql.append("table => ").append(lit(table).expr().sql());
+    String resolvedOlderThan = IcebergJobUtils.normalizeOlderThan(olderThan, Clock.systemUTC());
+    if (resolvedOlderThan != null && !resolvedOlderThan.isEmpty()) {
+      sql.append(", older_than => TIMESTAMP ").append(lit(resolvedOlderThan).expr().sql());
     }
     if (location != null && !location.isEmpty()) {
       sql.append(", location => ").append(lit(location).expr().sql());
     }
-    return sql.append(", dry_run => ").append(dryRun).append(")").toString();
+    sql.append(", dry_run => ").append(dryRun);
+    if (prefixListing != null) {
+      sql.append(", prefix_listing => ").append(prefixListing);
+    }
+    return sql.append(")").toString();
   }
 
   static boolean parseDryRun(@Nullable String value) {
@@ -302,6 +338,42 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
         value == null || "false".equals(value) || "true".equals(value),
         "--dry-run must be true or false");
     return "true".equals(value);
+  }
+
+  /**
+   * Resolves Iceberg {@code prefix_listing}. Explicit {@code true}/{@code false} wins; otherwise
+   * enable when the table FileIO supports prefix operations so object-store listing can use FileIO
+   * credentials instead of Hadoop FileSystem.
+   *
+   * @param value optional CLI / jobConf override
+   * @param table loaded Iceberg table
+   * @return {@code true}/{@code false} to pass through, or {@code null} to omit (Iceberg default)
+   */
+  @VisibleForTesting
+  static Boolean resolvePrefixListing(@Nullable String value, Table table) {
+    Preconditions.checkNotNull(table, "table");
+    return resolvePrefixListing(value, table.io());
+  }
+
+  /**
+   * Resolves Iceberg {@code prefix_listing} from an optional override and the table {@link FileIO}.
+   *
+   * @param value optional CLI / jobConf override
+   * @param fileIO table FileIO
+   * @return {@code true}/{@code false} to pass through, or {@code null} to omit (Iceberg default)
+   */
+  @VisibleForTesting
+  static Boolean resolvePrefixListing(@Nullable String value, FileIO fileIO) {
+    if (value != null && !value.codePoints().allMatch(Character::isWhitespace)) {
+      Preconditions.checkArgument(
+          "false".equals(value) || "true".equals(value), "--prefix-listing must be true or false");
+      return Boolean.valueOf(value);
+    }
+    Preconditions.checkNotNull(fileIO, "table.io()");
+    if (fileIO instanceof SupportsPrefixOperations) {
+      return Boolean.TRUE;
+    }
+    return null;
   }
 
   /**
@@ -318,57 +390,14 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
     }
   }
 
-  private static String resolveAndValidateLocation(
-      SparkSession spark, String catalogName, String tableIdentifier, @Nullable String location)
-      throws IOException {
-    Table table = IcebergJobUtils.loadIcebergTable(spark, catalogName, tableIdentifier);
-    return resolveAndValidateLocation(spark, table, location);
-  }
-
-  private static String resolveAndValidateLocation(
-      SparkSession spark, Table table, @Nullable String location) throws IOException {
+  private static String resolveAndValidateLocation(Table table, @Nullable String location) {
     // Direct callers may pass an empty template value without CLI argument parsing.
     if (location == null || location.codePoints().allMatch(Character::isWhitespace)) {
       location = table.location();
     }
+    // Lexical containment only — aligned with Iceberg DeleteOrphanFiles (no symlink model).
     OrphanFileLocationUtils.validateLocation(table.location(), location);
-    validateLocalLocation(table.location(), location);
-    validateRemoteLocation(spark, table.location(), location);
     return normalizeLocation(location).toString();
-  }
-
-  private static void validateLocalLocation(String tableLocation, String location)
-      throws IOException {
-    URI requested = normalizeLocation(location);
-    if (!"file".equals(requested.getScheme())) {
-      return;
-    }
-    Path lexicalRoot = Paths.get(normalizeLocation(tableLocation));
-    Path root = lexicalRoot.toRealPath();
-    Path scan = Paths.get(requested);
-    Preconditions.checkArgument(
-        scan.toRealPath().startsWith(root),
-        "Scan location resolves outside the table's storage location");
-    for (Path ancestor = scan;
-        ancestor != null && ancestor.startsWith(lexicalRoot);
-        ancestor = ancestor.getParent()) {
-      Preconditions.checkArgument(
-          !Files.isSymbolicLink(ancestor), "Symlinks are not allowed in the scan location");
-    }
-    // Do not follow symlinks during validation. Iceberg must never list another table through one.
-    try (Stream<Path> paths = Files.walk(scan)) {
-      Preconditions.checkArgument(
-          paths.noneMatch(Files::isSymbolicLink), "Symlinks are not allowed in the scan location");
-    }
-  }
-
-  private static void validateRemoteLocation(
-      SparkSession spark, String tableLocation, String location) throws IOException {
-    if ("file".equals(normalizeLocation(location).getScheme())) {
-      return;
-    }
-    RemoteLocationValidator.validate(
-        spark.sparkContext().hadoopConfiguration(), tableLocation, location);
   }
 
   private static List<String> buildArguments() {
@@ -383,6 +412,8 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
         "{{location:-}}",
         "--dry-run",
         "{{dry_run:-false}}",
+        "--prefix-listing",
+        "{{prefix_listing:-}}",
         "--spark-conf",
         "{{spark_conf:-}}");
   }
@@ -394,10 +425,11 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
             "  --catalog <name>          Iceberg catalog name registered in Spark",
             "  --table <identifier>      Fully qualified table name (e.g., db.table_name)"),
         IcebergJobUtils.withSparkConfUsage(
-            "  --older-than <timestamp>  Remove orphans older than this timestamp",
+            "  --older-than <timestamp|days>  Remove orphans older than timestamp or relative day count",
             "                              Example: '2024-01-01 00:00:00'",
             "  --location <path>         Orphan scan root location",
-            "  --dry-run <bool>          List orphans without deleting (true or false)"),
+            "  --dry-run <bool>          List orphans without deleting (true or false)",
+            "  --prefix-listing <bool>   Force Iceberg prefix_listing; omit to auto-enable when FileIO supports it"),
         ImmutableList.of(
             "  --catalog iceberg_prod --table db.sample --dry-run true",
             "  --catalog iceberg_prod --table db.sample --older-than '2024-01-01 00:00:00'"));

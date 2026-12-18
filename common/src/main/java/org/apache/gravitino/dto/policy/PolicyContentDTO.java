@@ -42,6 +42,7 @@ import lombok.EqualsAndHashCode;
 import lombok.ToString;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.policy.ColumnMaskContent;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
@@ -138,8 +139,8 @@ public interface PolicyContentDTO extends PolicyContent {
   /**
    * Reads a boolean without silently coercing numbers or strings.
    *
-   * <p>Shared by Iceberg maintenance policy boolean fields ({@code dryRun}, {@code streamResults},
-   * {@code use_caching}, {@code commitTrigger}).
+   * <p>Shared by Iceberg maintenance policy boolean fields ({@code dryRun}, {@code prefixListing},
+   * {@code streamResults}, {@code use_caching}, {@code commitTrigger}).
    */
   class StrictBooleanDeserializer extends JsonDeserializer<Boolean> {
     @Override
@@ -175,16 +176,7 @@ public interface PolicyContentDTO extends PolicyContent {
    * <p>Shared by Iceberg maintenance policy string fields ({@code rewriteStrategy}, {@code
    * sortOrder}, orphan {@code location}, peer {@code timeTrigger}).
    */
-  class StrictStringDeserializer extends JsonDeserializer<String> {
-    @Override
-    public String deserialize(JsonParser parser, DeserializationContext context)
-        throws IOException {
-      if (!parser.hasToken(JsonToken.VALUE_STRING)) {
-        return context.reportInputMismatch(String.class, "Value must be a string");
-      }
-      return parser.getText();
-    }
-  }
+  class StrictStringDeserializer extends JsonUtils.StrictStringDeserializer {}
 
   /**
    * Reads a string-to-string map without silently coercing numeric or boolean entry values.
@@ -415,9 +407,7 @@ public interface PolicyContentDTO extends PolicyContent {
      * @return rewrite options map
      */
     public Map<String, String> rewriteOptions() {
-      return rewriteOptions == null
-          ? IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS
-          : Collections.unmodifiableMap(new LinkedHashMap<>(rewriteOptions));
+      return IcebergDataCompactionContent.normalizeRewriteOptions(rewriteOptions);
     }
 
     @Override
@@ -541,6 +531,12 @@ public interface PolicyContentDTO extends PolicyContent {
     @JsonDeserialize(using = StrictBooleanDeserializer.class)
     private Boolean dryRun;
 
+    @Nullable
+    @JsonProperty("prefixListing")
+    @JsonDeserialize(using = StrictBooleanDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean prefixListing;
+
     @EqualsAndHashCode.Exclude
     @Nullable
     @JsonProperty("timeTrigger")
@@ -598,6 +594,14 @@ public interface PolicyContentDTO extends PolicyContent {
      */
     public boolean dryRun() {
       return dryRun == null ? IcebergOrphanFileRemovalContent.DEFAULT_DRY_RUN : dryRun;
+    }
+
+    /**
+     * @return optional Iceberg {@code prefix_listing} override, or {@code null} for auto
+     */
+    @Nullable
+    public Boolean prefixListing() {
+      return prefixListing;
     }
 
     @Override
@@ -667,6 +671,7 @@ public interface PolicyContentDTO extends PolicyContent {
           olderThanDays(),
           location(),
           dryRun(),
+          prefixListing(),
           spec.timeTrigger(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
@@ -707,17 +712,9 @@ public interface PolicyContentDTO extends PolicyContent {
   @Builder(setterPrefix = "with")
   @AllArgsConstructor(access = AccessLevel.PRIVATE)
   class IcebergRewriteManifestsContentDTO implements PolicyContentDTO, ExecutionPeersDTO {
-    @JsonProperty("manifest_count_critical")
+    @JsonProperty("manifest_count_threshold")
     @JsonDeserialize(using = StrictLongDeserializer.class)
-    private Long manifestCountCritical;
-
-    @JsonProperty("manifest_count_warning")
-    @JsonDeserialize(using = StrictLongDeserializer.class)
-    private Long manifestCountWarning;
-
-    @JsonProperty("avg_manifest_size_threshold_bytes")
-    @JsonDeserialize(using = StrictLongDeserializer.class)
-    private Long avgManifestSizeThresholdBytes;
+    private Long manifestCountThreshold;
 
     @JsonProperty("spec_id")
     @JsonDeserialize(using = StrictIntegerDeserializer.class)
@@ -772,36 +769,14 @@ public interface PolicyContentDTO extends PolicyContent {
     }
 
     /**
-     * Returns manifest_count_critical.
+     * Returns manifest_count_threshold.
      *
-     * @return manifest_count_critical
+     * @return manifest_count_threshold
      */
-    public Long manifestCountCritical() {
-      return manifestCountCritical == null
-          ? IcebergRewriteManifestsContent.DEFAULT_MANIFEST_COUNT_CRITICAL
-          : manifestCountCritical;
-    }
-
-    /**
-     * Returns manifest_count_warning.
-     *
-     * @return manifest_count_warning
-     */
-    public Long manifestCountWarning() {
-      return manifestCountWarning == null
-          ? IcebergRewriteManifestsContent.DEFAULT_MANIFEST_COUNT_WARNING
-          : manifestCountWarning;
-    }
-
-    /**
-     * Returns avg_manifest_size_threshold_bytes.
-     *
-     * @return avg_manifest_size_threshold_bytes
-     */
-    public Long avgManifestSizeThresholdBytes() {
-      return avgManifestSizeThresholdBytes == null
-          ? IcebergRewriteManifestsContent.DEFAULT_AVG_MANIFEST_SIZE_THRESHOLD_BYTES
-          : avgManifestSizeThresholdBytes;
+    public Long manifestCountThreshold() {
+      return manifestCountThreshold == null
+          ? IcebergRewriteManifestsContent.DEFAULT_MANIFEST_COUNT_THRESHOLD
+          : manifestCountThreshold;
     }
 
     /**
@@ -885,9 +860,7 @@ public interface PolicyContentDTO extends PolicyContent {
     public PolicyContent toDomainContent() {
       PolicyExecutionSpec spec = executionSpec();
       return PolicyContents.icebergRewriteManifests(
-          manifestCountCritical(),
-          manifestCountWarning(),
-          avgManifestSizeThresholdBytes(),
+          manifestCountThreshold(),
           specId(),
           useCaching(),
           spec.timeTrigger(),
