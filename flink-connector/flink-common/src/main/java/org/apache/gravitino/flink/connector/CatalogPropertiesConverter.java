@@ -63,28 +63,38 @@ public interface CatalogPropertiesConverter {
    * method processes the Gravitino properties and transforms them into a format suitable for the
    * Flink connector.
    *
+   * <p>A bypass property, whose key has the prefix {@link #FLINK_PROPERTY_PREFIX}, is passed on
+   * with the prefix removed. When a bypass property and a transformed property give the same Flink
+   * key, the bypass property wins, whatever order the Gravitino properties are listed in. The Flink
+   * catalog type is always the one that {@link #getFlinkCatalogType()} returns, whatever a bypass
+   * property says: Flink uses it to find the factory of the catalog.
+   *
    * @param gravitinoProperties The properties provided by the Gravitino catalog. This includes both
    *     Gravitino-specific properties and any bypass properties prefixed with {@link
    *     #FLINK_PROPERTY_PREFIX}.
    * @return A map of properties converted for use in the Flink connector. The returned map includes
-   *     both transformed properties and the Flink catalog type.
+   *     both transformed properties and bypass properties, and the Flink catalog type.
    */
   default Map<String, String> toFlinkCatalogProperties(Map<String, String> gravitinoProperties) {
     Map<String, String> allProperties = Maps.newHashMap();
+    Map<String, String> bypassProperties = Maps.newHashMap();
     gravitinoProperties.forEach(
         (key, value) -> {
-          String flinkConfigKey = key;
           if (key.startsWith(CatalogPropertiesConverter.FLINK_PROPERTY_PREFIX)) {
-            flinkConfigKey =
+            String flinkConfigKey =
                 key.substring(CatalogPropertiesConverter.FLINK_PROPERTY_PREFIX.length());
-            allProperties.put(flinkConfigKey, value);
+            bypassProperties.put(flinkConfigKey, value);
           } else {
-            String convertedKey = transformPropertyToFlinkCatalog(flinkConfigKey);
+            String convertedKey = transformPropertyToFlinkCatalog(key);
             if (convertedKey != null) {
               allProperties.put(convertedKey, value);
             }
           }
         });
+    // The bypass properties are put after the transformed ones, so that they replace them. Were
+    // they put in the order of the Gravitino properties, either of the two could win.
+    allProperties.putAll(bypassProperties);
+    // The type comes last, so that a bypass property does not replace it.
     allProperties.put(CommonCatalogOptions.CATALOG_TYPE.key(), getFlinkCatalogType());
     return allProperties;
   }
@@ -105,9 +115,9 @@ public interface CatalogPropertiesConverter {
    * format that can be understood by the Flink connector.
    *
    * @param configKey The configuration key from Gravitino catalog properties to be transformed.
-   * @return The transformed configuration key that is compatible with the Flink connector.
-   * @throws IllegalArgumentException If the provided configuration key cannot be transformed or is
-   *     invalid.
+   * @return The transformed configuration key that is compatible with the Flink connector, or
+   *     {@code null} when the Gravitino property has no Flink counterpart. {@link
+   *     #toFlinkCatalogProperties(Map)} does not give such a property to the Flink connector.
    */
   String transformPropertyToFlinkCatalog(String configKey);
 
