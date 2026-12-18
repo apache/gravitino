@@ -162,12 +162,15 @@ public class MetadataObjectUtil {
         String domainName = metadataObject.fullName();
         NameValidationUtils.validateName("domain", domainName);
         return NameIdentifierUtil.ofDomain(metalakeName, domainName);
+      case TOPIC:
+        MetadataObject schema = MetadataObjects.parent(metadataObject);
+        return NameIdentifierUtil.ofTopic(
+            metalakeName, schema.parent(), schema.name(), metadataObject.name());
       case VIEW:
       case SEMANTIC_MODEL:
       case CATALOG:
       case SCHEMA:
       case TABLE:
-      case TOPIC:
       case FILESET:
       case COLUMN:
       case MODEL:

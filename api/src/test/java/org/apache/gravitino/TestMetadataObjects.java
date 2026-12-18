@@ -24,6 +24,36 @@ import org.junit.jupiter.api.Test;
 
 public class TestMetadataObjects {
 
+  /** A topic leaf can contain dots without adding another namespace level. */
+  @Test
+  public void testDottedTopicObject() {
+    MetadataObject.Type type = MetadataObject.Type.TOPIC;
+    MetadataObject topic = MetadataObjects.parse("catalog.schema.orders.created.v1", type);
+    Assertions.assertEquals("orders.created.v1", topic.name());
+    Assertions.assertEquals("catalog.schema", topic.parent());
+    Assertions.assertEquals(MetadataObjects.of("catalog.schema", "orders.created.v1", type), topic);
+    Assertions.assertEquals(
+        MetadataObjects.parse("catalog.schema", MetadataObject.Type.SCHEMA),
+        MetadataObjects.parent(topic));
+    for (String invalid :
+        new String[] {
+          "catalog.schema",
+          "catalog..topic",
+          "catalog.schema.a.*",
+          "catalog.schema.",
+          "catalog.schema..",
+          "catalog.schema..."
+        }) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> MetadataObjects.parse(invalid, type));
+    }
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> MetadataObjects.of("cat.bad.schema", "topic", type));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> MetadataObjects.parse("catalog.schema.orders.created", MetadataObject.Type.TABLE));
+  }
+
   @Test
   public void testColumnObject() {
     MetadataObject columnObject =

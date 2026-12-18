@@ -216,16 +216,24 @@ public class TestNameIdentifierUtil {
             + "qualified-name separator.",
         tableException.getMessage());
 
+    for (String invalid : new String[] {".", "..", "orders.*", "orders.a/b"}) {
+      NameIdentifier topic = NameIdentifier.of("metalake1", "catalog1", "schema1", invalid);
+      assertThrows(
+          IllegalNameIdentifierException.class,
+          () -> NameIdentifierUtil.toMetadataObject(topic, Entity.EntityType.TOPIC));
+    }
+  }
+
+  /** Topic names are a single leaf when converted to and from authorization objects. */
+  @Test
+  public void testDottedTopicRoundTrip() {
     NameIdentifier topic =
         NameIdentifier.of("metalake1", "catalog1", "schema1", "orders.created.v1");
-    IllegalNameIdentifierException topicException =
-        assertThrows(
-            IllegalNameIdentifierException.class,
-            () -> NameIdentifierUtil.toMetadataObject(topic, Entity.EntityType.TOPIC));
-    assertEquals(
-        "The TOPIC name 'orders.created.v1' is unsupported because '.' is reserved as the "
-            + "qualified-name separator.",
-        topicException.getMessage());
+    MetadataObject object = NameIdentifierUtil.toMetadataObject(topic, Entity.EntityType.TOPIC);
+    assertEquals("catalog1.schema1", object.parent());
+    assertEquals("orders.created.v1", object.name());
+    assertEquals(object, MetadataObjects.parse(object.fullName(), MetadataObject.Type.TOPIC));
+    assertEquals(topic, MetadataObjectUtil.toEntityIdent("metalake1", object));
   }
 
   /** Legacy tag/policy names retain their literal name and type for authorization and cleanup. */
