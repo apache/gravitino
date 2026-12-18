@@ -51,6 +51,36 @@ public class TestMySQLConnectorAdapter {
   }
 
   @Test
+  void testConnectionUrlWithoutDefaultDatabase() throws Exception {
+    Map<String, String> urls =
+        Map.of(
+            "jdbc:mysql://host/db%2Dname?useSSL=false&path=/a%2Fb#fragment",
+            "jdbc:mysql://host/?useSSL=false&path=/a%2Fb#fragment",
+            "jdbc:mysql:loadbalance://host1:3306,host2:3307/db",
+            "jdbc:mysql:loadbalance://host1:3306,host2:3307/",
+            "jdbc:mysql://[::1]:3306/db#fragment",
+            "jdbc:mysql://[::1]:3306/#fragment",
+            "jdbc:mysql:/db",
+            "jdbc:mysql:/",
+            "jdbc:mysql://host?path=/a/b",
+            "jdbc:mysql://host?path=/a/b",
+            JDBC_URL,
+            JDBC_URL);
+    MySQLConnectorAdapter adapter = new MySQLConnectorAdapter();
+    for (Map.Entry<String, String> entry : urls.entrySet()) {
+      GravitinoCatalog catalog =
+          catalogWithProps(Map.of("trino.bypass.connection-url", entry.getKey()));
+      Map<String, String> config =
+          adapter.buildInternalConnectorConfig(
+              catalog, new Credential[] {new JdbcCredential("u", "p")});
+      Assertions.assertEquals(
+          entry.getValue(), config.get(JDBCCatalogPropertyConverter.JDBC_CONNECTION_URL_KEY));
+      Assertions.assertEquals(
+          entry.getKey(), catalog.getProperties().get("trino.bypass.connection-url"));
+    }
+  }
+
+  @Test
   void testFallsBackToPropertiesWhenNoCredentials() throws Exception {
     Map<String, String> props =
         Map.of("jdbc-url", JDBC_URL, "jdbc-user", "prop-user", "jdbc-password", "prop-password");
