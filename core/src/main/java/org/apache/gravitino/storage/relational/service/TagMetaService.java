@@ -57,6 +57,7 @@ import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
@@ -66,6 +67,7 @@ import org.apache.gravitino.meta.GenericEntity;
 import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.metrics.Monitored;
+import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
@@ -882,15 +884,24 @@ public class TagMetaService {
   boolean deleteTag(NameIdentifier identifier, TagPO tagPO) {
     long tagId = tagPO.getTagId();
 
-    // The version-checked delete of the tag row must stay first: it is what decides whether this
-    // delete wins, and a losing delete throws there and rolls the transaction back before any
-    // dependent row is touched. The cleanups that follow are blanket soft deletes for this tag ID,
-    // so their row counts carry no information -- a tag with no assignments, no policies, no owner
-    // and no securable object legitimately clears zero rows -- and only the delete above is
-    // checked.
+    // The versioned delete locks the same tag row as policy binding. A conflict rolls it back.
     try {
       SessionUtils.doMultipleWithCommit(
           () -> deleteTagWithVersion(identifier, tagPO),
+          () -> {
+            if (SessionUtils.getWithoutCommit(
+                PolicyTagRelMapper.class,
+                mapper ->
+                    mapper.hasReadRestriction(
+                        tagId,
+                        Policy.BuiltInType.ROW_FILTER.policyType(),
+                        Policy.BuiltInType.COLUMN_MASK.policyType()))) {
+              throw new InUseException(
+                  "Tag %s is referenced by a row filter or column mask. Unbind all such policies"
+                      + " before deleting the tag.",
+                  identifier.name());
+            }
+          },
           () ->
               SessionUtils.doWithoutCommit(
                   TagMetadataObjectRelMapper.class,

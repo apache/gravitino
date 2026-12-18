@@ -23,6 +23,7 @@ import java.util.Map;
 import javax.annotation.Nullable;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.RelationalEntity;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
@@ -107,6 +108,7 @@ public interface TagDispatcher {
    * @param metalake The name of the metalake.
    * @param name The name of the tag.
    * @return True if the tag was successfully deleted, false otherwise
+   * @throws InUseException If a row filter or column mask is bound to the tag, even if disabled.
    */
   boolean deleteTag(String metalake, String name);
 
