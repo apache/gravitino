@@ -352,34 +352,18 @@ The basic exact-value form remains:
 }
 ```
 
-A future expression selector can combine values from multiple effective tags:
+For a policy bound to `classification`, the proposed
+[expression selector](policy-selector.md) can also test the effective `data_domain` tag.
 
 ```json
 {
   "type": "EXPRESSION",
-  "expression": {
-    "operator": "ALL_OF",
-    "conditions": [
-      {
-        "attribute": "effectiveTags.classification.values",
-        "operator": "CONTAINS",
-        "value": "pii"
-      },
-      {
-        "attribute": "effectiveTags.data_domain.values",
-        "operator": "CONTAINS",
-        "value": "finance"
-      }
-    ]
-  }
+  "expression": "VALUE CONTAINS 'pii' AND TAG('data_domain') CONTAINS 'finance'"
 }
 ```
 
-This expression matches effective tag assignments `classification = ["pii"]` and
-`data_domain = ["finance"]`. It does not match if either tag is absent or its effective assignment
-does not contain the required value. These examples describe selector shapes only. Phase 1 supports
-`ALL_VALUES` and `TAG_VALUE`; the expression language and cross-tag lookup contract require a
-separate design.
+This association matches when `classification` includes `pii` and `data_domain` includes
+`finance`. Both tags must be present.
 
 ### ABAC Column Masking Example
 
