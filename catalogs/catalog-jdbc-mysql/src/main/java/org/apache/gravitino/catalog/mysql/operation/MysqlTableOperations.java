@@ -779,6 +779,19 @@ public class MysqlTableOperations extends JdbcTableOperations {
     return sqlBuilder;
   }
 
+  @Override
+  protected void appendDefaultValue(JdbcColumn column, StringBuilder sqlBuilder) {
+    // MySQL rejects a DEFAULT on a JSON column ("BLOB, TEXT, GEOMETRY or JSON column can't have a
+    // default value", error 1101). A VariantType column maps to MySQL JSON, so refuse the DDL up
+    // front with a clear message instead of letting the server fail the statement.
+    if (!Column.DEFAULT_VALUE_NOT_SET.equals(column.defaultValue())
+        && column.dataType() instanceof Types.VariantType) {
+      throw new IllegalArgumentException(
+          "MySQL does not allow a DEFAULT value on a JSON (variant) column: " + column.name());
+    }
+    super.appendDefaultValue(column, sqlBuilder);
+  }
+
   private static String quote(String name) {
     return JdbcConnectorUtils.quoteIdentifier(name, '`');
   }
