@@ -64,9 +64,9 @@ import org.mockito.Mockito;
 
 /**
  * Shared {@link JdbcIdempotencyStore} test logic exercised against the same relational backend
- * matrix as core metadata service tests. {@link TestJDBCBackend} initializes H2 by default, adds
- * MySQL and PostgreSQL when {@code dockerTest=true}, and empties backend tables before each
- * invocation.
+ * matrix as core metadata service tests. {@link TestJDBCBackend} empties backend tables before each
+ * invocation. {@code test} runs it on H2, and {@code backendMySQLTest} and {@code
+ * backendPostgreSQLTest} run it on MySQL and PostgreSQL.
  */
 public class TestJdbcIdempotencyStore extends TestJDBCBackend {
 

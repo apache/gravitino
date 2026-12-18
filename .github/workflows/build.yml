@@ -311,9 +311,12 @@ jobs:
           name: jacoco-build
           # build.gradle.kts anchors the artifact at the repository root, so the report paths keep
           # their module prefix, which jacoco_report.py uses to name modules.
+          # The coverage job merges each module's `test` data with its backend lanes' data, which the
+          # core-test job produces.
           path: |
             build.gradle.kts
             **/build/reports/jacoco/test/jacocoTestReport.xml
+            **/build/jacoco/test.exec
           if-no-files-found: ignore
           retention-days: 1
 
@@ -336,20 +339,26 @@ jobs:
       matrix:
         java-version: [ 17 ]
         # One job per core test lane, so each lane's results and coverage inputs are inspectable on
-        # their own. Lanes are defined in core/build.gradle.kts.
+        # their own. Lanes are defined in core/build.gradle.kts. The MySQL and PostgreSQL jobs also
+        # run the backend lane of every other module with tests on core's TestJDBCBackend (defined
+        # in the root build.gradle.kts); `build` runs those tests on H2 only.
         lane: [ unit, h2, mysql, postgresql ]
         include:
           - lane: unit
             task: coreUnitTest
+            backend-lane-task: ''
             skip-docker-tests: true
           - lane: h2
             task: coreH2Test
+            backend-lane-task: ''
             skip-docker-tests: true
           - lane: mysql
             task: coreMySQLTest
+            backend-lane-task: backendMySQLTest
             skip-docker-tests: false
           - lane: postgresql
             task: corePostgreSQLTest
+            backend-lane-task: backendPostgreSQLTest
             skip-docker-tests: false
     timeout-minutes: 120
     needs: changes
@@ -378,7 +387,7 @@ jobs:
 
       - name: Run core ${{ matrix.lane }} lane
         run: |
-          ./gradlew :core:${{ matrix.task }} \
+          ./gradlew :core:${{ matrix.task }} ${{ matrix.backend-lane-task }} \
             -PskipWeb=true \
             -PskipITs \
             -PskipDockerTests=${{ matrix.skip-docker-tests }}
@@ -391,6 +400,16 @@ jobs:
           test -s "${junit_xml}"
           test -s "build/reports/tests/core/${{ matrix.task }}/index.html"
           test -s "core/build/jacoco/${{ matrix.task }}.exec"
+          lane_task="${{ matrix.backend-lane-task }}"
+          if [ -n "${lane_task}" ]; then
+            lane_results="$(find . -path "*/build/test-results/${lane_task}" -type d)"
+            test -n "${lane_results}"
+            for results in ${lane_results}; do
+              module="${results%/build/test-results/${lane_task}}"
+              test -n "$(find "${results}" -type f -name 'TEST-*.xml' -print -quit)"
+              test -s "${module}/build/jacoco/${lane_task}.exec"
+            done
+          fi
 
       - name: Upload core test evidence
         uses: actions/upload-artifact@v7
@@ -400,6 +419,8 @@ jobs:
             core/build/test-results/${{ matrix.task }}
             build/reports/tests/core/${{ matrix.task }}
             core/build/jacoco/${{ matrix.task }}.exec
+            **/build/test-results/backend*Test
+            **/build/jacoco/backend*Test.exec
           if-no-files-found: error
           retention-days: 1
 
@@ -409,8 +430,9 @@ jobs:
         with:
           name: core test report ${{ matrix.lane }}
           path: |
-            build/reports/tests/core
+            build/reports/tests
             core/build/test-results
+            **/build/test-results/backend*Test
 
   coverage:
     runs-on: ubuntu-latest
@@ -472,9 +494,18 @@ jobs:
             test -n "${exec_file}"
             install -m 0644 "${exec_file}" "core/build/jacoco/${task}.exec"
           done
+          # Backend lane data, at its module's path; the evidence artifacts are rooted at the
+          # repository root.
+          find core-test-evidence -path '*/build/jacoco/backend*Test.exec' | while read -r exec_file; do
+            target="${exec_file#core-test-evidence/*/}"
+            mkdir -p "$(dirname "${target}")"
+            install -m 0644 "${exec_file}" "${target}"
+          done
           ./gradlew \
             :core:jacocoTestReport \
+            backendLaneJacocoReport \
             -PcoreSuiteCoverage=true \
+            -PbackendLaneCoverage=true \
             -PskipWeb=true
           test -s core/build/reports/jacoco/test/jacocoTestReport.xml
 

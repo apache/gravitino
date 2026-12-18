@@ -36,6 +36,7 @@ import org.gradle.api.publish.maven.tasks.GenerateMavenPom
 import org.gradle.api.publish.tasks.GenerateModuleMetadata
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
+import org.gradle.api.tasks.testing.junitplatform.JUnitPlatformOptions
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.internal.hash.ChecksumService
 import org.gradle.internal.os.OperatingSystem
@@ -1170,7 +1171,10 @@ subprojects {
             "coreMySQLTest",
             "corePostgreSQLTest"
           )
-      if (!isCoreSuiteTask) {
+      // jacocoTestReport reads `test`'s execution data and so depends on `test`; a backend lane
+      // must not pull `test` in. CI's coverage job merges the lanes' data instead.
+      val isBackendLaneTask = name in setOf("backendMySQLTest", "backendPostgreSQLTest")
+      if (!isCoreSuiteTask && !isBackendLaneTask) {
         finalizedBy(tasks.getByName("jacocoTestReport"))
       }
     }
@@ -2000,6 +2004,112 @@ tasks {
   }
 }
 
+/** The test sources of [project] that the excludes of [task] keep. */
+fun keptTestSources(project: Project, task: Test): List<File> =
+  listOf("java", "kotlin", "scala").flatMap { language ->
+    project.fileTree("src/test/$language") {
+      include("**/*.java", "**/*.kt", "**/*.scala")
+      exclude(task.excludes)
+    }.files
+  }
+
+/**
+ * Whether [task] runs Docker-tagged tests: a test source of [project] that its excludes keep
+ * mentions the `gravitino-docker-test` tag. Exclude patterns match class paths, which follow the
+ * source paths below each source root; a pattern that only matches class files keeps the source,
+ * so the answer errs towards taking the lock.
+ */
+fun runsDockerTaggedTests(project: Project, task: Test): Boolean =
+  keptTestSources(project, task).any { it.readText().contains("gravitino-docker-test") }
+
+// Core's test base classes whose subclasses run every test against the relational backends that
+// BackendTestExtension picks: H2, plus MySQL and PostgreSQL when Docker tests are on, unless the
+// gravitino.core.test.backend system property selects one.
+val relationalBackendTestBases = setOf("TestJDBCBackend", "AbstractEntityStorageTest")
+val coreTestBackendProperty = "gravitino.core.test.backend"
+// Backend lane task name -> backend; the backend's JUnit tag is CoreBackend's, which subclasses of
+// the classes above inherit through @CoreBackend.All. Keep in sync with core/build.gradle.kts.
+val relationalBackendLanes =
+  linkedMapOf(
+    "backendMySQLTest" to "mysql",
+    "backendPostgreSQLTest" to "postgresql"
+  )
+val relationalBackendTags =
+  mapOf("mysql" to "gravitino-core-mysql-test", "postgresql" to "gravitino-core-postgresql-test")
+// With -PbackendLaneCoverage, builds the coverage reports of the projects that have backend lanes
+// from the `test` and lane execution data already on disk. CI's coverage job runs it.
+tasks.register("backendLaneJacocoReport") {
+  group = "verification"
+  description = "Builds the coverage reports of projects with relational backend lanes."
+}
+val classExtendsPattern = Regex("""\bclass\s+(\w+)[^{]*?\bextends\s+(\w+)""")
+val classTagPattern = Regex("""@Tag\(\s*"([^"]+)"\s*\)""")
+
+/**
+ * Whether [task] runs relational backend tests: a source it keeps declares a class that extends one
+ * of [relationalBackendTestBases], directly or through a base class of [project], and carries no
+ * `@Tag` that [task] excludes.
+ */
+fun runsRelationalBackendTests(project: Project, task: Test): Boolean {
+  val sources =
+    keptTestSources(project, task)
+      .map { it.readText() }
+      .filter { text -> relationalBackendTestBases.any { text.contains(it) } }
+  if (sources.isEmpty()) {
+    return false
+  }
+  val excludedTags = (task.options as? JUnitPlatformOptions)?.excludeTags.orEmpty()
+  val subclasses = relationalBackendTestBases.toMutableSet()
+  do {
+    val found =
+      sources
+        .flatMap { classExtendsPattern.findAll(it) }
+        .filter { it.groupValues[2] in subclasses }
+        .map { it.groupValues[1] }
+  } while (subclasses.addAll(found))
+  return sources.any { text ->
+    classExtendsPattern.findAll(text).any { it.groupValues[2] in subclasses } &&
+      classTagPattern.findAll(text).none { it.groupValues[1] in excludedTags }
+  }
+}
+
+/**
+ * Registers [taskName], which runs the relational backend tests that [unitTest] of [project] runs,
+ * against [backend] only. It mirrors core's MySQL and PostgreSQL lanes.
+ */
+fun registerRelationalBackendLane(project: Project, unitTest: Test, taskName: String, backend: String) =
+  project.tasks.register<Test>(taskName) {
+    group = "verification"
+    description = "Runs the tests of ${project.path} that use a relational backend against $backend."
+    testClassesDirs = unitTest.testClassesDirs
+    classpath = unitTest.classpath
+    setExcludes(unitTest.excludes)
+    setDependsOn(unitTest.dependsOn)
+    environment(unitTest.environment)
+    systemProperties(unitTest.systemProperties)
+    val excludedTags = (unitTest.options as? JUnitPlatformOptions)?.excludeTags.orEmpty()
+    useJUnitPlatform {
+      includeTags(relationalBackendTags.getValue(backend))
+      excludeTags(*excludedTags.toTypedArray())
+    }
+    systemProperty(coreTestBackendProperty, backend)
+    // Read by setTestEnvironment in doFirst, so the Docker-tagged filter keeps these classes even
+    // when -PskipDockerTests=true. The task fails below without Docker instead.
+    extensions.extraProperties["includeDockerTaggedTests"] = true
+    // Database tests mutate process-wide state and must remain sequential within each lane.
+    maxParallelForks = 1
+    systemProperty("junit.jupiter.execution.parallel.enabled", "false")
+    // The test databases are thrown away, so their containers can skip durability work.
+    // Read by DatabaseContainer.Durability.fromSystemProperty(); keep the name in sync.
+    systemProperty("gravitino.test.db.disposableData", "true")
+    usesService(sharedTestEnvironmentLock)
+    doFirst {
+      if (rootProject.extra["dockerTest"] != true) {
+        throw GradleException("$path requires Docker; use -PskipDockerTests=false with Docker running.")
+      }
+    }
+  }
+
 gradle.projectsEvaluated {
   val cleanDistributionPackageTask = rootProject.tasks.named("cleanDistributionPackage")
   val distributionPackagePaths =
@@ -2018,7 +2128,7 @@ gradle.projectsEvaluated {
     // Integration tests in different projects share the same Gravitino server, database,
     // containers, and configuration files. Running them together lets one test stop or reset
     // resources while another test is still using them. Normal builds keep independent unit tests
-    // parallel and serialize only projects that contain Docker-tagged tests.
+    // parallel and serialize only test tasks that run Docker-tagged tests.
     // The settings that setTestEnvironment applies in doFirst change which tests run and against
     // what, so declare them as inputs: a result from another backend, mode or test selection must
     // not count as up to date or be taken from the build cache.
@@ -2044,9 +2154,42 @@ gradle.projectsEvaluated {
           }.isEmpty
           )
 
+    // Only a test task that runs Docker-tagged tests holds the lock. Under -PskipITs most projects
+    // exclude their integration tests, and when those hold every Docker-tagged test, the project's
+    // unit tests run next to other test tasks instead of waiting for the lock.
     if (runsIntegrationTestsOnly || hasDockerTests) {
       tasks.withType<Test>().configureEach {
-        usesService(sharedTestEnvironmentLock)
+        if (runsIntegrationTestsOnly || runsDockerTaggedTests(project, this)) {
+          usesService(sharedTestEnvironmentLock)
+        }
+      }
+    }
+
+    // Outside core, `test` runs relational backend tests on H2 only, so `build` starts no database
+    // container for them, and the backendMySQLTest and backendPostgreSQLTest lanes run them on
+    // MySQL and PostgreSQL. CI runs these lanes in the core-test job, next to core's lanes.
+    if (project.path != ":core" && project.path != ":") {
+      val unitTest = tasks.findByName("test") as? Test
+      if (unitTest != null && runsRelationalBackendTests(project, unitTest)) {
+        unitTest.systemProperty(coreTestBackendProperty, "h2")
+        relationalBackendLanes.forEach { (taskName, backend) ->
+          registerRelationalBackendLane(project, unitTest, taskName, backend)
+        }
+        if (rootProject.hasProperty("backendLaneCoverage")) {
+          // CI's coverage job merges the H2 run of `build` with the lanes' runs; setFrom also
+          // drops the report's dependency on running `test`.
+          tasks.named<JacocoReport>("jacocoTestReport") {
+            dependsOn(tasks.named("classes"))
+            executionData.setFrom(
+              (listOf("test") + relationalBackendLanes.keys).map {
+                layout.buildDirectory.file("jacoco/$it.exec")
+              }
+            )
+          }
+          rootProject.tasks.named("backendLaneJacocoReport") {
+            dependsOn(tasks.named("jacocoTestReport"))
+          }
+        }
       }
     }
 
