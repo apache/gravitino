@@ -406,6 +406,11 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
     }
 
     @Override
+    public Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+      return dispatcher.loadStoredTable(tableIdent(catalogName, ident));
+    }
+
+    @Override
     public Table createTable(
         NameIdentifier ident,
         Column[] columns,

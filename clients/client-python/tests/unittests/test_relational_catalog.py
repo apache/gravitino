@@ -304,6 +304,35 @@ class TestRelationalCatalog(unittest.TestCase):
             with self.assertRaises(NoSuchTableException):
                 self.catalog.load_table(self.table_identifier)
 
+    def test_table_exists_uses_metadata_only(self):
+        declared_table_response = json.dumps(
+            {
+                "code": 0,
+                "table": {
+                    "name": self.table_name,
+                    "comment": "declared hdfs table",
+                    "columns": [],
+                    "properties": {
+                        "format": "lance",
+                        "location": "hdfs://namenode:8020/lake/declared",
+                        "lance.declared": "true",
+                    },
+                    "audit": {"creator": "anonymous"},
+                },
+            }
+        )
+        mock_resp = self._get_mock_http_resp(declared_table_response)
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.get",
+            return_value=mock_resp,
+        ) as mock_get:
+            self.assertTrue(self.catalog.table_exists(self.table_identifier))
+            mock_get.assert_called_once()
+            self.assertEqual(
+                mock_get.call_args.kwargs.get("params"),
+                {RelationalCatalog.METADATA_ONLY: "true"},
+            )
+
     def test_table_exists_with_missing_schema_or_table(self):
         for failure in (
             NoSuchSchemaException("Schema not found"),
@@ -313,16 +342,24 @@ class TestRelationalCatalog(unittest.TestCase):
                 with patch(
                     "gravitino.utils.http_client.HTTPClient.get",
                     side_effect=failure,
-                ):
+                ) as mock_get:
                     with self.assertRaises(type(failure)):
                         self.catalog.load_table(self.table_identifier)
                     self.assertFalse(self.catalog.table_exists(self.table_identifier))
+                    self.assertEqual(
+                        mock_get.call_args.kwargs.get("params"),
+                        {RelationalCatalog.METADATA_ONLY: "true"},
+                    )
         with patch(
             "gravitino.utils.http_client.HTTPClient.get",
             side_effect=RuntimeError("Backend unavailable"),
-        ):
+        ) as mock_get:
             with self.assertRaises(RuntimeError):
                 self.catalog.table_exists(self.table_identifier)
+            self.assertEqual(
+                mock_get.call_args.kwargs.get("params"),
+                {RelationalCatalog.METADATA_ONLY: "true"},
+            )
 
     def test_create_table_already_exists(self):
         with patch(

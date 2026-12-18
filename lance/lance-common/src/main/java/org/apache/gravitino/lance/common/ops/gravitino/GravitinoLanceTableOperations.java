@@ -278,7 +278,9 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
         NameIdentifier.of(nsId.levelAtListPos(1), nsId.levelAtListPos(2));
     Table t;
     try {
-      t = loadAndValidateLanceTable(catalog, tableIdentifier, tableId);
+      // Read stored metadata only. A declared, empty, or version-checked hdfs table would
+      // otherwise fail while opening the dataset and could not be removed from the catalog.
+      t = loadStoredLanceTable(catalog, tableIdentifier, tableId);
     } catch (NoSuchTableException e) {
       throw new TableNotFoundException(
           "Table not found: " + tableId, CommonUtil.formatCurrentStackTrace(), tableId);
@@ -323,11 +325,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
 
     try {
       return LancePropertiesUtils.isLanceTableFormat(
-          namespaceWrapper
-              .asTableCatalog(catalog)
-              .loadTable(tableIdentifier)
-              .properties()
-              .get(Table.PROPERTY_TABLE_FORMAT));
+          loadStoredTable(catalog, tableIdentifier).properties().get(Table.PROPERTY_TABLE_FORMAT));
     } catch (NoSuchTableException e) {
       return false;
     }
@@ -347,7 +345,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
 
     Table table;
     try {
-      table = loadAndValidateLanceTable(catalog, tableIdentifier, tableId);
+      table = loadStoredLanceTable(catalog, tableIdentifier, tableId);
     } catch (NoSuchTableException e) {
       throw new TableNotFoundException(
           "Table not found: " + tableId, CommonUtil.formatCurrentStackTrace(), tableId);
@@ -397,9 +395,26 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     return (GravitinoLanceTableAlterHandler<REQUEST, RESPONSE>) ALTER_HANDLERS.get(requestClass);
   }
 
+  private Table loadStoredLanceTable(
+      Catalog catalog, NameIdentifier tableIdentifier, String tableId) {
+    return validateLanceTable(loadStoredTable(catalog, tableIdentifier), tableId);
+  }
+
+  /**
+   * Loads stored metadata without opening the underlying dataset. Auxiliary mode routes through the
+   * server dispatcher's {@code loadStoredTable}; standalone mode sends {@code metadataOnly=true}.
+   */
+  private Table loadStoredTable(Catalog catalog, NameIdentifier tableIdentifier) {
+    return namespaceWrapper.asTableCatalog(catalog).loadStoredTable(tableIdentifier);
+  }
+
   private Table loadAndValidateLanceTable(
       Catalog catalog, NameIdentifier tableIdentifier, String tableId) {
     Table table = namespaceWrapper.asTableCatalog(catalog).loadTable(tableIdentifier);
+    return validateLanceTable(table, tableId);
+  }
+
+  private Table validateLanceTable(Table table, String tableId) {
     if (!LancePropertiesUtils.isLanceTableFormat(
         table.properties().get(Table.PROPERTY_TABLE_FORMAT))) {
       throw new InvalidInputException(

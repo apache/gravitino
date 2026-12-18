@@ -27,6 +27,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
@@ -683,6 +686,51 @@ public class TestTableOperations extends BaseOperationsTest {
     ErrorResponse errorResp2 = resp2.readEntity(ErrorResponse.class);
     Assertions.assertEquals(ErrorConstants.INTERNAL_ERROR_CODE, errorResp2.getCode());
     Assertions.assertEquals(RuntimeException.class.getSimpleName(), errorResp2.getType());
+  }
+
+  @Test
+  public void testLoadTableMetadataOnlyDispatchesToLoadStoredTable() {
+    reset(dispatcher);
+    Column[] columns = new Column[] {mockColumn("col1", Types.StringType.get())};
+    Table storedTable =
+        mockTable(
+            "table1", columns, "stored", ImmutableMap.of("source", "stored"), new Transform[0]);
+    Table refreshedTable =
+        mockTable(
+            "table1",
+            columns,
+            "refreshed",
+            ImmutableMap.of("source", "refreshed"),
+            new Transform[0]);
+    NameIdentifier ident = NameIdentifier.of(metalake, catalog, schema, "table1");
+    when(dispatcher.loadStoredTable(ident)).thenReturn(storedTable);
+    when(dispatcher.loadTable(ident)).thenReturn(refreshedTable);
+
+    try (Response storedResp =
+        target(tablePath(metalake, catalog, schema) + "table1")
+            .queryParam("metadataOnly", "true")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get()) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), storedResp.getStatus());
+      TableDTO dto = storedResp.readEntity(TableResponse.class).getTable();
+      Assertions.assertEquals("stored", dto.comment());
+      Assertions.assertEquals("stored", dto.properties().get("source"));
+    }
+    verify(dispatcher).loadStoredTable(ident);
+    verify(dispatcher, never()).loadTable(ident);
+
+    try (Response fullResp =
+        target(tablePath(metalake, catalog, schema) + "table1")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get()) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), fullResp.getStatus());
+      TableDTO dto = fullResp.readEntity(TableResponse.class).getTable();
+      Assertions.assertEquals("refreshed", dto.comment());
+      Assertions.assertEquals("refreshed", dto.properties().get("source"));
+    }
+    verify(dispatcher).loadTable(ident);
   }
 
   @Test

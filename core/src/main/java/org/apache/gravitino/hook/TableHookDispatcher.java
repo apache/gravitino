@@ -88,6 +88,12 @@ public class TableHookDispatcher implements TableDispatcher {
     return dispatcher.loadTable(ident);
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+    return dispatcher.loadStoredTable(ident);
+  }
+
   @Override
   public Table createTable(
       NameIdentifier ident,

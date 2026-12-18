@@ -92,6 +92,8 @@ import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.hook.TableHookDispatcher;
+import org.apache.gravitino.listener.EventBus;
+import org.apache.gravitino.listener.TableEventDispatcher;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.meta.AuditInfo;
@@ -2718,6 +2720,80 @@ public class TestTableOperationDispatcher extends TestOperationDispatcher {
     }
 
     Assertions.assertFalse(entityStore.exists(tableIdent, TABLE));
+  }
+
+  /**
+   * Verifies that stored-metadata loads flow through the full dispatcher chain to the connector's
+   * {@code loadStoredTable} override instead of calling {@code loadTable}.
+   */
+  @Test
+  public void testLoadStoredTableDispatchesToConnectorOverrideThroughDispatcherChain()
+      throws Exception {
+    Namespace ns = Namespace.of(metalake, catalog, "schema_stored_load_dispatch");
+    NameIdentifier ident = NameIdentifier.of(ns, "orders");
+    schemaOperationDispatcher.createSchema(
+        NameIdentifier.of(ns.levels()), "", ImmutableMap.of("k1", "v1", "k2", "v2"));
+    TestCatalog source =
+        (TestCatalog)
+            catalogManager.loadCatalogAndWrap(NameIdentifier.of(metalake, catalog)).catalog();
+    TestCatalogOperations originalOps = (TestCatalogOperations) source.ops();
+    Table refreshedTable =
+        TestTable.builder()
+            .withName(ident.name())
+            .withColumns(
+                new Column[] {
+                  TestColumn.builder()
+                      .withName("id")
+                      .withPosition(0)
+                      .withType(Types.IntegerType.get())
+                      .build()
+                })
+            .withComment("refreshed")
+            .withProperties(Map.of("source", "refreshed"))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .build();
+    Table storedTable =
+        TestTable.builder()
+            .withName(ident.name())
+            .withColumns(
+                new Column[] {
+                  TestColumn.builder()
+                      .withName("id")
+                      .withPosition(0)
+                      .withType(Types.IntegerType.get())
+                      .build()
+                })
+            .withComment("stored")
+            .withProperties(Map.of("source", "stored"))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .build();
+    TestCatalogOperations spyOps = spy(originalOps);
+    doReturn(refreshedTable).when(spyOps).loadTable(ident);
+    doReturn(storedTable).when(spyOps).loadStoredTable(ident);
+
+    FieldUtils.writeField(source, "ops", spyOps, true);
+    try {
+      TableDispatcher chain =
+          new TableEventDispatcher(
+              new EventBus(Collections.emptyList()),
+              new TableHookDispatcher(
+                  new TableNormalizeDispatcher(tableOperationDispatcher, catalogManager),
+                  () -> null));
+
+      Table loadedStored = chain.loadStoredTable(ident);
+      Table loadedFull = chain.loadTable(ident);
+
+      Assertions.assertEquals("stored", loadedStored.comment());
+      Assertions.assertEquals("stored", loadedStored.properties().get("source"));
+      Assertions.assertEquals("refreshed", loadedFull.comment());
+      Assertions.assertEquals("refreshed", loadedFull.properties().get("source"));
+      verify(spyOps, times(1)).loadStoredTable(ident);
+      verify(spyOps, times(1)).loadTable(ident);
+    } finally {
+      FieldUtils.writeField(source, "ops", originalOps, true);
+    }
   }
 
   private NameIdentifier createTableReportingNoColumns(String schemaName) {

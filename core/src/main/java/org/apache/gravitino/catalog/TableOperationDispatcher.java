@@ -65,6 +65,7 @@ import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
+import org.apache.gravitino.exceptions.UnsupportedTableStorageException;
 import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.AuditInfo;
@@ -160,7 +161,12 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     }
     // Cold tables, changed identifiers, managed catalogs and connectors without the optional
     // probe retain the load/import path, including its identity conflict checks.
-    return TableDispatcher.super.tableExists(ident);
+    try {
+      return TableDispatcher.super.tableExists(ident);
+    } catch (UnsupportedTableStorageException e) {
+      // Opening the dataset is unsupported, but the stored table row is what existence checks.
+      return true;
+    }
   }
 
   /**
@@ -196,14 +202,23 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     if (!supportsTables(ident)) {
       throw new NoSuchTableException("Catalog for table %s does not support tables", ident);
     }
-    return loadAndImportTable(ident, AuditInfo.EMPTY);
+    return loadAndImportTable(ident, AuditInfo.EMPTY, false);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+    if (!supportsTables(ident)) {
+      throw new NoSuchTableException("Catalog for table %s does not support tables", ident);
+    }
+    return loadAndImportTable(ident, AuditInfo.EMPTY, true);
   }
 
   /** {@inheritDoc} */
   @Override
   public Table importTable(NameIdentifier ident, AuditInfo auditInfo) throws NoSuchTableException {
     Preconditions.checkArgument(auditInfo != null, "auditInfo must not be null");
-    return loadAndImportTable(ident, auditInfo);
+    return loadAndImportTable(ident, auditInfo, false);
   }
 
   /**
@@ -626,7 +641,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
         NoSuchSchemaException.class);
   }
 
-  private Table loadAndImportTable(NameIdentifier ident, AuditInfo importAudit)
+  private Table loadAndImportTable(NameIdentifier ident, AuditInfo importAudit, boolean storedOnly)
       throws NoSuchTableException {
     EntityCombinedTable entityCombinedTable =
         TreeLockUtils.doWithTreeLock(
@@ -640,7 +655,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                   && !isManagedEntity(getCatalogIdentifier(ident), Capability.Scope.TABLE)) {
                 return null;
               }
-              return internalLoadTable(ident);
+              return internalLoadTable(ident, storedOnly);
             });
 
     if (entityCombinedTable == null || !entityCombinedTable.imported()) {
@@ -655,7 +670,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
       try {
         entityCombinedTable =
             TreeLockUtils.doWithTreeLock(
-                ident, LockType.WRITE, () -> importTableFromCatalog(ident, importAudit));
+                ident,
+                LockType.WRITE,
+                () -> importTableFromCatalog(ident, importAudit, storedOnly));
       } catch (EntityAlreadyExistsException e) {
         // A create-only import can conflict either because another Gravitino node won an HA race,
         // or because the external identifier is already stored under another Gravitino path.
@@ -665,7 +682,8 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
             ident,
             e.getMessage());
         entityCombinedTable =
-            TreeLockUtils.doWithTreeLock(ident, LockType.READ, () -> internalLoadTable(ident));
+            TreeLockUtils.doWithTreeLock(
+                ident, LockType.READ, () -> internalLoadTable(ident, storedOnly));
         if (!entityCombinedTable.imported()) {
           throw retainedExternalIdentifierConflictException(ident, TABLE);
         }
@@ -737,8 +755,8 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
   }
 
   private EntityCombinedTable importTableFromCatalog(
-      NameIdentifier identifier, AuditInfo importAudit) {
-    EntityCombinedTable table = internalLoadTable(identifier);
+      NameIdentifier identifier, AuditInfo importAudit, boolean storedOnly) {
+    EntityCombinedTable table = internalLoadTable(identifier, storedOnly);
 
     if (table.imported()) {
       return table;
@@ -818,13 +836,16 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     return schemaDispatcher;
   }
 
-  private EntityCombinedTable internalLoadTable(NameIdentifier ident) {
+  private EntityCombinedTable internalLoadTable(NameIdentifier ident, boolean storedOnly) {
     NameIdentifier catalogIdentifier = getCatalogIdentifier(ident);
     TableCatalogResult catalogResult =
         doWithCatalog(
             catalogIdentifier,
             catalog -> {
-              Table table = catalog.doWithTableOps(tableOps -> tableOps.loadTable(ident));
+              Table table =
+                  catalog.doWithTableOps(
+                      tableOps ->
+                          storedOnly ? tableOps.loadStoredTable(ident) : tableOps.loadTable(ident));
               return snapshotTable(catalog, table);
             },
             NoSuchTableException.class);

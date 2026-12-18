@@ -95,6 +95,7 @@ class RelationalCatalog extends BaseSchemaCatalog
         SupportsSecrets {
 
   public static final String PRIVILEGES = "privileges";
+  public static final String METADATA_ONLY = "metadataOnly";
 
   private final SemanticModelCatalogOperations semanticModelOperations;
 
@@ -269,6 +270,51 @@ class RelationalCatalog extends BaseSchemaCatalog
     resp.validate();
 
     return RelationalTable.from(fullNamespace, resp.getTable(), restClient);
+  }
+
+  /**
+   * Loads stored table metadata without asking the catalog to open the dataset.
+   *
+   * <p>Sends {@code metadataOnly=true} so the server dispatches the read to the catalog's stored
+   * metadata path. A normal {@link #loadTable} still refreshes the schema and rejects an {@code
+   * hdfs} or {@code viewfs} dataset open.
+   *
+   * @param ident the table identifier, in {@code schema.table} form
+   * @return the stored table
+   * @throws NoSuchTableException if the table does not exist
+   */
+  @Override
+  public Table loadStoredTable(NameIdentifier ident) throws NoSuchTableException {
+    checkTableNameIdentifier(ident);
+
+    Namespace fullNamespace = getEntityFullNamespace(ident.namespace());
+    Map<String, String> queryParams = Maps.newHashMap();
+    queryParams.put(METADATA_ONLY, "true");
+    TableResponse resp =
+        restClient.get(
+            formatTableRequestPath(fullNamespace) + "/" + RESTUtils.encodeString(ident.name()),
+            queryParams,
+            TableResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.tableErrorHandler());
+    resp.validate();
+
+    return RelationalTable.from(fullNamespace, resp.getTable(), restClient);
+  }
+
+  /**
+   * Checks whether a table exists by requesting stored metadata only.
+   *
+   * @param ident the table identifier, in {@code schema.table} form
+   * @return true if the table exists, false if the table or its schema does not exist
+   */
+  @Override
+  public boolean tableExists(NameIdentifier ident) {
+    try {
+      return loadStoredTable(ident) != null;
+    } catch (NoSuchTableException | NoSuchSchemaException e) {
+      return false;
+    }
   }
 
   @Override
