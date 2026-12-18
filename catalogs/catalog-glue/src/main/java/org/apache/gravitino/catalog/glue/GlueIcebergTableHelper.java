@@ -75,6 +75,7 @@ import org.apache.gravitino.rel.expressions.sorts.SortOrders;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.types.Type;
+import org.apache.gravitino.storage.S3Properties;
 import org.apache.iceberg.NullOrder;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
@@ -246,6 +247,18 @@ final class GlueIcebergTableHelper {
     String endpoint = config.get(GlueConstants.AWS_GLUE_ENDPOINT);
     if (StringUtils.isNotBlank(endpoint)) {
       icebergProps.put(GLUE_ENDPOINT, endpoint);
+    }
+
+    // Every catalog accepts the storage endpoint and path-style settings. The S3 client of the
+    // Iceberg catalog needs them too, or Iceberg tables cannot live on an S3-compatible store
+    // such as a local one.
+    String s3Endpoint = config.get(S3Properties.GRAVITINO_S3_ENDPOINT);
+    if (StringUtils.isNotBlank(s3Endpoint)) {
+      icebergProps.put(IcebergConstants.ICEBERG_S3_ENDPOINT, s3Endpoint);
+    }
+    String s3PathStyleAccess = config.get(S3Properties.GRAVITINO_S3_PATH_STYLE_ACCESS);
+    if (StringUtils.isNotBlank(s3PathStyleAccess)) {
+      icebergProps.put(IcebergConstants.ICEBERG_S3_PATH_STYLE_ACCESS, s3PathStyleAccess);
     }
 
     // The Glue client is built like the catalog's own, with its call timeout and retries.

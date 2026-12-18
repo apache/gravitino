@@ -43,11 +43,13 @@ import org.apache.gravitino.rel.expressions.sorts.SortOrders;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.types.Types;
+import org.apache.gravitino.storage.S3Properties;
 import org.apache.iceberg.HasTableOperations;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.aws.AwsClientFactories;
 import org.apache.iceberg.aws.AwsClientProperties;
 import org.apache.iceberg.aws.glue.GlueCatalog;
 import org.apache.iceberg.catalog.Catalog;
@@ -70,6 +72,7 @@ import org.apache.iceberg.types.Types.StructType;
 import org.apache.iceberg.types.Types.TimeType;
 import org.apache.iceberg.types.Types.TimestampType;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.services.s3.S3Client;
 
 class TestGlueIcebergTableHelper {
 
@@ -363,6 +366,78 @@ class TestGlueIcebergTableHelper {
     assertEquals("apache", icebergProps.get("http-client.type"));
     assertEquals("2500", icebergProps.get("http-client.apache.connection-timeout-ms"));
     assertEquals("2500", icebergProps.get("http-client.apache.socket-timeout-ms"));
+  }
+
+  @Test
+  void testBuildIcebergCatalogPropertiesForwardsTheS3EndpointSettings() {
+    // Every catalog accepts the storage endpoint and path-style settings. The S3 client of the
+    // Iceberg catalog needs them too, or Iceberg tables cannot live on an S3-compatible store.
+    Map<String, String> config = new HashMap<>();
+    config.put(GlueConstants.AWS_REGION, "us-east-1");
+    config.put(GlueConstants.WAREHOUSE, "s3://test-bucket/warehouse");
+
+    Map<String, String> icebergProps = GlueIcebergTableHelper.buildIcebergCatalogProperties(config);
+    assertFalse(icebergProps.containsKey(IcebergConstants.ICEBERG_S3_ENDPOINT));
+    assertFalse(icebergProps.containsKey(IcebergConstants.ICEBERG_S3_PATH_STYLE_ACCESS));
+
+    config.put(GlueConstants.AWS_GLUE_ENDPOINT, "http://glue.example.test:4567");
+    config.put(S3Properties.GRAVITINO_S3_PATH_STYLE_ACCESS, "true");
+    icebergProps = GlueIcebergTableHelper.buildIcebergCatalogProperties(config);
+    assertEquals("http://glue.example.test:4567", icebergProps.get("glue.endpoint"));
+    assertFalse(icebergProps.containsKey(IcebergConstants.ICEBERG_S3_ENDPOINT));
+    assertEquals("true", icebergProps.get(IcebergConstants.ICEBERG_S3_PATH_STYLE_ACCESS));
+
+    config.remove(S3Properties.GRAVITINO_S3_PATH_STYLE_ACCESS);
+    config.put(S3Properties.GRAVITINO_S3_ENDPOINT, "http://localhost:4566");
+    icebergProps = GlueIcebergTableHelper.buildIcebergCatalogProperties(config);
+    assertEquals("http://glue.example.test:4567", icebergProps.get("glue.endpoint"));
+    assertEquals("http://localhost:4566", icebergProps.get(IcebergConstants.ICEBERG_S3_ENDPOINT));
+    assertFalse(icebergProps.containsKey(IcebergConstants.ICEBERG_S3_PATH_STYLE_ACCESS));
+
+    // A blank value is not a setting.
+    config.put(S3Properties.GRAVITINO_S3_ENDPOINT, " ");
+    config.put(S3Properties.GRAVITINO_S3_PATH_STYLE_ACCESS, "");
+    icebergProps = GlueIcebergTableHelper.buildIcebergCatalogProperties(config);
+    assertFalse(icebergProps.containsKey(IcebergConstants.ICEBERG_S3_ENDPOINT));
+    assertFalse(icebergProps.containsKey(IcebergConstants.ICEBERG_S3_PATH_STYLE_ACCESS));
+
+    config.put(S3Properties.GRAVITINO_S3_ENDPOINT, "http://localhost:4566");
+    config.put(S3Properties.GRAVITINO_S3_PATH_STYLE_ACCESS, "true");
+    icebergProps = GlueIcebergTableHelper.buildIcebergCatalogProperties(config);
+    assertEquals("http://localhost:4566", icebergProps.get(IcebergConstants.ICEBERG_S3_ENDPOINT));
+    assertEquals("true", icebergProps.get(IcebergConstants.ICEBERG_S3_PATH_STYLE_ACCESS));
+
+    config.put(S3Properties.GRAVITINO_S3_PATH_STYLE_ACCESS, "false");
+    icebergProps = GlueIcebergTableHelper.buildIcebergCatalogProperties(config);
+    assertEquals("false", icebergProps.get(IcebergConstants.ICEBERG_S3_PATH_STYLE_ACCESS));
+  }
+
+  @Test
+  void testIcebergS3ClientUsesTheConfiguredEndpointAndAddressingStyle() {
+    Map<String, String> config = new HashMap<>();
+    config.put(GlueConstants.AWS_REGION, "us-east-1");
+    config.put(GlueConstants.WAREHOUSE, "s3://test-bucket/warehouse");
+    config.put(GlueConstants.AWS_ACCESS_KEY_ID, "test-access-key");
+    config.put(GlueConstants.AWS_SECRET_ACCESS_KEY, "test-secret-key");
+    config.put(S3Properties.GRAVITINO_S3_ENDPOINT, "http://storage.example.test:4566");
+
+    for (boolean pathStyle : List.of(true, false)) {
+      config.put(S3Properties.GRAVITINO_S3_PATH_STYLE_ACCESS, Boolean.toString(pathStyle));
+      Map<String, String> icebergProps =
+          GlueIcebergTableHelper.buildIcebergCatalogProperties(config);
+      try (S3Client client = AwsClientFactories.from(icebergProps).s3()) {
+        String url =
+            client
+                .utilities()
+                .getUrl(r -> r.bucket("test-bucket").key("metadata.json"))
+                .toExternalForm();
+        assertEquals(
+            pathStyle
+                ? "http://storage.example.test:4566/test-bucket/metadata.json"
+                : "http://test-bucket.storage.example.test:4566/metadata.json",
+            url);
+      }
+    }
   }
 
   @Test
