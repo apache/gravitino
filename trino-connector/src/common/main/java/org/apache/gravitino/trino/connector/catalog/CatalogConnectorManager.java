@@ -186,6 +186,9 @@ public class CatalogConnectorManager {
   public void updateConfig(GravitinoConfig config) {
     Preconditions.checkArgument(config != null, "config must not be null");
     this.config = config;
+    // Propagate the authoritative config to the factory so adapters are refreshed and do not
+    // retain the config of a dynamic connector that may have been created first.
+    catalogConnectorFactory.updateConfig(config);
     this.metadataUpdateIntervalSecond = Integer.parseInt(config.getMetadataRefreshIntervalSecond());
     this.targetMetalake = config.getMetalake();
     // Parsed eagerly so a misconfigured value fails startup instead of surfacing every poll as an
