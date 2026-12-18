@@ -34,6 +34,7 @@ import org.apache.gravitino.lance.common.ops.LanceNamespaceBackend;
 import org.apache.gravitino.lance.common.ops.NamespaceWrapper;
 import org.apache.gravitino.lance.service.LanceExceptionMapper;
 import org.apache.gravitino.lance.service.LanceHealthCheckPathMatcher;
+import org.apache.gravitino.lance.service.LanceRequestBodyReaderInterceptor;
 import org.apache.gravitino.lance.service.LanceServiceIdentityFilter;
 import org.apache.gravitino.lance.service.authorization.LanceAuthorizationMetadataFilter;
 import org.apache.gravitino.lance.service.authorization.LanceRESTAuthInterceptionService;
@@ -113,7 +114,8 @@ public class LanceRESTService implements GravitinoAuxiliaryService {
     }
 
     ResourceConfig resourceConfig = new ResourceConfig();
-    resourceConfig.register(JacksonFeature.class);
+    resourceConfig.register(JacksonFeature.withoutExceptionMappers());
+    resourceConfig.register(LanceRequestBodyReaderInterceptor.class);
     resourceConfig.packages(LANCE_REST_SPEC_PACKAGE);
     resourceConfig.register(LanceExceptionMapper.class);
     resourceConfig.register(new OutOfMemoryErrorListener());
@@ -144,11 +146,17 @@ public class LanceRESTService implements GravitinoAuxiliaryService {
     // Registered before HttpAuditFilter so audit events dispatched during this request carry the
     // request's query parameters and remote address, exactly as on the main server.
     ClientAddressResolver clientAddressResolver = serverConfig.getClientAddressResolver();
-    server.addFilter(new RequestContextFilter(eventBus, clientAddressResolver), LANCE_SPEC);
+    server.addFilter(
+        new RequestContextFilter(
+            eventBus, clientAddressResolver, serverConfig.getRequestHeaderCapture()),
+        LANCE_SPEC);
     server.addFilter(createHttpAuditFilter(eventBus, clientAddressResolver), LANCE_SPEC);
     if (metricsEnabled) {
       for (String pathSpec : JettyServer.METRICS_PATH_SPECS) {
-        server.addFilter(new RequestContextFilter(eventBus, clientAddressResolver), pathSpec);
+        server.addFilter(
+            new RequestContextFilter(
+                eventBus, clientAddressResolver, serverConfig.getRequestHeaderCapture()),
+            pathSpec);
         server.addFilter(createHttpAuditFilter(eventBus, clientAddressResolver), pathSpec);
       }
     }

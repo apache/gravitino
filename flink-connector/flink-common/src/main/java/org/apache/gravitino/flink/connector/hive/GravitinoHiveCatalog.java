@@ -146,6 +146,12 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
     return hiveCatalog;
   }
 
+  /** {@inheritDoc} */
+  @Override
+  protected boolean supportsGenericTables() {
+    return true;
+  }
+
   @Override
   public void createTable(ObjectPath tablePath, CatalogBaseTable table, boolean ignoreIfExists)
       throws TableAlreadyExistException, DatabaseNotExistException, CatalogException {
@@ -206,8 +212,8 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
         return toFlinkGenericTable(table);
       }
       return super.toFlinkTable(table, tablePath);
-    } catch (NoSuchTableException e) {
-      // Fall through to check views.
+    } catch (NoSuchTableException | NoSuchSchemaException e) {
+      // Fall through to check views. A missing schema means the table does not exist.
     } catch (ForbiddenException e) {
       throw new CatalogException(e);
     } catch (Exception e) {
@@ -273,7 +279,7 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
       return catalog()
           .asTableCatalog()
           .loadTable(NameIdentifier.of(tablePath.getDatabaseName(), tablePath.getObjectName()));
-    } catch (NoSuchTableException e) {
+    } catch (NoSuchTableException | NoSuchSchemaException e) {
       if (!ignoreIfNotExists) {
         throw new TableNotExistException(catalogName(), tablePath, e);
       }

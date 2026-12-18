@@ -20,6 +20,7 @@
 package org.apache.gravitino.catalog.lakehouse.iceberg.ops;
 
 import static org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants.DEFAULT_SPEC_ID;
+import static org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants.PARTITION_SPECS;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Set;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.lakehouse.iceberg.converter.IcebergDataTypeConverter;
+import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper;
 import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper.IcebergTableChange;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
 import org.apache.gravitino.rel.TableChange;
@@ -48,6 +50,7 @@ import org.apache.gravitino.rel.TableChange.UpdateColumnPosition;
 import org.apache.gravitino.rel.TableChange.UpdateColumnType;
 import org.apache.gravitino.rel.TableChange.UpdateComment;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
+import org.apache.iceberg.HasTableOperations;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.Transaction;
@@ -59,6 +62,7 @@ import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.types.Type.PrimitiveType;
 import org.apache.iceberg.types.Types.NestedField;
 
+/** Converts Gravitino table changes and identifiers to Iceberg operations. */
 public class IcebergCatalogWrapperHelper {
   @VisibleForTesting public static final Joiner DOT = Joiner.on(".");
   private static final Set<String> IcebergReservedProperties =
@@ -67,15 +71,10 @@ public class IcebergCatalogWrapperHelper {
           "comment",
           "current-snapshot-id",
           DEFAULT_SPEC_ID,
+          PARTITION_SPECS,
           "cherry-pick-snapshot-id",
           "sort-order",
           "identifier-fields");
-
-  private Catalog icebergCatalog;
-
-  public IcebergCatalogWrapperHelper(Catalog icebergCatalog) {
-    this.icebergCatalog = icebergCatalog;
-  }
 
   private void doDeleteColumn(
       UpdateSchema icebergUpdateSchema, DeleteColumn deleteColumn, Schema icebergTableSchema) {
@@ -206,7 +205,8 @@ public class IcebergCatalogWrapperHelper {
   private void alterTableColumn(
       UpdateSchema icebergUpdateSchema,
       List<ColumnChange> columnChanges,
-      Schema icebergTableSchema) {
+      Schema icebergTableSchema,
+      int formatVersion) {
     for (ColumnChange change : columnChanges) {
       if (change instanceof AddColumn) {
         doAddColumn(icebergUpdateSchema, (AddColumn) change);
@@ -230,11 +230,25 @@ public class IcebergCatalogWrapperHelper {
             "Iceberg doesn't support " + change.getClass().getSimpleName() + " for now");
       }
     }
+    // Validate before commit so Schema.checkCompatibility fails as BadRequestException, not ISE
+    // from UpdateSchema.commit.
+    IcebergCatalogWrapper.validateSchema(icebergUpdateSchema.apply(), formatVersion);
     icebergUpdateSchema.commit();
   }
 
+  /**
+   * Builds an {@link IcebergTableChange} using the given catalog to load the table. Call this
+   * method inside {@code IcebergCatalogWrapper.buildAndUpdateTable} so that the metadata.json read
+   * and transaction construction run within the proxy's Kerberos impersonation context. Passing a
+   * catalog alone does not establish that context.
+   *
+   * @param catalog the Iceberg catalog to use for loading the table
+   * @param gravitinoNameIdentifier the Gravitino name identifier of the table
+   * @param tableChanges the changes to apply
+   * @return the built table change containing the transaction
+   */
   public IcebergTableChange buildIcebergTableChanges(
-      NameIdentifier gravitinoNameIdentifier, TableChange... tableChanges) {
+      Catalog catalog, NameIdentifier gravitinoNameIdentifier, TableChange... tableChanges) {
 
     TableIdentifier icebergTableIdentifier = buildIcebergTableIdentifier(gravitinoNameIdentifier);
 
@@ -266,13 +280,18 @@ public class IcebergCatalogWrapperHelper {
       }
     }
 
-    Table icebergBaseTable = icebergCatalog.loadTable(icebergTableIdentifier);
+    Table icebergBaseTable = catalog.loadTable(icebergTableIdentifier);
     Transaction transaction = icebergBaseTable.newTransaction();
     IcebergTableChange icebergTableChange =
         new IcebergTableChange(icebergTableIdentifier, transaction);
     if (!gravitinoColumnChanges.isEmpty()) {
+      int formatVersion =
+          ((HasTableOperations) icebergBaseTable).operations().current().formatVersion();
       alterTableColumn(
-          transaction.updateSchema(), gravitinoColumnChanges, icebergBaseTable.schema());
+          transaction.updateSchema(),
+          gravitinoColumnChanges,
+          icebergBaseTable.schema(),
+          formatVersion);
     }
 
     if (!gravitinoPropertyChanges.isEmpty()) {

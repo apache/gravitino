@@ -28,14 +28,14 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.exceptions.FunctionAlreadyExistsException;
 import org.apache.gravitino.exceptions.NoSuchFunctionException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.function.Function;
 import org.apache.gravitino.function.FunctionChange;
 import org.apache.gravitino.function.FunctionDefinition;
 import org.apache.gravitino.function.FunctionType;
-import org.apache.gravitino.lock.LockType;
-import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.storage.IdGenerator;
+import org.apache.gravitino.utils.WritableDataTypeValidator;
 
 /**
  * {@code FunctionOperationDispatcher} is responsible for dispatching function-related operations.
@@ -93,8 +93,7 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
     // Validate schema exists in the underlying catalog
     schemaOps.loadSchema(schemaIdent);
 
-    return TreeLockUtils.doWithTreeLock(
-        schemaIdent, LockType.READ, () -> managedFunctionOps.listFunctionInfos(namespace));
+    return managedFunctionOps.listFunctionInfos(namespace);
   }
 
   /**
@@ -112,8 +111,7 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
       throw new NoSuchFunctionException("Schema does not exist: %s", schemaIdent);
     }
 
-    return TreeLockUtils.doWithTreeLock(
-        ident, LockType.READ, () -> managedFunctionOps.getFunction(ident));
+    return managedFunctionOps.getFunction(ident);
   }
 
   /**
@@ -141,6 +139,9 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
     Preconditions.checkArgument(functionType != null, "Function type is required");
     Preconditions.checkArgument(
         definitions != null && definitions.length > 0, "At least one definition is required");
+    for (int i = 0; i < definitions.length; i++) {
+      WritableDataTypeValidator.validateDefinition(definitions[i], "definitions[" + i + "]");
+    }
 
     validateNotIcebergReservedSchema(ident);
 
@@ -148,12 +149,13 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
     // Validate schema exists in the underlying catalog
     schemaOps.loadSchema(schemaIdent);
 
-    return TreeLockUtils.doWithTreeLock(
-        ident,
-        LockType.WRITE,
-        () ->
-            managedFunctionOps.registerFunction(
-                ident, comment, functionType, deterministic, definitions));
+    try {
+      return managedFunctionOps.registerFunction(
+          ident, comment, functionType, deterministic, definitions);
+    } catch (NoSuchSchemaException e) {
+      throw new OptimisticLockException(
+          e, "Schema %s disappeared while registering function %s", schemaIdent, ident);
+    }
   }
 
   /**
@@ -170,6 +172,13 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
       throws NoSuchFunctionException, IllegalArgumentException {
     Preconditions.checkArgument(
         changes != null && changes.length > 0, "At least one change is required");
+    for (int i = 0; i < changes.length; i++) {
+      if (changes[i] instanceof FunctionChange.AddDefinition) {
+        WritableDataTypeValidator.validateDefinition(
+            ((FunctionChange.AddDefinition) changes[i]).definition(),
+            "updates[" + i + "].definition");
+      }
+    }
     validateNotIcebergReservedSchema(ident);
 
     NameIdentifier schemaIdent = NameIdentifier.of(ident.namespace().levels());
@@ -177,8 +186,7 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
       throw new NoSuchFunctionException("Schema does not exist: %s", schemaIdent);
     }
 
-    return TreeLockUtils.doWithTreeLock(
-        ident, LockType.WRITE, () -> managedFunctionOps.alterFunction(ident, changes));
+    return managedFunctionOps.alterFunction(ident, changes);
   }
 
   /**
@@ -196,8 +204,7 @@ public class FunctionOperationDispatcher extends OperationDispatcher implements 
       return false;
     }
 
-    return TreeLockUtils.doWithTreeLock(
-        ident, LockType.WRITE, () -> managedFunctionOps.dropFunction(ident));
+    return managedFunctionOps.dropFunction(ident);
   }
 
   /**

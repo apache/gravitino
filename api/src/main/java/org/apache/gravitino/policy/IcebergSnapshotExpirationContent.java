@@ -39,32 +39,54 @@ import org.apache.gravitino.MetadataObject;
 public class IcebergSnapshotExpirationContent extends AbstractExecutablePolicyContent {
   /** Property key for strategy type. */
   public static final String STRATEGY_TYPE_KEY = "strategy.type";
+
   /** Property key for the job template. */
   public static final String JOB_TEMPLATE_NAME_KEY = "job.template-name";
+
   /** Rule key for the trigger expression. */
   public static final String TRIGGER_EXPR_KEY = "trigger-expr";
+
   /** Rule key for the score expression. */
   public static final String SCORE_EXPR_KEY = "score-expr";
+
   /** Prefix for policy rules forwarded as job options. */
   public static final String JOB_OPTIONS_PREFIX = "job.options.";
+
   /** Retention age option key shared with the job adapter. */
   public static final String OLDER_THAN_DAYS_KEY = "olderThanDays";
+
   /** Retain-last option key shared with the job adapter. */
   public static final String RETAIN_LAST_KEY = "retainLast";
+
   /** Stream-results option key shared with the job adapter. */
   public static final String STREAM_RESULTS_KEY = "streamResults";
+
   /** Maximum retention, approximately 100 years. */
   public static final long MAX_OLDER_THAN_DAYS = 36500;
+
   /** Strategy type for snapshot expiration. */
   public static final String STRATEGY_TYPE_VALUE = "iceberg-snapshot-expiration";
+
   /** Built-in job template name for expire snapshots. */
   public static final String JOB_TEMPLATE_NAME_VALUE = "builtin-iceberg-expire-snapshots";
+
   /** Default retention in days (Iceberg expire_snapshots default: five days ago). */
   public static final long DEFAULT_OLDER_THAN_DAYS = 5;
+
   /** Default number of recent snapshots to keep. */
   public static final long DEFAULT_RETAIN_LAST = 1;
+
   /** Default stream-results flag. */
   public static final boolean DEFAULT_STREAM_RESULTS = false;
+
+  /** TMS S0 metric: snapshot number before expire. */
+  public static final String SNAPSHOT_NUMBER_METRIC = "custom-snapshot-number";
+
+  /** TMS S1 metric: snapshots present in S0 but absent after expire. */
+  public static final String EXPIRED_SNAPSHOT_NUMBER_METRIC = "custom-expired-snapshot-number";
+
+  /** TMS S1 metric: content-file bytes present in S0 but absent after expire. */
+  public static final String EXPIRED_FILE_SIZE_METRIC = "custom-expired-file-size";
 
   private final long olderThanDays;
   private final long retainLast;

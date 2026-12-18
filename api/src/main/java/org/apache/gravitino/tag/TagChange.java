@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.tag;
 
+import java.util.Arrays;
 import org.apache.gravitino.annotation.Evolving;
 
 /**
@@ -27,6 +28,51 @@ import org.apache.gravitino.annotation.Evolving;
  */
 @Evolving
 public interface TagChange {
+
+  /**
+   * Appends values to an existing allowed-values constraint, preserving existing assignments.
+   *
+   * @param values The values to append. Repeated values are ignored.
+   * @return The tag change.
+   */
+  static TagChange addAllowedValues(String... values) {
+    return new AddAllowedValues(values);
+  }
+
+  /** A change that appends values without removing or replacing existing allowed values. */
+  final class AddAllowedValues implements TagChange {
+    private final String[] values;
+
+    private AddAllowedValues(String[] values) {
+      this.values = TagValueConstraint.ofAllowedValues(values).allowedValues();
+      Arrays.stream(this.values).forEach(TagValue::validateValue);
+    }
+
+    /**
+     * Returns the values to append.
+     *
+     * @return A defensive copy of the values.
+     */
+    public String[] getValues() {
+      return values.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof AddAllowedValues
+          && Arrays.equals(values, ((AddAllowedValues) other).values);
+    }
+
+    @Override
+    public int hashCode() {
+      return Arrays.hashCode(values);
+    }
+
+    @Override
+    public String toString() {
+      return "ADDALLOWEDVALUES " + Arrays.toString(values);
+    }
+  }
 
   /**
    * Creates a new tag change to rename the tag.

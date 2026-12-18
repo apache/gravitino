@@ -392,7 +392,8 @@ public class JobManager implements JobOperationDispatcher {
   @Override
   public JobTemplateEntity alterJobTemplate(
       String metalake, String jobTemplateName, JobTemplateChange... changes)
-      throws NoSuchJobTemplateException, JobTemplateAlreadyExistsException,
+      throws NoSuchJobTemplateException,
+          JobTemplateAlreadyExistsException,
           IllegalArgumentException {
     checkMetalake(NameIdentifierUtil.ofMetalake(metalake), entityStore);
 

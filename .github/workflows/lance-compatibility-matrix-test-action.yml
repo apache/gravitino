@@ -6,11 +6,11 @@ on:
       lance_spark_versions:
         required: false
         type: string
-        default: '0.2.0,0.4.0,0.5.1'
+        default: '0.2.0,0.4.0,0.5.1,0.6.1,0.7.1,0.8.0'
       lance_ray_versions:
         required: false
         type: string
-        default: '0.4.2,0.3.0'
+        default: '0.5.0=0.11.1,0.4.2=0.7.5,0.3.0=0.7.5,0.2.0=0.4.5'
 
 jobs:
   lance-spark-matrix:
@@ -21,11 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/setup-java-with-cache
         with:
           java-version: 17
-          distribution: "temurin"
-          cache: "gradle"
 
       - name: Free up disk space
         run: dev/ci/util_free_space.sh
@@ -56,11 +54,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/setup-java-with-cache
         with:
           java-version: 17
-          distribution: "temurin"
-          cache: "gradle"
 
       - name: Free up disk space
         run: dev/ci/util_free_space.sh

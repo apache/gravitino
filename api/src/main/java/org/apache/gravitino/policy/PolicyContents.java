@@ -166,7 +166,7 @@ public class PolicyContents {
    * @param rewriteOptions rewrite options forwarded as job.options.*
    * @param timeTrigger optional cron expression
    * @param commitTrigger optional commit-trigger flag
-   * @param minIntervalMs optional cooldown ms
+   * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
    * @param updaterOptions optional updater options
    * @return iceberg compaction policy content
@@ -218,7 +218,8 @@ public class PolicyContents {
    */
   public static PolicyContent icebergOrphanFileRemoval(
       long olderThanDays, @Nullable String location, boolean dryRun) {
-    return icebergOrphanFileRemoval(olderThanDays, location, dryRun, null, null, null, null, null);
+    return icebergOrphanFileRemoval(
+        olderThanDays, location, dryRun, null, null, null, null, null, null);
   }
 
   /**
@@ -229,7 +230,7 @@ public class PolicyContents {
    * @param dryRun whether to list candidates without deleting them
    * @param timeTrigger optional cron expression
    * @param commitTrigger optional commit-trigger flag (must not be {@code true})
-   * @param minIntervalMs optional cooldown ms
+   * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
    * @param updaterOptions optional updater options
    * @return orphan cleanup policy content
@@ -243,10 +244,47 @@ public class PolicyContents {
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
       @Nullable Map<String, String> updaterOptions) {
+    return icebergOrphanFileRemoval(
+        olderThanDays,
+        location,
+        dryRun,
+        null,
+        timeTrigger,
+        commitTrigger,
+        minIntervalMs,
+        jobOptions,
+        updaterOptions);
+  }
+
+  /**
+   * Creates orphan cleanup policy content with {@code prefixListing} and execution peers.
+   *
+   * @param olderThanDays minimum file age in days, from 1 to 36500 inclusive
+   * @param location optional scan location within the table
+   * @param dryRun whether to list candidates without deleting them
+   * @param prefixListing optional Iceberg {@code prefix_listing}; {@code null} leaves auto
+   * @param timeTrigger optional cron expression
+   * @param commitTrigger optional commit-trigger flag (must not be {@code true})
+   * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
+   * @param jobOptions optional job options
+   * @param updaterOptions optional updater options
+   * @return orphan cleanup policy content
+   */
+  public static PolicyContent icebergOrphanFileRemoval(
+      long olderThanDays,
+      @Nullable String location,
+      boolean dryRun,
+      @Nullable Boolean prefixListing,
+      @Nullable String timeTrigger,
+      @Nullable Boolean commitTrigger,
+      @Nullable Long minIntervalMs,
+      @Nullable Map<String, String> jobOptions,
+      @Nullable Map<String, String> updaterOptions) {
     return new IcebergOrphanFileRemovalContent(
         olderThanDays,
         location,
         dryRun,
+        prefixListing,
         PolicyExecutionSpec.of(
             timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
@@ -258,46 +296,32 @@ public class PolicyContents {
    * @return manifest rewrite policy
    */
   public static IcebergRewriteManifestsContent icebergRewriteManifests() {
-    return new IcebergRewriteManifestsContent(
-        null, null, null, null, null, PolicyExecutionSpec.empty());
+    return new IcebergRewriteManifestsContent(null, null, null, PolicyExecutionSpec.empty());
   }
 
   /**
-   * Creates a manifest rewrite policy. Null thresholds use the built-in defaults.
+   * Creates a manifest rewrite policy. A null threshold uses the built-in default.
    *
-   * @param manifestCountCritical count that triggers regardless of size
-   * @param manifestCountWarning minimum count for the size trigger
-   * @param avgManifestSizeThresholdBytes exclusive average size threshold in bytes
+   * @param manifestCountThreshold inclusive manifest count that triggers rewrite
    * @param specId requested existing spec, or null to resolve Iceberg's current default at
    *     evaluation
    * @param useCaching caching option, or null for the Iceberg default
    * @return manifest rewrite policy
    */
   public static IcebergRewriteManifestsContent icebergRewriteManifests(
-      @Nullable Long manifestCountCritical,
-      @Nullable Long manifestCountWarning,
-      @Nullable Long avgManifestSizeThresholdBytes,
+      @Nullable Long manifestCountThreshold,
       @Nullable Integer specId,
       @Nullable Boolean useCaching) {
     return icebergRewriteManifests(
-        manifestCountCritical,
-        manifestCountWarning,
-        avgManifestSizeThresholdBytes,
-        specId,
-        useCaching,
-        null,
-        null,
-        null,
-        null,
-        null);
+        manifestCountThreshold, specId, useCaching, null, null, null, null, null);
   }
 
   /**
    * Creates Iceberg rewrite-manifests policy content with default thresholds and the given
    * execution peers.
    *
-   * <p>Prefer this over a peers-only five-arg overload so it does not clash with the thresholds
-   * factory {@code (Long, Long, Long, Integer, Boolean)}.
+   * <p>Prefer this over a peers-only overload so it does not clash with the thresholds factory
+   * {@code (Long, Integer, Boolean)}.
    *
    * @param executionSpec execution peers, or null for empty peers
    * @return rewrite-manifests policy content
@@ -305,35 +329,26 @@ public class PolicyContents {
   public static IcebergRewriteManifestsContent icebergRewriteManifests(
       @Nullable PolicyExecutionSpec executionSpec) {
     return new IcebergRewriteManifestsContent(
-        null,
-        null,
-        null,
-        null,
-        null,
-        executionSpec == null ? PolicyExecutionSpec.empty() : executionSpec);
+        null, null, null, executionSpec == null ? PolicyExecutionSpec.empty() : executionSpec);
   }
 
   /**
-   * Creates a manifest rewrite policy with thresholds and execution peers. Null thresholds use the
-   * built-in defaults.
+   * Creates a manifest rewrite policy with threshold and execution peers. A null threshold uses the
+   * built-in default.
    *
-   * @param manifestCountCritical count that triggers regardless of size
-   * @param manifestCountWarning minimum count for the size trigger
-   * @param avgManifestSizeThresholdBytes exclusive average size threshold in bytes
+   * @param manifestCountThreshold inclusive manifest count that triggers rewrite
    * @param specId requested existing spec, or null to resolve Iceberg's current default at
    *     evaluation
    * @param useCaching caching option, or null for the Iceberg default
    * @param timeTrigger optional cron expression
    * @param commitTrigger optional commit-trigger flag
-   * @param minIntervalMs optional cooldown ms
+   * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
    * @param updaterOptions optional updater options
    * @return manifest rewrite policy
    */
   public static IcebergRewriteManifestsContent icebergRewriteManifests(
-      @Nullable Long manifestCountCritical,
-      @Nullable Long manifestCountWarning,
-      @Nullable Long avgManifestSizeThresholdBytes,
+      @Nullable Long manifestCountThreshold,
       @Nullable Integer specId,
       @Nullable Boolean useCaching,
       @Nullable String timeTrigger,
@@ -342,9 +357,7 @@ public class PolicyContents {
       @Nullable Map<String, String> jobOptions,
       @Nullable Map<String, String> updaterOptions) {
     return new IcebergRewriteManifestsContent(
-        manifestCountCritical,
-        manifestCountWarning,
-        avgManifestSizeThresholdBytes,
+        manifestCountThreshold,
         specId,
         useCaching,
         PolicyExecutionSpec.of(
@@ -382,7 +395,7 @@ public class PolicyContents {
    *
    * @param timeTrigger optional cron expression
    * @param commitTrigger optional commit-trigger flag
-   * @param minIntervalMs optional cooldown ms
+   * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
    * @param updaterOptions optional updater options
    * @return snapshot-expiration policy content
@@ -406,7 +419,7 @@ public class PolicyContents {
    * @param streamResults whether to stream intermediate delete results, or null for the default
    * @param timeTrigger optional cron expression
    * @param commitTrigger optional commit-trigger flag
-   * @param minIntervalMs optional cooldown ms
+   * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
    * @param updaterOptions optional updater options
    * @return snapshot-expiration policy content

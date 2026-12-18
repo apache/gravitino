@@ -55,9 +55,15 @@ import org.apache.gravitino.dto.requests.SemanticModelUpdatesRequest;
 import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.ErrorResponse;
+import org.apache.gravitino.dto.responses.MetricInfoListResponse;
 import org.apache.gravitino.dto.responses.SemanticModelResponse;
+import org.apache.gravitino.dto.responses.SemanticModelRevisionListResponse;
+import org.apache.gravitino.dto.responses.TagNameListResponse;
+import org.apache.gravitino.dto.semantic.MetricDTO;
 import org.apache.gravitino.dto.semantic.SemanticModelDTO;
 import org.apache.gravitino.dto.semantic.SemanticModelDefinitionDTO;
+import org.apache.gravitino.dto.semantic.SemanticModelMetricDTO;
+import org.apache.gravitino.dto.semantic.SemanticModelRevisionDTO;
 import org.apache.gravitino.exceptions.AlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
@@ -68,6 +74,8 @@ import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
+import org.apache.gravitino.exceptions.NoSuchSemanticModelRevisionException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
@@ -91,10 +99,14 @@ import org.apache.gravitino.semantic.SemanticModel;
 import org.apache.gravitino.semantic.SemanticModelCatalog;
 import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
+import org.apache.gravitino.semantic.SemanticModelMetric;
+import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.Method;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockserver.matchers.Times;
 import org.mockserver.model.HttpRequest;
 
@@ -146,6 +158,143 @@ public class TestSemanticModelCatalog extends TestBase {
           NameIdentifier.of(SCHEMA_NAME, "inventory_model")
         },
         actual);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testMetricDiscoveryPreservesNamespacesDefinitionsAndOrder(boolean details)
+      throws JsonProcessingException {
+    String schema = "schema /%? 收入";
+    String path = metricPath(schema);
+    Metric metric = definition().metrics()[0];
+    NameIdentifier[] fullIdentifiers = {
+      NameIdentifier.of(Namespace.of(METALAKE_NAME, CATALOG_NAME, schema, "a"), metric.name()),
+      NameIdentifier.of(Namespace.of(METALAKE_NAME, CATALOG_NAME, schema, "a-b"), metric.name())
+    };
+    SemanticModelMetricDTO[] infos =
+        Arrays.stream(fullIdentifiers)
+            .map(
+                ident ->
+                    new SemanticModelMetricDTO(ident.namespace(), MetricDTO.fromMetric(metric)))
+            .toArray(SemanticModelMetricDTO[]::new);
+    buildMockResource(
+        Method.GET,
+        path,
+        Map.of("details", String.valueOf(details)),
+        null,
+        details ? new MetricInfoListResponse(infos) : new EntityListResponse(fullIdentifiers),
+        SC_OK);
+    int requestsBefore = mockServer.retrieveRecordedRequests(request()).length;
+    NameIdentifier[] expected = {
+      NameIdentifier.of(Namespace.of(schema, "a"), metric.name()),
+      NameIdentifier.of(Namespace.of(schema, "a-b"), metric.name())
+    };
+    if (details) {
+      SemanticModelMetric[] actual =
+          catalog.asSemanticModelCatalog().listMetricInfos(Namespace.of(schema));
+      assertEquals(expected.length, actual.length);
+      for (int i = 0; i < actual.length; i++) {
+        assertEquals(expected[i].namespace(), actual[i].namespace());
+        assertEquals(metric, actual[i].metric());
+      }
+    } else {
+      assertArrayEquals(
+          expected, catalog.asSemanticModelCatalog().listMetrics(Namespace.of(schema)));
+    }
+    assertEquals(requestsBefore + 1, mockServer.retrieveRecordedRequests(request()).length);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testMetricDiscoveryEmptyResults(boolean details) throws JsonProcessingException {
+    buildMockResource(
+        Method.GET,
+        metricPath(SCHEMA_NAME),
+        Map.of("details", String.valueOf(details)),
+        null,
+        details
+            ? new MetricInfoListResponse(new SemanticModelMetricDTO[0])
+            : new EntityListResponse(new NameIdentifier[0]),
+        SC_OK);
+    if (details) {
+      assertArrayEquals(
+          new SemanticModelMetric[0],
+          catalog.asSemanticModelCatalog().listMetricInfos(Namespace.of(SCHEMA_NAME)));
+    } else {
+      assertArrayEquals(
+          new NameIdentifier[0],
+          catalog.asSemanticModelCatalog().listMetrics(Namespace.of(SCHEMA_NAME)));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testMetricDiscoveryRejectsInvalidNamespacesAndResponses(boolean details)
+      throws JsonProcessingException {
+    int requestsBefore = mockServer.retrieveRecordedRequests(request()).length;
+    for (Namespace namespace :
+        new Namespace[] {null, Namespace.empty(), Namespace.of(CATALOG_NAME, SCHEMA_NAME)}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> {
+            if (details) catalog.asSemanticModelCatalog().listMetricInfos(namespace);
+            else catalog.asSemanticModelCatalog().listMetrics(namespace);
+          });
+    }
+    assertEquals(requestsBefore, mockServer.retrieveRecordedRequests(request()).length);
+    buildMockResource(
+        Method.GET,
+        metricPath(SCHEMA_NAME),
+        Map.of("details", String.valueOf(details)),
+        null,
+        Map.of("code", 0),
+        SC_OK);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          if (details) catalog.asSemanticModelCatalog().listMetricInfos(Namespace.of(SCHEMA_NAME));
+          else catalog.asSemanticModelCatalog().listMetrics(Namespace.of(SCHEMA_NAME));
+        });
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testMetricDiscoveryErrorMappings(boolean details) throws JsonProcessingException {
+    List<ErrorResponse> errors =
+        List.of(
+            ErrorResponse.notFound(NoSuchMetalakeException.class.getSimpleName(), "missing lake"),
+            ErrorResponse.notFound(NoSuchCatalogException.class.getSimpleName(), "missing catalog"),
+            ErrorResponse.notFound(NoSuchSchemaException.class.getSimpleName(), "missing schema"),
+            ErrorResponse.forbidden("schema denied", null),
+            ErrorResponse.unsupportedOperation("unsupported catalog", null),
+            ErrorResponse.internalError("metric discovery failed"));
+    List<Class<? extends RuntimeException>> exceptionTypes =
+        List.of(
+            NoSuchMetalakeException.class,
+            NoSuchCatalogException.class,
+            NoSuchSchemaException.class,
+            ForbiddenException.class,
+            UnsupportedOperationException.class,
+            RuntimeException.class);
+    int[] statuses = {404, 404, 404, 403, 501, 500};
+    for (int i = 0; i < errors.size(); i++) {
+      buildMockResource(
+          Method.GET,
+          metricPath(SCHEMA_NAME),
+          Map.of("details", String.valueOf(details)),
+          null,
+          errors.get(i),
+          statuses[i]);
+      RuntimeException failure =
+          assertThrows(
+              exceptionTypes.get(i),
+              () -> {
+                if (details)
+                  catalog.asSemanticModelCatalog().listMetricInfos(Namespace.of(SCHEMA_NAME));
+                else catalog.asSemanticModelCatalog().listMetrics(Namespace.of(SCHEMA_NAME));
+              });
+      assertTrue(failure.getMessage().contains(errors.get(i).getMessage()));
+    }
   }
 
   @Test
@@ -275,18 +424,71 @@ public class TestSemanticModelCatalog extends TestBase {
   }
 
   @Test
+  void testRevisionReadsAndMissingRevisionMapping() throws JsonProcessingException {
+    NameIdentifier ident = NameIdentifier.of(SCHEMA_NAME, MODEL_NAME);
+    String entityPath = withSlash(semanticModelPath() + "/" + RESTUtils.encodeString(MODEL_NAME));
+    SemanticModelDTO source = semanticModelDTO(MODEL_NAME);
+    Instant publishedAt = Instant.parse("2026-01-02T00:00:00Z");
+    SemanticModelRevisionDTO summary =
+        new SemanticModelRevisionDTO(
+            2, SemanticModel.Status.PUBLISHED, "reviewer", publishedAt, source.auditInfo());
+    SemanticModelDTO snapshot =
+        SemanticModelDTO.builder()
+            .withName(source.name())
+            .withDefinition(SemanticModelDefinitionDTO.fromDefinition(source.definition()))
+            .withAudit(source.auditInfo())
+            .withRevision(summary)
+            .build();
+
+    buildMockResource(
+        Method.GET,
+        entityPath + "/revisions",
+        null,
+        new SemanticModelRevisionListResponse(new SemanticModelRevisionDTO[] {summary}),
+        SC_OK);
+    buildMockResource(
+        Method.GET, entityPath + "/revisions/2", null, new SemanticModelResponse(snapshot), SC_OK);
+    buildMockResource(
+        Method.GET,
+        entityPath + "/revisions/latest",
+        null,
+        new SemanticModelResponse(snapshot),
+        SC_OK);
+    buildMockResource(
+        Method.GET,
+        entityPath + "/revisions/9",
+        null,
+        ErrorResponse.notFound(
+            NoSuchSemanticModelRevisionException.class.getSimpleName(), "No revision 9"),
+        SC_NOT_FOUND);
+
+    SemanticModelCatalog models = catalog.asSemanticModelCatalog();
+    SemanticModelRevision[] history = models.listSemanticModelRevisions(ident);
+    assertArrayEquals(new SemanticModelRevision[] {summary}, history);
+    SemanticModel numbered = models.loadSemanticModel(ident, 2);
+    assertEquals(2, numbered.revision());
+    assertEquals("reviewer", numbered.publishedBy());
+    assertEquals(publishedAt, numbered.publishedAt());
+    assertEquals(numbered, models.loadSemanticModel(ident, SemanticModelCatalog.LATEST_REVISION));
+    assertThrows(
+        NoSuchSemanticModelRevisionException.class, () -> models.loadSemanticModel(ident, 9));
+    assertThrows(IllegalArgumentException.class, () -> models.loadSemanticModel(ident, 0));
+    assertThrows(IllegalArgumentException.class, () -> models.loadSemanticModel(ident, "active"));
+  }
+
+  @Test
   public void testAlterSemanticModelConvertsAllChangeTypes() throws JsonProcessingException {
     SemanticModelDefinition replacement = definition();
     SemanticModelUpdatesRequest request =
         new SemanticModelUpdatesRequest(
             List.of(
-                new SemanticModelUpdateRequest.RenameSemanticModelRequest("renamed_model"),
                 new SemanticModelUpdateRequest.UpdateSemanticModelCommentRequest(""),
                 new SemanticModelUpdateRequest.SetSemanticModelPropertyRequest(
                     "owner", "analytics"),
                 new SemanticModelUpdateRequest.RemoveSemanticModelPropertyRequest("deprecated"),
                 new SemanticModelUpdateRequest.ReplaceSemanticModelDefinitionRequest(
-                    SemanticModelDefinitionDTO.fromDefinition(replacement))));
+                    SemanticModelDefinitionDTO.fromDefinition(replacement))),
+            1);
     SemanticModelDTO responseDTO = semanticModelDTO("renamed_model");
     String path = withSlash(semanticModelPath() + "/" + RESTUtils.encodeString(MODEL_NAME));
     buildMockResource(Method.PUT, path, request, new SemanticModelResponse(responseDTO), SC_OK);
@@ -296,7 +498,7 @@ public class TestSemanticModelCatalog extends TestBase {
             .asSemanticModelCatalog()
             .alterSemanticModel(
                 NameIdentifier.of(SCHEMA_NAME, MODEL_NAME),
-                SemanticModelChange.rename("renamed_model"),
+                1,
                 SemanticModelChange.updateComment(""),
                 SemanticModelChange.setProperty("owner", "analytics"),
                 SemanticModelChange.removeProperty("deprecated"),
@@ -304,16 +506,54 @@ public class TestSemanticModelCatalog extends TestBase {
 
     JsonNode serializedUpdates = MAPPER.valueToTree(request).path("updates");
     assertEquals(
-        List.of("rename", "updateComment", "setProperty", "removeProperty", "replaceDefinition"),
+        List.of("updateComment", "setProperty", "removeProperty", "replaceDefinition"),
         Arrays.asList(
             serializedUpdates.get(0).path("@type").asText(),
             serializedUpdates.get(1).path("@type").asText(),
             serializedUpdates.get(2).path("@type").asText(),
-            serializedUpdates.get(3).path("@type").asText(),
-            serializedUpdates.get(4).path("@type").asText()));
-    assertEquals("", serializedUpdates.get(1).path("newComment").asText());
-    assertTrue(serializedUpdates.get(4).path("definition").has("datasets"));
+            serializedUpdates.get(3).path("@type").asText()));
+    assertEquals("", serializedUpdates.get(0).path("newComment").asText());
+    assertTrue(serializedUpdates.get(3).path("definition").has("datasets"));
     assertSemanticModel(responseDTO, altered);
+  }
+
+  @Test
+  public void testRenameWithTargetSchemaReturnsModelUnderTargetSchema()
+      throws JsonProcessingException {
+    SemanticModelUpdatesRequest request =
+        new SemanticModelUpdatesRequest(
+            List.of(
+                new SemanticModelUpdateRequest.RenameSemanticModelRequest(
+                    "renamed_model", "curated")),
+            null);
+    SemanticModelDTO responseDTO = semanticModelDTO("renamed_model");
+    String path = withSlash(semanticModelPath() + "/" + RESTUtils.encodeString(MODEL_NAME));
+    buildMockResource(Method.PUT, path, request, new SemanticModelResponse(responseDTO), SC_OK);
+    String movedTagsPath =
+        "/api/metalakes/"
+            + METALAKE_NAME
+            + "/objects/semantic_model/"
+            + CATALOG_NAME
+            + ".curated.renamed_model/tags";
+    buildMockResource(
+        Method.GET,
+        movedTagsPath,
+        null,
+        new TagNameListResponse(new String[] {"certified"}, false),
+        SC_OK);
+
+    SemanticModel moved =
+        catalog
+            .asSemanticModelCatalog()
+            .alterSemanticModel(
+                NameIdentifier.of(SCHEMA_NAME, MODEL_NAME),
+                SemanticModelChange.rename("renamed_model", "curated"));
+
+    assertEquals(
+        "curated",
+        MAPPER.valueToTree(request).path("updates").get(0).path("newSchemaName").asText());
+    assertSemanticModel(responseDTO, moved);
+    assertArrayEquals(new String[] {"certified"}, moved.supportsTags().listTags());
   }
 
   @Test
@@ -360,6 +600,20 @@ public class TestSemanticModelCatalog extends TestBase {
             null,
             SemanticModelDefinitionDTO.fromDefinition(definition),
             Collections.emptyMap());
+    ErrorResponse missingTerm =
+        ErrorResponse.notFound(
+            NoSuchTermException.class.getSimpleName(), "Term Sales does not exist");
+    buildMockResource(
+        Method.POST, withSlash(semanticModelPath()), createRequest, missingTerm, SC_NOT_FOUND);
+    NoSuchTermException termError =
+        assertThrows(
+            NoSuchTermException.class,
+            () ->
+                catalog
+                    .asSemanticModelCatalog()
+                    .createSemanticModel(ident, null, definition, Collections.emptyMap()));
+    assertTrue(termError.getMessage().contains("Sales"));
+
     ErrorResponse exists =
         ErrorResponse.alreadyExists(
             SemanticModelAlreadyExistsException.class.getSimpleName(),
@@ -533,6 +787,16 @@ public class TestSemanticModelCatalog extends TestBase {
         Namespace.of(METALAKE_NAME, CATALOG_NAME, SCHEMA_NAME));
   }
 
+  private static String metricPath(String schema) {
+    return "/api/metalakes/"
+        + METALAKE_NAME
+        + "/catalogs/"
+        + CATALOG_NAME
+        + "/schemas/"
+        + RESTUtils.encodeString(schema)
+        + "/semantic-model-metrics";
+  }
+
   private static void buildOssieImportResource(
       OssieDocument document, Object responseBody, int statusCode) throws JsonProcessingException {
     String mediaType =
@@ -649,6 +913,7 @@ public class TestSemanticModelCatalog extends TestBase {
     Metric revenue =
         Metric.builder()
             .withName("revenue")
+            .withGlossaryTerms(new String[] {"Sales"})
             .withExpression(expression(Dialects.ANSI_SQL, "SUM(orders.order_amount)"))
             .withDescription("Certified revenue")
             .withDatatype(DataType.DECIMAL)

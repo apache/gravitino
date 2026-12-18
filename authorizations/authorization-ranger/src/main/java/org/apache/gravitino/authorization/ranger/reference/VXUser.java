@@ -18,35 +18,42 @@
  */
 package org.apache.gravitino.authorization.ranger.reference;
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.Collection;
-import org.codehaus.jackson.annotate.JsonAutoDetect;
-import org.codehaus.jackson.annotate.JsonIgnoreProperties;
-import org.codehaus.jackson.map.annotate.JsonSerialize;
 
 // apache/ranger/security-admin/src/main/java/org/apache/ranger/view/VXUser.java
 @JsonAutoDetect(
     getterVisibility = JsonAutoDetect.Visibility.NONE,
     setterVisibility = JsonAutoDetect.Visibility.NONE,
     fieldVisibility = JsonAutoDetect.Visibility.ANY)
-@JsonSerialize(include = JsonSerialize.Inclusion.NON_NULL)
+@JsonInclude(JsonInclude.Include.NON_NULL)
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class VXUser extends VXDataObject implements java.io.Serializable {
   private static final long serialVersionUID = 1L;
 
   /** Name. */
   protected String name;
+
   /** First Name. */
   protected String firstName;
+
   /** Last Name. */
   protected String lastName;
+
   /** Email address. */
   protected String emailAddress;
+
   /** Password. */
   protected String password = "rangerR0cks!";
+
   /** Description */
   protected String description;
+
   /** Id of the credential store */
   protected Long credStoreId;
+
   /** List of group ids for this user. */
   protected Collection<Long> groupIdList;
 
@@ -54,10 +61,13 @@ public class VXUser extends VXDataObject implements java.io.Serializable {
   protected int status = RangerCommonEnums.STATUS_ENABLED;
   protected Integer isVisible = RangerCommonEnums.IS_VISIBLE;
   protected int userSource;
+
   /** List of roles for this user */
   protected Collection<String> userRoleList;
+
   /** Additional store attributes. */
   protected String otherAttributes;
+
   /** Sync Source */
   protected String syncSource;
 

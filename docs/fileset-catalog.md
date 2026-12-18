@@ -36,7 +36,7 @@ the Fileset catalog has the following properties:
 | `default-filesystem-provider`        | (deprecated) The default filesystem provider of this Fileset catalog if users do not specify the scheme in the URI. Candidate values are 'builtin-local', 'builtin-hdfs', 's3', 'gcs', 'abs' and 'oss'. Default value is `builtin-local`. For S3, if we set this value to 's3', we can omit the prefix 's3a://' in the location. | `builtin-local` | No       |
 | `filesystem-providers`               | (deprecated) The file system providers to add. Users need to set this configuration to support cloud storage or custom HCFS. For instance, set it to `s3` or a comma separated string that contains `s3` like `gs,s3` to support multiple kinds of fileset including `s3`.                                                       | (none)          | NO       |
 | `credential-providers`               | The credential provider types, separated by comma.                                                                                                                                                                                                                                                                               | (none)          | No       |
-| `filesystem-conn-timeout-secs`       | The timeout of getting the file system using Hadoop FileSystem client instance. Time unit: seconds.                                                                                                                                                                                                                              | 6               | No       |
+| `filesystem-conn-timeout-secs`       | The timeout of getting the file system using Hadoop FileSystem client instance. For HDFS, resolving the login settings from `config.resources` has its own timeout of the same length, so a lookup may wait longer than this value. Time unit: seconds.                                                                          | 6               | No       |
 | `disable-filesystem-ops`             | The configuration to disable file system operations in the server side. If set to true, the Fileset catalog in the server side will not create, drop files or folder when the schema, fileset is created, dropped.                                                                                                               | false           | No       |
 | `fileset-cache-eviction-interval-ms` | The interval in milliseconds to evict the fileset cache, -1 means never evict.                                                                                                                                                                                                                                                   | 3600000         | No       |
 | `fileset-cache-max-size`             | The maximum number of the filesets the cache may contain, -1 means no limit.                                                                                                                                                                                                                                                     | 200000          | No       |
@@ -223,6 +223,23 @@ setting in the following order of precedence:
 1. Fileset properties
 2. Schema properties
 3. Catalog properties
+
+### How fileset locations are resolved
+
+Gravitino merges locations by name. At the catalog and schema levels, `location` supplies the
+reserved name `unknown`, and `location-{name}` supplies a named location. For example, the
+`landing` catalog below gives `unknown` and `eu` the same URI. Its `raw` schema overrides only `eu`.
+
+| Level | Property | Value |
+| --- | --- | --- |
+| Catalog `landing` | `location` | `s3a://example-bucket/landing` |
+| Catalog `landing` | `location-eu` | `s3a://example-bucket/landing` |
+| Schema `raw` | `location-eu` | `s3a://example-eu/landing/raw` |
+
+For each name, a fileset location overrides the schema location, which overrides the catalog
+location. A partial create request inherits the names it omits. For example, a fileset named
+`raw_events` that supplies only `unknown` and `us` inherits `s3a://example-eu/landing/raw/raw_events`
+as `eu`. See the [create request and resolved locations](./manage-fileset-metadata-using-gravitino.md#create-a-fileset-with-several-locations).
 
 ### Fileset Operations
 

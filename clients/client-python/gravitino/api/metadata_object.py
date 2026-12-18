@@ -75,6 +75,18 @@ class MetadataObject(ABC):
         MODEL = "model"
         """A model is mapped to the model artifact in ML."""
 
+        DOMAIN = "domain"
+        """A business grouping of leaf metadata objects."""
+
+        ONTOLOGY = "ontology"
+        """A metalake-level vocabulary of concepts and relationships."""
+
+        GLOSSARY_TERM = "glossary_term"
+        """A glossary term identified by its name within a metalake."""
+
+        KNOWLEDGE_BASE_ARTICLE = "knowledge_base_article"
+        """A Knowledge Base Article identified by its name within a metalake."""
+
         TAG = "tag"
         """A tag is used to help manage other metadata object."""
 

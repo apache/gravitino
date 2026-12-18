@@ -27,6 +27,63 @@ import org.junit.jupiter.api.Test;
 public class TestTagValue {
 
   @Test
+  void testSharedValueValidation() {
+    for (String invalid :
+        new String[] {" value", "value ", "\tvalue", "value\n", "x".repeat(257)}) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> TagValue.validateValue(invalid));
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> TagChange.addAllowedValues(invalid));
+    }
+    Assertions.assertEquals("x".repeat(256), TagValue.of("tag", "x".repeat(256)).value().get());
+    Assertions.assertNotEquals(TagValue.of("tag", "Value"), TagValue.of("tag", "value"));
+    Assertions.assertEquals("two words", TagValue.of("tag", "two words").value().get());
+  }
+
+  @Test
+  void testUnicodeWhitespaceValidation() {
+    // The Python test uses the same code points, including nonbreaking space U+00A0.
+    for (int codePoint :
+        new int[] {
+          0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x001C, 0x001D, 0x001E, 0x001F, 0x0020,
+          0x0085, 0x00A0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
+          0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000
+        }) {
+      String whitespace = new String(Character.toChars(codePoint));
+      for (String value :
+          new String[] {whitespace, whitespace + "finance", "finance" + whitespace}) {
+        Assertions.assertThrows(
+            IllegalArgumentException.class, () -> TagValue.validateValue(value));
+        Assertions.assertThrows(
+            IllegalArgumentException.class, () -> TagChange.addAllowedValues(value));
+      }
+      String internal = "left" + whitespace + "right";
+      Assertions.assertEquals(internal, TagValue.of("tag", internal).value().get());
+    }
+    Assertions.assertEquals("\u200Bfinance", TagValue.of("tag", "\u200Bfinance").value().get());
+  }
+
+  @Test
+  void testAppendAllowedValuesDefensiveCopy() {
+    String[] values = {"finance"};
+    TagChange.AddAllowedValues change =
+        (TagChange.AddAllowedValues) TagChange.addAllowedValues(values);
+    values[0] = "risk";
+    change.getValues()[0] = "changed";
+    Assertions.assertArrayEquals(new String[] {"finance"}, change.getValues());
+    Assertions.assertEquals(TagChange.addAllowedValues("finance"), change);
+    Assertions.assertThrows(IllegalArgumentException.class, () -> TagChange.addAllowedValues());
+  }
+
+  @Test
+  void testLegacyValuesCanBeRepresentedForReadsAndRemovals() {
+    for (String value : new String[] {" finance", "risk ", "\u00A0audit", "x".repeat(257)}) {
+      Assertions.assertEquals(value, TagValue.of("tag", value).value().orElseThrow());
+      Assertions.assertThrows(IllegalArgumentException.class, () -> TagValue.validateValue(value));
+    }
+  }
+
+  @Test
   void testValuedTagValue() {
     TagValue tagValue = TagValue.of("data_domain", "finance");
 

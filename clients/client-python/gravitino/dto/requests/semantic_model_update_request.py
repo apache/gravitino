@@ -46,9 +46,17 @@ class SemanticModelUpdateRequest:
 
     @dataclass
     class RenameSemanticModelRequest(SemanticModelUpdateRequestBase):
-        """Update request to rename a Semantic Model."""
+        """Update request to rename a Semantic Model, optionally moving it to
+        another schema in the same catalog."""
 
         _new_name: str = field(metadata=config(field_name="newName"))
+        _new_schema_name: Optional[str] = field(
+            default=None,
+            metadata=config(
+                field_name="newSchemaName",
+                exclude=lambda value: value is None,
+            ),
+        )
 
         def __post_init__(self):
             self._type = "rename"
@@ -57,9 +65,13 @@ class SemanticModelUpdateRequest:
             Precondition.check_string_not_empty(
                 self._new_name, '"newName" field is required and cannot be empty'
             )
+            if self._new_schema_name is not None:
+                Precondition.check_string_not_empty(
+                    self._new_schema_name, '"newSchemaName" field cannot be empty'
+                )
 
         def semantic_model_change(self) -> SemanticModelChange:
-            return SemanticModelChange.rename(self._new_name)
+            return SemanticModelChange.rename(self._new_name, self._new_schema_name)
 
     @dataclass
     class UpdateSemanticModelCommentRequest(SemanticModelUpdateRequestBase):

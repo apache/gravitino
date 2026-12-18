@@ -17,7 +17,33 @@
 
 import urllib.parse
 
+from gravitino.api.metadata_object import MetadataObject
 from gravitino.exceptions.base import IllegalArgumentException
+
+
+def encode_domain_path_segment(name: str) -> str:
+    return _encode_literal_path_segment(name, "domain")
+
+
+def _encode_literal_path_segment(name: str, kind: str) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise IllegalArgumentException(f"{kind.capitalize()} name must not be blank")
+    if name in (".", ".."):
+        raise IllegalArgumentException(f"Unsafe {kind} path segment: {name}")
+
+    return encode_string(name)
+
+
+def encode_metadata_object_name(obj: MetadataObject) -> str:
+    if obj.type() == MetadataObject.Type.DOMAIN:
+        return encode_domain_path_segment(obj.full_name())
+    if obj.type() == MetadataObject.Type.GLOSSARY_TERM:
+        return _encode_literal_path_segment(obj.full_name(), "glossary term")
+    return encode_string(obj.full_name())
+
+
+def domain_path(metalake: str, name: str) -> str:
+    return f"api/metalakes/{encode_string(metalake)}/domains/{encode_domain_path_segment(name)}"
 
 
 def encode_string(to_encode: str):

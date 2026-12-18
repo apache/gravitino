@@ -19,6 +19,7 @@
 package org.apache.gravitino;
 
 import com.google.common.base.Preconditions;
+import javax.annotation.Nullable;
 import org.apache.gravitino.audit.AuditLogManager;
 import org.apache.gravitino.authorization.AccessControlDispatcher;
 import org.apache.gravitino.authorization.AccessControlManager;
@@ -27,6 +28,8 @@ import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.OwnerDispatcher;
 import org.apache.gravitino.authorization.OwnerEventManager;
 import org.apache.gravitino.authorization.OwnerManager;
+import org.apache.gravitino.authorization.OwnerNormalizeDispatcher;
+import org.apache.gravitino.authorization.OwnerPropertySyncDispatcher;
 import org.apache.gravitino.auxiliary.AuxiliaryServiceManager;
 import org.apache.gravitino.bulk.BulkManager;
 import org.apache.gravitino.catalog.CatalogDispatcher;
@@ -60,9 +63,15 @@ import org.apache.gravitino.catalog.ViewDispatcher;
 import org.apache.gravitino.catalog.ViewNormalizeDispatcher;
 import org.apache.gravitino.catalog.ViewOperationDispatcher;
 import org.apache.gravitino.credential.CredentialOperationDispatcher;
+import org.apache.gravitino.domain.DomainDispatcher;
+import org.apache.gravitino.domain.DomainManager;
+import org.apache.gravitino.domain.DomainNormalizeDispatcher;
 import org.apache.gravitino.encryption.kms.KmsClientRegistry;
+import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.TermPublicationPolicy;
 import org.apache.gravitino.hook.AccessControlHookDispatcher;
 import org.apache.gravitino.hook.CatalogHookDispatcher;
+import org.apache.gravitino.hook.DomainHookDispatcher;
 import org.apache.gravitino.hook.FilesetHookDispatcher;
 import org.apache.gravitino.hook.FunctionHookDispatcher;
 import org.apache.gravitino.hook.JobHookDispatcher;
@@ -79,8 +88,10 @@ import org.apache.gravitino.job.BuiltInJobTemplateEventListener;
 import org.apache.gravitino.job.JobManager;
 import org.apache.gravitino.job.JobOperationDispatcher;
 import org.apache.gravitino.job.JobTemplateValidationDispatcher;
+import org.apache.gravitino.kb.ArticleManager;
 import org.apache.gravitino.listener.AccessControlEventDispatcher;
 import org.apache.gravitino.listener.CatalogEventDispatcher;
+import org.apache.gravitino.listener.DomainEventDispatcher;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.EventListenerManager;
 import org.apache.gravitino.listener.FilesetEventDispatcher;
@@ -139,6 +150,10 @@ public class GravitinoEnv {
 
   private MetalakeManager metalakeManager;
 
+  private DomainManager domainManager;
+  private GlossaryManager glossaryManager;
+  private ArticleManager articleManager;
+
   private SchemaDispatcher schemaDispatcher;
   private SchemaDispatcher internalSchemaDispatcher;
 
@@ -184,6 +199,9 @@ public class GravitinoEnv {
 
   private PolicyDispatcher policyDispatcher;
   private PolicyDispatcher internalPolicyDispatcher;
+
+  private DomainDispatcher domainDispatcher;
+  private DomainDispatcher internalDomainDispatcher;
 
   private AccessControlDispatcher accessControlDispatcher;
   private AccessControlDispatcher internalAccessControlDispatcher;
@@ -259,7 +277,7 @@ public class GravitinoEnv {
     initializeConfig(config);
     this.manageFullComponents = false;
     initCommonComponents();
-    initMetadataComponents();
+    initMetadataComponents(null);
     LOG.info("Gravitino metadata environment is initialized.");
   }
 
@@ -598,6 +616,16 @@ public class GravitinoEnv {
     return idGenerator;
   }
 
+  /** Returns the core glossary definition manager. */
+  public GlossaryManager glossaryManager() {
+    return glossaryManager;
+  }
+
+  /** Returns the core Knowledge Base Article manager. */
+  public ArticleManager articleManager() {
+    return articleManager;
+  }
+
   /**
    * Get the CatalogManager associated with the Gravitino environment.
    *
@@ -699,6 +727,25 @@ public class GravitinoEnv {
    */
   public PolicyDispatcher internalPolicyDispatcher() {
     return internalPolicyDispatcher;
+  }
+
+  /**
+   * Get the DomainDispatcher associated with the Gravitino environment.
+   *
+   * @return The DomainDispatcher instance.
+   */
+  public DomainDispatcher domainDispatcher() {
+    return domainDispatcher;
+  }
+
+  /**
+   * Get the internal DomainDispatcher associated with the Gravitino environment. The internal
+   * dispatcher validates new domain names before delegating to the domain manager.
+   *
+   * @return The internal DomainDispatcher instance.
+   */
+  public DomainDispatcher internalDomainDispatcher() {
+    return internalDomainDispatcher;
   }
 
   /**
@@ -905,7 +952,7 @@ public class GravitinoEnv {
     metricsSystem.register(new JVMMetricsSource());
   }
 
-  private MetadataOperations initMetadataComponents() {
+  private MetadataOperations initMetadataComponents(@Nullable EventBus articleEventBus) {
     initEntityStoreAndCatalogManager();
 
     this.metalakeManager = new MetalakeManager(entityStore, idGenerator, catalogManager);
@@ -935,6 +982,17 @@ public class GravitinoEnv {
 
     this.internalTagDispatcher = new TagManager(idGenerator, entityStore);
     this.internalPolicyDispatcher = new PolicyManager(idGenerator, entityStore);
+    this.glossaryManager =
+        new GlossaryManager(
+            idGenerator, config.get(Configs.ENABLE_AUTHORIZATION), TermPublicationPolicy.load());
+    this.articleManager =
+        ArticleManager.withEventBus(
+            idGenerator,
+            config.get(Configs.KB_ARTICLE_MAX_BODY_BYTES),
+            config.get(Configs.ENABLE_AUTHORIZATION),
+            articleEventBus);
+    this.domainManager = new DomainManager(idGenerator, entityStore);
+    this.internalDomainDispatcher = new DomainNormalizeDispatcher(domainManager);
 
     return new MetadataOperations(
         filesetOperationDispatcher,
@@ -1057,7 +1115,7 @@ public class GravitinoEnv {
   }
 
   private void initGravitinoServerComponents() {
-    MetadataOperations metadataOperations = initMetadataComponents();
+    MetadataOperations metadataOperations = initMetadataComponents(eventBus);
     initPublicMetadataDispatchers(metadataOperations);
 
     this.auxServiceManager = new AuxiliaryServiceManager();
@@ -1173,7 +1231,15 @@ public class GravitinoEnv {
           new AccessControlHookDispatcher(internalAccessControlDispatcher);
       this.accessControlDispatcher =
           new AccessControlEventDispatcher(eventBus, accessControlHookDispatcher);
-      this.ownerDispatcher = new OwnerEventManager(eventBus, internalOwnerDispatcher);
+      // Transfers through the public dispatcher also update the owner property of Iceberg
+      // namespaces and tables. Internal callers, such as the Iceberg REST catalog's create hooks,
+      // set the first owner, which the property already names.
+      this.ownerDispatcher =
+          new OwnerEventManager(
+              eventBus,
+              new OwnerPropertySyncDispatcher(
+                  new OwnerNormalizeDispatcher(
+                      internalOwnerDispatcher, catalogManager, entityStore)));
     } else {
       this.accessControlDispatcher = null;
       this.ownerDispatcher = null;
@@ -1185,6 +1251,10 @@ public class GravitinoEnv {
 
     PolicyHookDispatcher policyHookDispatcher = new PolicyHookDispatcher(internalPolicyDispatcher);
     this.policyDispatcher = new PolicyEventDispatcher(eventBus, policyHookDispatcher);
+
+    DomainHookDispatcher domainHookDispatcher = new DomainHookDispatcher(domainManager);
+    this.domainDispatcher =
+        new DomainEventDispatcher(eventBus, new DomainNormalizeDispatcher(domainHookDispatcher));
   }
 
   private static final class MetadataOperations {

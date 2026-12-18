@@ -51,15 +51,19 @@ public abstract class GravitinoClientBase implements Closeable {
 
   /** The REST client to communicate with the REST server */
   protected final RESTClient restClient;
+
   /** Environment variable to disable version checks. */
   private static final String VERSION_CHECK_DISABLED_ENV = "GRAVITINO_VERSION_CHECK_DISABLED";
+
   /** The REST API path for listing metalakes */
   protected static final String API_METALAKES_LIST_PATH = "api/metalakes";
+
   /** The REST API path prefix for load a specific metalake */
   protected static final String API_METALAKES_IDENTIFIER_PATH = API_METALAKES_LIST_PATH + "/";
 
   /**
-   * Constructs a new GravitinoClient with the given URI, authenticator and AuthDataProvider.
+   * Constructs a new GravitinoClient with the given URI, authenticator, AuthDataProvider, and null
+   * tlsConfigurer.
    *
    * @param uri The base URI for the Gravitino API.
    * @param authDataProvider The provider of the data which is used for authentication.
@@ -73,27 +77,45 @@ public abstract class GravitinoClientBase implements Closeable {
       boolean checkVersion,
       Map<String, String> headers,
       Map<String, String> properties) {
+    this(uri, authDataProvider, checkVersion, headers, properties, null);
+  }
+
+  /**
+   * Constructs a new GravitinoClient with the given URI, authenticator, AuthDataProvider, and
+   * tlsConfigurer.
+   *
+   * @param uri The base URI for the Gravitino API.
+   * @param authDataProvider The provider of the data which is used for authentication.
+   * @param checkVersion Whether to check the version of the Gravitino server.
+   * @param headers The base header of the Gravitino API.
+   * @param properties A map of properties (key-value pairs) used to configure the Gravitino client.
+   * @param tlsConfigurer The configurer to apply for the underlying TLS settings
+   */
+  protected GravitinoClientBase(
+      String uri,
+      AuthDataProvider authDataProvider,
+      boolean checkVersion,
+      Map<String, String> headers,
+      Map<String, String> properties,
+      TLSConfigurer tlsConfigurer) {
     ObjectMapper mapper = ObjectMapperProvider.objectMapper();
 
-    if (checkVersion) {
-      this.restClient =
-          HTTPClient.builder(properties)
-              .uri(uri)
-              .withAuthDataProvider(authDataProvider)
-              .withObjectMapper(mapper)
-              .withPreConnectHandler(this::checkVersion)
-              .withHeaders(headers)
-              .build();
+    HTTPClient.Builder httpBuilder =
+        HTTPClient.builder(properties)
+            .uri(uri)
+            .withAuthDataProvider(authDataProvider)
+            .withObjectMapper(mapper)
+            .withHeaders(headers);
 
-    } else {
-      this.restClient =
-          HTTPClient.builder(properties)
-              .uri(uri)
-              .withAuthDataProvider(authDataProvider)
-              .withObjectMapper(mapper)
-              .withHeaders(headers)
-              .build();
+    if (tlsConfigurer != null) {
+      httpBuilder.withTlsConfigurer(tlsConfigurer);
     }
+
+    if (checkVersion) {
+      httpBuilder.withPreConnectHandler(this::checkVersion);
+    }
+
+    this.restClient = httpBuilder.build();
   }
 
   /**
@@ -229,14 +251,21 @@ public abstract class GravitinoClientBase implements Closeable {
   public abstract static class Builder<T> {
     /** The base URI for the Gravitino API. */
     protected String uri;
+
     /** The authentication provider. */
     protected AuthDataProvider authDataProvider;
+
     /** The check version flag. */
     protected boolean checkVersion = true;
+
     /** The request base header for the Gravitino API. */
     protected Map<String, String> headers = ImmutableMap.of();
+
     /** A map of properties (key-value pairs) used to configure the Gravitino client. */
     protected Map<String, String> properties = ImmutableMap.of();
+
+    /** The configurer to apply for the underlying TLS settings. */
+    protected TLSConfigurer tlsConfigurer;
 
     /**
      * The constructor for the Builder class.
@@ -390,6 +419,19 @@ public abstract class GravitinoClientBase implements Closeable {
       if (properties != null) {
         this.properties = ImmutableMap.copyOf(properties);
       }
+      return this;
+    }
+
+    /**
+     * Configures TLS for the Gravitino client.
+     *
+     * @param tlsConfigurer The configurer to apply for the underlying TLS settings
+     * @return this builder instance for method chaining
+     */
+    public Builder<T> withTlsConfigurer(TLSConfigurer tlsConfigurer) {
+      Preconditions.checkArgument(tlsConfigurer != null, "TLS configurer cannot be null");
+
+      this.tlsConfigurer = tlsConfigurer;
       return this;
     }
 
