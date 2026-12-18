@@ -41,6 +41,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.catalog.clickhouse.ClickHouseExpressionUtils;
 import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
@@ -369,10 +370,11 @@ final class ClickHouseTableSqlUtils {
       return Transforms.EMPTY_TRANSFORM;
     }
 
-    String[] parts = trimmedKey.split(",");
     List<Transform> transforms = new ArrayList<>();
-    for (String part : parts) {
-      String expression = StringUtils.trim(part);
+    for (String part : ClickHouseExpressionUtils.splitTopLevel(trimmedKey)) {
+      // Since 26.5 ClickHouse keeps parentheses around single elements: PARTITION BY ((a), (b))
+      // is reported as "((a), (b))", which leaves "(a)" and "(b)" here.
+      String expression = ClickHouseExpressionUtils.stripRedundantParentheses(part);
       if (StringUtils.isBlank(expression)) {
         continue;
       }
@@ -455,10 +457,9 @@ final class ClickHouseTableSqlUtils {
       return new String[0][];
     }
 
-    String[] parts = normalized.split(",");
     List<String[]> fields = new ArrayList<>();
-    for (String part : parts) {
-      String col = normalizeIdentifier(part);
+    for (String part : ClickHouseExpressionUtils.splitTopLevel(normalized)) {
+      String col = normalizeIdentifier(ClickHouseExpressionUtils.stripEnclosingParentheses(part));
       Preconditions.checkArgument(
           isSimpleIdentifier(col), "Unsupported index expression: " + expression);
       fields.add(new String[] {col});
@@ -468,7 +469,8 @@ final class ClickHouseTableSqlUtils {
   }
 
   static String normalizeIndexExpression(String expression) {
-    String current = expression.trim();
+    // Since 26.5 ClickHouse reports INDEX idx (`a`) as "(a)", keeping the parentheses.
+    String current = ClickHouseExpressionUtils.stripEnclosingParentheses(expression);
 
     if (StringUtils.startsWithIgnoreCase(current, "tuple(") && StringUtils.endsWith(current, ")")) {
       current = current.substring("tuple(".length(), current.length() - 1).trim();
@@ -478,11 +480,9 @@ final class ClickHouseTableSqlUtils {
   }
 
   static String normalizeIdentifier(String identifier) {
-    String col = StringUtils.trim(identifier);
-    if (StringUtils.startsWith(col, "`") && StringUtils.endsWith(col, "`") && col.length() >= 2) {
-      return col.substring(1, col.length() - 1);
-    }
-    return col;
+    // Unquote only a single quoted identifier: "`a-b` + `x-y`" is an expression and stays intact.
+    String unquoted = ClickHouseExpressionUtils.unquoteIdentifier(identifier);
+    return unquoted != null ? unquoted : StringUtils.trim(identifier);
   }
 
   static boolean isSimpleIdentifier(String identifier) {
@@ -497,7 +497,7 @@ final class ClickHouseTableSqlUtils {
    */
   @Nullable
   static String extractInnermostField(@Nullable String expression) {
-    String current = StringUtils.trim(expression);
+    String current = ClickHouseExpressionUtils.stripEnclosingParentheses(expression);
     for (int depth = 0; depth < 10 && StringUtils.isNotBlank(current); depth++) {
       String identifier = extractPartitionIdentifier(current);
       if (identifier != null) {
@@ -507,7 +507,7 @@ final class ClickHouseTableSqlUtils {
       if (!matcher.matches() || !StringUtils.equalsIgnoreCase(matcher.group(1), "toDate")) {
         return null;
       }
-      current = StringUtils.trim(matcher.group(2));
+      current = ClickHouseExpressionUtils.stripEnclosingParentheses(matcher.group(2));
     }
     return null;
   }
@@ -647,7 +647,7 @@ final class ClickHouseTableSqlUtils {
     if (identifier != null) {
       return identifier;
     }
-    String trimmed = StringUtils.trim(expression);
+    String trimmed = ClickHouseExpressionUtils.stripEnclosingParentheses(expression);
     Matcher matcher = TO_DATETIME_PATTERN.matcher(trimmed);
     if (!matcher.matches()) {
       return null;
@@ -664,27 +664,27 @@ final class ClickHouseTableSqlUtils {
    */
   @Nullable
   private static String extractPartitionIdentifier(String expression) {
-    String trimmed = StringUtils.trim(expression);
-    if (StringUtils.startsWith(trimmed, "`")
-        && StringUtils.endsWith(trimmed, "`")
-        && trimmed.length() >= 2) {
-      String inner = trimmed.substring(1, trimmed.length() - 1);
+    // Since 26.5 ClickHouse keeps parentheses around function arguments: PARTITION BY
+    // toYYYYMM((day)) is reported as "toYYYYMM((day))", which leaves "(day)" here.
+    String trimmed = ClickHouseExpressionUtils.stripEnclosingParentheses(expression);
+    if (StringUtils.startsWith(trimmed, "`")) {
+      String inner = ClickHouseExpressionUtils.unquoteIdentifier(trimmed);
       return StringUtils.isNotBlank(inner) ? inner : null;
     }
     return isStrictIdentifier(trimmed) ? trimmed : null;
   }
 
   private static String normalizePartitionKey(String partitionKey) {
-    String trimmedKey = partitionKey.trim();
+    // Strip first, as normalizeIndexExpression does: since 26.5 ClickHouse reports
+    // PARTITION BY (tuple(a, b)) as "(tuple(a, b))". Only parentheses that enclose the whole key
+    // are removed, so "(a) + (b)" stays intact.
+    String trimmedKey = ClickHouseExpressionUtils.stripEnclosingParentheses(partitionKey);
     if (StringUtils.equalsIgnoreCase(trimmedKey, "tuple()")) {
       return "";
     }
     if (StringUtils.startsWithIgnoreCase(trimmedKey, "tuple(")
         && StringUtils.endsWith(trimmedKey, ")")) {
       return trimmedKey.substring("tuple(".length(), trimmedKey.length() - 1).trim();
-    }
-    if (StringUtils.startsWith(trimmedKey, "(") && StringUtils.endsWith(trimmedKey, ")")) {
-      return trimmedKey.substring(1, trimmedKey.length() - 1).trim();
     }
     return trimmedKey;
   }
