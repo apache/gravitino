@@ -132,13 +132,13 @@ pattern.
 ┌──────────────────────────────────────────────────────────────┐
 │  OrphanFileRemovalStrategyHandler                            │
 │  extends BaseExpressionStrategyHandler                       │
-│  dataRequirements: {TABLE_METADATA}                         │
-│  Evaluates: configured trigger conditions                   │
+│  dataRequirements: {TABLE_METADATA}                          │
+│  Evaluates: configured trigger conditions                    │
 │  Returns: StrategyEvaluation with score + context            │
 └──────────────────────────┬───────────────────────────────────┘
                            ↓
 ┌──────────────────────────────────────────────────────────────┐
-│  OrphanFileRemovalJobContext → JobAdapter                     │
+│  OrphanFileRemovalJobContext → JobAdapter                    │
 │  Extracts: older_than, location, dry_run, prefix_listing?    │
 │  Builds: job config map for template substitution            │
 └──────────────────────────┬───────────────────────────────────┘
