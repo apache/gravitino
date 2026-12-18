@@ -48,7 +48,9 @@ import software.amazon.awssdk.services.glue.model.AlreadyExistsException;
 import software.amazon.awssdk.services.glue.model.ConcurrentModificationException;
 import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.GlueException;
+import software.amazon.awssdk.services.glue.model.InternalServiceException;
 import software.amazon.awssdk.services.glue.model.InvalidInputException;
+import software.amazon.awssdk.services.glue.model.OperationTimeoutException;
 import software.amazon.awssdk.services.glue.model.ThrottlingException;
 import software.amazon.awssdk.services.glue.model.ValidationException;
 import software.amazon.awssdk.services.s3.model.S3Exception;
@@ -146,6 +148,26 @@ final class GlueExceptionConverter {
   }
 
   /**
+   * Whether AWS Glue failed to serve the request for a reason that lies with the service rather
+   * than with the request: an internal error or an operation timeout that Glue reports, or a Glue
+   * failure with an AWS SDK retryable server status. The failures that report an object as missing
+   * or as already existing, {@link EntityNotFoundException} and {@link AlreadyExistsException}, are
+   * left to the callers whatever their status.
+   *
+   * @param e the service exception raised by AWS Glue
+   * @return true if the failure is treated as a transient failure of the service
+   */
+  private static boolean isTransientFailure(GlueException e) {
+    if (e instanceof InternalServiceException || e instanceof OperationTimeoutException) {
+      return true;
+    }
+    int status = e.statusCode();
+    return !(e instanceof EntityNotFoundException)
+        && !(e instanceof AlreadyExistsException)
+        && (status == 500 || status == 502 || status == 503 || status == 504);
+  }
+
+  /**
    * Converts an AWS Glue SDK failure raised by a connection probe into a connection error.
    *
    * @param e the SDK failure raised by the connection probe
@@ -202,21 +224,28 @@ final class GlueExceptionConverter {
         detail);
   }
 
+  @Nullable
+  static RuntimeException toClientException(
+      SdkException e, String context, @Nullable GlueClient client) {
+    return toClientException(e, context, client, false);
+  }
+
   /**
    * Converts the failures that do not depend on the object being operated on: missing, rejected or
-   * mis-scoped credentials, throttling, invalid input, access denial, and any other client-side SDK
-   * failure (timeouts, transport errors), which is reported as a connection failure.
+   * mis-scoped credentials, throttling, invalid input, access denial, and client-side SDK failures.
+   * Read operations can also ask for transient Glue errors to be marked as retryable. A mutation or
+   * its read-back may fail after Glue has already applied the change.
    *
    * @param e the SDK failure
    * @param context description of the operation context for error messages
    * @param client the Glue client that made the call, used to name its region and endpoint; may be
    *     null
-   * @return the converted exception, or null when the failure is specific to the object (for
-   *     example not found or already exists) and must be converted by the caller
+   * @param readOnly whether the whole operation can be replayed because it only reads
+   * @return the converted exception, or null when the caller should handle the failure
    */
   @Nullable
   static RuntimeException toClientException(
-      SdkException e, String context, @Nullable GlueClient client) {
+      SdkException e, String context, @Nullable GlueClient client, boolean readOnly) {
     if (e instanceof SdkClientException) {
       SdkClientException clientException = (SdkClientException) e;
       if (isCredentialFailure(clientException)) {
@@ -280,6 +309,13 @@ final class GlueExceptionConverter {
       return new ForbiddenException(
           e, "Glue error: %s: %s", context, awsErrorDetail(glueException));
     }
+    if (readOnly && isTransientFailure(glueException)) {
+      return new ServiceUnavailableException(
+          e,
+          "AWS Glue could not serve the request for %s; the request can be retried. AWS error: %s",
+          context,
+          awsErrorDetail(glueException));
+    }
     return null;
   }
 
@@ -293,7 +329,17 @@ final class GlueExceptionConverter {
    */
   static RuntimeException toGenericException(
       SdkException e, String context, @Nullable GlueClient client) {
-    RuntimeException converted = toClientException(e, context, client);
+    return toGenericException(e, context, client, false);
+  }
+
+  static RuntimeException toReadException(
+      SdkException e, String context, @Nullable GlueClient client) {
+    return toGenericException(e, context, client, true);
+  }
+
+  private static RuntimeException toGenericException(
+      SdkException e, String context, @Nullable GlueClient client, boolean readOnly) {
+    RuntimeException converted = toClientException(e, context, client, readOnly);
     if (converted != null) {
       return converted;
     }

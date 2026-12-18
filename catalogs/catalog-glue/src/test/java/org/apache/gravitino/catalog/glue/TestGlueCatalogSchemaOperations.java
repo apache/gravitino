@@ -64,6 +64,7 @@ import software.amazon.awssdk.services.glue.model.GetDatabasesResponse;
 import software.amazon.awssdk.services.glue.model.GetTablesRequest;
 import software.amazon.awssdk.services.glue.model.GetTablesResponse;
 import software.amazon.awssdk.services.glue.model.GlueException;
+import software.amazon.awssdk.services.glue.model.InternalServiceException;
 import software.amazon.awssdk.services.glue.model.Table;
 import software.amazon.awssdk.services.glue.model.ThrottlingException;
 import software.amazon.awssdk.services.glue.model.UpdateDatabaseRequest;
@@ -251,6 +252,18 @@ class TestGlueCatalogSchemaOperations {
                         .errorMessage("Rate exceeded")
                         .build())
                 .build());
+
+    ServiceUnavailableException ex =
+        assertThrows(ServiceUnavailableException.class, () -> ops.loadSchema(ident));
+
+    assertTrue(ex.getMessage().contains("can be retried"), ex.getMessage());
+  }
+
+  @Test
+  void testLoadSchemaMapsTransientGlueFailureToServiceUnavailable() {
+    NameIdentifier ident = NameIdentifier.of("metalake", "catalog", "db");
+    when(mockClient.getDatabase(any(GetDatabaseRequest.class)))
+        .thenThrow(InternalServiceException.builder().message("Internal service error").build());
 
     ServiceUnavailableException ex =
         assertThrows(ServiceUnavailableException.class, () -> ops.loadSchema(ident));

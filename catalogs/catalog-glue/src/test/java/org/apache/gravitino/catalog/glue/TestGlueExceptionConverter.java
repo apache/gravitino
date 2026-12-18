@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog.glue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,6 +34,8 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
+import org.apache.iceberg.exceptions.CommitFailedException;
+import org.apache.iceberg.exceptions.CommitStateUnknownException;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -42,8 +45,11 @@ import software.amazon.awssdk.services.glue.model.AlreadyExistsException;
 import software.amazon.awssdk.services.glue.model.ConcurrentModificationException;
 import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.GlueException;
+import software.amazon.awssdk.services.glue.model.InternalServiceException;
 import software.amazon.awssdk.services.glue.model.InvalidInputException;
+import software.amazon.awssdk.services.glue.model.OperationTimeoutException;
 import software.amazon.awssdk.services.glue.model.ThrottlingException;
+import software.amazon.awssdk.services.glue.model.ValidationException;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
 /** Tests for {@link GlueExceptionConverter}. */
@@ -458,6 +464,156 @@ public class TestGlueExceptionConverter {
     assertInstanceOf(
         ServiceUnavailableException.class,
         GlueExceptionConverter.toClientException(tooMany, "table t", null));
+  }
+
+  @Test
+  public void testTransientGlueFailuresAreServiceUnavailable() {
+    GlueException internal =
+        (GlueException)
+            InternalServiceException.builder()
+                .message("Internal service error")
+                .statusCode(500)
+                .awsErrorDetails(
+                    AwsErrorDetails.builder()
+                        .errorCode("InternalServiceException")
+                        .errorMessage("Internal service error")
+                        .build())
+                .build();
+    GlueException timeout =
+        (GlueException)
+            OperationTimeoutException.builder()
+                .message("The operation timed out")
+                .statusCode(400)
+                .awsErrorDetails(
+                    AwsErrorDetails.builder()
+                        .errorCode("OperationTimeoutException")
+                        .errorMessage("The operation timed out")
+                        .build())
+                .build();
+    // Without the details of the response the type of the failure alone decides.
+    GlueException bareInternal = (GlueException) InternalServiceException.builder().build();
+    GlueException bareTimeout = (GlueException) OperationTimeoutException.builder().build();
+
+    assertTransientFailure(internal, "Internal service error");
+    assertTransientFailure(timeout, "The operation timed out");
+    assertTransientFailure(bareInternal, "InternalServiceException");
+    assertTransientFailure(bareTimeout, "OperationTimeoutException");
+  }
+
+  private static void assertTransientFailure(GlueException failure, String awsText) {
+    RuntimeException converted = GlueExceptionConverter.toReadException(failure, "table t", null);
+
+    assertInstanceOf(ServiceUnavailableException.class, converted);
+    assertSame(failure, converted.getCause());
+    assertTrue(converted.getMessage().contains("table t"), converted.getMessage());
+    assertTrue(converted.getMessage().contains("could not serve"), converted.getMessage());
+    assertTrue(converted.getMessage().contains("can be retried"), converted.getMessage());
+    assertTrue(converted.getMessage().contains(awsText), converted.getMessage());
+    assertEquals(
+        RuntimeException.class,
+        GlueExceptionConverter.toGenericException(failure, "table t", null).getClass());
+    assertEquals(
+        RuntimeException.class,
+        GlueExceptionConverter.toIcebergException(
+                new CommitFailedException(failure, "Cannot commit %s", "table t"), "table t")
+            .getClass());
+    CommitStateUnknownException unknown = new CommitStateUnknownException(failure);
+    RuntimeException unknownCommit = GlueExceptionConverter.toIcebergException(unknown, "table t");
+    assertEquals(RuntimeException.class, unknownCommit.getClass());
+    assertTrue(unknownCommit.getMessage().contains("commit state is unknown"));
+  }
+
+  @Test
+  public void testUnmodeledServerErrorStatusIsServiceUnavailable() {
+    for (int status : new int[] {500, 502, 503, 504}) {
+      GlueException serverError =
+          (GlueException)
+              GlueException.builder().message("Server error").statusCode(status).build();
+
+      RuntimeException converted =
+          GlueExceptionConverter.toReadException(serverError, "table t", null);
+
+      assertInstanceOf(ServiceUnavailableException.class, converted, "status " + status);
+      assertTrue(converted.getMessage().contains("can be retried"), converted.getMessage());
+    }
+  }
+
+  @Test
+  public void testOtherGlueFailuresStayUntyped() {
+    for (int status : new int[] {400, 501, 505}) {
+      GlueException failure =
+          (GlueException)
+              GlueException.builder().message("Something else").statusCode(status).build();
+      RuntimeException converted = GlueExceptionConverter.toReadException(failure, "table t", null);
+
+      assertEquals(RuntimeException.class, converted.getClass(), "status " + status);
+      assertTrue(converted.getMessage().contains("Glue error: table t"), converted.getMessage());
+    }
+  }
+
+  @Test
+  public void testTypedGlueFailuresKeepTheirConversionWithAServerErrorStatus() {
+    // The status alone does not turn a failure the converter knows into a transient one: every
+    // conversion that comes before it keeps its own result, whatever status the failure carries.
+    GlueException concurrent =
+        (GlueException)
+            ConcurrentModificationException.builder().message("changed").statusCode(500).build();
+    GlueException invalid =
+        (GlueException) InvalidInputException.builder().message("bad").statusCode(500).build();
+    GlueException validation =
+        (GlueException) ValidationException.builder().message("bad").statusCode(500).build();
+    GlueException denied =
+        (GlueException) AccessDeniedException.builder().message("denied").statusCode(500).build();
+    GlueException throttled =
+        (GlueException) ThrottlingException.builder().message("slow down").statusCode(500).build();
+    GlueException misscoped =
+        (GlueException)
+            GlueException.builder()
+                .message("Credential should be scoped to a valid region")
+                .statusCode(500)
+                .build();
+    GlueException rejected =
+        (GlueException)
+            GlueException.builder()
+                .message("denied")
+                .statusCode(500)
+                .awsErrorDetails(AwsErrorDetails.builder().errorCode("InvalidAccessKeyId").build())
+                .build();
+    GlueException missing =
+        (GlueException) EntityNotFoundException.builder().message("gone").statusCode(500).build();
+    GlueException exists =
+        (GlueException) AlreadyExistsException.builder().message("there").statusCode(500).build();
+
+    RuntimeException throttling =
+        GlueExceptionConverter.toClientException(throttled, "table t", null, true);
+    assertInstanceOf(ServiceUnavailableException.class, throttling);
+    assertTrue(throttling.getMessage().contains("throttled"), throttling.getMessage());
+    assertInstanceOf(
+        IllegalArgumentException.class,
+        GlueExceptionConverter.toClientException(misscoped, "table t", null, true));
+    assertInstanceOf(
+        ForbiddenException.class,
+        GlueExceptionConverter.toClientException(rejected, "table t", null, true));
+    assertInstanceOf(
+        OptimisticLockException.class,
+        GlueExceptionConverter.toClientException(concurrent, "table t", null, true));
+    assertInstanceOf(
+        IllegalArgumentException.class,
+        GlueExceptionConverter.toClientException(invalid, "table t", null, true));
+    assertInstanceOf(
+        IllegalArgumentException.class,
+        GlueExceptionConverter.toClientException(validation, "table t", null, true));
+    assertInstanceOf(
+        ForbiddenException.class,
+        GlueExceptionConverter.toClientException(denied, "table t", null, true));
+    // Left to the caller whatever the status, as before.
+    assertNull(GlueExceptionConverter.toClientException(missing, "table t", null, true));
+    assertNull(GlueExceptionConverter.toClientException(exists, "table t", null, true));
+    assertInstanceOf(
+        NoSuchTableException.class, GlueExceptionConverter.toTableException(missing, "table t"));
+    assertInstanceOf(
+        TableAlreadyExistsException.class,
+        GlueExceptionConverter.toTableException(exists, "table t"));
   }
 
   @Test
