@@ -21,6 +21,7 @@ package org.apache.gravitino.storage.relational.service;
 import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATIONAL_STORE_METRIC_NAME;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -66,6 +67,9 @@ public class TableMetaService {
 
   private static final Logger LOG = LoggerFactory.getLogger(TableMetaService.class);
   private static final TableMetaService INSTANCE = new TableMetaService();
+  // A batch read repeats the table row once per column, so the number of rows a statement returns
+  // grows with the width of the tables. Bound it; each chunk is still a consistent snapshot.
+  private static final int BATCH_READ_TABLE_CHUNK_SIZE = 200;
   private BasePOStorageOps<TablePO, TableMetaMapper> ops;
   private final BasePOStorageOps<TablePO, TableMetaMapper> snapshotOps =
       new HierarchicalConversionPOStorageOps<>(new TablePOStorageOps(true));
@@ -478,8 +482,20 @@ public class TableMetaService {
     return SessionUtils.doWithCommitAndFetchResult(
         TableMetaMapper.class,
         mapper -> {
-          List<TablePO> tableList = ops.listPOs(mapper, firstIdent.namespace(), tableNames);
-          return POConverters.fromTablePOs(tableList, firstIdent.namespace());
+          // RelationalEntityStore#batchGet caches what this returns, so every row has to be the
+          // complete entity a point read would produce. Loading the columns in the same statement
+          // keeps that true: two statements could straddle an overwrite, which retires the previous
+          // column rows, and the cache would then hold a TableEntity with no columns.
+          List<TableEntity> tableEntities = new ArrayList<>(tableNames.size());
+          for (List<String> chunk : Lists.partition(tableNames, BATCH_READ_TABLE_CHUNK_SIZE)) {
+            for (TablePO tablePO :
+                ops.listPOsWithAggregates(mapper, firstIdent.namespace(), chunk)) {
+              tableEntities.add(
+                  POConverters.fromTableAndColumnPOs(
+                      tablePO, tablePO.requireColumnPOs(), firstIdent.namespace()));
+            }
+          }
+          return tableEntities;
         });
   }
 
