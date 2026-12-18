@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.security.Keys;
+import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.security.KeyPair;
 import java.security.Principal;
@@ -73,6 +74,58 @@ public class TestStaticSignKeyValidator {
     config.put("gravitino.authenticator.oauth.serverUri", "http://localhost:8080");
     config.put("gravitino.authenticator.oauth.tokenPath", "/oauth/token");
     return config;
+  }
+
+  @Test
+  void testAttributesRequireVerifiedIssuerAndSurviveForwarding() {
+    Map<String, String> properties = createBaseConfig();
+    properties.put("gravitino.authenticator.oauth.serviceAudience", serviceAudience);
+    properties.put(
+        "gravitino.authenticator.oauth.userAttributes", "country=country_code,number=number");
+    properties.put("gravitino.authenticator.oauth.requestAttributes", "client_id=azp");
+    assertThrows(
+        IllegalArgumentException.class, () -> validator.initialize(createConfig(properties)));
+    properties.put("gravitino.authenticator.oauth.authority", "trusted");
+    OAuth2TokenAuthenticator authenticator = new OAuth2TokenAuthenticator();
+    authenticator.initialize(createConfig(properties));
+    for (boolean grouped : new boolean[] {false, true}) {
+      String header =
+          "Bearer "
+              + Jwts.builder()
+                  .setSubject("alice")
+                  .setIssuer("trusted")
+                  .setAudience(serviceAudience)
+                  .setExpiration(Date.from(Instant.now().plusSeconds(600)))
+                  .claim("country_code", "CA")
+                  .claim("azp", "hr-portal")
+                  .claim("client_id", "other")
+                  .claim("number", 123)
+                  .claim("groups", grouped ? Arrays.asList("staff") : null)
+                  .signWith(hmacKey)
+                  .compact();
+      UserPrincipal principal =
+          (UserPrincipal) authenticator.authenticateToken(header.getBytes(StandardCharsets.UTF_8));
+      assertEquals(header, principal.getAccessToken().orElseThrow());
+      assertEquals(grouped ? 1 : 0, principal.getGroups().size());
+      assertEquals("CA", principal.userAttribute("country").orElseThrow());
+      assertEquals("hr-portal", principal.requestAttribute("client_id").orElseThrow());
+      assertTrue(principal.userAttribute("number").isEmpty());
+    }
+    validator.initialize(createConfig(properties));
+    for (String issuer : new String[] {"wrong", null, "trusted"}) {
+      String token =
+          Jwts.builder()
+              .setSubject("alice")
+              .setIssuer(issuer)
+              .setAudience(serviceAudience)
+              .setExpiration(
+                  "trusted".equals(issuer) ? null : Date.from(Instant.now().plusSeconds(600)))
+              .claim("country_code", "CA")
+              .signWith(hmacKey)
+              .compact();
+      assertThrows(
+          UnauthorizedException.class, () -> validator.validateToken(token, serviceAudience));
+    }
   }
 
   @Test

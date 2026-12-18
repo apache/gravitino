@@ -309,6 +309,22 @@ public class Configs {
           .booleanConf()
           .createWithDefault(true);
 
+  /** Maps read-restriction user attributes to verified OAuth claims. */
+  public static final ConfigEntry<String> OAUTH_USER_ATTRIBUTES =
+      new ConfigBuilder("gravitino.authenticator.oauth.userAttributes")
+          .doc("Comma-separated user attribute key=claim mappings for read restrictions.")
+          .version(ConfigConstants.VERSION_2_0_0)
+          .stringConf()
+          .createWithDefault("");
+
+  /** Maps read-restriction request attributes to verified OAuth claims. */
+  public static final ConfigEntry<String> OAUTH_REQUEST_ATTRIBUTES =
+      new ConfigBuilder("gravitino.authenticator.oauth.requestAttributes")
+          .doc("Request attribute mapping for read restrictions, for example client_id=azp.")
+          .version(ConfigConstants.VERSION_2_0_0)
+          .stringConf()
+          .createWithDefault("");
+
   public static final ConfigEntry<String> AUTHENTICATOR =
       new ConfigBuilder("gravitino.authenticator")
           .doc(

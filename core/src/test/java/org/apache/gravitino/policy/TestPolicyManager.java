@@ -116,6 +116,7 @@ import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.metalake.MetalakeDispatcher;
+import org.apache.gravitino.policy.sql.PolicyAttributeMappings;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.types.Types;
@@ -646,6 +647,57 @@ public class TestPolicyManager {
     Assertions.assertFalse(
         removeEx.getMessage().contains("%s"),
         "format args were not substituted: " + removeEx.getMessage());
+  }
+
+  @Test
+  void testAttributeAllowlistsApplyOnlyToPolicyContentWrites() {
+    Config config = new Config(false) {};
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, "country=country_code");
+    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, "client_id=azp");
+    PolicyManager configured =
+        new PolicyManager(idGenerator, entityStore, new PolicyAttributeMappings(config));
+    String name = "attributes_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyContent row =
+        PolicyContents.rowFilter(
+            "(country STRING) RETURNS BOOLEAN -> country = user_attribute('country')");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.createPolicy(
+                METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, row));
+    configured.createPolicy(METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, row);
+    Assertions.assertEquals(
+        row,
+        policyManager
+            .alterPolicy(METALAKE, name, PolicyChange.updateComment("still readable"))
+            .content());
+    for (String call :
+        new String[] {
+          "user_attribute('Country')",
+          "user_attribute('country_code')",
+          "user_attribute('client_id')",
+          "request_attribute('country')"
+        }) {
+      PolicyContent invalid =
+          PolicyContents.rowFilter(
+              "() RETURNS BOOLEAN -> CASE WHEN TRUE THEN TRUE ELSE " + call + " = 'x' END");
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              configured.alterPolicy(
+                  METALAKE, name, PolicyChange.updateContent("system_row_filter", invalid)));
+    }
+    Assertions.assertEquals(row, configured.getPolicy(METALAKE, name).content());
+    PolicyContent mask =
+        PolicyContents.columnMask(
+            "(value STRING) RETURNS STRING -> CASE WHEN request_attribute('client_id') = 'portal' THEN value ELSE NULL END");
+    configured.createPolicy(
+        METALAKE, name + "_mask", Policy.BuiltInType.COLUMN_MASK, null, true, mask);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.alterPolicy(
+                METALAKE, name + "_mask", PolicyChange.updateContent("system_column_mask", mask)));
   }
 
   @Test

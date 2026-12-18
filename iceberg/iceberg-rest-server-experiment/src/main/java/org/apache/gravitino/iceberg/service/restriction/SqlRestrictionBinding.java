@@ -35,6 +35,7 @@ import org.apache.gravitino.policy.sql.FunctionCall;
 import org.apache.gravitino.policy.sql.InputReference;
 import org.apache.gravitino.policy.sql.Literal;
 import org.apache.gravitino.policy.sql.LiteralType;
+import org.apache.gravitino.policy.sql.PolicyAttributeMappings;
 import org.apache.gravitino.policy.sql.SqlDefinition;
 import org.apache.gravitino.policy.sql.SqlExpression;
 import org.apache.gravitino.policy.sql.SqlFunction;
@@ -115,6 +116,22 @@ final class SqlRestrictionBinding {
     switch (call.function()) {
       case CURRENT_USER:
         return new Literal(LiteralType.STRING, context.user, SqlType.STRING);
+      case USER_ATTRIBUTE:
+      case REQUEST_ATTRIBUTE:
+        String key = ((Literal) call.arguments().get(0)).value();
+        Optional<String> value =
+            call.function() == SqlFunction.USER_ATTRIBUTE
+                ? context.delegate.userAttribute(key)
+                : context.delegate.requestAttribute(key);
+        return new Literal(
+            LiteralType.STRING,
+            value
+                .filter(PolicyAttributeMappings::isValidValue)
+                .orElseThrow(
+                    () ->
+                        new IllegalArgumentException(
+                            "Cannot resolve attribute for read restriction")),
+            SqlType.STRING);
       case IS_GROUP_MEMBER:
         return bool(context.group(((Literal) call.arguments().get(0)).value()));
       case YEAR:
