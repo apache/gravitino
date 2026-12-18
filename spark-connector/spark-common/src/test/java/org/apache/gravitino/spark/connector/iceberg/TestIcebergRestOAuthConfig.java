@@ -316,6 +316,71 @@ public class TestIcebergRestOAuthConfig {
     }
   }
 
+  @Test
+  void testPasswordGrantWithReuseFailsInsteadOfFallingBackToClientIdentity() {
+    SparkConf sparkConf = oauthSparkConf("https://identity.example.com", "oauth/token");
+    sparkConf.set(GravitinoSparkConfig.GRAVITINO_OAUTH2_GRANT_TYPE, "password");
+    sparkConf.set(GravitinoSparkConfig.GRAVITINO_OAUTH2_USERNAME, "usera");
+    sparkConf.set(GravitinoSparkConfig.GRAVITINO_OAUTH2_PASSWORD, "pass");
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> IcebergRestOAuthConfig.resolve(sparkConf, Collections.emptyMap()));
+
+    Assertions.assertTrue(exception.getMessage().contains("iceberg.reuseOAuth2"));
+    Assertions.assertTrue(exception.getMessage().contains("password"));
+  }
+
+  @Test
+  void testPasswordGrantIsAcceptedOnceReuseIsDisabled() {
+    SparkConf sparkConf = oauthSparkConf("https://identity.example.com", "oauth/token");
+    sparkConf.set(GravitinoSparkConfig.GRAVITINO_OAUTH2_GRANT_TYPE, "password");
+    sparkConf.set(GravitinoSparkConfig.GRAVITINO_ICEBERG_REUSE_OAUTH2, "false");
+
+    Map<String, String> result = IcebergRestOAuthConfig.resolve(sparkConf, Collections.emptyMap());
+
+    Assertions.assertTrue(result.isEmpty());
+  }
+
+  @Test
+  void testPasswordGrantIsAcceptedWithExplicitRestAuthentication() {
+    SparkConf sparkConf = oauthSparkConf("https://identity.example.com", "oauth/token");
+    sparkConf.set(GravitinoSparkConfig.GRAVITINO_OAUTH2_GRANT_TYPE, "password");
+    Map<String, String> explicit =
+        ImmutableMap.of("rest.auth.basic.username", "admin", "rest.auth.basic.password", "pwd");
+
+    Map<String, String> result = IcebergRestOAuthConfig.resolve(sparkConf, explicit);
+
+    Assertions.assertEquals(explicit, result);
+  }
+
+  @Test
+  void testPasswordGrantIsAcceptedWithExplicitLegacyOAuth2() {
+    SparkConf sparkConf = oauthSparkConf("https://identity.example.com", "oauth/token");
+    sparkConf.set(GravitinoSparkConfig.GRAVITINO_OAUTH2_GRANT_TYPE, "password");
+    Map<String, String> explicit =
+        ImmutableMap.of(
+            "credential",
+            "irc:secret",
+            "oauth2-server-uri",
+            "https://irc-identity.example.com/token");
+
+    Map<String, String> result = IcebergRestOAuthConfig.resolve(sparkConf, explicit);
+
+    Assertions.assertEquals("irc:secret", result.get(IcebergRestOAuthConfig.CREDENTIAL));
+  }
+
+  @Test
+  void testClientCredentialsGrantKeepsReusingOAuthConfig() {
+    SparkConf sparkConf = oauthSparkConf("https://identity.example.com", "oauth/token");
+    sparkConf.set(GravitinoSparkConfig.GRAVITINO_OAUTH2_GRANT_TYPE, "client_credentials");
+
+    Map<String, String> result = IcebergRestOAuthConfig.resolve(sparkConf, Collections.emptyMap());
+
+    Assertions.assertEquals("alice:secret", result.get(IcebergRestOAuthConfig.CREDENTIAL));
+  }
+
   private SparkConf basicSparkConf(String username, String password) {
     SparkConf sparkConf = new SparkConf(false);
     sparkConf.set(GravitinoSparkConfig.GRAVITINO_AUTH_TYPE, "basic");

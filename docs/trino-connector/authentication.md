@@ -88,9 +88,34 @@ gravitino.client.oauth2.scope=gravitino
 |--------------------------------------|-----------------------------------------------------------------|---------------|-----------------------------|
 | `gravitino.client.authType`          | Authentication type: `simple`, `basic`, `oauth2`, or `kerberos` | (none)        | Yes (to enable OAuth2)      |
 | `gravitino.client.oauth2.serverUri`  | OAuth2 server URI                                               | (none)        | Yes if authType is `oauth2` |
-| `gravitino.client.oauth2.credential` | OAuth2 credentials in format `client_id:client_secret`          | (none)        | Yes if authType is `oauth2` |
+| `gravitino.client.oauth2.credential` | OAuth2 client credential in format `client_secret` or `client_id:client_secret` | (none)        | Yes if authType is `oauth2` |
+| `gravitino.client.oauth2.grantType`  | OAuth2 grant type: `client_credentials` or `password`           | `client_credentials` | No                    |
+| `gravitino.client.oauth2.username`   | Username used by the `password` grant                           | (none)        | Yes for the `password` grant |
+| `gravitino.client.oauth2.password`   | Password used by the `password` grant                           | (none)        | Yes for the `password` grant |
 | `gravitino.client.oauth2.path`       | OAuth2 token endpoint path                                      | (none)        | Yes if authType is `oauth2` |
 | `gravitino.client.oauth2.scope`      | OAuth2 scope                                                    | (none)        | Yes if authType is `oauth2` |
+
+The default `client_credentials` grant makes the connector act as a service account, and the client
+secret may contain `:` because everything after the first `:` is the secret. Setting
+`gravitino.client.oauth2.grantType` to `password` instead requests the token on behalf of the given
+user. The grant type is selected by its own property rather than by the shape of the credential, so
+existing credentials keep their meaning and a client ID such as `password` is not reserved. The
+password is passed verbatim, so leading and trailing whitespace is significant.
+
+:::caution
+The `password` grant identifies one fixed user, not the person running the query. On a shared connector
+that sets `gravitino.client.oauth2.grantType=password`, every query is sent to Gravitino as
+`gravitino.client.oauth2.username` regardless of which Trino user submits it, so Gravitino-side
+per-user authorization and auditing do not reflect the actual submitter. To authorize each query as
+its own user, use [session credential forwarding](#session-credential-forwarding) with
+`gravitino.client.session.forwardUser=true` instead.
+:::
+
+The `password` grant only applies to the connector's Gravitino client. An Iceberg REST catalog
+derived from `gravitino.client.oauth2.*` is authenticated with the client credential only, so the
+connector fails at startup rather than letting that catalog run as the OAuth2 client. Set
+`gravitino.iceberg.rest-catalog.oauth2.credential`, or a bearer token with
+`gravitino.iceberg.rest-catalog.oauth2.token`, explicitly for such a catalog.
 
 ### Example: Connecting to OAuth-Protected Gravitino Server
 

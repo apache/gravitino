@@ -44,6 +44,8 @@ import org.mockserver.integration.ClientAndServer;
 import org.mockserver.matchers.Times;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
+import org.mockserver.model.Parameter;
+import org.mockserver.model.ParameterBody;
 
 @SuppressWarnings("JavaUtilDate")
 public class TestOAuth2TokenProvider {
@@ -153,6 +155,263 @@ public class TestOAuth2TokenProvider {
     Assertions.assertEquals(
         AuthConstants.AUTHORIZATION_BEARER_HEADER + accessToken,
         new String(provider.getTokenData(), StandardCharsets.UTF_8));
+  }
+
+  @Test
+  public void testAuthenticationPasswordGrant() throws Exception {
+    ObjectMapper objectMapper = ObjectMapperProvider.objectMapper();
+    String accessToken = "access-token";
+    OAuth2TokenResponse response =
+        new OAuth2TokenResponse(accessToken, "2", "bearer", 1, "test", null);
+    HttpResponse mockResponse =
+        HttpResponse.response()
+            .withStatusCode(HttpStatus.SC_OK)
+            .withBody(objectMapper.writeValueAsString(response));
+
+    mockServer.clear(HttpRequest.request().withMethod("POST").withPath("/oauth/token"));
+
+    // The resource owner password is configured separately from the client credential and is sent
+    // to the token endpoint verbatim, so it may contain ':' and leading or trailing whitespace.
+    mockServer
+        .when(
+            HttpRequest.request()
+                .withMethod("POST")
+                .withPath("/oauth/token")
+                .withBody(
+                    ParameterBody.params(
+                        Parameter.param("grant_type", "password"),
+                        Parameter.param("client_id", "client-id"),
+                        Parameter.param("client_secret", "client-secret"),
+                        Parameter.param("username", "usera"),
+                        Parameter.param("password", " pass:word "),
+                        Parameter.param("scope", "test"))),
+            // build() requests the token once, and getAccessToken() requests it again because
+            // "access-token" is not a JWT and therefore has no expiry.
+            Times.exactly(2))
+        .respond(mockResponse);
+
+    OAuth2TokenProvider provider =
+        DefaultOAuth2TokenProvider.builder()
+            .withUri(String.format("http://127.0.0.1:%d", PORT))
+            .withCredential("client-id:client-secret")
+            .withGrantType(OAuth2GrantType.PASSWORD)
+            .withUsername("usera")
+            .withPassword(" pass:word ")
+            .withPath("oauth/token")
+            .withScope("test")
+            .build();
+
+    Assertions.assertEquals(accessToken, provider.getAccessToken());
+  }
+
+  @Test
+  public void testAuthenticationPasswordGrantWithClientSecretBasic() throws Exception {
+    OAuth2TokenResponse response =
+        new OAuth2TokenResponse("access-token", "refresh-token", "bearer", 3600, "test", null);
+    String respJson = ObjectMapperProvider.objectMapper().writeValueAsString(response);
+
+    String basicAuth =
+        "Basic "
+            + Base64.getEncoder()
+                .encodeToString("client-id:client-secret".getBytes(StandardCharsets.UTF_8));
+
+    HttpRequest tokenRequest = HttpRequest.request().withMethod("POST").withPath("/oauth/token");
+    mockServer.clear(tokenRequest);
+
+    mockServer
+        .when(
+            HttpRequest.request()
+                .withMethod("POST")
+                .withPath("/oauth/token")
+                .withHeader("Authorization", basicAuth)
+                .withBody(
+                    ParameterBody.params(
+                        Parameter.param("grant_type", "password"),
+                        Parameter.param("username", "usera"),
+                        Parameter.param("password", "pass"),
+                        Parameter.param("scope", "test"))),
+            Times.exactly(2))
+        .respond(HttpResponse.response().withStatusCode(HttpStatus.SC_OK).withBody(respJson));
+
+    OAuth2TokenProvider provider =
+        DefaultOAuth2TokenProvider.builder()
+            .withUri(String.format("http://127.0.0.1:%d", PORT))
+            .withCredential("client-id:client-secret")
+            .withGrantType(OAuth2GrantType.PASSWORD)
+            .withUsername("usera")
+            .withPassword("pass")
+            .withPath("oauth/token")
+            .withScope("test")
+            .withClientAuthenticationMethod(OAuth2ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+            .build();
+
+    Assertions.assertEquals("access-token", provider.getAccessToken());
+
+    HttpRequest[] recordedRequests = mockServer.retrieveRecordedRequests(tokenRequest);
+    Assertions.assertEquals(2, recordedRequests.length);
+    for (HttpRequest recordedRequest : recordedRequests) {
+      Assertions.assertEquals(basicAuth, recordedRequest.getFirstHeader("Authorization"));
+      String requestBody = recordedRequest.getBodyAsString();
+      Assertions.assertFalse(requestBody.contains("client_id"));
+      Assertions.assertFalse(requestBody.contains("client_secret"));
+    }
+  }
+
+  @Test
+  public void testAuthenticationPasswordGrantWithEmptyClientId() throws Exception {
+    OAuth2TokenResponse response =
+        new OAuth2TokenResponse("access-token", "refresh-token", "bearer", 3600, "test", null);
+    String respJson = ObjectMapperProvider.objectMapper().writeValueAsString(response);
+
+    HttpRequest tokenRequest = HttpRequest.request().withMethod("POST").withPath("/oauth/token");
+    mockServer.clear(tokenRequest);
+
+    mockServer
+        .when(
+            HttpRequest.request()
+                .withMethod("POST")
+                .withPath("/oauth/token")
+                .withBody(
+                    ParameterBody.params(
+                        Parameter.param("grant_type", "password"),
+                        Parameter.param("client_secret", "client-secret"),
+                        Parameter.param("username", "usera"),
+                        Parameter.param("password", "pass"),
+                        Parameter.param("scope", "test"))),
+            Times.exactly(2))
+        .respond(HttpResponse.response().withStatusCode(HttpStatus.SC_OK).withBody(respJson));
+
+    OAuth2TokenProvider provider =
+        DefaultOAuth2TokenProvider.builder()
+            .withUri(String.format("http://127.0.0.1:%d", PORT))
+            .withCredential(":client-secret")
+            .withGrantType(OAuth2GrantType.PASSWORD)
+            .withUsername("usera")
+            .withPassword("pass")
+            .withPath("oauth/token")
+            .withScope("test")
+            .build();
+
+    Assertions.assertEquals("access-token", provider.getAccessToken());
+
+    HttpRequest[] recordedRequests = mockServer.retrieveRecordedRequests(tokenRequest);
+    Assertions.assertEquals(2, recordedRequests.length);
+    for (HttpRequest recordedRequest : recordedRequests) {
+      Assertions.assertFalse(recordedRequest.getBodyAsString().contains("client_id"));
+    }
+  }
+
+  @Test
+  public void testInvalidPasswordGrantOptions() {
+    // The username and password are mandatory for the password grant.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> passwordGrantBuilder("client-id:client-secret").build());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> passwordGrantBuilder("client-id:client-secret").withUsername("  ").build());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> passwordGrantBuilder("client-id:client-secret").withPassword("").build());
+    // An empty client secret is rejected rather than sent as an empty form value.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            passwordGrantBuilder("client-id:").withUsername("usera").withPassword("pass").build());
+  }
+
+  @Test
+  public void testRejectsUserCredentialsWithClientCredentialsGrant() {
+    // The resource owner is only meaningful for the password grant, and silently ignoring it would
+    // request a token for the wrong principal.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            baseBuilder().withCredential("client-id:client-secret").withUsername("usera").build());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> baseBuilder().withCredential("client-id:client-secret").withPassword("pass").build());
+  }
+
+  @Test
+  public void testLegacyCredentialWithColonInSecret() throws Exception {
+    // The whole remainder after the first ':' is the client secret, so a secret with two ':'
+    // keeps its meaning.
+    assertClientCredentialsRequest("client-id:se:cr:et", "client-id", "se:cr:et");
+  }
+
+  @Test
+  public void testLegacyCredentialWithReservedPrefixClientId() throws Exception {
+    // "password" used to be a valid client ID. The password grant is selected by the grant type
+    // option, so this credential still authenticates client ID "password" with the
+    // client_credentials grant instead of throwing during construction or silently switching the
+    // grant.
+    assertClientCredentialsRequest("password:secret", "password", "secret");
+  }
+
+  @Test
+  public void testLegacyCredentialWithFourParts() throws Exception {
+    // Four colon-separated parts are not resource owner credentials either: they are client ID
+    // "password" with a client secret that happens to contain ':'.
+    assertClientCredentialsRequest("password:a:b:c:d", "password", "a:b:c:d");
+  }
+
+  @Test
+  public void testGrantTypeFromValue() {
+    Assertions.assertEquals(
+        OAuth2GrantType.CLIENT_CREDENTIALS, OAuth2GrantType.fromValue("client_credentials"));
+    Assertions.assertEquals(OAuth2GrantType.PASSWORD, OAuth2GrantType.fromValue("PASSWORD"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> OAuth2GrantType.fromValue("authorization_code"));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> OAuth2GrantType.fromValue(""));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> OAuth2GrantType.fromValue(null));
+  }
+
+  private static DefaultOAuth2TokenProvider.Builder baseBuilder() {
+    return DefaultOAuth2TokenProvider.builder()
+        .withUri(String.format("http://127.0.0.1:%d", PORT))
+        .withPath("oauth/token")
+        .withScope("test");
+  }
+
+  private static DefaultOAuth2TokenProvider.Builder passwordGrantBuilder(String credential) {
+    return baseBuilder().withCredential(credential).withGrantType(OAuth2GrantType.PASSWORD);
+  }
+
+  private static void assertClientCredentialsRequest(
+      String credential, String expectedClientId, String expectedClientSecret) throws Exception {
+    OAuth2TokenResponse response =
+        new OAuth2TokenResponse("access-token", "refresh-token", "bearer", 3600, "test", null);
+    String respJson = ObjectMapperProvider.objectMapper().writeValueAsString(response);
+
+    HttpRequest tokenRequest = HttpRequest.request().withMethod("POST").withPath("/oauth/token");
+    mockServer.clear(tokenRequest);
+
+    // Credentials that were valid before the password grant was added must keep their meaning, so
+    // they must still be sent with the client_credentials grant and the legacy split.
+    mockServer
+        .when(
+            HttpRequest.request()
+                .withMethod("POST")
+                .withPath("/oauth/token")
+                .withBody(
+                    ParameterBody.params(
+                        Parameter.param("grant_type", "client_credentials"),
+                        Parameter.param("client_id", expectedClientId),
+                        Parameter.param("client_secret", expectedClientSecret),
+                        Parameter.param("scope", "test"))),
+            Times.exactly(2))
+        .respond(HttpResponse.response().withStatusCode(HttpStatus.SC_OK).withBody(respJson));
+
+    OAuth2TokenProvider provider =
+        DefaultOAuth2TokenProvider.builder()
+            .withUri(String.format("http://127.0.0.1:%d", PORT))
+            .withCredential(credential)
+            .withPath("oauth/token")
+            .withScope("test")
+            .build();
+
+    Assertions.assertEquals("access-token", provider.getAccessToken());
   }
 
   @Test

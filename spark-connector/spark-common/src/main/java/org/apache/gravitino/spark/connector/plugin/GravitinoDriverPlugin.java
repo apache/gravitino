@@ -52,6 +52,7 @@ import org.apache.gravitino.client.GravitinoClient;
 import org.apache.gravitino.client.GravitinoClient.ClientBuilder;
 import org.apache.gravitino.client.GravitinoClientConfiguration;
 import org.apache.gravitino.client.KerberosTokenProvider;
+import org.apache.gravitino.client.OAuth2GrantType;
 import org.apache.gravitino.spark.connector.GravitinoSparkConfig;
 import org.apache.gravitino.spark.connector.catalog.GravitinoCatalogManager;
 import org.apache.gravitino.spark.connector.catalog.SparkCatalogKind;
@@ -369,10 +370,17 @@ public class GravitinoDriverPlugin implements DriverPlugin {
           getRequiredConfig(sparkConf, GravitinoSparkConfig.GRAVITINO_OAUTH2_CREDENTIAL);
       String path = getRequiredConfig(sparkConf, GravitinoSparkConfig.GRAVITINO_OAUTH2_PATH);
       String scope = getRequiredConfig(sparkConf, GravitinoSparkConfig.GRAVITINO_OAUTH2_SCOPE);
+      String grantType =
+          sparkConf.get(
+              GravitinoSparkConfig.GRAVITINO_OAUTH2_GRANT_TYPE,
+              OAuth2GrantType.CLIENT_CREDENTIALS.value());
       DefaultOAuth2TokenProvider oAuth2TokenProvider =
           DefaultOAuth2TokenProvider.builder()
               .withUri(oAuthUri)
               .withCredential(credential)
+              .withGrantType(OAuth2GrantType.fromValue(grantType))
+              .withUsername(sparkConf.get(GravitinoSparkConfig.GRAVITINO_OAUTH2_USERNAME, null))
+              .withPassword(sparkConf.get(GravitinoSparkConfig.GRAVITINO_OAUTH2_PASSWORD, null))
               .withPath(path)
               .withScope(scope)
               .build();
