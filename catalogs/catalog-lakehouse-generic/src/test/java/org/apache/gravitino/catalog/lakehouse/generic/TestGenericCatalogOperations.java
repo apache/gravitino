@@ -83,6 +83,7 @@ import org.apache.gravitino.lance.common.utils.LanceConstants;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SchemaVersion;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.rel.Column;
@@ -1135,6 +1136,58 @@ public class TestGenericCatalogOperations {
   }
 
   @Test
+  public void testAStaleDropLeavesTheReplacementSchemaInPlace() {
+    EntityStore interceptingStore = failingSchemaDeleteStore();
+    GenericCatalogOperations catalogOps = schemaProviderOps(interceptingStore);
+    try {
+      NameIdentifier schemaIdent = createSchemaWithSchemaProvider(catalogOps, null);
+      // Another request drops the schema and creates one of the same name after this drop read
+      // the original but before it deletes.
+      beforeNextSchemaDelete(
+          interceptingStore,
+          schemaIdent,
+          () -> {
+            Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, false));
+            createSchemaWithSchemaProvider(schemaIdent, null);
+          });
+
+      Assertions.assertFalse(catalogOps.dropSchema(schemaIdent, false));
+
+      List<SchemaLocationContext> provisioned = FakeSchemaLocationProvider.provisioned();
+      long replacementId = provisioned.get(1).schemaId();
+      Assertions.assertTrue(catalogOps.schemaExists(schemaIdent));
+      Assertions.assertEquals(
+          replacementId,
+          StringIdentifier.fromProperties(catalogOps.loadSchema(schemaIdent).properties()).id());
+      // Only the other request's drop of the original is reported; the stale one sends nothing.
+      List<SchemaLocationContext> unprovisioned = FakeSchemaLocationProvider.unprovisioned();
+      Assertions.assertEquals(1, unprovisioned.size());
+      Assertions.assertEquals(provisioned.get(0).schemaId(), unprovisioned.get(0).schemaId());
+    } finally {
+      catalogOps.close();
+    }
+  }
+
+  @Test
+  public void testASchemaDroppedBetweenListingAndLoadingReturnsFalse() {
+    EntityStore interceptingStore = failingSchemaDeleteStore();
+    GenericCatalogOperations catalogOps = schemaProviderOps(interceptingStore);
+    try {
+      NameIdentifier schemaIdent = createSchemaWithSchemaProvider(catalogOps, null);
+      beforeNextSchemaRead(
+          interceptingStore,
+          schemaIdent,
+          () -> Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, false)));
+
+      Assertions.assertFalse(catalogOps.dropSchema(schemaIdent, false));
+      // Only the drop that removed it is reported.
+      Assertions.assertEquals(1, FakeSchemaLocationProvider.unprovisioned().size());
+    } finally {
+      catalogOps.close();
+    }
+  }
+
+  @Test
   public void testDroppingExternalTablesBeforeTheSchemaNotifiesTheSameWay() {
     NameIdentifier schemaIdent = createSchemaWithSchemaProvider(null);
     NameIdentifier tableIdent = createExternalTable(opsWithSchemaProvider, schemaIdent, "ext");
@@ -1256,14 +1309,56 @@ public class TestGenericCatalogOperations {
 
   /** Makes the next delete of the given schema through the given store fail. */
   private static void failNextSchemaDelete(EntityStore failingStore, NameIdentifier schemaIdent) {
+    beforeNextSchemaDelete(
+        failingStore,
+        schemaIdent,
+        () -> {
+          throw new IOException("Injected schema delete failure");
+        });
+  }
+
+  /** Runs the given action just before the next delete of the given schema reaches the store. */
+  private static void beforeNextSchemaDelete(
+      EntityStore interceptingStore, NameIdentifier schemaIdent, StoreAction action) {
     try {
-      Mockito.doThrow(new IOException("Injected schema delete failure"))
-          .doAnswer(invocation -> store.delete(schemaIdent, SCHEMA, invocation.getArgument(2)))
-          .when(failingStore)
-          .delete(Mockito.eq(schemaIdent), Mockito.eq(SCHEMA), Mockito.anyBoolean());
+      Mockito.doAnswer(
+              invocation -> {
+                action.run();
+                return store.deleteSchemaAndGet(
+                    schemaIdent, invocation.getArgument(1), invocation.getArgument(2));
+              })
+          .doAnswer(
+              invocation ->
+                  store.deleteSchemaAndGet(
+                      schemaIdent, invocation.getArgument(1), invocation.getArgument(2)))
+          .when(interceptingStore)
+          .deleteSchemaAndGet(Mockito.eq(schemaIdent), Mockito.anyBoolean(), Mockito.any());
     } catch (IOException e) {
       throw new RuntimeException(e);
     }
+  }
+
+  /** Runs the given action just before the next read of the given schema reaches the store. */
+  private static void beforeNextSchemaRead(
+      EntityStore interceptingStore, NameIdentifier schemaIdent, StoreAction action) {
+    try {
+      Mockito.doAnswer(
+              invocation -> {
+                action.run();
+                return store.get(schemaIdent, SCHEMA, SchemaEntity.class);
+              })
+          .doAnswer(invocation -> store.get(schemaIdent, SCHEMA, SchemaEntity.class))
+          .when(interceptingStore)
+          .get(Mockito.eq(schemaIdent), Mockito.eq(SCHEMA), Mockito.eq(SchemaEntity.class));
+    } catch (IOException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  /** A store interaction injected by a test, which may throw like the store itself. */
+  @FunctionalInterface
+  private interface StoreAction {
+    void run() throws IOException;
   }
 
   private static GenericCatalogOperations schemaProviderOps(EntityStore entityStore) {
