@@ -56,6 +56,9 @@ import org.apache.spark.sql.RowFactory;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.connector.expressions.Expression;
+import org.apache.spark.sql.connector.expressions.Expressions;
+import org.apache.spark.sql.connector.expressions.filter.Predicate;
 import org.apache.spark.sql.connector.read.Scan;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
 import org.apache.spark.sql.execution.datasources.v2.V1ScanWrapper;
@@ -288,9 +291,8 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
   }
 
   @Test
-  void testGovernedQueriesWithPartitionedRead() throws Exception {
+  void testGovernedAggregationsWithPartitionedRead() throws Exception {
     String view = "doris_query_contract";
-    String singlePartitionView = "doris_query_contract_single_partition";
     try {
       createQueryTable();
       Dataset<Row> partitioned = readQueryTable(true);
@@ -333,13 +335,24 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
         }
       }
       Assertions.assertEquals(0, defaultAverage.head().getDecimal(0).compareTo(expectedAverage));
+    } finally {
+      getSparkSession().catalog().dropTempView(view);
+      executeJdbcSql("DROP TABLE IF EXISTS " + dorisTable(QUERY_TABLE_NAME));
+    }
+  }
+
+  @Test
+  void testGovernedPaginationWithPartitionedRead() throws Exception {
+    String view = "doris_query_contract";
+    String singlePartitionView = "doris_query_contract_single_partition";
+    try {
+      createQueryTable();
+      Dataset<Row> partitioned = readQueryTable(true);
+      Assertions.assertEquals(3, jdbcScan(partitioned).relation().parts().length);
+      partitioned.createOrReplaceTempView(view);
+
       Assertions.assertEquals(
           2, getSparkSession().sql("SELECT id FROM " + view + " LIMIT 2").collectAsList().size());
-      Assertions.assertEquals(
-          List.of(RowFactory.create(5), RowFactory.create(6)),
-          getSparkSession()
-              .sql("SELECT id FROM " + view + " WHERE partition_key > 50 ORDER BY id")
-              .collectAsList());
       Assertions.assertEquals(
           List.of(RowFactory.create(6), RowFactory.create(5)),
           getSparkSession()
@@ -358,6 +371,41 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
           getSparkSession()
               .sql("SELECT id FROM " + singlePartitionView + " ORDER BY id LIMIT 2 OFFSET 2")
               .collectAsList());
+      Assertions.assertTrue(
+          getSparkSession()
+              .sql("SELECT id FROM " + view + " ORDER BY id LIMIT 2 OFFSET 20")
+              .collectAsList()
+              .isEmpty());
+    } finally {
+      getSparkSession().catalog().dropTempView(view);
+      getSparkSession().catalog().dropTempView(singlePartitionView);
+      executeJdbcSql("DROP TABLE IF EXISTS " + dorisTable(QUERY_TABLE_NAME));
+    }
+  }
+
+  @Test
+  void testGovernedFiltersWithPartitionedRead() throws Exception {
+    String view = "doris_query_contract";
+    String singlePartitionView = "doris_query_contract_single_partition";
+    try {
+      createQueryTable();
+      Dataset<Row> partitioned = readQueryTable(true);
+      Assertions.assertEquals(3, jdbcScan(partitioned).relation().parts().length);
+      partitioned.createOrReplaceTempView(view);
+      Dataset<Row> singlePartition = readQueryTable(false);
+      Assertions.assertEquals(1, jdbcScan(singlePartition).relation().parts().length);
+      singlePartition.createOrReplaceTempView(singlePartitionView);
+
+      Dataset<Row> numericFilter =
+          getSparkSession().sql("SELECT id FROM " + view + " WHERE partition_key > 50 ORDER BY id");
+      Predicate expectedPredicate =
+          new Predicate(
+              ">", new Expression[] {Expressions.column("partition_key"), Expressions.literal(50)});
+      Assertions.assertTrue(
+          Arrays.asList(jdbcScan(numericFilter).pushedPredicates()).contains(expectedPredicate),
+          "Expected JDBC to push down partition_key > 50");
+      Assertions.assertEquals(
+          List.of(RowFactory.create(5), RowFactory.create(6)), numericFilter.collectAsList());
       Dataset<Row> residualBeforeLimit =
           getSparkSession()
               .sql("SELECT id FROM " + singlePartitionView + " WHERE id > 3 ORDER BY id LIMIT 1");
@@ -365,11 +413,6 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
       Assertions.assertTrue(
           residualBeforeLimit.queryExecution().optimizedPlan().toString().contains("Filter"));
       Assertions.assertEquals(List.of(RowFactory.create(4)), residualBeforeLimit.collectAsList());
-      Assertions.assertTrue(
-          getSparkSession()
-              .sql("SELECT id FROM " + view + " ORDER BY id LIMIT 2 OFFSET 20")
-              .collectAsList()
-              .isEmpty());
       Dataset<Row> filtered =
           getSparkSession()
               .sql("SELECT id FROM " + view + " WHERE label = 'a' ORDER BY id LIMIT 1");
