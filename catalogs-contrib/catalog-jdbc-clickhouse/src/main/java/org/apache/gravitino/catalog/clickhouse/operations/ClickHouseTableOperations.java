@@ -800,7 +800,8 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
       JdbcConnectorUtils.executeUpdate(
           connection,
           generateRenameTableSql(
-              oldTableName, newTableName, metadata.hasClusterMetadata(), metadata.clusterName()));
+              oldTableName, newTableName, metadata.hasClusterMetadata(), metadata.clusterName()),
+          ddlStatementTimeoutSeconds);
       LOG.info(
           "Renamed table {}/{} to {}/{}", databaseName, oldTableName, databaseName, newTableName);
     } catch (final SQLException se) {
@@ -1161,7 +1162,8 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
     LOG.info("Attempting to delete table {} from database {}", tableName, databaseName);
     try (Connection connection = getConnection(databaseName)) {
       Map<String, String> props = getTableProperties(connection, tableName);
-      JdbcConnectorUtils.executeUpdate(connection, generateDropTableSql(tableName, props));
+      JdbcConnectorUtils.executeUpdate(
+          connection, generateDropTableSql(tableName, props), ddlStatementTimeoutSeconds);
       LOG.info("Deleted table {} from database {}", tableName, databaseName);
     } catch (final SQLException se) {
       throw this.exceptionMapper.toGravitinoException(se);
