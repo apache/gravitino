@@ -22,6 +22,7 @@ import static org.apache.gravitino.dto.util.DTOConverters.toDTO;
 import static org.apache.gravitino.dto.util.DTOConverters.toFunctionArg;
 
 import com.google.common.base.Preconditions;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -42,6 +43,7 @@ import org.apache.gravitino.dto.function.FunctionColumnDTO;
 import org.apache.gravitino.dto.function.FunctionDefinitionDTO;
 import org.apache.gravitino.dto.function.FunctionImplDTO;
 import org.apache.gravitino.dto.function.FunctionParamDTO;
+import org.apache.gravitino.dto.glossary.TermLinkDTO;
 import org.apache.gravitino.dto.job.JobTemplateDTO;
 import org.apache.gravitino.dto.job.ShellJobTemplateDTO;
 import org.apache.gravitino.dto.job.ShellTemplateUpdateDTO;
@@ -61,6 +63,7 @@ import org.apache.gravitino.dto.requests.SchemaUpdateRequest;
 import org.apache.gravitino.dto.requests.SemanticModelUpdateRequest;
 import org.apache.gravitino.dto.requests.TableUpdateRequest;
 import org.apache.gravitino.dto.requests.TagUpdateRequest;
+import org.apache.gravitino.dto.requests.TermUpdateRequest;
 import org.apache.gravitino.dto.requests.TopicUpdateRequest;
 import org.apache.gravitino.dto.semantic.SemanticModelDefinitionDTO;
 import org.apache.gravitino.file.FilesetChange;
@@ -68,6 +71,8 @@ import org.apache.gravitino.function.FunctionChange;
 import org.apache.gravitino.function.FunctionColumn;
 import org.apache.gravitino.function.FunctionDefinition;
 import org.apache.gravitino.function.FunctionParam;
+import org.apache.gravitino.glossary.TermChange;
+import org.apache.gravitino.glossary.TermLink;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.job.JobTemplateChange;
 import org.apache.gravitino.job.ShellJobTemplate;
@@ -715,6 +720,85 @@ class DTOConverters {
     } else {
       throw new IllegalArgumentException(
           "Unknown Semantic Model change type: " + change.getClass().getSimpleName());
+    }
+  }
+
+  static TermUpdateRequest toTermUpdateRequest(TermChange change) {
+    if (change == null) {
+      throw new IllegalArgumentException("Term change must not be null");
+    }
+
+    if (change instanceof TermChange.RenameTerm) {
+      return new TermUpdateRequest.Rename(((TermChange.RenameTerm) change).getNewName());
+
+    } else if (change instanceof TermChange.UpdateDefinition) {
+      return new TermUpdateRequest.UpdateDefinition(
+          ((TermChange.UpdateDefinition) change).getNewDefinition());
+
+    } else if (change instanceof TermChange.SetStatus) {
+      return new TermUpdateRequest.SetStatus(((TermChange.SetStatus) change).getNewStatus().name());
+
+    } else if (change instanceof TermChange.AddSynonym) {
+      return new TermUpdateRequest.AddSynonym(((TermChange.AddSynonym) change).getSynonym());
+
+    } else if (change instanceof TermChange.RemoveSynonym) {
+      return new TermUpdateRequest.RemoveSynonym(((TermChange.RemoveSynonym) change).getSynonym());
+
+    } else if (change instanceof TermChange.AddDomain) {
+      return new TermUpdateRequest.AddDomain(((TermChange.AddDomain) change).getDomain());
+
+    } else if (change instanceof TermChange.RemoveDomain) {
+      return new TermUpdateRequest.RemoveDomain(((TermChange.RemoveDomain) change).getDomain());
+
+    } else if (change instanceof TermChange.AddContains) {
+      return new TermUpdateRequest.AddContains(((TermChange.AddContains) change).getContained());
+
+    } else if (change instanceof TermChange.RemoveContains) {
+      return new TermUpdateRequest.RemoveContains(
+          ((TermChange.RemoveContains) change).getContained());
+
+    } else if (change instanceof TermChange.SetReplacement) {
+      return new TermUpdateRequest.SetReplacement(
+          ((TermChange.SetReplacement) change).getReplacement());
+
+    } else if (change instanceof TermChange.ClearReplacement) {
+      return new TermUpdateRequest.ClearReplacement(
+          ((TermChange.ClearReplacement) change).getReplacement());
+
+    } else if (change instanceof TermChange.AddBroader) {
+      return new TermUpdateRequest.AddBroader(((TermChange.AddBroader) change).getBroader());
+
+    } else if (change instanceof TermChange.RemoveBroader) {
+      return new TermUpdateRequest.RemoveBroader(((TermChange.RemoveBroader) change).getBroader());
+
+    } else if (change instanceof TermChange.AddRelated) {
+      return new TermUpdateRequest.AddRelated(((TermChange.AddRelated) change).getRelated());
+
+    } else if (change instanceof TermChange.RemoveRelated) {
+      return new TermUpdateRequest.RemoveRelated(((TermChange.RemoveRelated) change).getRelated());
+
+    } else if (change instanceof TermChange.UpdateLinks) {
+      TermLink[] links = ((TermChange.UpdateLinks) change).getLinks();
+      TermLinkDTO[] linkDTOs =
+          Arrays.stream(links)
+              .map(link -> new TermLinkDTO(link.label(), link.url()))
+              .toArray(TermLinkDTO[]::new);
+      return new TermUpdateRequest.UpdateLinks(linkDTOs);
+
+    } else if (change instanceof TermChange.SetSourceRef) {
+      return new TermUpdateRequest.SetSourceRef(((TermChange.SetSourceRef) change).getSourceRef());
+
+    } else if (change instanceof TermChange.SetProperty) {
+      TermChange.SetProperty setProperty = (TermChange.SetProperty) change;
+      return new TermUpdateRequest.SetProperty(setProperty.getProperty(), setProperty.getValue());
+
+    } else if (change instanceof TermChange.RemoveProperty) {
+      return new TermUpdateRequest.RemoveProperty(
+          ((TermChange.RemoveProperty) change).getProperty());
+
+    } else {
+      throw new IllegalArgumentException(
+          "Unknown term change type: " + change.getClass().getSimpleName());
     }
   }
 

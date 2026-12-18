@@ -30,6 +30,7 @@ import org.apache.gravitino.domain.SupportsDomains;
 import org.apache.gravitino.dto.rel.ViewDTO;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.View;
@@ -48,6 +49,7 @@ class GenericView implements View, SupportsTags, SupportsDomains, SupportsSecret
   private final MetadataObjectDomainOperations objectDomainOperations;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
   private final MetadataObjectSemanticModelOperations objectSemanticModelOperations;
   private final MetadataObjectSecretOperations objectSecretOperations;
 
@@ -60,6 +62,8 @@ class GenericView implements View, SupportsTags, SupportsDomains, SupportsSecret
         new MetadataObjectSemanticModelOperations(viewNs.level(0), viewObject, restClient);
     this.objectTagOperations =
         new MetadataObjectTagOperations(viewNs.level(0), viewObject, restClient);
+    this.objectTermOperations =
+        new MetadataObjectTermOperations(viewNs.level(0), viewObject, restClient);
     this.objectDomainOperations =
         new MetadataObjectDomainOperations(viewNs.level(0), viewObject, restClient);
     this.objectSecretOperations =
@@ -132,6 +136,12 @@ class GenericView implements View, SupportsTags, SupportsDomains, SupportsSecret
   @Override
   public SupportsTags supportsTags() {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() {
+    return objectTermOperations;
   }
 
   @Override

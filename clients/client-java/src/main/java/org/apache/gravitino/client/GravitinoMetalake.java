@@ -120,6 +120,7 @@ import org.apache.gravitino.exceptions.IllegalPrivilegeException;
 import org.apache.gravitino.exceptions.IllegalRoleException;
 import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.JobTemplateAlreadyExistsException;
+import org.apache.gravitino.exceptions.LookupTooBroadException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchGroupException;
 import org.apache.gravitino.exceptions.NoSuchJobException;
@@ -129,13 +130,20 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.NoSuchRoleException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.exceptions.RoleAlreadyExistsException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
+import org.apache.gravitino.exceptions.TermAlreadyExistsException;
+import org.apache.gravitino.exceptions.TermVersionConflictException;
 import org.apache.gravitino.exceptions.UserAlreadyExistsException;
+import org.apache.gravitino.glossary.GlossaryOperations;
+import org.apache.gravitino.glossary.GlossaryTerm;
+import org.apache.gravitino.glossary.TermChange;
+import org.apache.gravitino.glossary.TermSpec;
 import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.job.JobTemplateChange;
@@ -175,7 +183,8 @@ public class GravitinoMetalake extends MetalakeDTO
         SupportsJobs,
         PolicyOperations,
         SupportsSecrets,
-        SupportsOntologies {
+        SupportsOntologies,
+        GlossaryOperations {
   private static final String API_METALAKES_CATALOGS_PATH = "api/metalakes/%s/catalogs/%s";
   private static final String API_PERMISSION_PATH = "api/metalakes/%s/permissions/%s";
   private static final String API_METALAKES_USERS_PATH = "api/metalakes/%s/users/%s";
@@ -191,6 +200,7 @@ public class GravitinoMetalake extends MetalakeDTO
 
   private final RESTClient restClient;
   private final SupportsOntologies ontologyOperations;
+  private final GlossaryOperations glossaryOperations;
   private final KnowledgeBaseArticleOperations articleOperations;
   private final MetadataObjectRoleOperations metadataObjectRoleOperations;
   private final MetadataObjectSecretOperations metadataObjectSecretOperations;
@@ -205,6 +215,7 @@ public class GravitinoMetalake extends MetalakeDTO
     super(name, comment, properties, auditDTO, owner);
     this.restClient = restClient;
     this.ontologyOperations = new OntologyClientOperations(restClient, name);
+    this.glossaryOperations = new GlossaryClientOperations(restClient, name);
     this.articleOperations = new ArticleOperations(name, restClient);
     MetadataObject metalakeObject = MetadataObjects.of(null, name, MetadataObject.Type.METALAKE);
     this.metadataObjectRoleOperations =
@@ -257,6 +268,87 @@ public class GravitinoMetalake extends MetalakeDTO
   @Override
   public boolean dropOntology(String name) {
     return ontologyOperations.dropOntology(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm[] listTermRelations(
+      String name, RelationDirection direction, @Nullable GlossaryTerm.Status status) {
+    return glossaryOperations.listTermRelations(name, direction, status);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public String[] listTerms() throws NoSuchMetalakeException {
+    return glossaryOperations.listTerms();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm[] listTermsInfo() throws NoSuchMetalakeException {
+    return glossaryOperations.listTermsInfo();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm getTerm(String name) throws NoSuchTermException {
+    return glossaryOperations.getTerm(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm createTerm(TermSpec spec)
+      throws TermAlreadyExistsException, NoSuchTermException, NotFoundException, ForbiddenException,
+          IllegalArgumentException {
+    return glossaryOperations.createTerm(spec);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm alterTerm(String name, TermChange... changes)
+      throws NoSuchTermException, TermAlreadyExistsException, NotFoundException, ForbiddenException,
+          IllegalArgumentException {
+    return glossaryOperations.alterTerm(name, changes);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm alterTerm(String name, String expectedRevision, TermChange... changes)
+      throws NoSuchTermException, TermAlreadyExistsException, NotFoundException, ForbiddenException,
+          IllegalArgumentException, TermVersionConflictException {
+    return glossaryOperations.alterTerm(name, expectedRevision, changes);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean dropTerm(String name) throws ForbiddenException {
+    return glossaryOperations.dropTerm(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm[] matchTerms(String[] words, @Nullable String domain)
+      throws NotFoundException, IllegalArgumentException, LookupTooBroadException {
+    return glossaryOperations.matchTerms(words, domain);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm[] matchTerms(String[] words, @Nullable String domain, boolean includeBindings)
+      throws NotFoundException, IllegalArgumentException, LookupTooBroadException {
+    return glossaryOperations.matchTerms(words, domain, includeBindings);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public long[] listTermRevisions(String name, @Nullable Long beforeRevisionId, int limit) {
+    return glossaryOperations.listTermRevisions(name, beforeRevisionId, limit);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GlossaryTerm getTermRevision(String name, long revisionId) {
+    return glossaryOperations.getTermRevision(name, revisionId);
   }
 
   /** {@inheritDoc} */

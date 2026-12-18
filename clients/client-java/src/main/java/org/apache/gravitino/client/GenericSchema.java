@@ -27,6 +27,7 @@ import org.apache.gravitino.Schema;
 import org.apache.gravitino.authorization.SupportsRoles;
 import org.apache.gravitino.dto.SchemaDTO;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyList;
 import org.apache.gravitino.policy.SupportsPolicies;
@@ -43,6 +44,7 @@ class GenericSchema
   private final SchemaDTO schemaDTO;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
   private final MetadataObjectRoleOperations objectRoleOperations;
   private final MetadataObjectPolicyOperations objectPolicyOperations;
   private final MetadataObjectSecretOperations objectSecretOperations;
@@ -52,6 +54,8 @@ class GenericSchema
     MetadataObject schemaObject =
         MetadataObjects.of(Arrays.asList(catalog, schemaDTO.name()), MetadataObject.Type.SCHEMA);
     this.objectTagOperations = new MetadataObjectTagOperations(metalake, schemaObject, restClient);
+    this.objectTermOperations =
+        new MetadataObjectTermOperations(metalake, schemaObject, restClient);
     this.objectRoleOperations =
         new MetadataObjectRoleOperations(metalake, schemaObject, restClient);
     this.objectPolicyOperations =
@@ -63,6 +67,12 @@ class GenericSchema
   @Override
   public SupportsTags supportsTags() {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() {
+    return objectTermOperations;
   }
 
   @Override
