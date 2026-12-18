@@ -68,6 +68,7 @@ jobs:
         id: lanceRayMatrixTest
         run: |
           ./gradlew :clients:client-python:lanceRayMatrixTest \
+            -PpythonVersion=3.12 \
             -PlanceRayVersions="${LANCE_RAY_VERSIONS}" \
             -PskipDockerTests=true \
             -PskipWeb=true
