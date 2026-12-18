@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Predicate;
 import org.apache.gravitino.config.ConfigEntry;
+import org.apache.gravitino.config.JceksResolver;
 import org.apache.gravitino.utils.MapUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -128,7 +129,12 @@ public abstract class Config {
    *     not found.
    */
   public String getRawString(String key) {
-    return configMap.get(key);
+    String value = configMap.get(key);
+    if (value == null) {
+      // absent key -> use key name as alias in the credential store.
+      value = JceksResolver.resolveMissingKey(key, configMap);
+    }
+    return value;
   }
 
   /**
@@ -141,7 +147,14 @@ public abstract class Config {
    *     default value if the key is not found.
    */
   public String getRawString(String key, String defaultValue) {
-    return configMap.getOrDefault(key, defaultValue);
+    String value = configMap.get(key);
+    if (value == null) {
+      value = JceksResolver.resolveMissingKey(key, configMap);
+    }
+    if (value == null) {
+      value = defaultValue;
+    }
+    return value;
   }
 
   /**
