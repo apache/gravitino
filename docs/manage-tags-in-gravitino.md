@@ -271,6 +271,10 @@ tag = client.alter_tag(
 
 ### Delete a Tag
 
+If a row filter or column mask references the tag, deletion returns HTTP 409
+(`InUseException`). This also applies to disabled policies. A user with permission to
+remove the policy associations must unbind them before you can delete the tag.
+
 Deleting a tag also removes it from every object it was attached to.
 
 <Tabs groupId='language' queryString>

@@ -239,6 +239,7 @@ class TestCodeMappingErrorHandler(unittest.TestCase):
                     "PolicyAlreadyAssociatedException",
                     PolicyAlreadyAssociatedException,
                 ),
+                (ErrorConstants.IN_USE_CODE, "InUseException", InUseException),
                 (
                     ErrorConstants.NOT_IN_USE_CODE,
                     "AnyType",

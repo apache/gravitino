@@ -21,6 +21,7 @@ package org.apache.gravitino.tag;
 
 import java.util.Map;
 import org.apache.gravitino.annotation.Evolving;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.PolicyAlreadyAssociatedException;
@@ -117,6 +118,7 @@ public interface TagOperations {
    *
    * @param name The name of the tag.
    * @return True if the tag is deleted, false if the tag does not exist.
+   * @throws InUseException If a row filter or column mask is bound to the tag, even if disabled.
    */
   boolean deleteTag(String name);
 

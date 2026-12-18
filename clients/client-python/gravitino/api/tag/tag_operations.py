@@ -137,6 +137,7 @@ class TagOperations(ABC):
             bool: True if the tag was deleted, False otherwise.
 
         Raises:
+            InUseException: If a row filter or column mask is bound to the tag.
             NoSuchTagException: If the tag does not exist.
             NoSuchMetalakeException: If the metalake does not exist.
         """

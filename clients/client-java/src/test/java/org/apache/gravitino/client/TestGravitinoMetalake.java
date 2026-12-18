@@ -70,6 +70,7 @@ import org.apache.gravitino.dto.responses.TagResponse;
 import org.apache.gravitino.dto.tag.TagDTO;
 import org.apache.gravitino.dto.tag.TagForPolicyAssociationDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
@@ -788,6 +789,11 @@ public class TestGravitinoMetalake extends TestBase {
         Assertions.assertThrows(
             NoSuchMetalakeException.class, () -> gravitinoClient.deleteTag(tagName));
     Assertions.assertTrue(ex.getMessage().contains("mock error"));
+
+    ErrorResponse inUse =
+        ErrorResponse.inUse(InUseException.class.getSimpleName(), "Tag is in use", null);
+    buildMockResource(Method.DELETE, path, null, inUse, HttpStatus.SC_CONFLICT);
+    Assertions.assertThrows(InUseException.class, () -> gravitinoClient.deleteTag(tagName));
 
     // Test internal error
     ErrorResponse errorResp = ErrorResponse.internalError("mock error");

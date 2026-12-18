@@ -23,6 +23,7 @@ import org.apache.gravitino.storage.relational.po.PolicyTagRelPO;
 import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.SelectProvider;
 import org.apache.ibatis.annotations.UpdateProvider;
 
@@ -52,6 +53,20 @@ public interface PolicyTagRelMapper {
   @SelectProvider(type = PolicyTagRelSQLProviderFactory.class, method = "listByPolicyNames")
   List<PolicyTagRelPO> listByPolicyNames(
       @Param("metalakeName") String metalakeName, @Param("policyNames") List<String> policyNames);
+
+  /** Checks for live read restriction bindings, including those of disabled policies. */
+  @Select(
+      "SELECT EXISTS (SELECT 1 FROM "
+          + POLICY_TAG_RELATION_TABLE_NAME
+          + " ptr JOIN "
+          + PolicyMetaMapper.POLICY_META_TABLE_NAME
+          + " pm ON pm.policy_id = ptr.policy_id"
+          + " WHERE ptr.tag_id = #{tagId} AND ptr.deleted_at = 0 AND pm.deleted_at = 0"
+          + " AND pm.policy_type IN (#{rowFilter}, #{columnMask}))")
+  boolean hasReadRestriction(
+      @Param("tagId") long tagId,
+      @Param("rowFilter") String rowFilter,
+      @Param("columnMask") String columnMask);
 
   /**
    * Gets one active relation by policy ID and tag ID.

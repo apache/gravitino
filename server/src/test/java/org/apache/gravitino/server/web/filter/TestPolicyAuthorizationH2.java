@@ -67,6 +67,7 @@ import org.apache.gravitino.dto.requests.PolicyTagAddRequest;
 import org.apache.gravitino.dto.requests.PolicyUpdateRequest;
 import org.apache.gravitino.dto.requests.PolicyUpdatesRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
+import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
@@ -101,6 +102,58 @@ import org.mockito.stubbing.Answer;
 /** Verifies denied policy changes against persisted H2 metadata. */
 @Tag("server-policy-h2-test")
 public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
+  @TestTemplate
+  void testDeleteTagBoundToDisabledRowFilter() throws Throwable {
+    String metalake = "policy_auth_h2";
+    createAndInsertMakeLake(metalake);
+    createAndInsertTagEntity("visible", "", metalake);
+    RelationalEntityStore store = newStore();
+    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
+    putPolicy(
+        store,
+        metalake,
+        "private_filter",
+        Policy.BuiltInType.ROW_FILTER,
+        PolicyContents.rowFilter("(col_1 INTEGER) RETURNS BOOLEAN -> col_1 = 1"));
+
+    try (EnvOverride overrides = new EnvOverride();
+        MockedSecurity security = new MockedSecurity(new UserPrincipal("tester"))) {
+      overrides
+          .setPolicyAndTagDispatchers(new PolicyManager(RandomIdGenerator.INSTANCE, store), tags)
+          .set("eventBus", mock(EventBus.class));
+      tags.addPolicyForTag(metalake, "visible", "private_filter", AllValuesSelector.get());
+      TagOperations operations = withHttpRequest(new TagOperations(tags));
+      GravitinoAuthorizer authorizer = security.mockAuthorizer(MetadataObject.Type.TAG);
+      Method method = TagOperations.class.getMethod("deleteTag", String.class, String.class);
+      MethodInvocation delete =
+          invocation(
+              method,
+              new Object[] {metalake, "visible"},
+              ignored -> operations.deleteTag(metalake, "visible"));
+      Response response = intercept(method, delete);
+      assertEquals(409, response.getStatus());
+      ErrorResponse error = (ErrorResponse) response.getEntity();
+      assertEquals("InUseException", error.getType());
+      assertTrue(error.getMessage().contains("Unbind"));
+      assertFalse(error.getMessage().contains("private_filter"));
+
+      Method unbindMethod = removePolicyFromTagMethod();
+      MethodInvocation unbind =
+          invocation(
+              unbindMethod,
+              new Object[] {metalake, "visible", "private_filter"},
+              ignored -> operations.removePolicyFromTag(metalake, "visible", "private_filter"));
+      assertEquals(403, intercept(unbindMethod, unbind).getStatus());
+      assertEquals(409, intercept(method, delete).getStatus());
+
+      doReturn(true).when(authorizer).isOwner(any(), any(), any(), any());
+      assertEquals(200, intercept(unbindMethod, unbind).getStatus());
+      assertEquals(200, intercept(method, delete).getStatus());
+      assertFalse(
+          store.exists(NameIdentifierUtil.ofTag(metalake, "visible"), Entity.EntityType.TAG));
+    }
+  }
+
   @TestTemplate
   void testDeniedMixedUpdatePreservesStoredPolicyAndBindings() throws Throwable {
     String metalake = "policy_auth_h2";
