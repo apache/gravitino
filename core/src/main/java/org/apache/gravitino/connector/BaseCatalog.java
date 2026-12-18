@@ -293,7 +293,11 @@ public abstract class BaseCatalog<T extends BaseCatalog>
    * @throws IllegalArgumentException if a credential provider cannot be vended by this catalog
    */
   public void validateCredentialProviders(@Nullable Map<String, String> properties) {
-    if (properties == null || supportsPathBasedCredentials()) {
+    if (properties == null) {
+      return;
+    }
+    rejectGcsImpersonation(properties);
+    if (supportsPathBasedCredentials()) {
       return;
     }
     List<String> unsupportedProviders =
@@ -311,6 +315,24 @@ public abstract class BaseCatalog<T extends BaseCatalog>
             + " path-based credentials",
         unsupportedProviders,
         provider());
+  }
+
+  /**
+   * Rejects catalog-controlled impersonation before a provider can use the server's credentials.
+   *
+   * @param properties the catalog properties, including any expanded bypass properties
+   * @throws IllegalArgumentException if a catalog specifies a GCS impersonation target
+   */
+  public static void rejectGcsImpersonation(Map<String, String> properties) {
+    String targetKey = GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT;
+    // Config.loadFromMap trims keys before the credential generator sees them.
+    for (String key : properties.keySet()) {
+      String normalized = key.trim();
+      Preconditions.checkArgument(
+          !targetKey.equals(normalized) && !(CATALOG_BYPASS_PREFIX + targetKey).equals(normalized),
+          "%s can only be set in the static Iceberg REST server configuration",
+          targetKey);
+    }
   }
 
   public void checkMetalakeAndCatalogInUse() {
@@ -473,8 +495,10 @@ public abstract class BaseCatalog<T extends BaseCatalog>
     if (catalogCredentialManager == null) {
       synchronized (this) {
         if (catalogCredentialManager == null) {
-          this.catalogCredentialManager =
-              new CatalogCredentialManager(name(), propertiesWithCredentialProviders());
+          Map<String, String> props = propertiesWithCredentialProviders();
+          // Existing catalogs and Fileset connection probes also reach this path.
+          rejectGcsImpersonation(props);
+          this.catalogCredentialManager = new CatalogCredentialManager(name(), props);
         }
       }
     }
