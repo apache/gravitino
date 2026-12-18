@@ -205,6 +205,10 @@ Hive-format table rename is not supported. AWS Glue does not provide a native re
 Iceberg-format table rename is supported.
 :::
 
+Use `Update comment` to change the comment of a Hive-format or Iceberg-format table. For a managed Iceberg table, the Iceberg SDK stores the `comment` property in both the metadata file and the Glue description. An update with an omitted or null `newComment` removes the property, as does removing the `comment` property directly. Gravitino then clears the remaining Glue description if it still matches the one observed before the alter. The clearing write uses the Glue version from the latest read. If the write or its checks fail after the Iceberg commit, the error asks you to retry only the comment removal. If reloading the result is throttled, reload the table to see the committed changes.
+
+An Iceberg table registered from an existing metadata file keeps its comment in the Glue description. Use `Update comment` to change or clear it. If the shared metadata has no `comment` property, setting that property on the registered table only stores a Glue parameter.
+
 ##### Alter column
 
 | Glue Alter Operation     | Gravitino Table Update Request    |
@@ -249,7 +253,7 @@ To register an Iceberg table that already exists in S3, set `metadata_location` 
 
 The columns, location, partitioning and sort order of a registered table come from the metadata file. Send `"columns": []` to take the columns from the metadata file; if columns are given, their names must match it. Do not set `location`, partitioning or sort order. A property in the request cannot give a property of the metadata file another value.
 
-A registered table shares its metadata and data files with the table it was registered from, so Gravitino marks it with the Glue parameter `gravitino.iceberg.registered=true` and changes only its Glue parameters afterwards: property changes are stored in Glue, and column, partition and other schema changes are refused. Properties of the metadata file cannot be set or removed, because Iceberg engines read them from that file. A registered table cannot be purged.
+A registered table shares its metadata and data files with the table it was registered from, so Gravitino marks it with the Glue parameter `gravitino.iceberg.registered=true` and afterwards changes only what Glue holds for it: property changes are stored in Glue, its comment is kept in Glue and can be changed, and column, partition and other schema changes are refused. Properties of the metadata file cannot be set or removed, because Iceberg engines read them from that file. A registered table cannot be purged.
 
 A table registered by an earlier Gravitino version, or by a registration that stopped before the parameter was written, has no marker. Gravitino treats it as the owner of its metadata, so an alter through Gravitino writes new metadata files and forks the history it shares with the source table. Gravitino cannot detect such tables, and the parameter cannot be set through Gravitino; to protect one, add the parameter to the table directly in AWS Glue.
 
