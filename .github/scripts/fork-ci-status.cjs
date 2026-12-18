@@ -190,6 +190,18 @@ function evaluate(pr, run, jobs, baseSha = pr.base.sha, suites = SUITES) {
   return evaluateExecution(pr, run, jobs, baseSha) || evaluateSuites(jobs, suites);
 }
 
+function hasLegacyBuildEvidence(jobs) {
+  // A matrix job skipped before expansion can appear without the JDK suffix.
+  const builds = jobs.filter(job => job.name === 'build / build' || job.name === 'build / build (17)');
+  if (builds.length !== 1) return false;
+  const [build] = builds;
+  if (build.conclusion === 'skipped') {
+    return jobs.some(job => job.name === 'build / compile-check' && job.conclusion === 'success');
+  }
+  return build.name === 'build / build (17)' && build.conclusion === 'success' &&
+    build.steps?.some(step => step.name === 'Test publish to local' && step.conclusion === 'success');
+}
+
 function createService(github, { readWorkflow = sha => github.rest.repos.getContent({ ...UPSTREAM,
   path: '.github/workflows/fork-ci.yml', ref: sha }).then(response => response.data) } = {}) {
   const trees = new Map();
@@ -228,14 +240,13 @@ function createService(github, { readWorkflow = sha => github.rest.repos.getCont
     if (JSON.stringify(base) === JSON.stringify(head)) return true;
 
     // #15790 moved publishToMavenLocal out of build (17). Pin both complete workflow
-    // trees so a later job or step addition cannot inherit this exception. Require the
-    // successful legacy step as well as unchanged actions, scripts and branch protection.
+    // trees so a later job or step addition cannot inherit this exception. Both versions
+    // run compile-check instead of publishing when there are no source changes.
     const beforeSplit = '505c8220ac8da68c2edbcc071cb7f3a67a3e22c7';
     const afterSplit = '3759352edc1fae99d33aa3082b155af6a871c968';
     if (head.workflows !== beforeSplit || base.workflows !== afterSplit ||
         head.actions !== base.actions || head.scripts !== base.scripts || head.policy !== base.policy ||
-        !jobs.some(job => job.name === 'build / build (17)' && job.conclusion === 'success' &&
-          job.steps?.some(step => step.name === 'Test publish to local' && step.conclusion === 'success'))) {
+        !hasLegacyBuildEvidence(jobs)) {
       return false;
     }
 

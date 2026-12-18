@@ -191,6 +191,21 @@ test('the publish split requires a successful publish step in the latest legacy 
   assert.equal(statusState((await createService(missing).mirror(pr())).result), 'error');
 });
 
+test('the publish split accepts compile-only runs only with an explicitly skipped legacy build', async () => {
+  const compile = { name: 'build / compile-check', conclusion: 'success' };
+  const skipped = { name: 'build / build', conclusion: 'skipped' };
+  const check = async (...children) => {
+    const github = behindBase(serviceMock({ forkJobs: [...jobs(pr()), ...children] }));
+    return (await createService(github).mirror(pr())).result;
+  };
+  assert.equal((await check(compile, skipped)).conclusion, 'success');
+  assert.equal((await check(compile, { ...skipped, name: 'build / build (17)' })).conclusion, 'success');
+  assert.equal((await check(compile)).title, TRUSTED_REQUIRED);
+  assert.equal((await check(skipped)).title, TRUSTED_REQUIRED);
+  assert.equal((await check({ ...compile, conclusion: 'skipped' }, skipped)).title, TRUSTED_REQUIRED);
+  assert.equal((await check(compile, skipped, { ...oldBuild(), steps: [] })).title, TRUSTED_REQUIRED);
+});
+
 test('compare against the verified tested commit even when the PR base snapshot is stale', async () => {
   const forkJobs = jobs(pr());
   forkJobs[0].name = requiredName(pr(), C);
