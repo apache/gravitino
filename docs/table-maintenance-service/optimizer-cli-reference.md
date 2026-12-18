@@ -294,7 +294,7 @@ missing keys. An empty string is a value, not an omission: it overrides the defa
 | `builtin-iceberg-update-stats`        | —                                                                                       | `update_mode` (`all`), `updater_options` (empty). `metrics`/`all` JDBC: [Update Statistics](#update-statistics).                                                           |
 | `builtin-iceberg-rewrite-data-files`  | `where_clause` (pass `""` to rewrite the whole table)                                   | `strategy` (`binpack`), `sort_order` (empty), `options` (empty)                                                                                                            |
 | `builtin-iceberg-expire-snapshots`    | —                                                                                       | `older_than` (empty), `retain_last` (empty), `stream_results` (`false`)                                                                                                    |
-| `builtin-iceberg-remove-orphan-files` | —                                                                                       | `older_than` (empty), `location` (empty), `dry_run` (`false`), `prefix_listing` (`false`)                                                                                  |
+| `builtin-iceberg-remove-orphan-files` | —                                                                                       | `older_than` (empty), `location` (empty), `dry_run` (`false`), `prefix_listing` (empty)                                                                                    |
 | `builtin-iceberg-rewrite-manifests`   | —                                                                                       | `use_caching` (empty), `spec_id` (empty)                                                                                                                                   |
 
 `where_clause` has no default on purpose: an empty where clause compacts every data file in the
@@ -713,15 +713,15 @@ submission and policy-driven submission are both available.
 use empty strings for `older_than` and `location` to keep their defaults, an explicit boolean string
 for `dry_run`, and `{}` for `spark_conf` when no overrides are needed.
 
-| Key                | Description                                                                                    | Default                          |
-| ------------------ | ---------------------------------------------------------------------------------------------- | -------------------------------- |
-| `catalog_name`     | Iceberg catalog registered in Spark                                                            | Required                         |
-| `table_identifier` | Table identifier within that catalog, such as `db.sample`                                      | Required                         |
-| `older_than`       | Cutoff timestamp in the Spark session time zone; explicit values must be at least 24 hours old | Three days ago (Iceberg default) |
-| `location`         | Scan only this directory within the table's storage location                                   | Table location                   |
-| `dry_run`          | `true` logs candidate paths without deleting; `false` deletes                                  | `false`                          |
-| `prefix_listing`   | Force Iceberg `prefix_listing`; omit to auto-enable when `table.io()` supports prefix ops      | `false`                          |
-| `spark_conf`       | JSON map of custom Spark configuration                                                         | None                             |
+| Key                | Description                                                                                    | Default                                        |
+| ------------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `catalog_name`     | Iceberg catalog registered in Spark                                                            | Required                                       |
+| `table_identifier` | Table identifier within that catalog, such as `db.sample`                                      | Required                                       |
+| `older_than`       | Cutoff timestamp in the Spark session time zone; explicit values must be at least 24 hours old | Three days ago (Iceberg default)               |
+| `location`         | Scan only this directory within the table's storage location                                   | Table location                                 |
+| `dry_run`          | `true` logs candidate paths without deleting; `false` deletes                                  | `false`                                        |
+| `prefix_listing`   | Force Iceberg `prefix_listing`; omit to auto-enable when `table.io()` supports prefix ops      | Omitted (auto when FileIO supports prefix ops) |
+| `spark_conf`       | JSON map of custom Spark configuration                                                         | None                                           |
 
 Retain the three-day default unless a longer interval is needed. Iceberg 1.11's SQL procedure
 rejects explicit cutoffs less than 24 hours old, including for dry runs. A custom location must be
