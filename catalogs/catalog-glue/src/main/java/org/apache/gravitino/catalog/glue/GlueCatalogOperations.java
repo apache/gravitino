@@ -694,7 +694,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     Map<String, String> params =
         raw.hasParameters() ? new HashMap<>(raw.parameters()) : new HashMap<>();
     SerDeInfo rawSerde = rawSd != null ? rawSd.serdeInfo() : null;
-    String location = rawSd != null ? rawSd.location() : null;
+    String originalLocation = rawSd != null ? rawSd.location() : null;
+    String location = originalLocation;
     String serdeName = rawSerde != null ? rawSerde.name() : null;
     Map<String, String> serdeParams =
         rawSerde != null && rawSerde.hasParameters()
@@ -702,6 +703,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
             : new HashMap<>();
     boolean storageChanged = false;
     boolean changed = false;
+    TableChange lastLocationChange = null;
 
     for (TableChange change : changes) {
       if (change instanceof TableChange.RenameTable) {
@@ -719,6 +721,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         }
         if (GlueConstants.LOCATION.equals(property)) {
           location = sp.getValue();
+          lastLocationChange = change;
           storageChanged = true;
         } else if (GlueConstants.SERDE_NAME.equals(property)) {
           serdeName = sp.getValue();
@@ -742,6 +745,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         if (GlueConstants.LOCATION.equals(property)) {
           storageChanged |= location != null;
           location = null;
+          lastLocationChange = change;
         } else if (GlueConstants.SERDE_NAME.equals(property)) {
           storageChanged |= serdeName != null;
           serdeName = null;
@@ -760,6 +764,19 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         throw new IllegalArgumentException(
             "Unsupported table change: " + change.getClass().getSimpleName());
       }
+    }
+
+    // Glue receives one table definition. Validate the final location after staging all changes.
+    if (lastLocationChange instanceof TableChange.SetProperty) {
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(location),
+          "Property %s of a Glue table cannot be blank; set it to a new location instead",
+          GlueConstants.LOCATION);
+    } else if (lastLocationChange instanceof TableChange.RemoveProperty) {
+      Preconditions.checkArgument(
+          StringUtils.isBlank(originalLocation),
+          "Property %s of a Glue table cannot be removed; set it to a new location instead",
+          GlueConstants.LOCATION);
     }
 
     if (!changed) {

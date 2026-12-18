@@ -169,7 +169,7 @@ The following table lists predefined properties for Glue tables. Additional key-
 
 | Property Name       | Description                                                                                                                                                                                                                                                                           | Default Value                                                | Required | Reserved | Immutable |
 |---------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------|----------|----------|-----------|
-| `location`          | The location for table storage, such as `s3://bucket/prefix/test_table`. When not specified, it is derived from the `LocationUri` of the Glue database as `database-location/table`, falling back to `warehouse/database/table` when the database declares no location.               | (derived from database location or warehouse)                | No       | No       | No        |
+| `location`          | The location for table storage, such as `s3://bucket/prefix/test_table`. On Hive table creation, Gravitino derives a missing or blank location from the Glue database location or warehouse. An alter that sets `location` must leave a nonblank value. An alter may replace the existing storage location, and any removal that would leave a previously usable location unset is refused. Setting a location updates the Glue record. Existing data and partition locations stay where they are. Iceberg table locations come from Iceberg metadata. | (derived from database location or warehouse)                | No       | No       | No        |
 | `format`            | The table file format (`parquet`, `orc`, `textfile`, etc.). When set, `input-format`, `output-format`, and `serde-lib` are derived automatically, and any of them that is also set must match. Without `format`, set all three classes or none; with none, the table is a text table. | (none)                                                       | No       | No       | Yes       |
 | `input-format`      | The input format class for the table, such as `org.apache.hadoop.hive.ql.io.orc.OrcInputFormat`.                                                                                                                                                                                      | `org.apache.hadoop.mapred.TextInputFormat`                   | No       | No       | Yes       |
 | `output-format`     | The output format class for the table, such as `org.apache.hadoop.hive.ql.io.orc.OrcOutputFormat`.                                                                                                                                                                                    | `org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat` | No       | No       | Yes       |
@@ -196,9 +196,9 @@ Gravitino defines a unified set of [metadata operation interfaces](./manage-rela
 
 | Glue Alter Operation     | Gravitino Table Update Request |
 |--------------------------|--------------------------------|
-| `Alter Table Properties` | `Set a table property`         |
+| `Alter Table Properties` | `Set a table property` (on a Hive-format table, the final `location` must be nonblank when set) |
 | `Alter Table Comment`    | `Update comment`               |
-| `Remove Properties`      | `Remove a table property`      |
+| `Remove Properties`      | `Remove a table property` (a Hive-format table with a usable storage location must retain or replace it in the same request) |
 
 :::caution
 Hive-format table rename is not supported. AWS Glue does not provide a native rename API for tables; renaming would require recreating the table.
