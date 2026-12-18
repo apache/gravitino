@@ -37,10 +37,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.apache.gravitino.authorization.common.RangerAuthorizationProperties;
 import org.apache.gravitino.authorization.ranger.reference.VXGroup;
 import org.apache.gravitino.authorization.ranger.reference.VXGroupList;
 import org.apache.gravitino.authorization.ranger.reference.VXUser;
 import org.apache.gravitino.authorization.ranger.reference.VXUserList;
+import org.apache.gravitino.connector.authorization.BaseAuthorization;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.apache.ranger.RangerServiceException;
 import org.apache.ranger.plugin.model.RangerPolicy;
@@ -48,6 +50,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** Exercises {@link RangerClientExtension} over HTTP against a stub Ranger Admin. */
 public class TestRangerClientExtension {
@@ -55,6 +59,9 @@ public class TestRangerClientExtension {
   private static final ObjectMapper MAPPER = new ObjectMapper();
   // The stub server and the client use the same IPv4 address, also when IPv6 is preferred.
   private static final String LOOPBACK = "127.0.0.1";
+  private static final String SERVICE_PATH = "/service/public/v2/api/service";
+  private static final String SERVICE_LOOKUP = SERVICE_PATH + "/name/hive-service";
+  private static final String DUPLICATE = "Duplicate entry 'hive-service' for key 'X_service_name'";
 
   private final List<String> requests = new CopyOnWriteArrayList<>();
   private final Map<String, String> requestBodies = new ConcurrentHashMap<>();
@@ -218,6 +225,126 @@ public class TestRangerClientExtension {
     RangerServiceException e =
         Assertions.assertThrows(RangerServiceException.class, () -> client.getService("absent"));
     Assertions.assertEquals(ClientResponse.Status.NOT_FOUND, e.getStatus());
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "409 | Conflict",
+        "400 | " + DUPLICATE,
+        "400 | Validation failure: error code[1007], reason[Duplicate service name: name=[hive-service]], field[name]"
+      })
+  void testConcurrentServiceCreation(int status, String message) {
+    stubServiceCreation(status, message, 200, "hive-service", "hive");
+
+    initializeHivePlugin();
+
+    Assertions.assertEquals(
+        List.of("GET " + SERVICE_LOOKUP, "POST " + SERVICE_PATH, "GET " + SERVICE_LOOKUP),
+        requests);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"404,hive-service,hive", "200,hive-service,hdfs", "200,other,hive"})
+  void testUnverifiedServiceCreationConflict(int lookupStatus, String name, String type) {
+    stubServiceCreation(400, DUPLICATE, lookupStatus, name, type);
+
+    AuthorizationPluginException error =
+        Assertions.assertThrows(AuthorizationPluginException.class, this::initializeHivePlugin);
+    Assertions.assertTrue(error.getMessage().contains(DUPLICATE));
+    Assertions.assertEquals(3, requests.size());
+  }
+
+  @Test
+  void testOtherCreateFailurePropagates() {
+    stubServiceCreation(400, "Invalid service configuration", 200, "hive-service", "hive");
+
+    AuthorizationPluginException error =
+        Assertions.assertThrows(AuthorizationPluginException.class, this::initializeHivePlugin);
+    Assertions.assertTrue(error.getMessage().contains("Invalid service configuration"));
+    Assertions.assertEquals(List.of("GET " + SERVICE_LOOKUP, "POST " + SERVICE_PATH), requests);
+  }
+
+  @Test
+  void testServiceCreatorRemovesDefaultPolicies() throws Exception {
+    String policyList = SERVICE_PATH + "/hive-service/policy";
+    String policyPath = "/service/public/v2/api/policy/11";
+    List<RangerPolicy> policies = new CopyOnWriteArrayList<>();
+    RangerPolicy defaultPolicy = new RangerPolicy();
+    defaultPolicy.setId(11L);
+    RangerPolicy.RangerPolicyItem grant = new RangerPolicy.RangerPolicyItem();
+    grant.setGroups(List.of("public"));
+    grant.setAccesses(List.of(new RangerPolicy.RangerPolicyItemAccess("create")));
+    defaultPolicy.setPolicyItems(List.of(grant));
+    server.createContext(
+        SERVICE_PATH,
+        exchange -> {
+          policies.add(defaultPolicy);
+          respond(exchange, 200, "{\"name\":\"hive-service\"}");
+        });
+    server.createContext(
+        policyList, exchange -> respond(exchange, 200, MAPPER.writeValueAsString(policies)));
+    server.createContext(
+        policyPath,
+        exchange -> {
+          if ("DELETE".equals(exchange.getRequestMethod())) {
+            policies.remove(defaultPolicy);
+            respond(exchange, 204, null);
+          } else {
+            respond(exchange, 405, null);
+          }
+        });
+
+    initializeHivePlugin();
+
+    Assertions.assertEquals(
+        List.of(
+            "GET " + SERVICE_LOOKUP,
+            "POST " + SERVICE_PATH,
+            "GET " + policyList,
+            "DELETE " + policyPath),
+        requests);
+    Assertions.assertTrue(client.getPoliciesInService("hive-service").isEmpty());
+  }
+
+  private void stubServiceCreation(
+      int createStatus, String message, int lookupStatus, String name, String type) {
+    server.createContext(
+        SERVICE_LOOKUP,
+        exchange -> {
+          if (requests.isEmpty() || lookupStatus == 404) {
+            respond(exchange, 404, "{\"statusCode\":1,\"msgDesc\":\"not found\"}");
+          } else {
+            respond(
+                exchange,
+                lookupStatus,
+                MAPPER.writeValueAsString(Map.of("name", name, "type", type)));
+          }
+        });
+    server.createContext(
+        SERVICE_PATH,
+        exchange ->
+            respond(
+                exchange,
+                createStatus,
+                MAPPER.writeValueAsString(Map.of("statusCode", 1, "msgDesc", message))));
+  }
+
+  private void initializeHivePlugin() {
+    new RangerAuthorizationHadoopSQLPlugin(
+        "metalake",
+        Map.of(
+            BaseAuthorization.METALAKE_ID, "1",
+            BaseAuthorization.CATALOG_ID, "2",
+            RangerAuthorizationProperties.RANGER_ADMIN_URL,
+                "http://" + LOOPBACK + ":" + server.getAddress().getPort(),
+            RangerAuthorizationProperties.RANGER_AUTH_TYPE, "simple",
+            RangerAuthorizationProperties.RANGER_USERNAME, "admin",
+            RangerAuthorizationProperties.RANGER_PASSWORD, "password",
+            RangerAuthorizationProperties.RANGER_SERVICE_NAME, "hive-service",
+            RangerAuthorizationProperties.RANGER_SERVICE_TYPE, "HadoopSQL",
+            RangerAuthorizationProperties.RANGER_SERVICE_CREATE_IF_ABSENT, "true"));
   }
 
   private static String userJson(long id, String requestBody) throws IOException {
