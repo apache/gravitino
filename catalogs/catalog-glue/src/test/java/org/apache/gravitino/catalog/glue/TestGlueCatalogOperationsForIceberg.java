@@ -54,6 +54,7 @@ import org.apache.iceberg.Schema;
 import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.Transaction;
+import org.apache.iceberg.UpdateProperties;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,6 +80,15 @@ class TestGlueCatalogOperationsForIceberg {
   private static final String DB = "mydb";
   private static final String TABLE = "ice1";
   private static final String LOCATION = "s3://my-bucket/warehouse/ice1";
+  /** The table property keys that map to storage-descriptor fields of a Hive-format table. */
+  private static final String[] STORAGE_KEYS = {
+    GlueConstants.LOCATION,
+    GlueConstants.FORMAT,
+    GlueConstants.INPUT_FORMAT_CLASS,
+    GlueConstants.OUTPUT_FORMAT,
+    GlueConstants.SERDE_LIB,
+    GlueConstants.SERDE_NAME
+  };
 
   // A region and static credentials are enough to build clients without a call to AWS. Without a
   // warehouse, building the Iceberg catalog is refused after the catalog's own Glue client has
@@ -553,6 +563,221 @@ class TestGlueCatalogOperationsForIceberg {
       assertThrows(IllegalArgumentException.class, () -> ops.alterTable(ident, change));
     }
     verify(mockIcebergCatalog, never()).loadTable(any(TableIdentifier.class));
+  }
+
+  @Test
+  void testAlterIcebergTableRefusesToSetItsLocationAndStorageKeys() {
+    // An Iceberg table takes its location and its file format from its metadata file. Set as a
+    // table property through the SDK, such a key would be written into the metadata, as a
+    // property that says something else than where the table is or how its files are written.
+    // The request is refused before the SDK is asked for the table.
+    stubGlueTable(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE));
+    Table table = stubIcebergTable();
+    Transaction transaction = mock(Transaction.class);
+    UpdateProperties update = mock(UpdateProperties.class);
+    when(table.newTransaction()).thenReturn(transaction);
+    when(transaction.updateProperties()).thenReturn(update);
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    for (String key : STORAGE_KEYS) {
+      IllegalArgumentException e =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> ops.alterTable(ident, TableChange.setProperty(key, "x")));
+      assertEquals(refusalMessage(key), e.getMessage());
+    }
+    // A request that sets another property as well is refused as a whole.
+    IllegalArgumentException mixed =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    ident,
+                    TableChange.setProperty("k", "v"),
+                    TableChange.setProperty(GlueConstants.LOCATION, "x")));
+    assertEquals(refusalMessage(GlueConstants.LOCATION), mixed.getMessage());
+
+    verify(mockIcebergCatalog, never()).loadTable(any(TableIdentifier.class));
+    verify(table, never()).newTransaction();
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableRefusesToSetItsLocationAndStorageKeys() {
+    // For a registered table such a property would be stored in Glue without changing its data.
+    stubGlueTable(registeredParams());
+    Table table = stubIcebergTable();
+    NameIdentifier ident = NameIdentifier.of("cat", "ns", DB, TABLE);
+
+    for (String key : STORAGE_KEYS) {
+      IllegalArgumentException e =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> ops.alterTable(ident, TableChange.setProperty(key, "x")));
+      assertEquals(refusalMessage(key), e.getMessage());
+    }
+    // A request that sets another property as well is refused as a whole.
+    IllegalArgumentException mixed =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.alterTable(
+                    ident,
+                    TableChange.setProperty("k", "v"),
+                    TableChange.setProperty(GlueConstants.LOCATION, "x")));
+    assertEquals(refusalMessage(GlueConstants.LOCATION), mixed.getMessage());
+
+    verify(mockIcebergCatalog, never()).loadTable(any(TableIdentifier.class));
+    verify(mockClient, never()).updateTable(any(UpdateTableRequest.class));
+    verify(table, never()).newTransaction();
+  }
+
+  @Test
+  void testAlterIcebergTableStillSetsOtherProperties() {
+    stubGlueTable(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE));
+    Table table = stubIcebergTable();
+    Transaction transaction = mock(Transaction.class);
+    UpdateProperties update = mock(UpdateProperties.class);
+    when(table.newTransaction()).thenReturn(transaction);
+    when(transaction.updateProperties()).thenReturn(update);
+
+    ops.alterTable(NameIdentifier.of("cat", "ns", DB, TABLE), TableChange.setProperty("k", "v"));
+
+    verify(update).set("k", "v");
+    verify(update).commit();
+    verify(transaction).commitTransaction();
+  }
+
+  @Test
+  void testAlterIcebergTableStillRemovesTheStorageKeys() {
+    // The catalog still removes these keys, to clear a value that an earlier version stored: the
+    // removals are the only changes the transaction is asked for.
+    stubGlueTable(Map.of(TABLE_TYPE_PARAM, ICEBERG_TABLE_TYPE_VALUE));
+    Table table = stubIcebergTable();
+    Transaction transaction = mock(Transaction.class);
+    UpdateProperties update = mock(UpdateProperties.class);
+    when(table.newTransaction()).thenReturn(transaction);
+    when(transaction.updateProperties()).thenReturn(update);
+
+    ops.alterTable(NameIdentifier.of("cat", "ns", DB, TABLE), removeStorageKeys());
+
+    for (String key : STORAGE_KEYS) {
+      verify(update).remove(key);
+    }
+    verify(update, never()).set(any(), any());
+    verify(update).commit();
+    verify(transaction).commitTransaction();
+  }
+
+  @Test
+  void testAlterRegisteredIcebergTableStillRemovesTheStorageKeys() {
+    // Values left in Glue by an earlier version are removed, and the other parameters are kept.
+    Map<String, String> params = new HashMap<>(registeredParams());
+    for (String key : STORAGE_KEYS) {
+      params.put(key, "left by an earlier version");
+    }
+    stubGlueTable(params);
+    stubIcebergTable();
+
+    ops.alterTable(NameIdentifier.of("cat", "ns", DB, TABLE), removeStorageKeys());
+
+    ArgumentCaptor<UpdateTableRequest> captor = ArgumentCaptor.forClass(UpdateTableRequest.class);
+    verify(mockClient).updateTable(captor.capture());
+    assertEquals(registeredParams(), captor.getValue().tableInput().parameters());
+  }
+
+  /** The error message of the refusal to set the given key on an Iceberg table. */
+  private static String refusalMessage(String key) {
+    return "Property "
+        + key
+        + " of an Iceberg table cannot be set: the table takes its location and file format"
+        + " from its metadata file";
+  }
+
+  private static TableChange[] removeStorageKeys() {
+    TableChange[] removals = new TableChange[STORAGE_KEYS.length];
+    for (int i = 0; i < STORAGE_KEYS.length; i++) {
+      removals[i] = TableChange.removeProperty(STORAGE_KEYS[i]);
+    }
+    return removals;
+  }
+
+  @Test
+  void testLoadReportsTheIcebergTableLocationWhenTheGlueDescriptorIsStale() {
+    String metadataLocation = "s3://metadata-bucket/ice1/00001.metadata.json";
+    software.amazon.awssdk.services.glue.model.Table rawTable =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .parameters(
+                Map.of(
+                    TABLE_TYPE_PARAM,
+                    ICEBERG_TABLE_TYPE_VALUE,
+                    METADATA_LOCATION,
+                    metadataLocation))
+            .storageDescriptor(StorageDescriptor.builder().location("s3://stale-glue/ice1").build())
+            .build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(rawTable).build());
+    Table icebergTable = mockIcebergTable();
+    when(icebergTable.location()).thenReturn(LOCATION);
+    when(icebergTable.properties())
+        .thenReturn(
+            Map.of(
+                GlueConstants.LOCATION,
+                "s3://other-bucket/ice1",
+                GlueConstants.FORMAT,
+                "orc",
+                GlueConstants.INPUT_FORMAT_CLASS,
+                "org.apache.In",
+                GlueConstants.OUTPUT_FORMAT,
+                "org.apache.Out",
+                GlueConstants.SERDE_LIB,
+                "org.apache.SerDe",
+                GlueConstants.SERDE_NAME,
+                "aSerDe",
+                "k",
+                "v"));
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(icebergTable);
+
+    GlueTable table = ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE));
+
+    assertEquals(LOCATION, table.properties().get(GlueConstants.LOCATION));
+    assertEquals("orc", table.properties().get(GlueConstants.FORMAT));
+    assertEquals("org.apache.In", table.properties().get(GlueConstants.INPUT_FORMAT_CLASS));
+    assertEquals("org.apache.Out", table.properties().get(GlueConstants.OUTPUT_FORMAT));
+    assertEquals("org.apache.SerDe", table.properties().get(GlueConstants.SERDE_LIB));
+    assertEquals("aSerDe", table.properties().get(GlueConstants.SERDE_NAME));
+    assertEquals("v", table.properties().get("k"));
+  }
+
+  @Test
+  void testLoadReportsTheRegisteredIcebergLocationWithoutAGlueStorageDescriptor() {
+    String metadataLocation = "s3://metadata-bucket/ice1/00001.metadata.json";
+    var rawTable =
+        software.amazon.awssdk.services.glue.model.Table.builder()
+            .name(TABLE)
+            .parameters(
+                Map.of(
+                    TABLE_TYPE_PARAM,
+                    ICEBERG_TABLE_TYPE_VALUE,
+                    METADATA_LOCATION,
+                    metadataLocation,
+                    GlueConstants.REGISTERED_ICEBERG_TABLE_PARAM,
+                    "true",
+                    GlueConstants.LOCATION,
+                    "s3://legacy-parameter/ice1"))
+            .build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(rawTable).build());
+    Table icebergTable = mockIcebergTable();
+    when(icebergTable.location()).thenReturn(LOCATION);
+    when(mockIcebergCatalog.loadStaticTable(TableIdentifier.of(DB, TABLE), metadataLocation))
+        .thenReturn(icebergTable);
+
+    GlueTable table = ops.loadTable(NameIdentifier.of("cat", "ns", DB, TABLE));
+
+    assertEquals(LOCATION, table.properties().get(GlueConstants.LOCATION));
   }
 
   private static Map<String, String> registeredParams() {
