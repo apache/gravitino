@@ -57,6 +57,8 @@ public class HiveConnectorAdapter implements CatalogConnectorAdapter {
         catalogConverter.gravitinoToEngineProperties(catalog.getProperties());
     // The order of put operations determines the priority of parameters.
     config.putAll(trinoProperty);
+    // The Bootstrap configuration table can include storage credentials.
+    config.put("bootstrap.quiet", "true");
     config.put("hive.metastore.uri", metastoreUri);
     config.put("hive.security", "allow-all");
     config.put("fs.hadoop.enabled", "true");

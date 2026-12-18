@@ -74,6 +74,8 @@ public class GlueConnectorAdapter implements CatalogConnectorAdapter {
     config.put(HIVE_METASTORE_GLUE_REGION, catalog.getRequiredProperty(PROP_AWS_REGION));
 
     // Passed through to the underlying Trino Hive/Iceberg connector.
+    // The Bootstrap configuration table can include Glue and storage credentials.
+    config.put("bootstrap.quiet", "true");
     config.put("hive.security", "allow-all");
     config.put("fs.hadoop.enabled", "true");
     config.put("hive.non-managed-table-writes-enabled", "true");
