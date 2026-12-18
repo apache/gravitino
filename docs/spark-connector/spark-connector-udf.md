@@ -58,6 +58,13 @@ SELECT id, my_catalog.my_schema.add_one(value) AS incremented
 FROM my_catalog.my_schema.my_table;
 ```
 
+Spark first looks up the registered name exactly. When `spark.sql.caseSensitive` is
+`false`, it also accepts a unique case-insensitive match.
+
+For an overloaded function, Spark selects the Java implementation by argument count.
+If several definitions have that count, the SQL argument types must match exactly one
+registered Spark signature. Use an explicit `CAST` to select the intended signature.
+
 :::tip
 Simplify the syntax by setting the default catalog and schema first:
 

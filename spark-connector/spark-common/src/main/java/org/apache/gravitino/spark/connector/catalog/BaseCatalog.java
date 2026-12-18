@@ -76,6 +76,7 @@ import org.apache.spark.sql.connector.catalog.TableChange;
 import org.apache.spark.sql.connector.catalog.TableWritePrivilege;
 import org.apache.spark.sql.connector.catalog.functions.UnboundFunction;
 import org.apache.spark.sql.connector.expressions.Transform;
+import org.apache.spark.sql.internal.SQLConf;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
@@ -752,32 +753,28 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
 
   @Override
   public UnboundFunction loadFunction(Identifier ident) throws NoSuchFunctionException {
-    String[] namespace = ident.namespace();
-    if (namespace.length == 0) {
-      namespace = new String[] {getCatalogDefaultNamespace()};
-      ident = Identifier.of(namespace, ident.name());
-    }
-    validateNamespace(namespace);
-
-    NameIdentifier gravitinoIdentifier = NameIdentifier.of(getDatabase(ident), ident.name());
+    String database = getDatabase(ident);
+    Identifier requested = Identifier.of(new String[] {database}, ident.name());
+    Function function;
     try {
-      Function function = gravitinoCatalog().asFunctionCatalog().getFunction(gravitinoIdentifier);
-      for (FunctionDefinition definition : function.definitions()) {
-        for (FunctionImpl impl : definition.impls()) {
-          if (!isSparkJavaImplementation(impl)) {
-            continue;
-          }
-          String className = ((JavaImpl) impl).className();
-          if (StringUtils.isBlank(className)) {
-            continue;
-          }
-          return instantiateFunction(className, ident);
-        }
-      }
-    } catch (org.apache.gravitino.exceptions.NoSuchFunctionException e) {
-      throw new NoSuchFunctionException(ident);
+      function = resolveFunction(NameIdentifier.of(database, ident.name()));
+    } catch (org.apache.gravitino.exceptions.NoSuchFunctionException | NoSuchSchemaException e) {
+      throw new NoSuchFunctionException(requested);
     }
-    throw new NoSuchFunctionException(ident);
+
+    Map<FunctionDefinition, String> implementations = new HashMap<>();
+    for (FunctionDefinition definition : function.definitions()) {
+      sparkJavaImplementation(definition)
+          .ifPresent(className -> implementations.put(definition, className));
+    }
+    if (implementations.isEmpty()) {
+      throw new NoSuchFunctionException(requested);
+    }
+    if (implementations.size() == 1) {
+      return SparkFunctionOverloads.instantiate(implementations.values().iterator().next())
+          .orElseThrow(() -> new NoSuchFunctionException(requested));
+    }
+    return new SparkFunctionOverloads(function.name(), implementations);
   }
 
   protected Table loadTableForWriting(Identifier ident)
@@ -855,35 +852,42 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
   }
 
   private boolean hasSparkJavaImplementation(Function function) {
-    for (FunctionDefinition definition : function.definitions()) {
-      for (FunctionImpl impl : definition.impls()) {
-        if (isSparkJavaImplementation(impl)) {
-          return true;
+    return Arrays.stream(function.definitions())
+        .anyMatch(definition -> sparkJavaImplementation(definition).isPresent());
+  }
+
+  private Optional<String> sparkJavaImplementation(FunctionDefinition definition) {
+    return Arrays.stream(definition.impls())
+        .filter(
+            impl ->
+                FunctionImpl.RuntimeType.SPARK.equals(impl.runtime()) && impl instanceof JavaImpl)
+        .map(impl -> ((JavaImpl) impl).className())
+        .filter(StringUtils::isNotBlank)
+        .findFirst();
+  }
+
+  private Function resolveFunction(NameIdentifier requested) {
+    org.apache.gravitino.function.FunctionCatalog functions =
+        gravitinoCatalog().asFunctionCatalog();
+    try {
+      return functions.getFunction(requested);
+    } catch (org.apache.gravitino.exceptions.NoSuchFunctionException missing) {
+      if (SQLConf.get().caseSensitiveAnalysis()) {
+        throw missing;
+      }
+      // The registry preserves spelling, while Spark may pass a folded routine name.
+      NameIdentifier match = null;
+      for (NameIdentifier candidate : functions.listFunctions(requested.namespace())) {
+        if (candidate.name().equalsIgnoreCase(requested.name())) {
+          Preconditions.checkArgument(match == null, "Function name %s is ambiguous", requested);
+          match = candidate;
         }
       }
-    }
-    return false;
-  }
-
-  private boolean isSparkJavaImplementation(FunctionImpl impl) {
-    return FunctionImpl.RuntimeType.SPARK.equals(impl.runtime()) && impl instanceof JavaImpl;
-  }
-
-  private UnboundFunction instantiateFunction(String className, Identifier ident)
-      throws NoSuchFunctionException {
-    try {
-      // Use context classloader to work with Spark's isolated plugin classloaders
-      ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
-      Class<?> functionClass = Class.forName(className, true, classLoader);
-      Object instance = functionClass.getDeclaredConstructor().newInstance();
-      if (instance instanceof UnboundFunction) {
-        return (UnboundFunction) instance;
+      if (match == null) {
+        throw missing;
       }
-    } catch (ReflectiveOperationException e) {
-      throw new RuntimeException(
-          String.format("Failed to instantiate function class: %s", className), e);
+      return functions.getFunction(match);
     }
-    throw new NoSuchFunctionException(ident);
   }
 
   /**
