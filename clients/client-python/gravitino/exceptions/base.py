@@ -413,3 +413,15 @@ class NoSuchTermException(NotFoundException):
 
 class UnapprovedTermException(GravitinoRuntimeException):
     """An article cannot acquire a binding to an unapproved glossary term."""
+
+
+class TermAlreadyExistsException(AlreadyExistsException):
+    """A glossary term with the requested name already exists."""
+
+
+class TermVersionConflictException(OptimisticLockException):
+    """The supplied term revision no longer matches the current revision."""
+
+
+class LookupTooBroadException(IllegalArgumentException):
+    """A glossary lookup cannot complete within its work budget."""
