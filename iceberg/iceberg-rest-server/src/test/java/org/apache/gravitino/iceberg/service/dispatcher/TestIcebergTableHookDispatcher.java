@@ -49,6 +49,7 @@ import org.apache.gravitino.authorization.OwnerDispatcher;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.CatalogTestUtils;
 import org.apache.gravitino.catalog.TableDispatcher;
+import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
@@ -754,7 +755,55 @@ public class TestIcebergTableHookDispatcher {
   }
 
   @Test
-  void testSchemaOnlyHooksLeaveUnregisteredTablesAndOwnershipAlone() throws IOException {
+  void testDefaultAliasUsesSameRegistrationForSchemaCommitAndDrop() throws IOException {
+    IcebergTableHookDispatcher hooks =
+        new IcebergTableHookDispatcher(mockDispatcher, mockNamespaceDispatcher, true);
+    when(mockContext.catalogName()).thenReturn(IcebergConstants.ICEBERG_REST_DEFAULT_CATALOG);
+    TableIdentifier table = TableIdentifier.of("db", "Orders");
+    NameIdentifier registered = NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "orders");
+    when(mockEntityStore.get(any(), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
+        .thenReturn(mock(TableEntity.class));
+    UpdateTableRequest request =
+        new UpdateTableRequest(List.of(), List.of(new MetadataUpdate.SetCurrentSchema(1)));
+    when(mockDispatcher.updateTable(eq(mockContext), eq(table), any()))
+        .thenReturn(mock(LoadTableResponse.class));
+    hooks.updateTable(mockContext, table, request);
+    verify(mockEntityStore).get(registered, Entity.EntityType.TABLE, TableEntity.class);
+    verify(mockInternalTableDispatcher)
+        .importTable(
+            NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "Orders"),
+            AuditInfo.EMPTY,
+            Map.of());
+
+    hooks.dropTable(mockContext, table, true);
+    InOrder order = inOrder(mockDispatcher, mockEntityStore);
+    order.verify(mockDispatcher).dropTable(mockContext, table, true);
+    order.verify(mockEntityStore).delete(registered, Entity.EntityType.TABLE);
+    verifyNoInteractions(mockInternalOwnerDispatcher, mockNamespaceDispatcher);
+  }
+
+  @Test
+  void testFailedDropOrConcurrentRecreationKeepsRegistrationWithoutAuthorization()
+      throws IOException {
+    IcebergTableHookDispatcher hooks =
+        new IcebergTableHookDispatcher(mockDispatcher, mockNamespaceDispatcher, true);
+    TableIdentifier table = TableIdentifier.of("db", "orders");
+    doThrow(new IllegalStateException("drop failed"))
+        .doNothing()
+        .when(mockDispatcher)
+        .dropTable(mockContext, table, false);
+    Assertions.assertThrows(
+        IllegalStateException.class, () -> hooks.dropTable(mockContext, table, false));
+
+    when(mockDispatcher.tableExists(mockContext, table)).thenReturn(true);
+    hooks.dropTable(mockContext, table, false);
+    verify(mockEntityStore, never()).delete(any(), any());
+    verifyNoInteractions(
+        mockInternalTableDispatcher, mockInternalOwnerDispatcher, mockNamespaceDispatcher);
+  }
+
+  @Test
+  void testRegisteredTableHooksLeaveUnregisteredTablesAndOwnershipAlone() throws IOException {
     when(mockEntityStore.get(any(), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
         .thenThrow(new NoSuchEntityException("Table not registered"));
     IcebergTableHookDispatcher hooks =

@@ -33,6 +33,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.CapabilityHelpers;
 import org.apache.gravitino.catalog.TableDispatcher;
+import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
@@ -74,7 +75,7 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
   private final IcebergTableOperationDispatcher dispatcher;
   private final IcebergNamespaceOperationDispatcher namespaceDispatcher;
   private final String metalake;
-  private final boolean schemaChangesOnly;
+  private final boolean registeredTablesOnly;
 
   public IcebergTableHookDispatcher(
       IcebergTableOperationDispatcher dispatcher,
@@ -87,14 +88,14 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
    *
    * @param dispatcher underlying Iceberg operations
    * @param namespaceDispatcher namespace operations for orphan cleanup
-   * @param schemaChangesOnly when authorization is disabled, only synchronize columns of tables
-   *     already registered in Gravitino
+   * @param registeredTablesOnly when authorization is disabled, synchronize schema changes and
+   *     drops for existing registrations without importing new tables or assigning ownership
    */
   public IcebergTableHookDispatcher(
       IcebergTableOperationDispatcher dispatcher,
       IcebergNamespaceOperationDispatcher namespaceDispatcher,
-      boolean schemaChangesOnly) {
-    this.schemaChangesOnly = schemaChangesOnly;
+      boolean registeredTablesOnly) {
+    this.registeredTablesOnly = registeredTablesOnly;
     this.dispatcher = dispatcher;
     this.namespaceDispatcher = namespaceDispatcher;
     this.metalake = IcebergRESTServerContext.getInstance().metalakeName();
@@ -103,7 +104,7 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
   @Override
   public LoadTableResponse createTable(
       IcebergRequestContext context, Namespace namespace, CreateTableRequest createTableRequest) {
-    if (schemaChangesOnly) {
+    if (registeredTablesOnly) {
       return dispatcher.createTable(context, namespace, createTableRequest);
     }
     // Hold the namespace's tree lock in read mode, as dropNamespace holds it in write mode, so a
@@ -136,7 +137,7 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
     if (!isStagedCreateCommit && changesSchema(updateTableRequest)) {
       return commitSchemaChange(context, tableIdentifier, updateTableRequest);
     }
-    if (!isStagedCreateCommit || schemaChangesOnly) {
+    if (!isStagedCreateCommit || registeredTablesOnly) {
       return dispatcher.updateTable(context, tableIdentifier, updateTableRequest);
     }
 
@@ -154,15 +155,14 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
   public void dropTable(
       IcebergRequestContext context, TableIdentifier tableIdentifier, boolean purgeRequested) {
     dispatcher.dropTable(context, tableIdentifier, purgeRequested);
-    if (schemaChangesOnly) {
-      return;
-    }
     // Reconcile against Iceberg backend state — without a distributed TreeLock,
     // another node may recreate the same table between the drop above and the
     // EntityStore delete, leaving a stale Gravitino entity if we blindly delete.
     bestEffortReconcileTableEntity(context, tableIdentifier);
-    IcebergOrphanSchemaCleanup.bestEffortCleanUp(
-        metalake, namespaceDispatcher, context, tableIdentifier.namespace());
+    if (!registeredTablesOnly) {
+      IcebergOrphanSchemaCleanup.bestEffortCleanUp(
+          metalake, namespaceDispatcher, context, tableIdentifier.namespace());
+    }
   }
 
   @Override
@@ -184,7 +184,7 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
   @Override
   public void renameTable(IcebergRequestContext context, RenameTableRequest renameTableRequest) {
     dispatcher.renameTable(context, renameTableRequest);
-    if (schemaChangesOnly) {
+    if (registeredTablesOnly) {
       return;
     }
     String separator = HierarchicalSchemaUtil.schemaSeparator();
@@ -301,6 +301,23 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
                     || update instanceof MetadataUpdate.SetCurrentSchema);
   }
 
+  private NameIdentifier requestedTable(IcebergRequestContext context, TableIdentifier table) {
+    // The dynamic provider resolves an explicit default alias when opening the Iceberg catalog.
+    // Gravitino must look up the same catalog before applying its case rules.
+    String catalog = context.catalogName();
+    if (IcebergConstants.ICEBERG_REST_DEFAULT_CATALOG.equals(catalog)) {
+      catalog = IcebergRESTServerContext.getInstance().defaultCatalogName();
+    }
+    return IcebergIdentifierUtils.toGravitinoTableIdentifier(
+        metalake, catalog, table, HierarchicalSchemaUtil.schemaSeparator());
+  }
+
+  private static NameIdentifier normalizedTable(NameIdentifier requested) {
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    return CapabilityHelpers.normalizeMetadataIdentifier(
+        requested, Capability.Scope.TABLE, env.catalogManager(), env::entityStore);
+  }
+
   private LoadTableResponse commitSchemaChange(
       IcebergRequestContext context, TableIdentifier table, UpdateTableRequest request) {
     GravitinoEnv env = GravitinoEnv.getInstance();
@@ -309,12 +326,8 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
       return dispatcher.updateTable(context, table, request);
     }
 
-    NameIdentifier requested =
-        IcebergIdentifierUtils.toGravitinoTableIdentifier(
-            metalake, context.catalogName(), table, HierarchicalSchemaUtil.schemaSeparator());
-    NameIdentifier ident =
-        CapabilityHelpers.normalizeMetadataIdentifier(
-            requested, Capability.Scope.TABLE, env.catalogManager(), env::entityStore);
+    NameIdentifier requested = requestedTable(context, table);
+    NameIdentifier ident = normalizedTable(requested);
     // Capture the registered column IDs under the same local lock as the commit and import.
     LoadTableResponse result =
         TreeLockUtils.doWithTreeLock(
@@ -349,7 +362,7 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
 
     // A cold import may acquire its parent schema's write lock. Do it outside the table lock.
     LoadTableResponse response = dispatcher.updateTable(context, table, request);
-    if (!schemaChangesOnly) {
+    if (!registeredTablesOnly) {
       tables.importTable(requested, AuditInfo.EMPTY);
     }
     return response;
@@ -437,6 +450,22 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
 
   private void reconcileTableEntity(
       IcebergRequestContext context, TableIdentifier tableIdentifier) {
+    if (registeredTablesOnly) {
+      // A replacement can reuse both the old field names and their Iceberg IDs. Retire the
+      // registration on drop so a later rename cannot move the old tags onto the new table.
+      NameIdentifier ident = normalizedTable(requestedTable(context, tableIdentifier));
+      TreeLockUtils.doWithTreeLock(
+          ident,
+          LockType.WRITE,
+          () -> {
+            if (!dispatcher.tableExists(context, tableIdentifier)) {
+              deleteTableEntity(ident);
+            }
+            return null;
+          });
+      return;
+    }
+
     // IRC requests can be served by different Gravitino nodes. Without a distributed TreeLock,
     // another node may drop or recreate the same Iceberg table between the backend operation and
     // this hook's EntityStore mutation. Reconcile the local Gravitino entity with the Iceberg
@@ -446,7 +475,7 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
       return;
     }
 
-    deleteTableEntity(context.catalogName(), tableIdentifier);
+    deleteTableEntity(requestedTable(context, tableIdentifier));
 
     if (dispatcher.tableExists(context, tableIdentifier)) {
       importTableEntity(context.catalogName(), tableIdentifier.namespace(), tableIdentifier.name());
@@ -467,14 +496,11 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
     }
   }
 
-  private void deleteTableEntity(String catalogName, TableIdentifier tableIdentifier) {
+  private void deleteTableEntity(NameIdentifier ident) {
     EntityStore store = GravitinoEnv.getInstance().entityStore();
     try {
       if (store != null) {
-        store.delete(
-            IcebergIdentifierUtils.toGravitinoTableIdentifier(
-                metalake, catalogName, tableIdentifier, HierarchicalSchemaUtil.schemaSeparator()),
-            Entity.EntityType.TABLE);
+        store.delete(ident, Entity.EntityType.TABLE);
       }
     } catch (NoSuchEntityException ignore) {
       // Ignore if the table entity does not exist.

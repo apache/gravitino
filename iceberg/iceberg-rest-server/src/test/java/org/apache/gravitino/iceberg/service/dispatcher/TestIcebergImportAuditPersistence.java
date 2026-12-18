@@ -179,6 +179,98 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testRecreatedTableDoesNotInheritColumnTagsWithoutAuthorization() throws Exception {
+    try (Fixture f = new Fixture();
+        InMemoryCatalog iceberg = new InMemoryCatalog()) {
+      NameIdentifier schema = f.ident("recreate");
+      f.schemas.createSchema(schema, "", Map.of("k1", "v1", "k2", "v2"));
+      NameIdentifier table = NameIdentifier.of(METALAKE, CATALOG, schema.name(), "orders");
+      TableIdentifier id = TableIdentifier.of(schema.name(), "Orders");
+      f.install("internalTableDispatcher", new TableNormalizeDispatcher(f.tables, f.catalogs));
+      iceberg.initialize("memory", Map.of());
+      iceberg.createNamespace(id.namespace());
+      Schema initial = new Schema(NestedField.optional(1, "a", StringType.get()));
+      Column[] columns = {Column.of("a", Types.StringType.get())};
+      IcebergTableOperationDispatcher backendDispatcher =
+          mock(IcebergTableOperationDispatcher.class);
+      IcebergTableHookDispatcher hooks =
+          new IcebergTableHookDispatcher(
+              backendDispatcher, mock(IcebergNamespaceOperationDispatcher.class), true);
+      CreateTableRequest create =
+          CreateTableRequest.builder().withName(id.name()).withSchema(initial).build();
+      when(backendDispatcher.createTable(f.context, id.namespace(), create))
+          .thenAnswer(
+              call -> {
+                f.source.createTable(
+                    table,
+                    columns,
+                    "",
+                    Map.of(),
+                    new Transform[0],
+                    Distributions.NONE,
+                    new SortOrder[0],
+                    Indexes.EMPTY_INDEXES);
+                return CatalogHandlers.createTable(iceberg, id.namespace(), create);
+              });
+      doAnswer(
+              call -> {
+                Assertions.assertTrue(iceberg.dropTable(id));
+                Assertions.assertTrue(f.source.dropTable(table));
+                return null;
+              })
+          .when(backendDispatcher)
+          .dropTable(f.context, id, false);
+      when(backendDispatcher.tableExists(f.context, id))
+          .thenAnswer(call -> iceberg.tableExists(id));
+      when(backendDispatcher.updateTable(eq(f.context), eq(id), any()))
+          .thenAnswer(
+              call -> {
+                UpdateTableRequest request = call.getArgument(2);
+                LoadTableResponse response =
+                    CatalogHandlers.updateTable(
+                        iceberg, id, IcebergCommitValidation.withValidation(request));
+                f.source.alterTable(table, TableChange.renameColumn(new String[] {"a"}, "b"));
+                f.exposeFieldIds(table, response.tableMetadata().schema());
+                return response;
+              });
+
+      LoadTableResponse original = hooks.createTable(f.context, id.namespace(), create);
+      f.tables.loadTable(table);
+      TableEntity registered = f.store.get(table, Entity.EntityType.TABLE, TableEntity.class);
+      TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, f.store);
+      String parent = CATALOG + "." + schema.name() + ".orders";
+      tags.createTag(METALAKE, "original", "", Map.of());
+      tags.associateTagsForMetadataObject(
+          METALAKE,
+          MetadataObjects.of(parent, "a", MetadataObject.Type.COLUMN),
+          new String[] {"original"},
+          new String[0]);
+
+      Assertions.assertEquals(1, tags.listMetadataObjectsForTag(METALAKE, "original").length);
+      hooks.dropTable(f.context, id, false);
+      Assertions.assertFalse(f.store.exists(table, Entity.EntityType.TABLE));
+      LoadTableResponse replacement = hooks.createTable(f.context, id.namespace(), create);
+      Assertions.assertNotEquals(
+          original.tableMetadata().uuid(), replacement.tableMetadata().uuid());
+      Assertions.assertEquals(1, replacement.tableMetadata().schema().findField("a").fieldId());
+      hooks.updateTable(f.context, id, schemaChange(1, 1, "b"));
+      Assertions.assertFalse(f.store.exists(table, Entity.EntityType.TABLE));
+      f.tables.loadTable(table);
+
+      TableEntity current = f.store.get(table, Entity.EntityType.TABLE, TableEntity.class);
+      Assertions.assertNotEquals(registered.id(), current.id());
+      Assertions.assertNotEquals(registered.columns().get(0).id(), current.columns().get(0).id());
+      Assertions.assertEquals("b", current.columns().get(0).name());
+      Assertions.assertArrayEquals(
+          new String[0],
+          tags.listTagsForMetadataObject(
+              METALAKE, MetadataObjects.of(parent, "b", MetadataObject.Type.COLUMN)));
+      Assertions.assertArrayEquals(
+          new MetadataObject[0], tags.listMetadataObjectsForTag(METALAKE, "original"));
+    }
+  }
+
+  @TestTemplate
   void testMixedCaseHiveSchemaCommitKeepsTagsWithIcebergFields() throws Exception {
     try (Fixture f = new Fixture();
         InMemoryCatalog iceberg = new InMemoryCatalog()) {
