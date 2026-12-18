@@ -35,7 +35,9 @@ import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.DefaultPartitionConverter;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
+import org.apache.gravitino.flink.connector.catalog.BaseCatalog;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerBinding;
 import org.apache.gravitino.flink.connector.utils.FactoryUtils;
 import org.apache.gravitino.flink.connector.utils.PropertyUtils;
 import org.apache.hadoop.hive.conf.HiveConf;
@@ -49,6 +51,7 @@ public abstract class GravitinoHiveCatalogFactory implements BaseCatalogFactory 
 
   @Override
   public Catalog createCatalog(Context context) {
+    CatalogManagerBinding managerBinding = CatalogManagerBinding.fromCatalogContext(context);
     this.hiveCatalogFactory = new HiveCatalogFactory();
     final FactoryUtil.CatalogFactoryHelper helper =
         FactoryUtils.createCatalogFactoryHelper(this, context);
@@ -65,14 +68,16 @@ public abstract class GravitinoHiveCatalogFactory implements BaseCatalogFactory 
     PropertyUtils.getHadoopAndHiveProperties(context.getOptions()).forEach(hiveConf::set);
     SchemaAndTablePropertiesConverter tablePropertiesConverter =
         new HiveSchemaAndTablePropertiesConverter(hiveConf);
-    return newCatalog(
-        context.getName(),
-        helper.getOptions().get(HiveCatalogFactoryOptions.DEFAULT_DATABASE),
-        context.getOptions(),
-        tablePropertiesConverter,
-        partitionConverter(),
-        hiveConf,
-        helper.getOptions().get(HiveCatalogFactoryOptions.HIVE_VERSION));
+    return BaseCatalog.withManagerBinding(
+        newCatalog(
+            context.getName(),
+            helper.getOptions().get(HiveCatalogFactoryOptions.DEFAULT_DATABASE),
+            context.getOptions(),
+            tablePropertiesConverter,
+            partitionConverter(),
+            hiveConf,
+            helper.getOptions().get(HiveCatalogFactoryOptions.HIVE_VERSION)),
+        managerBinding);
   }
 
   // GravitinoHiveCatalog is abstract (its inner-catalog construction differs per Flink version);
