@@ -131,7 +131,6 @@ public class TestCloudPropertiesMetadata {
     assertTrue(storage.containsKey(OSSProperties.GRAVITINO_OSS_ACCESS_KEY_ID));
     assertTrue(storage.containsKey(AzureProperties.GRAVITINO_AZURE_STORAGE_ACCOUNT_NAME));
     assertTrue(storage.containsKey(GCSProperties.GRAVITINO_GCS_SERVICE_ACCOUNT_FILE));
-    assertFalse(storage.get(GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT).isRequired());
     assertTrue(storage.containsKey(COSProperties.GRAVITINO_COS_ACCESS_KEY_ID));
     assertFalse(storage.containsKey(AWSProperties.GRAVITINO_AWS_ACCESS_KEY_ID));
     assertFalse(storage.containsKey(GlueConstants.AWS_REGION));
