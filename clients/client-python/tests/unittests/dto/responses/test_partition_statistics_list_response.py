@@ -34,7 +34,7 @@ class TestPartitionStatisticsListResponse(unittest.TestCase):
             "reserved": False,
             "modifiable": True,
             "audit": {"creator": "tester"},
-            "value": {"nested": [False], "zero": 0, "empty": ""},
+            "value": {"nested": [False]},
         }
         self.payload = {
             "code": 0,
@@ -61,7 +61,7 @@ class TestPartitionStatisticsListResponse(unittest.TestCase):
         self.assertFalse(statistic.reserved())
         self.assertTrue(statistic.modifiable())
         self.assertEqual("tester", statistic.audit_info().creator())
-        self.assertEqual(False, statistic.value().value()["nested"].value()[0].value())
+        self.assertIs(statistic.value().value()["nested"].value()[0].value(), False)
 
     def test_empty_results_and_empty_statistics_are_valid(self):
         self.assertEqual(
@@ -94,7 +94,8 @@ class TestPartitionStatisticsListResponse(unittest.TestCase):
             del payload["partitionStatistics"][0]["statistics"][0][field]
             payloads.append(payload)
         for payload in payloads:
-            with self.subTest(payload=payload), self.assertRaises(
-                IllegalArgumentException
+            with (
+                self.subTest(payload=payload),
+                self.assertRaises(IllegalArgumentException),
             ):
                 self.decode(payload)

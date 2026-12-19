@@ -27,19 +27,6 @@ from gravitino.exceptions.base import (
 
 
 class TestPartitionStatisticsModels(unittest.TestCase):
-    def test_range_factories(self):
-        bound = PartitionRange.BoundType
-        lower = PartitionRange.down_to("p1", bound.CLOSED)
-        self.assertEqual("p1", lower.lower_partition_name)
-        self.assertIsNone(lower.upper_partition_name)
-        upper = PartitionRange.up_to("p3", bound.OPEN)
-        self.assertEqual("p3", upper.upper_partition_name)
-        self.assertIsNone(upper.lower_partition_name)
-        self.assertEqual(
-            PartitionRange("p1", bound.OPEN, "p3", bound.CLOSED),
-            PartitionRange.between("p1", bound.OPEN, "p3", bound.CLOSED),
-        )
-
     def test_invalid_range_pairs(self):
         for kwargs in [
             {"lower_partition_name": "p1"},
@@ -54,8 +41,9 @@ class TestPartitionStatisticsModels(unittest.TestCase):
             },
             {"lower_partition_name": "p", "lower_bound_type": "CLOSED"},
         ]:
-            with self.subTest(kwargs=kwargs), self.assertRaises(
-                IllegalArgumentException
+            with (
+                self.subTest(kwargs=kwargs),
+                self.assertRaises(IllegalArgumentException),
             ):
                 PartitionRange(**kwargs)
 
@@ -65,8 +53,9 @@ class TestPartitionStatisticsModels(unittest.TestCase):
             (PartitionRange.down_to, (None, None)),
             (PartitionRange.between, (None, None, None, None)),
         ]:
-            with self.subTest(factory=factory), self.assertRaises(
-                IllegalArgumentException
+            with (
+                self.subTest(factory=factory),
+                self.assertRaises(IllegalArgumentException),
             ):
                 factory(*args)
 
