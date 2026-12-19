@@ -40,6 +40,7 @@ import org.apache.gravitino.Configs;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.SchemaChange;
 import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.authorization.Privileges;
@@ -47,6 +48,7 @@ import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SecurableObjects;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.integration.test.util.BaseIT;
 import org.apache.gravitino.lance.common.utils.ArrowUtils;
 import org.apache.gravitino.lance.common.utils.LanceConstants;
@@ -125,7 +127,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
     metalake.addUser(SCHEMA_OWNER);
     metalake.addUser(LONE_OWNER);
 
-    createNamespace(CATALOG);
+    createNamespace(CATALOG, Map.of(Catalog.PROPERTY_LOCATION, tempDir.toString()));
     createNamespace(id(CATALOG, SCHEMA));
     createNamespace(id(CATALOG, WRITE_SCHEMA));
     createNamespace(id(CATALOG, OWNED_SCHEMA));
@@ -145,7 +147,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
                 Table.PROPERTY_TABLE_FORMAT,
                 "delta",
                 Table.PROPERTY_LOCATION,
-                location(NON_LANCE_TABLE),
+                location(WRITE_SCHEMA, NON_LANCE_TABLE),
                 Table.PROPERTY_EXTERNAL,
                 "true"));
     // Registered by the admin, so neither owner below owns the table itself.
@@ -335,7 +337,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
     Assertions.assertEquals(ADMIN, owner.name());
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "describe"));
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "drop"));
-    Assertions.assertTrue(new File(location(EXIST_OK_TABLE)).exists());
+    Assertions.assertTrue(new File(location(WRITE_SCHEMA, EXIST_OK_TABLE)).exists());
   }
 
   @Test
@@ -362,7 +364,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
       Map<String, String> properties =
           Map.of(
               Table.PROPERTY_TABLE_FORMAT, "lance",
-              Table.PROPERTY_LOCATION, location("native_exist_ok"),
+              Table.PROPERTY_LOCATION, location(WRITE_SCHEMA, "native_exist_ok"),
               LanceConstants.LANCE_CREATION_MODE, "EXIST_OK",
               LanceConstants.LANCE_TABLE_DECLARED, "true");
       Table existing =
@@ -371,7 +373,8 @@ public class LanceTableAuthorizationIT extends BaseIT {
               .createTable(
                   NameIdentifier.of(WRITE_SCHEMA, EXIST_OK_TABLE), new Column[0], null, properties);
       Assertions.assertEquals(
-          location(EXIST_OK_TABLE), existing.properties().get(Table.PROPERTY_LOCATION));
+          location(WRITE_SCHEMA, EXIST_OK_TABLE),
+          existing.properties().get(Table.PROPERTY_LOCATION));
       MetadataObject existingObject =
           MetadataObjects.of(
               List.of(CATALOG, WRITE_SCHEMA, EXIST_OK_TABLE), MetadataObject.Type.TABLE);
@@ -434,14 +437,14 @@ public class LanceTableAuthorizationIT extends BaseIT {
     assertStatus(200, table(PROBER, WRITE_SCHEMA, DEREGISTER_TABLE, "deregister"));
     assertStatus(406, table(PROBER, WRITE_SCHEMA, DROP_TABLE, "drop"));
     assertStatus(200, table(PROBER, WRITE_SCHEMA, DROP_TABLE, "describe"));
-    Assertions.assertTrue(Files.exists(Path.of(location(DROP_TABLE))));
+    Assertions.assertTrue(Files.exists(Path.of(location(WRITE_SCHEMA, DROP_TABLE))));
     GravitinoMetalake metalake = client.loadMetalake(getLanceRESTServerMetalakeName());
     metalake.alterCatalog(
         CATALOG,
         CatalogChange.setProperty(LanceConstants.LANCE_ALLOW_EXTERNAL_TABLE_PURGE, "true"));
     try {
       assertStatus(200, table(PROBER, WRITE_SCHEMA, DROP_TABLE, "drop"));
-      Assertions.assertFalse(Files.exists(Path.of(location(DROP_TABLE))));
+      Assertions.assertFalse(Files.exists(Path.of(location(WRITE_SCHEMA, DROP_TABLE))));
     } finally {
       metalake.alterCatalog(
           CATALOG,
@@ -459,7 +462,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
     assertStatus(200, table(ADMIN, OWNED_SCHEMA, OWNED_SCHEMA_TABLE, "describe"));
     assertStatus(200, table(SCHEMA_OWNER, OWNED_SCHEMA, OWNED_SCHEMA_TABLE, "deregister"));
     assertStatus(404, table(ADMIN, OWNED_SCHEMA, OWNED_SCHEMA_TABLE, "describe"));
-    Assertions.assertTrue(Files.exists(Path.of(location(OWNED_SCHEMA_TABLE))));
+    Assertions.assertTrue(Files.exists(Path.of(location(OWNED_SCHEMA, OWNED_SCHEMA_TABLE))));
   }
 
   @Test
@@ -484,10 +487,11 @@ public class LanceTableAuthorizationIT extends BaseIT {
 
   @ParameterizedTest
   @ValueSource(strings = {"register", "create"})
-  void testTableOwnerCannotPurgeAnotherSchemasData(String operation) throws Exception {
+  void testTableOwnerCannotPurgeExternalDatasetWithoutCatalogSetting(String operation)
+      throws Exception {
     String victim = "purge_victim_" + operation;
     String alias = "purge_alias_" + operation;
-    Path parent = tempDir.resolve("purge_parent_" + operation);
+    Path parent = tempDir.resolve(WRITE_SCHEMA).resolve("purge_parent_" + operation);
     Path victimLocation = parent.resolve("victim");
     LanceDatasetTestUtils.createDataset(victimLocation.toString());
     assertStatus(200, register(ADMIN, SCHEMA, victim, null, victimLocation.toString()));
@@ -520,6 +524,99 @@ public class LanceTableAuthorizationIT extends BaseIT {
       table(ADMIN, WRITE_SCHEMA, alias, "deregister");
       table(ADMIN, SCHEMA, victim, "deregister");
     }
+  }
+
+  @Test
+  void testNonOwnerCannotUseCustomLocationOutsideTargetSchema() throws Exception {
+    Path victimSchemaDir = tempDir.resolve(SCHEMA);
+    Path victimTableDir = victimSchemaDir.resolve("cross_schema_victim");
+    LanceDatasetTestUtils.createDataset(victimTableDir.toString());
+
+    // Lance REST create at another schema's directory is rejected with 403 and redacted message.
+    Schema arrowSchema = new Schema(List.of(Field.nullable("id", new ArrowType.Int(32, true))));
+    HttpRequest createOutside =
+        request(PROBER, "/v1/table/" + id(CATALOG, WRITE_SCHEMA, "cross_create") + "/create", "")
+            .setHeader("Content-Type", "application/vnd.apache.arrow.stream")
+            .setHeader(
+                LanceConstants.LANCE_TABLE_LOCATION_HEADER, victimSchemaDir.toUri().toString())
+            .POST(HttpRequest.BodyPublishers.ofByteArray(ArrowUtils.generateIpcStream(arrowSchema)))
+            .build();
+    HttpResponse<String> createResp =
+        httpClient.send(createOutside, HttpResponse.BodyHandlers.ofString());
+    assertStatus(403, createResp);
+    Assertions.assertFalse(createResp.body().contains(victimSchemaDir.toString()));
+
+    // Lance REST register at another table's location is rejected with 403 and redacted message.
+    HttpResponse<String> registerResp =
+        register(PROBER, WRITE_SCHEMA, "cross_register", null, victimTableDir.toUri().toString());
+    assertStatus(403, registerResp);
+    Assertions.assertFalse(registerResp.body().contains("cross_schema_victim"));
+
+    // Native Gravitino REST API createTable for a Lance table outside schema root is also 403.
+    try (GravitinoAdminClient prober =
+        GravitinoAdminClient.builder(serverUri).withSimpleAuth(PROBER).build()) {
+      Catalog catalog = prober.loadMetalake(getLanceRESTServerMetalakeName()).loadCatalog(CATALOG);
+      Assertions.assertThrows(
+          ForbiddenException.class,
+          () ->
+              catalog
+                  .asTableCatalog()
+                  .createTable(
+                      NameIdentifier.of(WRITE_SCHEMA, "native_cross_create"),
+                      new Column[0],
+                      null,
+                      Map.of(
+                          Table.PROPERTY_TABLE_FORMAT, "lance",
+                          Table.PROPERTY_LOCATION, victimTableDir.toUri().toString(),
+                          LanceConstants.LANCE_TABLE_DECLARED, "true")));
+    }
+
+    // Declare with leading whitespace is rejected rather than silently trimmed.
+    DeclareTableRequest whitespaceDeclare = new DeclareTableRequest();
+    whitespaceDeclare.setId(List.of(CATALOG, WRITE_SCHEMA, "whitespace_decl"));
+    whitespaceDeclare.setLocation(" " + location(WRITE_SCHEMA, "whitespace_decl"));
+    assertStatus(
+        403,
+        send(
+            PROBER,
+            "/v1/table/" + id(CATALOG, WRITE_SCHEMA, "whitespace_decl") + "/declare",
+            whitespaceDeclare));
+
+    // A schema owner rewriting schema.properties.location cannot widen their own boundary,
+    // neither with an explicit location nor by omitting the table location.
+    try (GravitinoAdminClient ownerClient =
+        GravitinoAdminClient.builder(serverUri).withSimpleAuth(SCHEMA_OWNER).build()) {
+      Catalog catalog =
+          ownerClient.loadMetalake(getLanceRESTServerMetalakeName()).loadCatalog(CATALOG);
+      catalog
+          .asSchemas()
+          .alterSchema(
+              OWNED_SCHEMA,
+              SchemaChange.setProperty(
+                  org.apache.gravitino.Schema.PROPERTY_LOCATION,
+                  victimSchemaDir.toUri().toString()));
+    }
+    HttpResponse<String> ownerBypassResp =
+        register(
+            SCHEMA_OWNER,
+            OWNED_SCHEMA,
+            "owner_bypass_register",
+            null,
+            victimTableDir.toUri().toString());
+    assertStatus(403, ownerBypassResp);
+
+    String omittedTable = "owner_omitted_location";
+    HttpRequest omittedCreate =
+        request(
+                SCHEMA_OWNER,
+                "/v1/table/" + id(CATALOG, OWNED_SCHEMA, omittedTable) + "/create",
+                "")
+            .setHeader("Content-Type", "application/vnd.apache.arrow.stream")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(ArrowUtils.generateIpcStream(arrowSchema)))
+            .build();
+    assertStatus(403, httpClient.send(omittedCreate, HttpResponse.BodyHandlers.ofString()));
+    Assertions.assertFalse(Files.exists(victimSchemaDir.resolve(omittedTable)));
+    assertStatus(404, table(ADMIN, OWNED_SCHEMA, omittedTable, "describe"));
   }
 
   private HttpResponse<String> dropColumns(String user, String tableName, String column)
@@ -580,13 +677,25 @@ public class LanceTableAuthorizationIT extends BaseIT {
   }
 
   private String location(String tableName) {
-    return tempDir.resolve(tableName).toString() + "/";
+    return location(SCHEMA, tableName);
+  }
+
+  private String location(String schemaName, String tableName) {
+    return tempDir.resolve(schemaName).resolve(tableName).toString() + "/";
   }
 
   private void createNamespace(String namespaceId) throws Exception {
+    createNamespace(namespaceId, Map.of());
+  }
+
+  private void createNamespace(String namespaceId, Map<String, String> properties)
+      throws Exception {
     CreateNamespaceRequest body = new CreateNamespaceRequest();
     for (String level : namespaceId.split("\\" + DELIMITER)) {
       body.addIdItem(level);
+    }
+    if (!properties.isEmpty()) {
+      body.setProperties(properties);
     }
     assertStatus(200, send(ADMIN, "/v1/namespace/" + namespaceId + "/create", body));
   }
@@ -612,7 +721,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
                 "/v1/table/" + id(CATALOG, schemaName, tableName) + "/create",
                 mode == null ? "" : "&mode=" + mode)
             .setHeader("Content-Type", "application/vnd.apache.arrow.stream")
-            .setHeader(LanceConstants.LANCE_TABLE_LOCATION_HEADER, location(tableName))
+            .setHeader(LanceConstants.LANCE_TABLE_LOCATION_HEADER, location(schemaName, tableName))
             .POST(HttpRequest.BodyPublishers.ofByteArray(ArrowUtils.generateIpcStream(schema)))
             .build();
     return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
@@ -620,8 +729,9 @@ public class LanceTableAuthorizationIT extends BaseIT {
 
   private HttpResponse<String> registerExistingTable(String user, String schema, String tableName)
       throws Exception {
-    LanceDatasetTestUtils.createDataset(location(tableName));
-    return register(user, schema, tableName, null, location(tableName));
+    String tableLocation = location(schema, tableName);
+    LanceDatasetTestUtils.createDataset(tableLocation);
+    return register(user, schema, tableName, null, tableLocation);
   }
 
   private HttpResponse<String> register(
@@ -637,7 +747,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
       throws Exception {
     DeclareTableRequest body = new DeclareTableRequest();
     body.setId(List.of(CATALOG, schema, tableName));
-    body.setLocation(location(tableName));
+    body.setLocation(location(schema, tableName));
     return send(user, "/v1/table/" + id(CATALOG, schema, tableName) + "/declare", body);
   }
 
