@@ -21,6 +21,7 @@ package org.apache.gravitino.iceberg.service.restriction;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -238,6 +239,57 @@ public class TestExperimentalIcebergReadRestrictionLoader {
     assertEquals(response.config(), result.response().config());
     assertSame(remoteSigningConfig, result.response().remoteSigningConfig());
     assertSame(labels, result.response().labels());
+  }
+
+  @Test
+  void testAttributeChangesInvalidateTheRestrictionSeedForTheSameUser() throws Exception {
+    PolicyDispatcher dispatcher = mock(PolicyDispatcher.class, CALLS_REAL_METHODS);
+    when(dispatcher.listPolicyInfosForMetadataObject(eq(METALAKE), any(MetadataObject.class)))
+        .thenAnswer(
+            invocation -> {
+              MetadataObject object = invocation.getArgument(1);
+              if (object.type() == MetadataObject.Type.TABLE) {
+                return new PolicyEntity[] {
+                  rowPolicy(
+                      1,
+                      "regional",
+                      "(region STRING) RETURNS BOOLEAN -> region = user_attribute('country')")
+                };
+              }
+              if ("owner".equals(object.name())) {
+                return new PolicyEntity[] {
+                  maskPolicy(
+                      2,
+                      "owner_mask",
+                      "(value STRING) RETURNS STRING -> CASE WHEN request_attribute('client_id') = 'portal' THEN value ELSE NULL END")
+                };
+              }
+              return new PolicyEntity[0];
+            });
+    LoadTableResponse response = response(SCHEMA);
+    TableIdentifier table = TableIdentifier.of("schema", "table");
+    UserPrincipal alice = new UserPrincipal("alice");
+    Map<String, String> country = Map.of("country", "CA");
+    Map<String, String> portal = Map.of("client_id", "portal");
+    String seed =
+        PrincipalUtils.doAs(
+            alice.withAttributes(country, portal),
+            () -> load(dispatcher, table, response).etagSeed().orElseThrow());
+    for (UserPrincipal session :
+        new UserPrincipal[] {
+          alice.withAttributes(country, Map.of("client_id", "editor")),
+          alice.withAttributes(Map.of("country", "US"), portal)
+        }) {
+      String other =
+          PrincipalUtils.doAs(
+              session, () -> load(dispatcher, table, response).etagSeed().orElseThrow());
+      assertNotEquals(seed, other);
+    }
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            PrincipalUtils.doAs(
+                alice.withAttributes(country, Map.of()), () -> load(dispatcher, table, response)));
   }
 
   @Test
@@ -475,6 +527,35 @@ public class TestExperimentalIcebergReadRestrictionLoader {
     assertEquals(
         "Unable to resolve read restrictions for the requested table", exception.getMessage());
     assertNull(exception.getCause());
+  }
+
+  @Test
+  void testAttributeSnapshotBelongsOnlyToTheEffectiveSubject() throws Exception {
+    UserPrincipal alice =
+        new UserPrincipal("alice")
+            .withAttributes(Map.of("country", "CA"), Map.of("client_id", "portal"));
+    UserPrincipal otherSession =
+        new UserPrincipal("alice")
+            .withAttributes(Map.of("country", "US"), Map.of("client_id", "editor"));
+    AccessControlDispatcher dispatcher = mock(AccessControlDispatcher.class);
+    IcebergReadRestrictionConverter.BindingContext snapshot =
+        PrincipalUtils.doAs(
+            alice,
+            () ->
+                new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                    "alice", METALAKE, dispatcher));
+    PrincipalUtils.doAs(
+        otherSession,
+        () -> {
+          assertEquals(Optional.of("CA"), snapshot.userAttribute("country"));
+          assertEquals(Optional.of("portal"), snapshot.requestAttribute("client_id"));
+          IcebergReadRestrictionConverter.BindingContext bob =
+              new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                  "bob", METALAKE, dispatcher);
+          assertTrue(bob.userAttribute("country").isEmpty());
+          assertTrue(bob.requestAttribute("client_id").isEmpty());
+          return null;
+        });
   }
 
   @Test

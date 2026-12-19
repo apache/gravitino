@@ -47,6 +47,7 @@ import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.policy.sql.RestrictedSqlExpressionParserFacade;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.MetadataObjectUtil;
@@ -63,8 +64,19 @@ public class PolicyManager implements PolicyDispatcher {
   private final IdGenerator idGenerator;
   private final EntityStore entityStore;
   private final ObjectPolicyResolver objectPolicyResolver;
+  private final PolicyAttributeAllowlists attributeAllowlists;
 
+  /** Creates a policy manager without configured attributes. */
   public PolicyManager(IdGenerator idGenerator, EntityStore entityStore) {
+    this(idGenerator, entityStore, PolicyAttributeAllowlists.EMPTY);
+  }
+
+  /** Creates a policy manager with the configured read-restriction attribute allowlists. */
+  public PolicyManager(
+      IdGenerator idGenerator,
+      EntityStore entityStore,
+      PolicyAttributeAllowlists attributeAllowlists) {
+    this.attributeAllowlists = attributeAllowlists;
     if (!(entityStore instanceof SupportsRelationOperations)) {
       String errorMsg =
           "PolicyManager cannot run with entity store that does not support policy operations, "
@@ -423,15 +435,19 @@ public class PolicyManager implements PolicyDispatcher {
     return contentUpdated ? builder.build() : builder.buildSkippingContentValidation();
   }
 
-  private static void validateReadRestrictionContent(
+  private void validateReadRestrictionContent(
       Policy.BuiltInType policyType, PolicyContent content) {
     if (policyType == Policy.BuiltInType.ROW_FILTER && content instanceof RowFilterContent) {
-      RestrictedSqlExpressionParserFacade.validateRowFilter(
-          ((RowFilterContent) content).expression());
+      attributeAllowlists.validate(
+          RestrictedSqlExpressionParserFacade.parseRowFilter(
+                  ((RowFilterContent) content).expression())
+              .body());
     } else if (policyType == Policy.BuiltInType.COLUMN_MASK
         && content instanceof ColumnMaskContent) {
-      RestrictedSqlExpressionParserFacade.validateColumnMask(
-          ((ColumnMaskContent) content).expression());
+      attributeAllowlists.validate(
+          RestrictedSqlExpressionParserFacade.parseColumnMask(
+                  ((ColumnMaskContent) content).expression())
+              .body());
     }
   }
 }

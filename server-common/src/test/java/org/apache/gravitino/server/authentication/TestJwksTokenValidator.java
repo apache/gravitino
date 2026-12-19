@@ -45,6 +45,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Config;
@@ -71,6 +72,49 @@ public class TestJwksTokenValidator {
     Config config = new Config(false) {};
     config.loadFromMap(properties, k -> true);
     return config;
+  }
+
+  @Test
+  void testVerifiedAttributesAndRequiredIssuer() throws Exception {
+    Map<String, String> properties = new HashMap<>();
+    properties.put("gravitino.authenticator.oauth.jwksUri", validJwksUri);
+    properties.put("gravitino.authenticator.oauth.userAttributes", "dept,roles");
+    properties.put("gravitino.authenticator.oauth.requestAttributes", "client_id");
+    assertThrows(
+        IllegalArgumentException.class, () -> validator.initialize(createConfig(properties)));
+    properties.put("gravitino.authenticator.oauth.authority", "https://issuer.test");
+    validator.initialize(createConfig(properties));
+    RSAKey rsa = new RSAKeyGenerator(2048).generate();
+    JWKSource<SecurityContext> source = (selector, context) -> List.of(rsa.toPublicJWK());
+    FieldUtils.writeField(validator, "jwkSource", source, true);
+    JWTClaimsSet.Builder claims =
+        new JWTClaimsSet.Builder()
+            .subject("alice")
+            .issuer("https://issuer.test")
+            .audience(serviceAudience)
+            .claim("dept", "HR")
+            .claim("roles", List.of("staff"))
+            .claim("azp", "ignored");
+    for (boolean grouped : new boolean[] {false, true}) {
+      claims.expirationTime(Date.from(Instant.now().plusSeconds(600)));
+      if (grouped) {
+        claims.claim("groups", List.of("staff")).claim("client_id", "portal");
+      }
+      String token = sign(rsa, claims.build());
+      UserPrincipal principal = (UserPrincipal) validator.validateToken(token, serviceAudience);
+      assertEquals(grouped ? 1 : 0, principal.getGroups().size());
+      assertEquals("HR", principal.userAttribute("dept").orElseThrow());
+      assertTrue(principal.userAttribute("roles").isEmpty());
+      assertEquals(grouped ? "portal" : null, principal.requestAttribute("client_id").orElse(null));
+      assertThrows(UnauthorizedException.class, () -> validator.validateToken(token, "wrong"));
+    }
+    String wrongIssuer = sign(rsa, claims.issuer("other").build());
+    assertThrows(
+        UnauthorizedException.class, () -> validator.validateToken(wrongIssuer, serviceAudience));
+    String noExpiration =
+        sign(rsa, claims.issuer("https://issuer.test").expirationTime(null).build());
+    assertThrows(
+        UnauthorizedException.class, () -> validator.validateToken(noExpiration, serviceAudience));
   }
 
   @Test
@@ -825,5 +869,11 @@ public class TestJwksTokenValidator {
               () -> validator.validateToken(tokenString, "test-service"));
       assertEquals("Invalid access token", exception.getMessage());
     }
+  }
+
+  private static String sign(RSAKey key, JWTClaimsSet claims) throws Exception {
+    SignedJWT jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.RS256), claims);
+    jwt.sign(new RSASSASigner(key));
+    return jwt.serialize();
   }
 }
