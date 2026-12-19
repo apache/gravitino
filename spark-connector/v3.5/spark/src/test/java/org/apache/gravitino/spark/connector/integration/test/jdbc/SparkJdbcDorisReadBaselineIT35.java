@@ -35,11 +35,13 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
+import org.apache.gravitino.Catalog;
 import org.apache.gravitino.credential.JdbcCredential;
 import org.apache.gravitino.integration.test.container.ContainerSuite;
 import org.apache.gravitino.integration.test.container.DorisContainer;
@@ -201,6 +203,24 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
     Assertions.assertEquals(7, expected.size());
     Assertions.assertEquals(expected, result.collectAsList());
     Assertions.assertTrue(expected.get(5).isNullAt(1));
+
+    Map<String, String> nativeProperties = getCatalogConfigs();
+    // A JSON table must remain readable over JDBC even without an available native FE endpoint.
+    nativeProperties.put("spark.bypass.doris.fenodes", "unavailable.invalid:8030");
+    String nativeCatalog = "jdbc_doris_native_json";
+    client
+        .loadMetalake("test")
+        .createCatalog(nativeCatalog, Catalog.Type.RELATIONAL, getProvider(), "", nativeProperties);
+    getSparkSession()
+        .conf()
+        .set("spark.sql.catalog." + nativeCatalog, GravitinoDorisCatalogSpark35.class.getName());
+    Dataset<Row> detail =
+        getSparkSession()
+            .sql("SELECT id, payload FROM " + nativeCatalog + "." + dorisTable(JSON_TABLE_NAME));
+    jdbcScan(detail);
+    List<Row> actual = new ArrayList<>(detail.collectAsList());
+    actual.sort(Comparator.comparingInt(row -> row.getInt(0)));
+    Assertions.assertEquals(expected, actual);
 
     SparkSession pushdownSession = getSparkSession().newSession();
     pushdownSession.conf().set("spark.sql.catalog." + CATALOG_NAME + ".pushDownPredicate", "true");
