@@ -22,30 +22,34 @@ import com.google.common.base.Preconditions;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.UserPrincipal;
+import org.apache.gravitino.config.ConfigEntry;
 
 /** Exact top-level OAuth claim names available to read restrictions. */
 public final class PolicyAttributeAllowlists {
   /** No user or request attributes are available by default. */
-  public static final PolicyAttributeAllowlists EMPTY = new PolicyAttributeAllowlists("", "");
+  public static final PolicyAttributeAllowlists EMPTY =
+      new PolicyAttributeAllowlists(Set.of(), Set.of());
 
   private final Set<String> user;
   private final Set<String> request;
 
   /** Reads and validates both attribute lists at startup. */
   public PolicyAttributeAllowlists(Config config) {
-    this(config.get(Configs.OAUTH_USER_ATTRIBUTES), config.get(Configs.OAUTH_REQUEST_ATTRIBUTES));
+    this(
+        readNames(config, Configs.OAUTH_USER_ATTRIBUTES),
+        readNames(config, Configs.OAUTH_REQUEST_ATTRIBUTES));
   }
 
-  private PolicyAttributeAllowlists(@Nullable String user, @Nullable String request) {
-    this.user = parse(user);
-    this.request = parse(request);
+  private PolicyAttributeAllowlists(Set<String> user, Set<String> request) {
+    this.user = user;
+    this.request = request;
     Preconditions.checkArgument(
         Set.of("client_id", "azp").containsAll(this.request),
         "Only client_id and azp are supported as request attributes");
@@ -92,21 +96,24 @@ public final class PolicyAttributeAllowlists {
         && value.getBytes(StandardCharsets.UTF_8).length <= RestrictedSqlLimits.MAX_STRING_BYTES;
   }
 
-  private static Set<String> parse(@Nullable String entries) {
-    if (entries == null || entries.isEmpty()) {
-      return Set.of();
-    }
-    Set<String> names = new HashSet<>();
-    for (String entry : entries.split(",", -1)) {
-      String name = entry.strip();
+  private static Set<String> readNames(Config config, ConfigEntry<List<String>> entry) {
+    List<String> names = config.get(entry);
+    String raw = config.getRawString(entry.getKey());
+    // The standard list converter drops blank entries. Reject them in policy allowlists.
+    Preconditions.checkArgument(
+        StringUtils.isEmpty(raw) || names.size() == StringUtils.countMatches(raw, ',') + 1,
+        "Blank attribute name in %s",
+        entry.getKey());
+    Set<String> allowed = Set.copyOf(names);
+    Preconditions.checkArgument(allowed.size() == names.size(), "Duplicate attribute name");
+    Preconditions.checkArgument(
+        !allowed.contains("aud"), "The OAuth audience cannot be a policy attribute");
+    for (String name : allowed) {
       Preconditions.checkArgument(
-          !name.isEmpty() && !name.contains("="),
+          !name.isBlank() && !name.contains("="),
           "Expected a comma-separated list of OAuth claim names without aliases");
-      Preconditions.checkArgument(
-          !name.equals("aud"), "The OAuth audience cannot be a policy attribute");
-      Preconditions.checkArgument(names.add(name), "Duplicate attribute name");
     }
-    return Set.copyOf(names);
+    return allowed;
   }
 
   private static Map<String, String> resolve(Set<String> names, Map<String, ?> claims) {

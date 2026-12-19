@@ -35,13 +35,13 @@ class TestPolicyAttributeAllowlists {
     Config config = new Config(false) {};
     Assertions.assertFalse(new PolicyAttributeAllowlists(config).enabled());
     for (String invalid : List.of("country=country_code", "a, a", "a,", "a, ,b", "aud")) {
-      config.set(Configs.OAUTH_USER_ATTRIBUTES, invalid);
+      config.loadFromMap(Map.of(Configs.OAUTH_USER_ATTRIBUTES.getKey(), invalid), k -> true);
       Assertions.assertThrows(
           IllegalArgumentException.class, () -> new PolicyAttributeAllowlists(config), invalid);
     }
-    config.set(Configs.OAUTH_USER_ATTRIBUTES, "");
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, List.of());
     for (String invalid : List.of("client_id=azp", "tool", "Client_id", "aud")) {
-      config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, invalid);
+      config.loadFromMap(Map.of(Configs.OAUTH_REQUEST_ATTRIBUTES.getKey(), invalid), k -> true);
       Assertions.assertThrows(
           IllegalArgumentException.class, () -> new PolicyAttributeAllowlists(config), invalid);
     }
@@ -50,8 +50,8 @@ class TestPolicyAttributeAllowlists {
   @Test
   void testSnapshotUsesExactTopLevelClaimsAndSurvivesPrincipalCopies() {
     Config config = new Config(false) {};
-    config.set(Configs.OAUTH_USER_ATTRIBUTES, "org.key, country");
-    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, "azp");
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, List.of("org.key", "country"));
+    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, List.of("azp"));
     PolicyAttributeAllowlists allowlists = new PolicyAttributeAllowlists(config);
     Map<String, Object> claims =
         new HashMap<>(
@@ -83,7 +83,7 @@ class TestPolicyAttributeAllowlists {
   @Test
   void testInvalidValuesAreUnavailableWithoutRejectingUnrelatedClaims() {
     Config config = new Config(false) {};
-    config.set(Configs.OAUTH_USER_ATTRIBUTES, "country,department");
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, List.of("country", "department"));
     PolicyAttributeAllowlists allowlists = new PolicyAttributeAllowlists(config);
     for (Object invalid :
         List.of(

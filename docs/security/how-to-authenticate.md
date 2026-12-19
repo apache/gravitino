@@ -145,7 +145,18 @@ gravitino.authenticator.oauth.userAttributes=country,department
 gravitino.authenticator.oauth.requestAttributes=client_id
 ```
 
-Share the two lists with policy authors. Each entry is the exact, case-sensitive name
+With OAuth enabled, the public `/configs` endpoint returns both allowlists as JSON arrays.
+Policy authors can look up the allowed claim names without a token. The lists are empty by
+default and contain no user or request values.
+
+```bash
+curl -s http://localhost:8090/configs | jq '{
+  user: .["gravitino.authenticator.oauth.userAttributes"],
+  request: .["gravitino.authenticator.oauth.requestAttributes"]
+}'
+```
+
+Each entry is the exact, case-sensitive name
 of a top-level JWT claim. For example, `user_attribute('department')` reads `department`.
 If the issuer uses `dept`, add `dept` to `userAttributes` and use `user_attribute('dept')`.
 Gravitino rejects blank entries, duplicates within a list and `alias=claim` entries at startup.

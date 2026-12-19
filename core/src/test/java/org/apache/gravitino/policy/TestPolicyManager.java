@@ -656,8 +656,8 @@ public class TestPolicyManager {
   @Test
   void testAttributeAllowlistsApplyOnlyToPolicyContentWrites() {
     Config config = new Config(false) {};
-    config.set(Configs.OAUTH_USER_ATTRIBUTES, "country");
-    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, "client_id");
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, List.of("country"));
+    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, List.of("client_id"));
     PolicyManager configured =
         new PolicyManager(idGenerator, entityStore, new PolicyAttributeAllowlists(config));
     String name = "attributes_" + UUID.randomUUID().toString().replace("-", "");

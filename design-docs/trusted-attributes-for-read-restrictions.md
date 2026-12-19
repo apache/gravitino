@@ -88,7 +88,8 @@ Reserve `aud` for service audience validation.
 
 Define both lists in core so the policy manager and authenticators share the same
 rules. At startup, `GravitinoEnv` passes the allowlists to `PolicyManager`. Each
-function checks its own list.
+function checks its own list. When OAuth is enabled, `GET /configs` exposes both
+lists of claim names as JSON arrays. Claim values stay out of that response.
 
 - **User attributes** describe the effective subject. Allow only claims that the identity
   provider controls. A signed, user-editable profile field is unsuitable for access decisions.
