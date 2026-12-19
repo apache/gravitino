@@ -299,6 +299,10 @@ class NoSuchSemanticModelException(NotFoundException):
     """An exception thrown when a Semantic Model with specified name is not found."""
 
 
+class NoSuchSemanticModelRevisionException(NotFoundException):
+    """The requested Semantic Model revision could not be found."""
+
+
 class SemanticModelAlreadyExistsException(AlreadyExistsException):
     """An exception thrown when a Semantic Model already exists."""
 
@@ -360,4 +364,52 @@ class BackingTagAlreadyBoundException(AlreadyExistsException):
 
 
 class NonEmptyDomainException(NotEmptyException):
-    """A domain with subdomains cannot be deleted."""
+    """A domain with subdomains, glossary terms, or Knowledge Base Articles cannot be deleted."""
+
+
+class IllegalOntologyException(IllegalArgumentException):
+    """An ontology document or definition is invalid."""
+
+
+class IllegalOntologyMappingException(IllegalArgumentException):
+    """An ontology mapping document or reference is invalid."""
+
+
+class NoSuchOntologyException(NotFoundException):
+    """The ontology does not exist."""
+
+
+class NoSuchOntologyMappingException(NotFoundException):
+    """The ontology mapping does not exist."""
+
+
+class OntologyAlreadyExistsException(AlreadyExistsException):
+    """An ontology with the same name already exists."""
+
+
+class OntologyMappingAlreadyExistsException(AlreadyExistsException):
+    """A mapping with the same name already exists under the model."""
+
+
+class OntologyInUseException(InUseException):
+    """Live mappings prevent the ontology change."""
+
+
+class NoSuchKnowledgeBaseArticleException(NotFoundException):
+    """The article does not exist or is not visible to the caller."""
+
+
+class KnowledgeBaseArticleAlreadyExistsException(AlreadyExistsException):
+    """An article with the requested name already exists."""
+
+
+class ArticleRevisionConflictException(OptimisticLockException):
+    """The supplied article revision no longer matches the current revision."""
+
+
+class NoSuchTermException(NotFoundException):
+    """The glossary term does not exist or is not visible to the caller."""
+
+
+class UnapprovedTermException(GravitinoRuntimeException):
+    """An article cannot acquire a binding to an unapproved glossary term."""

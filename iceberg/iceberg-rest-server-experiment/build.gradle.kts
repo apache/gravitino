@@ -28,6 +28,7 @@ plugins {
 val datastratoIcebergVersion: String = libs.versions.datastrato.iceberg.get()
 val caffeineVersion: String = libs.versions.caffeine.get()
 val jacksonVersion: String = libs.versions.jackson.get()
+val jacksonAnnotationsVersion: String = libs.versions.jacksonAnnotations.get()
 val experimentalScalaVersion = "2.13"
 val experimentalSparkVersion: String = libs.versions.spark41.get()
 val experimentalSparkMajorVersion: String = experimentalSparkVersion.substringBeforeLast(".")
@@ -41,7 +42,7 @@ configurations.configureEach {
   resolutionStrategy {
     force("com.github.ben-manes.caffeine:caffeine:$caffeineVersion")
     force(
-      "com.fasterxml.jackson.core:jackson-annotations:$jacksonVersion",
+      "com.fasterxml.jackson.core:jackson-annotations:$jacksonAnnotationsVersion",
       "com.fasterxml.jackson.core:jackson-core:$jacksonVersion",
       "com.fasterxml.jackson.core:jackson-databind:$jacksonVersion",
       "com.fasterxml.jackson.datatype:jackson-datatype-jdk8:$jacksonVersion",
@@ -52,7 +53,7 @@ configurations.configureEach {
         requested.name.startsWith("iceberg-") &&
         (requested.group == "org.apache.iceberg" || requested.group == "com.datastrato")
       ) {
-        useTarget("com.datastrato:experimental-${requested.name}:$datastratoIcebergVersion")
+        useTarget("com.datastrato:${requested.name}:$datastratoIcebergVersion")
         because("Run experimental Iceberg integration tests with the Datastrato distribution")
       }
     }
@@ -120,6 +121,15 @@ dependencies {
   implementation(project(":iceberg:iceberg-rest-server"))
   implementation(libs.bundles.iceberg)
 
+  // Resolve the SDK bundle through the same experimental Iceberg substitution as iceberg-aws.
+  // The stable bundle does not provide the Apache 5 HTTP client used by the experimental runtime.
+  runtimeOnly(libs.iceberg.aws.bundle)
+  // Match the policy-builder version used to compile :bundles:aws; its SDK types come from
+  // the matching Iceberg bundle. Exclude transitives to avoid introducing a second AWS SDK.
+  runtimeOnly(libs.aws.policy) {
+    exclude("*")
+  }
+
   testImplementation(testFixturesSources.output)
   testImplementation(project(":iceberg:iceberg-rest-server", "testArtifacts"))
   testImplementation(project(":server-common"))
@@ -147,7 +157,7 @@ dependencies {
     exclude(group = "io.dropwizard.metrics")
     exclude(group = "org.rocksdb")
   }
-  add(experimentalImplementation, "com.datastrato:experimental-iceberg-spark-runtime-${experimentalSparkMajorVersion}_$experimentalScalaVersion:$datastratoIcebergVersion")
+  add(experimentalImplementation, "com.datastrato:iceberg-spark-runtime-${experimentalSparkMajorVersion}_$experimentalScalaVersion:$datastratoIcebergVersion")
   add(experimentalImplementation, "org.scala-lang.modules:scala-collection-compat_$experimentalScalaVersion:${libs.versions.scala.collection.compat.get()}")
   add(experimentalImplementation, libs.hadoop3.client.api)
   add(experimentalImplementation, libs.hadoop3.client.runtime)
@@ -166,7 +176,22 @@ dependencies {
   add(experimentalTestSources.runtimeOnlyConfigurationName, libs.junit.jupiter.engine)
 }
 
+val serverRuntimeClasspath = files(
+  project(":server").configurations.named("runtimeClasspath"),
+  project(":server").tasks.named("jar")
+)
+
 tasks {
+  test {
+    dependsOn(serverRuntimeClasspath)
+    inputs.files(serverRuntimeClasspath).withPropertyName("serverRuntimeClasspath")
+    doFirst {
+      // Exercise the production dependencies without the test fixtures' cloud bundles.
+      systemProperty("experimentalRuntimeClasspath", configurations.runtimeClasspath.get().asPath)
+      systemProperty("serverRuntimeClasspath", serverRuntimeClasspath.asPath)
+    }
+  }
+
   compileJava {
     dependsOn(":iceberg:iceberg-rest-server:copyDepends")
   }

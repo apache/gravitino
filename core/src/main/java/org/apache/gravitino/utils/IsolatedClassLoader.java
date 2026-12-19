@@ -18,19 +18,30 @@
  */
 package org.apache.gravitino.utils;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
 import java.io.Closeable;
 import java.io.File;
+import java.io.FilterInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URLConnection;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.WeakHashMap;
 import javax.annotation.Nullable;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.JavaVersion;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.SystemUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +54,18 @@ public class IsolatedClassLoader implements Closeable {
 
   public static final Class<?> CUSTOM_CLASS_LOADER_CLASS =
       IsolatedClassLoader.CustomURLClassLoader.class;
+
+  /**
+   * Name of the optional manifest in a library directory that lists the shared library groups the
+   * directory uses, one group name per line. The binary package keeps a single copy of the jars
+   * needed by several plugins (for example the shaded Hadoop client) under {@code
+   * $GRAVITINO_HOME/shared-libs/<group>}, and adds all the jars of each listed group to the class
+   * loader. Blank lines and lines starting with {@code #} are ignored.
+   */
+  public static final String SHARED_LIBS_MANIFEST = "shared-libs.txt";
+
+  /** Name of the directory under {@code GRAVITINO_HOME} that holds the shared library groups. */
+  public static final String SHARED_LIBS_DIR = "shared-libs";
 
   private static final Logger LOG = LoggerFactory.getLogger(IsolatedClassLoader.class);
 
@@ -138,9 +161,37 @@ public class IsolatedClassLoader implements Closeable {
     }
   }
 
+  /**
+   * Builds an isolated class loader from the jars and resources in the given paths. The shared
+   * library groups listed in their {@link #SHARED_LIBS_MANIFEST} are resolved under {@code
+   * $GRAVITINO_HOME/shared-libs}.
+   *
+   * @param libAndResourcesPaths The paths of the libraries and resources.
+   * @return The isolated class loader.
+   */
   public static IsolatedClassLoader buildClassLoader(List<String> libAndResourcesPaths) {
+    String gravitinoHome = System.getenv("GRAVITINO_HOME");
+    return buildClassLoader(
+        libAndResourcesPaths,
+        StringUtils.isBlank(gravitinoHome) ? null : new File(gravitinoHome, SHARED_LIBS_DIR));
+  }
+
+  /**
+   * Builds an isolated class loader from the jars and resources in the given paths, resolving the
+   * shared library groups listed in their {@link #SHARED_LIBS_MANIFEST} under the given directory.
+   *
+   * @param libAndResourcesPaths The paths of the libraries and resources.
+   * @param sharedLibsDir The directory that holds the shared library groups, or null if unknown.
+   * @return The isolated class loader.
+   */
+  @VisibleForTesting
+  static IsolatedClassLoader buildClassLoader(
+      List<String> libAndResourcesPaths, @Nullable File sharedLibsDir) {
     // Listing all the classPath under the package path and build the isolated class loader.
     List<URL> classPathContents = Lists.newArrayList();
+    // Several paths of one class loader (e.g. a catalog and its authorization plugin) may use the
+    // same shared library group, add it only once.
+    Set<String> addedGroups = new HashSet<>();
     for (String path : libAndResourcesPaths) {
       File folder = new File(path);
       if (!folder.exists() || !folder.isDirectory() || !folder.canRead() || !folder.canExecute()) {
@@ -159,6 +210,9 @@ public class IsolatedClassLoader implements Closeable {
                   LOG.warn("Failed to read jar file: {}", f.getAbsolutePath(), e);
                 }
               });
+
+      // Add the jars of the shared library groups listed in the manifest, if any.
+      addSharedLibGroups(folder, sharedLibsDir, addedGroups, classPathContents);
 
       // Add itself to the classpath.
       try {
@@ -198,9 +252,84 @@ public class IsolatedClassLoader implements Closeable {
   class CustomURLClassLoader extends URLClassLoader {
     private final ClassLoader baseClassLoader;
 
+    // The resource streams this loader opened without the JarFile cache and the caller has not
+    // closed yet, closed together with this loader. Weak, so an abandoned stream can still be
+    // garbage collected.
+    private final Set<InputStream> openResourceStreams =
+        Collections.newSetFromMap(new WeakHashMap<>());
+
+    private boolean closed = false;
+
     public CustomURLClassLoader(URL[] urls, ClassLoader parent, ClassLoader baseClassLoader) {
       super(urls, parent);
       this.baseClassLoader = baseClassLoader;
+    }
+
+    @Override
+    public InputStream getResourceAsStream(String name) {
+      URL url = getResource(name);
+      if (url == null) {
+        return null;
+      }
+
+      try {
+        // Jars in a shared directory are opened by several class loaders. URLClassLoader reads
+        // resources through the JVM-wide JarFile cache and closes those cached JarFiles in close(),
+        // so closing one catalog's loader could break a resource read of another one. Read the
+        // resource without the cache: the JarFile is then closed together with the stream, and
+        // this loader closes the streams it opened when it is closed itself. Each call opens the
+        // jar again; class loading itself does not go through this method.
+        URLConnection connection = url.openConnection();
+        connection.setUseCaches(false);
+        InputStream stream = new ResourceStream(connection.getInputStream());
+        synchronized (openResourceStreams) {
+          if (!closed) {
+            openResourceStreams.add(stream);
+            return stream;
+          }
+        }
+        stream.close();
+        return null;
+      } catch (IOException e) {
+        LOG.debug("Failed to read resource {} from {}", name, url, e);
+        return null;
+      }
+    }
+
+    @Override
+    public void close() throws IOException {
+      List<InputStream> streams;
+      synchronized (openResourceStreams) {
+        closed = true;
+        streams = new ArrayList<>(openResourceStreams);
+        openResourceStreams.clear();
+      }
+      for (InputStream stream : streams) {
+        try {
+          stream.close();
+        } catch (IOException e) {
+          LOG.warn("Failed to close a resource stream of the class loader", e);
+        }
+      }
+      super.close();
+    }
+
+    /** A resource stream that this loader stops tracking once the caller closes it. */
+    private class ResourceStream extends FilterInputStream {
+      private ResourceStream(InputStream in) {
+        super(in);
+      }
+
+      @Override
+      public void close() throws IOException {
+        try {
+          super.close();
+        } finally {
+          synchronized (openResourceStreams) {
+            openResourceStreams.remove(this);
+          }
+        }
+      }
     }
 
     @Override
@@ -343,5 +472,62 @@ public class IsolatedClassLoader implements Closeable {
 
   private String classToPath(String name) {
     return name.replaceAll("\\.", "/") + ".class";
+  }
+
+  private static void addSharedLibGroups(
+      File folder,
+      @Nullable File sharedLibsDir,
+      Set<String> addedGroups,
+      List<URL> classPathContents) {
+    File manifest = new File(folder, SHARED_LIBS_MANIFEST);
+    if (!manifest.isFile()) {
+      return;
+    }
+
+    List<String> lines;
+    try {
+      lines = Files.readAllLines(manifest.toPath(), StandardCharsets.UTF_8);
+    } catch (IOException e) {
+      throw new IllegalArgumentException(
+          String.format("Failed to read shared libs manifest: %s", manifest.getAbsolutePath()), e);
+    }
+
+    for (String line : lines) {
+      String group = line.trim();
+      if (group.isEmpty() || group.startsWith("#") || !addedGroups.add(group)) {
+        continue;
+      }
+
+      if (!group.matches("[A-Za-z0-9._-]+") || group.startsWith(".")) {
+        throw new IllegalArgumentException(
+            String.format(
+                "Invalid shared library group '%s' in %s", group, manifest.getAbsolutePath()));
+      }
+      if (sharedLibsDir == null) {
+        throw new IllegalArgumentException(
+            String.format(
+                "GRAVITINO_HOME is not set, cannot find shared library group '%s' listed in %s",
+                group, manifest.getAbsolutePath()));
+      }
+
+      File groupDir = new File(sharedLibsDir, group);
+      File[] jars = groupDir.listFiles(f -> f.isFile() && f.getName().endsWith(".jar"));
+      if (jars == null || jars.length == 0) {
+        throw new IllegalArgumentException(
+            String.format(
+                "Shared library group '%s' listed in %s has no jars in %s",
+                group, manifest.getAbsolutePath(), groupDir.getAbsolutePath()));
+      }
+
+      Arrays.sort(jars);
+      for (File jar : jars) {
+        try {
+          classPathContents.add(jar.toURI().toURL());
+        } catch (MalformedURLException e) {
+          throw new IllegalArgumentException(
+              String.format("Invalid shared jar path: %s", jar.getAbsolutePath()), e);
+        }
+      }
+    }
   }
 }

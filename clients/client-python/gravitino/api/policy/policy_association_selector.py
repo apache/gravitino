@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from gravitino.exceptions.base import IllegalArgumentException
+from gravitino.utils.precondition import Precondition
 
 
 class PolicyAssociationSelector(ABC):
@@ -66,8 +66,10 @@ class TagValueSelector(PolicyAssociationSelector):
     TYPE = "TAG_VALUE"
 
     def __init__(self, value: str):
-        if value is None or value.strip() == "":
-            raise IllegalArgumentException("tag value cannot be blank")
+        Precondition.check_argument(
+            isinstance(value, str) and bool(value.strip()),
+            "tag value cannot be blank",
+        )
         self._value = value
 
     @staticmethod
@@ -99,3 +101,47 @@ class TagValueSelector(PolicyAssociationSelector):
 
     def __repr__(self) -> str:
         return f"TagValueSelector{{value='{self._value}'}}"
+
+
+class TagValuesSelector(PolicyAssociationSelector):
+    """Matches any of the named tag values, using case-sensitive OR semantics."""
+
+    TYPE = "TAG_VALUES"
+
+    def __init__(self, values: list[str] | tuple[str, ...]):
+        Precondition.check_argument(
+            isinstance(values, (list, tuple)) and bool(values),
+            "selector values must be a nonempty list or tuple",
+        )
+        for value in values:
+            Precondition.check_argument(
+                isinstance(value, str) and bool(value.strip()),
+                "tag value cannot be blank",
+            )
+        self._values = tuple(dict.fromkeys(values))
+
+    @staticmethod
+    def of(*values: str) -> TagValuesSelector:
+        """Create a selector, preserving values and deduplicating in insertion order.
+
+        New association requests validate values at the write boundary.
+        """
+        return TagValuesSelector(values)
+
+    def type(self) -> str:
+        return self.TYPE
+
+    def values(self) -> tuple[str, ...]:
+        """Return the immutable values in insertion order."""
+        return self._values
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, TagValuesSelector) and set(self._values) == set(
+            other._values
+        )
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self._values))
+
+    def __repr__(self) -> str:
+        return f"TagValuesSelector{{values={self._values!r}}}"

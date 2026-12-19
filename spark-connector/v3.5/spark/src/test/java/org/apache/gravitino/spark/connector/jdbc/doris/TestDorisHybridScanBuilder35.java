@@ -112,11 +112,17 @@ public class TestDorisHybridScanBuilder35 {
   }
 
   @Test
-  void testJdbcAggregateColumnsAreNotPrunedAgainstNativeSchema() {
+  void testAcceptedAggregateUsesJdbc() {
     DorisHybridScanBuilder35 builder = builder(new StructType());
-    StructType output = new StructType().add("count(*)", DataTypes.LongType);
     when(jdbcBuilder.pushAggregation(null)).thenReturn(true);
     assertTrue(builder.pushAggregation(null));
+    assertSame(jdbcScan, builder.build());
+  }
+
+  @Test
+  void testEmptyProjectionUsesJdbc() {
+    DorisHybridScanBuilder35 builder = builder(new StructType().add("id", DataTypes.IntegerType));
+    StructType output = new StructType();
     builder.pruneColumns(output);
     assertSame(jdbcScan, builder.build());
     verify(jdbcBuilder).pruneColumns(output);

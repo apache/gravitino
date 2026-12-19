@@ -42,11 +42,15 @@ import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.dto.responses.MetalakeListResponse;
 import org.apache.gravitino.dto.responses.MetalakeResponse;
+import org.apache.gravitino.dto.secret.SecretBindingDTO;
+import org.apache.gravitino.dto.secret.SecretReferenceDTO;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.IllegalNamespaceException;
 import org.apache.gravitino.exceptions.MetalakeAlreadyExistsException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.RESTException;
+import org.apache.gravitino.secret.SecretBinding;
+import org.apache.gravitino.secret.SecretReference;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.http.Method;
 import org.junit.jupiter.api.Assertions;
@@ -263,6 +267,59 @@ public class TestGravitinoAdminClient extends TestBase {
         Assertions.assertThrows(IllegalArgumentException.class, () -> client.dropMetalake(badName));
     Assertions.assertTrue(
         excep1.getMessage().contains("Metalake namespace must be non-null and empty"));
+  }
+
+  @Test
+  public void testTestConnectionWithSecrets() throws Exception {
+    MetalakeDTO mockMetalake =
+        MetalakeDTO.builder()
+            .withName("mock")
+            .withComment("comment")
+            .withAudit(
+                AuditDTO.builder().withCreator("creator").withCreateTime(Instant.now()).build())
+            .build();
+    MetalakeCreateRequest metalakeReq =
+        new MetalakeCreateRequest("mock", "comment", Collections.emptyMap());
+    buildMockResource(
+        Method.POST,
+        "/api/metalakes",
+        metalakeReq,
+        new MetalakeResponse(mockMetalake),
+        HttpStatus.SC_OK);
+    GravitinoMetalake metaLake = client.createMetalake("mock", "comment", Collections.emptyMap());
+
+    Map<String, SecretBinding> bindings =
+        Map.of("jdbc-password", new SecretBinding("vault", "pw-plaintext"));
+    Map<String, SecretReference> references =
+        Map.of("jdbc-user", new SecretReference("vault", Map.of("path", "secret/jdbc-user")));
+
+    // The mocked server only matches a request body that carries the secrets, so a successful call
+    // proves that the client sends secretBindings and secretReferences.
+    CatalogCreateRequest req =
+        new CatalogCreateRequest(
+            "catalog",
+            Catalog.Type.RELATIONAL,
+            "hive",
+            "comment",
+            Collections.emptyMap(),
+            SecretBindingDTO.fromSecretBindings(bindings),
+            SecretReferenceDTO.fromSecretReferences(references));
+    buildMockResource(
+        Method.POST,
+        "/api/metalakes/mock/catalogs/testConnection",
+        req,
+        new BaseResponse(),
+        HttpStatus.SC_OK);
+    Assertions.assertDoesNotThrow(
+        () ->
+            metaLake.testConnection(
+                "catalog",
+                Catalog.Type.RELATIONAL,
+                "hive",
+                "comment",
+                Collections.emptyMap(),
+                bindings,
+                references));
   }
 
   @Test

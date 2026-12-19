@@ -32,6 +32,7 @@ from gravitino.api.policy.policy_association_selector import (
     AllValuesSelector,
     PolicyAssociationSelector,
     TagValueSelector,
+    TagValuesSelector,
 )
 from gravitino.api.policy.policy_content import (
     AccessControlContent,
@@ -45,6 +46,7 @@ from gravitino.api.policy.policy_content import (
     RowFilterContent,
 )
 from gravitino.api.policy.policy_contents import PolicyContents
+from gravitino.api.tag.tag_value import TagValue
 from gravitino.dto.audit_dto import AuditDTO
 from gravitino.dto.tag_dto import TagDTO
 from gravitino.exceptions.base import IllegalArgumentException
@@ -365,6 +367,9 @@ class IcebergOrphanFileRemovalContentDTO(
     )
     _location: str | None = field(default=None, metadata=config(field_name="location"))
     _dry_run: bool | None = field(default=None, metadata=config(field_name="dryRun"))
+    _prefix_listing: bool | None = field(
+        default=None, metadata=config(field_name="prefixListing")
+    )
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
@@ -398,6 +403,9 @@ class IcebergOrphanFileRemovalContentDTO(
             else IcebergOrphanFileRemovalContent.DEFAULT_DRY_RUN
         )
 
+    def prefix_listing(self) -> bool | None:
+        return self._prefix_listing
+
     def supported_object_types(self) -> set:
         return {
             MetadataObject.Type.CATALOG,
@@ -426,6 +434,7 @@ class IcebergOrphanFileRemovalContentDTO(
             self.older_than_days(),
             self.location(),
             self.dry_run(),
+            self.prefix_listing(),
             self.execution_spec(),
         )
 
@@ -680,17 +689,7 @@ class AccessControlContentDTO(PolicyContentDTO):
         return list(self._applicable_roles) if self._applicable_roles else []
 
     def supported_object_types(self) -> set:
-        return {
-            MetadataObject.Type.CATALOG,
-            MetadataObject.Type.SCHEMA,
-            MetadataObject.Type.TABLE,
-            MetadataObject.Type.VIEW,
-            MetadataObject.Type.FILESET,
-            MetadataObject.Type.TOPIC,
-            MetadataObject.Type.MODEL,
-            MetadataObject.Type.FUNCTION,
-            MetadataObject.Type.SEMANTIC_MODEL,
-        }
+        return self.to_domain_content().supported_object_types()
 
     def properties(self) -> dict:
         return {}
@@ -705,16 +704,32 @@ class AccessControlContentDTO(PolicyContentDTO):
         return AccessControlContent(self.privileges(), self.applicable_roles())
 
 
+def _decode_selector_values(values):
+    if values is None:
+        return None
+    Precondition.check_argument(
+        isinstance(values, list) and all(isinstance(value, str) for value in values),
+        "Selector values must be a JSON array of strings",
+    )
+    return values
+
+
 @_exclude_none_fields
 @dataclass_json(undefined=Undefined.EXCLUDE)
 @dataclass
 class PolicyAssociationSelectorDTO(DataClassJsonMixin):
     """Data transfer object for a policy association selector."""
 
-    MAX_VALUE_LENGTH = 256
-
     _type: str | None = field(default=None, metadata=config(field_name="type"))
     _value: str | None = field(default=None, metadata=config(field_name="value"))
+    _values: list[str] | None = field(
+        default=None,
+        metadata=config(
+            field_name="values",
+            decoder=_decode_selector_values,
+            exclude=lambda value: value is None,
+        ),
+    )
 
     @staticmethod
     def from_selector(
@@ -727,6 +742,10 @@ class PolicyAssociationSelectorDTO(DataClassJsonMixin):
             return PolicyAssociationSelectorDTO(AllValuesSelector.TYPE, None)
         if isinstance(selector, TagValueSelector):
             return PolicyAssociationSelectorDTO(TagValueSelector.TYPE, selector.value())
+        if isinstance(selector, TagValuesSelector):
+            return PolicyAssociationSelectorDTO(
+                TagValuesSelector.TYPE, None, list(selector.values())
+            )
         raise IllegalArgumentException(
             f"Unknown policy association selector type: {type(selector)}"
         )
@@ -742,26 +761,43 @@ class PolicyAssociationSelectorDTO(DataClassJsonMixin):
         self.validate()
         if self._type == AllValuesSelector.TYPE:
             return AllValuesSelector.get()
+        if self._type == TagValuesSelector.TYPE:
+            return TagValuesSelector.of(*self._values)
         return TagValueSelector.of(self._value)
 
     def validate(self) -> None:
+        if self._type == TagValuesSelector.TYPE:
+            Precondition.check_argument(
+                self._value is None, "TAG_VALUES selector must not carry a value"
+            )
+            TagValuesSelector(self._values)
+            return
+        Precondition.check_argument(
+            self._values is None, "Only TAG_VALUES selectors can carry values"
+        )
         if self._type == AllValuesSelector.TYPE:
             Precondition.check_argument(
                 self._value is None,
                 f"{AllValuesSelector.TYPE} selector must not carry a value",
             )
         elif self._type == TagValueSelector.TYPE:
-            Precondition.check_string_not_empty(
-                self._value, "tag value cannot be blank"
-            )
             Precondition.check_argument(
-                len(self._value) <= self.MAX_VALUE_LENGTH,
-                f"tag value cannot exceed {self.MAX_VALUE_LENGTH} characters",
+                isinstance(self._value, str) and bool(self._value.strip()),
+                "tag value cannot be blank",
             )
         else:
             raise IllegalArgumentException(
                 f"Unknown policy association selector type: {self._type}"
             )
+
+    def validate_for_write(self) -> None:
+        """Validate a newly supplied selector without restricting legacy response values."""
+        self.validate()
+        if self._type == TagValueSelector.TYPE:
+            TagValue.validate_value(self._value)
+        elif self._type == TagValuesSelector.TYPE:
+            for value in self._values:
+                TagValue.validate_value(value)
 
 
 @dataclass

@@ -42,6 +42,7 @@ import lombok.EqualsAndHashCode;
 import lombok.ToString;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.policy.ColumnMaskContent;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
@@ -138,8 +139,8 @@ public interface PolicyContentDTO extends PolicyContent {
   /**
    * Reads a boolean without silently coercing numbers or strings.
    *
-   * <p>Shared by Iceberg maintenance policy boolean fields ({@code dryRun}, {@code streamResults},
-   * {@code use_caching}, {@code commitTrigger}).
+   * <p>Shared by Iceberg maintenance policy boolean fields ({@code dryRun}, {@code prefixListing},
+   * {@code streamResults}, {@code use_caching}, {@code commitTrigger}).
    */
   class StrictBooleanDeserializer extends JsonDeserializer<Boolean> {
     @Override
@@ -175,16 +176,7 @@ public interface PolicyContentDTO extends PolicyContent {
    * <p>Shared by Iceberg maintenance policy string fields ({@code rewriteStrategy}, {@code
    * sortOrder}, orphan {@code location}, peer {@code timeTrigger}).
    */
-  class StrictStringDeserializer extends JsonDeserializer<String> {
-    @Override
-    public String deserialize(JsonParser parser, DeserializationContext context)
-        throws IOException {
-      if (!parser.hasToken(JsonToken.VALUE_STRING)) {
-        return context.reportInputMismatch(String.class, "Value must be a string");
-      }
-      return parser.getText();
-    }
-  }
+  class StrictStringDeserializer extends JsonUtils.StrictStringDeserializer {}
 
   /**
    * Reads a string-to-string map without silently coercing numeric or boolean entry values.
@@ -415,9 +407,7 @@ public interface PolicyContentDTO extends PolicyContent {
      * @return rewrite options map
      */
     public Map<String, String> rewriteOptions() {
-      return rewriteOptions == null
-          ? IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS
-          : Collections.unmodifiableMap(new LinkedHashMap<>(rewriteOptions));
+      return IcebergDataCompactionContent.normalizeRewriteOptions(rewriteOptions);
     }
 
     @Override
@@ -541,6 +531,12 @@ public interface PolicyContentDTO extends PolicyContent {
     @JsonDeserialize(using = StrictBooleanDeserializer.class)
     private Boolean dryRun;
 
+    @Nullable
+    @JsonProperty("prefixListing")
+    @JsonDeserialize(using = StrictBooleanDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean prefixListing;
+
     @EqualsAndHashCode.Exclude
     @Nullable
     @JsonProperty("timeTrigger")
@@ -598,6 +594,14 @@ public interface PolicyContentDTO extends PolicyContent {
      */
     public boolean dryRun() {
       return dryRun == null ? IcebergOrphanFileRemovalContent.DEFAULT_DRY_RUN : dryRun;
+    }
+
+    /**
+     * @return optional Iceberg {@code prefix_listing} override, or {@code null} for auto
+     */
+    @Nullable
+    public Boolean prefixListing() {
+      return prefixListing;
     }
 
     @Override
@@ -667,6 +671,7 @@ public interface PolicyContentDTO extends PolicyContent {
           olderThanDays(),
           location(),
           dryRun(),
+          prefixListing(),
           spec.timeTrigger(),
           spec.commitTrigger(),
           spec.minIntervalMs(),

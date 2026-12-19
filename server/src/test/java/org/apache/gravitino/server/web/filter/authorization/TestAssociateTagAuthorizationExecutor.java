@@ -23,13 +23,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import org.apache.gravitino.Entity;
@@ -38,18 +38,42 @@ import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.dto.requests.TagValuesAssociateRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
 import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
+import org.apache.gravitino.server.authorization.PassThroughAuthorizer;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationRequest;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.tag.TagValue;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 public class TestAssociateTagAuthorizationExecutor {
+
+  @Test
+  void testAuthorizationDisabledAllowsAssignment() throws Exception {
+    GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+    when(provider.getGravitinoAuthorizer()).thenReturn(new PassThroughAuthorizer());
+    try (MockedStatic<GravitinoAuthorizerProvider> providers =
+        mockStatic(GravitinoAuthorizerProvider.class)) {
+      providers.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      TagsAssociateRequest request = new TagsAssociateRequest(new String[] {"access"}, null);
+      Method method = TestOperations.class.getDeclaredMethod("associateV1", request.getClass());
+      AssociateTagAuthorizationExecutor executor =
+          new AssociateTagAuthorizationExecutor(
+              "METALAKE::OWNER",
+              method.getParameters(),
+              new Object[] {request},
+              Map.of(Entity.EntityType.METALAKE, NameIdentifier.of("metalake")),
+              Collections.emptyMap(),
+              Optional.empty());
+      assertTrue(executor.execute(new AuthorizationRequestContext()));
+    }
+  }
 
   @Test
   public void testAuthorizesV1TagNames() throws Exception {
     TagsAssociateRequest request =
         new TagsAssociateRequest(new String[] {"pii"}, new String[] {"data_domain"});
-    assertAuthorizesAllTags("associateV1", TagsAssociateRequest.class, request);
+    assertAuthorizesAllTags("associateV1", request);
   }
 
   @Test
@@ -58,58 +82,47 @@ public class TestAssociateTagAuthorizationExecutor {
         new TagValuesAssociateRequest(
             new TagValue[] {TagValue.noValue("pii")},
             new TagValue[] {TagValue.of("data_domain", "finance")});
-    assertAuthorizesAllTags("associateV2", TagValuesAssociateRequest.class, request);
+    assertAuthorizesAllTags("associateV2", request);
   }
 
   @Test
-  public void testAuthorizesV2TagNamesWithoutValidatingValues() throws Exception {
+  void testInvalidV2ValuesPreserveAuthorization() throws Exception {
     TagValuesAssociateRequest request =
         JsonUtils.objectMapper()
             .readValue(
                 "{\"tagsToAdd\":[{\"name\":\"data_domain\",\"value\":\" \"}]}",
                 TagValuesAssociateRequest.class);
-    Method method = TestOperations.class.getDeclaredMethod("associateV2", request.getClass());
-    Map<Entity.EntityType, NameIdentifier> metadataContext = new HashMap<>();
-    metadataContext.put(Entity.EntityType.METALAKE, NameIdentifier.of("metalake"));
-    AssociateTagAuthorizationExecutor executor =
-        new AssociateTagAuthorizationExecutor(
-            "TAG::OWNER",
-            method.getParameters(),
-            new Object[] {request},
-            metadataContext,
-            Collections.emptyMap(),
-            Optional.empty());
+    assertAuthorizesAllTags("associateV2", request, 1);
+  }
 
-    AuthorizationExpressionEvaluator evaluator = mock(AuthorizationExpressionEvaluator.class);
-    AuthorizationRequestContext context = new AuthorizationRequestContext();
-    when(evaluator.evaluate(anyMap(), anyMap(), any(), any())).thenReturn(true);
-    executor.authorizationExpressionEvaluator = evaluator;
-
-    assertTrue(executor.execute(context));
-    verify(evaluator, times(1)).evaluate(anyMap(), anyMap(), any(), any());
+  private static void assertAuthorizesAllTags(String methodName, Object request) throws Exception {
+    assertAuthorizesAllTags(methodName, request, 2);
   }
 
   private static void assertAuthorizesAllTags(
-      String methodName, Class<?> requestType, Object request) throws Exception {
-    Method method = TestOperations.class.getDeclaredMethod(methodName, requestType);
-    Map<Entity.EntityType, NameIdentifier> metadataContext = new HashMap<>();
-    metadataContext.put(Entity.EntityType.METALAKE, NameIdentifier.of("metalake"));
+      String methodName, Object request, int expectedEvaluations) throws Exception {
+    AssociateTagAuthorizationExecutor executor = enabledExecutor(methodName, request);
+    AuthorizationExpressionEvaluator evaluator = mock(AuthorizationExpressionEvaluator.class);
+    when(evaluator.evaluate(anyMap(), anyMap(), any(), any())).thenReturn(true);
+    executor.authorizationExpressionEvaluator = evaluator;
+
+    assertTrue(executor.execute(new AuthorizationRequestContext()));
+    verify(evaluator, times(expectedEvaluations)).evaluate(anyMap(), anyMap(), any(), any());
+  }
+
+  private static AssociateTagAuthorizationExecutor enabledExecutor(
+      String methodName, Object request) throws Exception {
+    Method method = TestOperations.class.getDeclaredMethod(methodName, request.getClass());
     AssociateTagAuthorizationExecutor executor =
         new AssociateTagAuthorizationExecutor(
             "TAG::OWNER",
             method.getParameters(),
             new Object[] {request},
-            metadataContext,
+            Map.of(Entity.EntityType.METALAKE, NameIdentifier.of("metalake")),
             Collections.emptyMap(),
             Optional.empty());
-
-    AuthorizationExpressionEvaluator evaluator = mock(AuthorizationExpressionEvaluator.class);
-    AuthorizationRequestContext context = new AuthorizationRequestContext();
-    when(evaluator.evaluate(anyMap(), anyMap(), any(), any())).thenReturn(true);
-    executor.authorizationExpressionEvaluator = evaluator;
-
-    assertTrue(executor.execute(context));
-    verify(evaluator, times(2)).evaluate(anyMap(), anyMap(), any(), any());
+    executor.authorizationDisabled = false;
+    return executor;
   }
 
   private static class TestOperations {

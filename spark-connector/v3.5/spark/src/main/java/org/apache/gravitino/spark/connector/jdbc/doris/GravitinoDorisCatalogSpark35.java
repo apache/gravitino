@@ -20,6 +20,7 @@
 package org.apache.gravitino.spark.connector.jdbc.doris;
 
 import com.google.common.annotations.VisibleForTesting;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -103,7 +104,10 @@ public class GravitinoDorisCatalogSpark35 extends GravitinoJdbcCatalogSpark35 {
                 propertiesConverter,
                 sparkTransformConverter,
                 sparkTypeConverter);
-    if (nativeOptions.isEmpty() || !supportsNativeIdentifier(identifier)) {
+    if (nativeOptions.isEmpty()
+        || !supportsNativeIdentifier(identifier)
+        || Arrays.stream(gravitinoTable.columns())
+            .anyMatch(column -> DorisPhysicalSchemaValidator35.isJson(column.dataType()))) {
       return new DorisReadOnlyTable35(jdbcTable);
     }
     Map<String, String> options = new HashMap<>(nativeOptions);

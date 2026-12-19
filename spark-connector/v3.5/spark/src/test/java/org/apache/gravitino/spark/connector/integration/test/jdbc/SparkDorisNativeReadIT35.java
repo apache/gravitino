@@ -54,6 +54,7 @@ import org.apache.spark.scheduler.SparkListener;
 import org.apache.spark.scheduler.SparkListenerTaskEnd;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
+import org.apache.spark.sql.RowFactory;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.connector.read.InputPartition;
 import org.apache.spark.sql.connector.read.Scan;
@@ -185,14 +186,10 @@ public class SparkDorisNativeReadIT35 extends SparkEnvIT {
   }
 
   @Test
-  void testNativePartitionsProjectionAndPredicate() throws Exception {
-    assertNativeRead(false);
-  }
-
-  @Test
-  @Tag("doris-standalone")
-  void testNativePartitionsReadOnTwoExecutors() throws Exception {
-    assertNativeRead(true);
+  void testNativeDetailRead() {
+    Dataset<Row> data = getSparkSession().sql("SELECT id FROM " + sparkTable() + " WHERE id = 1");
+    Assertions.assertInstanceOf(DorisScanV2.class, getScan(data));
+    Assertions.assertEquals(List.of(RowFactory.create(1)), data.collectAsList());
   }
 
   @Test
@@ -259,14 +256,13 @@ public class SparkDorisNativeReadIT35 extends SparkEnvIT {
     return System.getenv().getOrDefault("GRAVITINO_TEST_DORIS_READ_MODE", "thrift");
   }
 
-  private void assertNativeRead(boolean distributed) throws Exception {
-    if (distributed) {
-      Awaitility.await()
-          .atMost(60, TimeUnit.SECONDS)
-          .until(
-              () ->
-                  getSparkSession().sparkContext().statusTracker().getExecutorInfos().length >= 3);
-    }
+  @Test
+  @Tag("doris-standalone")
+  void testNativePartitionsReadOnTwoExecutors() throws Exception {
+    Awaitility.await()
+        .atMost(60, TimeUnit.SECONDS)
+        .until(
+            () -> getSparkSession().sparkContext().statusTracker().getExecutorInfos().length >= 3);
     Map<String, String> properties = new HashMap<>(getCatalogConfigs());
     properties.keySet().removeIf(key -> key.startsWith("spark.bypass.doris."));
     String jdbcTable = createCatalog("jdbc_doris_compare", properties, TABLE_NAME);
@@ -302,20 +298,14 @@ public class SparkDorisNativeReadIT35 extends SparkEnvIT {
             }
           }
         };
-    if (distributed) {
-      getSparkSession().sparkContext().addSparkListener(listener);
-    }
+    getSparkSession().sparkContext().addSparkListener(listener);
     List<Row> nativeResult;
     try {
       nativeResult = nativeRows.collectAsList();
-      if (distributed) {
-        Awaitility.await().atMost(10, TimeUnit.SECONDS).until(() -> executors.size() >= 2);
-        Assertions.assertFalse(executors.contains("driver"));
-      }
+      Awaitility.await().atMost(10, TimeUnit.SECONDS).until(() -> executors.size() >= 2);
+      Assertions.assertFalse(executors.contains("driver"));
     } finally {
-      if (distributed) {
-        getSparkSession().sparkContext().removeSparkListener(listener);
-      }
+      getSparkSession().sparkContext().removeSparkListener(listener);
     }
     Assertions.assertInstanceOf(JDBCScan.class, getScan(jdbcRows));
     Comparator<Row> byId = Comparator.comparingInt(row -> row.getInt(0));

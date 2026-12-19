@@ -119,7 +119,7 @@ pattern.
 │  REST API: POST /metalakes/{m}/policies                      │
 │  type: "system_iceberg_orphan_file_removal"                  │
 │  content: IcebergOrphanFileRemovalContent                    │
-│  { olderThanDays, location, dryRun }                         │
+│  { olderThanDays, location, dryRun, prefixListing? }         │
 └──────────────────────────┬───────────────────────────────────┘
                            ↓
 ┌──────────────────────────────────────────────────────────────┐
@@ -132,14 +132,14 @@ pattern.
 ┌──────────────────────────────────────────────────────────────┐
 │  OrphanFileRemovalStrategyHandler                            │
 │  extends BaseExpressionStrategyHandler                       │
-│  dataRequirements: {TABLE_METADATA}                         │
-│  Evaluates: configured trigger conditions                   │
+│  dataRequirements: {TABLE_METADATA}                          │
+│  Evaluates: configured trigger conditions                    │
 │  Returns: StrategyEvaluation with score + context            │
 └──────────────────────────┬───────────────────────────────────┘
                            ↓
 ┌──────────────────────────────────────────────────────────────┐
-│  OrphanFileRemovalJobContext → JobAdapter                     │
-│  Extracts: older_than, location, dry_run                     │
+│  OrphanFileRemovalJobContext → JobAdapter                    │
+│  Extracts: older_than, location, dry_run, prefix_listing?    │
 │  Builds: job config map for template substitution            │
 └──────────────────────────┬───────────────────────────────────┘
                            ↓
@@ -153,7 +153,8 @@ pattern.
 │  IcebergRemoveOrphanFilesJob (Spark)                         │
 │  CALL catalog.system.remove_orphan_files(                    │
 │      table => '…', older_than => TIMESTAMP '…',              │
-│      location => '…', dry_run => bool)                       │
+│      location => '…', dry_run => bool,                       │
+│      prefix_listing => bool?)                                │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -196,6 +197,7 @@ public class IcebergOrphanFileRemovalContent implements PolicyContent {
     private final long olderThanDays;     // default: 3
     private final String location;        // default: null (table location)
     private final boolean dryRun;         // default: false
+    private final Boolean prefixListing;  // default: null (auto when FileIO supports prefix ops)
 
     // Trigger / score expressions will follow the shared scheduling design.
 
@@ -212,6 +214,7 @@ public class IcebergOrphanFileRemovalContent implements PolicyContent {
 | `olderThanDays` | `long`    | 3       | Only remove orphan files older than this many days; must be at least 1. See [5.2.4](#524-why-olderthandays-defaults-to-3) for the rationale.                                                                                                                                   |
 | `location`      | `String`  | null    | Custom location to scan. When specified, **only** this location is scanned instead of the table's default location. Must be validated against the table's own location - see [Section 6.1](#61-location-validation). If null, the table's registered storage location is used. |
 | `dryRun`        | `boolean` | false   | Preview-only mode - list orphan files without deleting                                                                                                                                                                                                                         |
+| `prefixListing` | `Boolean` | null    | Optional Iceberg `prefix_listing` override. When null/omitted, the job auto-enables FileIO prefix listing if `table.io()` implements `SupportsPrefixOperations` (for example `S3FileIO`). Explicit `true`/`false` forces the procedure argument.                              |
 
 > **Note:** The minimum interval between runs is intentionally **not** a field
 > of this policy. A uniform minimum-interval mechanism will be defined across
@@ -381,6 +384,15 @@ public class GravitinoOrphanFileRemovalJobAdapter
 
         config.put("dry_run",
                 opts.getOrDefault("dryRun", "false"));
+
+        // Optional; when omitted the Spark job auto-enables FileIO prefix listing.
+        if (opts.containsKey("prefixListing")) {
+            String prefixListing = opts.get("prefixListing");
+            Preconditions.checkArgument(
+                    "true".equals(prefixListing) || "false".equals(prefixListing),
+                    "prefixListing must be true or false");
+            config.put("prefix_listing", prefixListing);
+        }
         return config;
     }
 }
@@ -411,7 +423,7 @@ Create `IcebergRemoveOrphanFilesJob` following the same pattern as
 - **Template name:** `builtin-iceberg-remove-orphan-files`
 - **Version:** `v1`
 - **Parameters:** `--catalog`, `--table`, `--older-than`, `--location`,
-  `--dry-run`, `--spark-conf`
+  `--dry-run`, `--prefix-listing`, `--spark-conf`
 
 #### 5.5.2 Procedure Call
 
@@ -420,18 +432,20 @@ CALL catalog.system.remove_orphan_files(
     table => 'db.table_name',
     older_than => TIMESTAMP '2026-06-13 00:00:00',
     location => 's3://bucket/path/',
-    dry_run => true
+    dry_run => true,
+    prefix_listing => true
 )
 ```
 
 **Parameters (from Iceberg `remove_orphan_files` procedure):**
 
-| Parameter    | Type        | Required | Description                                                                                                      |
-| ------------ | ----------- | -------- | ---------------------------------------------------------------------------------------------------------------- |
-| `table`      | `string`    | Yes      | Fully qualified table name                                                                                       |
-| `older_than` | `timestamp` | No       | Only remove files older than this timestamp (default: 3 days)                                                    |
-| `location`   | `string`    | No       | Custom directory to scan for orphans (replaces table location when set; must be within the table's own location) |
-| `dry_run`    | `boolean`   | No       | If true, list orphan files without deleting them                                                                 |
+| Parameter        | Type        | Required | Description                                                                                                      |
+| ---------------- | ----------- | -------- | ---------------------------------------------------------------------------------------------------------------- |
+| `table`          | `string`    | Yes      | Fully qualified table name                                                                                       |
+| `older_than`     | `timestamp` | No       | Only remove files older than this timestamp (default: 3 days)                                                    |
+| `location`       | `string`    | No       | Custom directory to scan for orphans (replaces table location when set; must be within the table's own location) |
+| `dry_run`        | `boolean`   | No       | If true, list orphan files without deleting them                                                                 |
+| `prefix_listing` | `boolean`   | No       | When true, list via FileIO prefix ops when supported; job auto-enables if policy/CLI omit the override           |
 
 #### 5.5.3 Output
 
@@ -610,6 +624,6 @@ combined into a single PR.
 | Data requirements | `TABLE_METADATA` + `TABLE_STATISTICS` + `PARTITION_STATISTICS` | `TABLE_METADATA` + `TABLE_STATISTICS`   | `TABLE_METADATA`                                   |
 | Trigger metric    | `custom-data-file-mse`, `custom-delete-file-number`            | `custom-snapshot-count`                 | Defined by shared scheduling design (out of scope) |
 | Iceberg procedure | `rewrite_data_files`                                           | `expire_snapshots`                      | `remove_orphan_files`                              |
-| Key parameters    | strategy, sort-order, where, options                           | older_than, retain_last, stream_results | older_than, location, dry_run                      |
+| Key parameters    | strategy, sort-order, where, options                           | older_than, retain_last, stream_results | older_than, location, dry_run, prefix_listing      |
 | Destructiveness   | Rewrites data (recoverable via snapshots)                      | Removes metadata (irreversible)         | Removes data files (irreversible)                  |
 | Safety concern    | Low - data is rewritten, not lost                              | Medium - old snapshots are removed      | High - files are permanently deleted               |

@@ -58,7 +58,25 @@ class TestPolicyExecutionSpec(unittest.TestCase):
 
     def test_negative_min_interval_rejected(self) -> None:
         with self.assertRaises(IllegalArgumentException):
-            PolicyExecutionSpec.of(min_interval_ms=-1)
+            PolicyExecutionSpec.of(commit_trigger=True, min_interval_ms=-1)
+
+    def test_rejects_time_trigger_with_commit_trigger_true(self) -> None:
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            PolicyExecutionSpec.of(time_trigger="0 0 * * *", commit_trigger=True)
+        self.assertIn("mutually exclusive", str(ctx.exception))
+
+    def test_rejects_min_interval_without_commit_trigger(self) -> None:
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            PolicyExecutionSpec.of(time_trigger="0 0 * * *", min_interval_ms=1000)
+        self.assertIn("minIntervalMs", str(ctx.exception))
+        with self.assertRaises(IllegalArgumentException):
+            PolicyExecutionSpec.of(commit_trigger=False, min_interval_ms=1000)
+
+    def test_accepts_commit_trigger_with_min_interval(self) -> None:
+        spec = PolicyExecutionSpec.of(commit_trigger=True, min_interval_ms=1000)
+        self.assertIsNone(spec.time_trigger())
+        self.assertEqual(True, spec.commit_trigger())
+        self.assertEqual(1000, spec.min_interval_ms())
 
     def test_blank_option_key_or_value_rejected(self) -> None:
         with self.assertRaises(IllegalArgumentException):
@@ -155,7 +173,10 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         self.assertEqual(50, content.max_partition_num())
         self.assertEqual("binpack", content.rewrite_strategy())
         self.assertEqual("", content.sort_order())
-        self.assertEqual({}, content.rewrite_options())
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
+            content.rewrite_options(),
+        )
         self.assertEqual(PolicyExecutionSpec.empty(), content.execution_spec())
         content.validate()
 
@@ -178,6 +199,10 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         self.assertEqual("binpack", rules["rewriteStrategy"])
         self.assertEqual("123", rules["job.options.target-file-size-bytes"])
         self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+            rules["job.options.delete-file-threshold"],
+        )
+        self.assertEqual(
             {
                 MetadataObject.Type.CATALOG,
                 MetadataObject.Type.SCHEMA,
@@ -186,12 +211,28 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             content.supported_object_types(),
         )
 
-    def test_execution_peers_passed_through(self) -> None:
+    def test_preserves_explicit_delete_file_threshold(self) -> None:
         content = PolicyContents.iceberg_data_compaction(
-            time_trigger="0 0 * * *", min_interval_ms=1000
+            rewrite_options={
+                IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION: "5"
+            }
         )
-        self.assertEqual("0 0 * * *", content.execution_spec().time_trigger())
-        self.assertEqual(1000, content.execution_spec().min_interval_ms())
+        self.assertEqual(
+            "5",
+            content.rewrite_options()[
+                IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
+            ],
+        )
+
+    def test_execution_peers_passed_through(self) -> None:
+        scheduled = PolicyContents.iceberg_data_compaction(time_trigger="0 0 * * *")
+        self.assertEqual("0 0 * * *", scheduled.execution_spec().time_trigger())
+        self.assertIsNone(scheduled.execution_spec().min_interval_ms())
+        on_commit = PolicyContents.iceberg_data_compaction(
+            commit_trigger=True, min_interval_ms=1000
+        )
+        self.assertEqual(True, on_commit.execution_spec().commit_trigger())
+        self.assertEqual(1000, on_commit.execution_spec().min_interval_ms())
 
     def test_validation_failures(self) -> None:
         with self.assertRaises(IllegalArgumentException):

@@ -87,6 +87,11 @@ final class DorisHybridScanBuilder35
   @Override
   public void pruneColumns(StructType requiredSchema) {
     ((SupportsPushDownRequiredColumns) jdbcBuilder).pruneColumns(requiredSchema);
+    // The Doris connector retains its full schema for an empty projection.
+    if (requiredSchema.isEmpty()) {
+      useJdbc = true;
+      return;
+    }
     // Native timestamp decoding uses the executor's default time zone, whereas JDBC may use a
     // configured connection time zone. Spark includes columns needed for residual filters here.
     for (String field : requiredSchema.fieldNames()) {
@@ -95,8 +100,6 @@ final class DorisHybridScanBuilder35
         break;
       }
     }
-    // Pushed JDBC aggregates can change the output schema to synthetic aggregate columns, which
-    // are not columns of the physical Doris table. Spark prunes after selecting the SQL delegate.
     if (!useJdbc) {
       ((SupportsPushDownRequiredColumns) nativeBuilder).pruneColumns(requiredSchema);
     }
