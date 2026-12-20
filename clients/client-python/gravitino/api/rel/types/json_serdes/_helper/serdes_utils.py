@@ -267,7 +267,7 @@ class SerdesUtils(SerdesUtilsBase):
         name = field_data[cls.STRUCT_FIELD_NAME]
         field_type = cls.read_data_type(field_data[cls.TYPE])
         nullable = field_data.get(cls.STRUCT_FIELD_NULLABLE, True)
-        comment = field_data.get(cls.STRUCT_FIELD_COMMENT, "")
+        comment = field_data.get(cls.STRUCT_FIELD_COMMENT)
 
         return Types.StructType.Field(
             name=name, field_type=field_type, nullable=nullable, comment=comment

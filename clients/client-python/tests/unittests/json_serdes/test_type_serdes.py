@@ -207,19 +207,21 @@ class TestTypeSerdes(unittest.TestCase):
 
     def test_deserialize_struct_type(self):
         types = self._primitive_and_none_types.values()
+        comments = ("field comment", None, "")
         fields = [
             Types.StructType.Field.not_null_field(
                 name=f"field_{field_idx}",
                 field_type=type_,
-                comment=f"comment {field_idx}" if field_idx % 2 == 0 else "",
+                comment=comments[field_idx % len(comments)],
             )
-            for type_, field_idx in zip(types, range(len(types)))
+            for field_idx, type_ in enumerate(types)
         ]
 
         struct_type = Types.StructType.of(*fields)
         serialized_result = TypeSerdes.serialize(struct_type)
         deserialized_result = TypeSerdes.deserialize(data=serialized_result)
         self.assertEqual(deserialized_result, struct_type)
+        self.assertEqual(TypeSerdes.serialize(deserialized_result), serialized_result)
 
     def test_deserialize_struct_type_invalid_fields(self):
         message_prefix = "Cannot parse struct fields? from"
