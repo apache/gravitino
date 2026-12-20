@@ -926,7 +926,7 @@ class Types:
                 """
                 if name is None:
                     raise ValueError("name cannot be null")
-                if type is None:
+                if field_type is None:
                     raise ValueError("type cannot be null")
                 self._name = name
                 self._type = field_type
