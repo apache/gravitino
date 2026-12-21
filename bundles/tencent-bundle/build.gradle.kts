@@ -37,12 +37,18 @@ dependencies {
   implementation(libs.hadoop3.cos)
   implementation(libs.httpclient)
   implementation(libs.tencentcloud.sdk.sts)
+  testImplementation(libs.junit.jupiter.api)
+  testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
 tasks.withType(ShadowJar::class.java) {
   isZip64 = true
   configurations = listOf(project.configurations.runtimeClasspath.get())
   archiveClassifier.set("")
+  // Exclude multi-release classes (such as jackson-core's Java 9 module-info and Java 11/17/21
+  // helpers, where Java 21 classes also fail shadow's ASM reader). The shaded jar manifest does not
+  // set Multi-Release: true, so nothing under META-INF/versions/ is ever loaded.
+  exclude("META-INF/versions/**")
   mergeServiceFiles()
 
   dependencies {
@@ -80,4 +86,11 @@ tasks.jar {
 
 tasks.compileJava {
   dependsOn(":catalogs:catalog-fileset:runtimeJars")
+}
+
+tasks.test {
+  val bundle = tasks.named<ShadowJar>("shadowJar")
+  dependsOn(bundle)
+  inputs.file(bundle.flatMap { it.archiveFile })
+  doFirst { systemProperty("shadowJarPath", bundle.get().archiveFile.get().asFile.absolutePath) }
 }

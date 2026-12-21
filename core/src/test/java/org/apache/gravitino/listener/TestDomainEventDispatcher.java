@@ -54,6 +54,8 @@ import org.apache.gravitino.SupportsDomainOperations.LockedDomainState;
 import org.apache.gravitino.audit.JsonAuditFormatter;
 import org.apache.gravitino.audit.SimpleFormatter;
 import org.apache.gravitino.audit.v2.SimpleFormatterV2;
+import org.apache.gravitino.domain.DefinitionMember;
+import org.apache.gravitino.domain.DefinitionMemberPage;
 import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.domain.DomainChange;
 import org.apache.gravitino.domain.DomainDispatcher;
@@ -90,6 +92,9 @@ import org.apache.gravitino.listener.api.event.domain.DetachDomainPreEvent;
 import org.apache.gravitino.listener.api.event.domain.GetDomainEvent;
 import org.apache.gravitino.listener.api.event.domain.GetDomainFailureEvent;
 import org.apache.gravitino.listener.api.event.domain.GetDomainPreEvent;
+import org.apache.gravitino.listener.api.event.domain.ListDomainDefinitionMembersEvent;
+import org.apache.gravitino.listener.api.event.domain.ListDomainDefinitionMembersFailureEvent;
+import org.apache.gravitino.listener.api.event.domain.ListDomainDefinitionMembersPreEvent;
 import org.apache.gravitino.listener.api.event.domain.ListDomainMembersEvent;
 import org.apache.gravitino.listener.api.event.domain.ListDomainMembersFailureEvent;
 import org.apache.gravitino.listener.api.event.domain.ListDomainMembersPreEvent;
@@ -398,6 +403,57 @@ class TestDomainEventDispatcher {
         ListSubdomainsInfoFailureEvent.class,
         OperationType.LIST_SUBDOMAINS_INFO,
         NameIdentifierUtil.ofDomain(metalake, name));
+  }
+
+  @Test
+  void testListDefinitionMembers() {
+    DomainDispatcher delegate = mock(DomainDispatcher.class);
+    var dispatcher = new DomainEventDispatcher(bus, delegate);
+    var page = new DefinitionMemberPage(List.of(mock(DefinitionMember.class)), true);
+    Consumer<DomainEntity> authorize = ignored -> {};
+    var denied = new ForbiddenException("Access denied");
+    when(delegate.listDefinitionMembers(metalake, name, 1, 2, authorize))
+        .thenReturn(page)
+        .thenThrow(denied);
+
+    var identifier = NameIdentifierUtil.ofDomain(metalake, name);
+    var operation = OperationType.LIST_DOMAIN_DEFINITION_MEMBERS;
+    assertSame(page, dispatcher.listDefinitionMembers(metalake, name, 1, 2, authorize));
+    assertEquals(2, observed.size());
+    assertEvent(
+        observed.get(0),
+        ListDomainDefinitionMembersPreEvent.class,
+        operation,
+        identifier,
+        OperationStatus.UNPROCESSED);
+    assertEvent(
+        observed.get(1),
+        ListDomainDefinitionMembersEvent.class,
+        operation,
+        identifier,
+        OperationStatus.SUCCESS);
+    assertEquals(1, ((ListEvent) observed.get(1)).resultCount());
+
+    observed.clear();
+    assertSame(
+        denied,
+        assertThrows(
+            ForbiddenException.class,
+            () -> dispatcher.listDefinitionMembers(metalake, name, 1, 2, authorize)));
+    assertEquals(2, observed.size());
+    assertEvent(
+        observed.get(0),
+        ListDomainDefinitionMembersPreEvent.class,
+        operation,
+        identifier,
+        OperationStatus.UNPROCESSED);
+    assertEvent(
+        observed.get(1),
+        ListDomainDefinitionMembersFailureEvent.class,
+        operation,
+        identifier,
+        OperationStatus.FAILURE);
+    assertSame(denied, ((FailureEvent) observed.get(1)).exception());
   }
 
   @Test

@@ -143,18 +143,31 @@ The inferred provider list is returned as the catalog's `credential-providers` p
 
 Four providers have no inference rule and must always be set explicitly: `s3-token`, `oss-token`, `adls-token`, and `aws-irsa`. In particular, setting `s3-role-arn` without `credential-providers` does not enable `s3-token`. The catalog falls back to `s3-secret-key` and vends the static access key instead, which is long-lived and not scoped to the table path. Set `credential-providers` explicitly whenever you want token-based vending.
 
-### Static providers and `getCredentials` privileges
+### Catalog and fileset `getCredentials` privileges (token vs static)
 
-Static providers return the configured source account's long-lived credentials. Catalog-level
-`getCredentials` requires metadata access plus both `USE_SECRETS` and
-`INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership. Grant these privileges only to trusted
-connectors/operators: the credentials carry all source-account permissions and do not enforce
-Gravitino table-level grants or denies when used directly against the source.
+Catalog and fileset `getCredentials` always require metadata access (for filesets, that is the
+usual path-based read/write fileset check). Privilege rules then depend on provider kind:
 
-Fileset credential authorization remains path-based. Static fileset credentials may still
-have broader source access than the requested path, so prefer short-lived scoped providers
-(`s3-token`, `oss-token`, `adls-token`, `gcs-token`, `cos-token`, `aws-irsa`) when available.
-Do not grant fileset access backed by unrestricted static accounts to untrusted principals.
+| Provider kind | Examples | Privileges |
+|---------------|----------|------------|
+| **Token** (short-lived / scoped) | `s3-token`, `oss-token`, `cos-token`, `adls-token`, `gcs-token`, `aws-irsa` | Metadata access is enough |
+| **Static** (long-lived account) | `s3-secret-key`, `oss-secret-key`, `cos-secret-key`, `azure-account-key`, `aws-secret-key`, `dlf-secret-key`, `jdbc-user-password` | Also need `USE_SECRETS` and `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership |
+
+When the caller lacks the static privileges, the response contains **only** token credentials
+(possibly none). With both privileges (or metalake ownership), token and static credentials are
+returned together. The same soft-filter applies to catalog and fileset requests.
+
+Catalog `getCredentials` has no storage path. Path-scoped token providers such as `s3-token`
+need a fileset or table location to mint a short-lived credential, so a catalog request with
+`credential-providers` like `s3-token,s3-secret-key` typically returns only the static key even
+when the caller holds both privileges. Callers that need a path-scoped token should use the
+fileset credential API or the Iceberg REST credential endpoint instead.
+
+Grant static privileges only to trusted connectors/operators: static credentials carry all
+source-account permissions and do not enforce Gravitino table-level grants or denies when used
+directly against the source. Prefer short-lived scoped providers for filesets when available —
+even with static privileges, a static account may still have broader source access than the
+requested path.
 
 ## S3
 
@@ -417,15 +430,30 @@ A storage account key grants full access to every container in the storage accou
 
 ### `gcs-token`
 
-Gravitino downscopes its own credentials using GCS [credential access boundaries](https://cloud.google.com/iam/docs/downscoping-short-lived-credentials) and returns a token scoped to the table path.
+Gravitino returns a token scoped to the requested storage paths using a [Credential Access Boundary](https://cloud.google.com/iam/docs/downscoping-short-lived-credentials).
 
-There is no role to assume. The identity is the service account in `gcs-service-account-file`, or the application default credentials when that is unset. Grant that service account **Storage Object User** (`roles/storage.objectUser`) on the warehouse bucket, or **Storage Object Viewer** for read-only access. Downscoping narrows from those permissions, so the vended token can never exceed what the service account itself holds.
+By default, Gravitino downscopes the base credential from `gcs-service-account-file` or Application Default Credentials (ADC).
 
-| Property                   | Description                              | Default value                       | Required |
-|----------------------------|------------------------------------------|-------------------------------------|----------|
-| `gcs-service-account-file` | The location of the GCS credential file. | GCS Application default credential. | No       |
+Only the [static Iceberg REST configuration provider](../iceberg-rest-service.md#gcs) supports impersonation. To vend tokens as a dedicated service account, set these properties in the Iceberg REST server configuration.
 
-`gcs-service-account-file` is used both to vend downscoped tokens and to authenticate Iceberg `GCSFileIO` on the server (Gravitino injects `gcs.oauth2.token` at catalog load because Iceberg has no service-account-file property). Ensure the file is readable by the server process. If the property is unset, FileIO and token vending fall back to Application Default Credentials (for example GCE metadata or `GOOGLE_APPLICATION_CREDENTIALS`).
+```properties
+gravitino.iceberg-rest.credential-providers=gcs-token
+gravitino.iceberg-rest.gcs-impersonate-service-account=warehouse-data@my-project.iam.gserviceaccount.com
+```
+
+For a named static catalog, use the prefix `gravitino.iceberg-rest.catalog.<catalog-name>.` for both settings. Gravitino rejects targets supplied through catalog properties, including dynamic Iceberg REST catalogs.
+
+Enable the IAM Service Account Credentials API and grant the base identity **Service Account Token Creator** (`roles/iam.serviceAccountTokenCreator`) on the target account. Gravitino [impersonates the target](https://cloud.google.com/iam/docs/create-short-lived-credentials-direct) before applying the access boundary. Iceberg server-side FileIO still uses the base identity, which needs permissions for its own operations, such as reading and writing table metadata.
+
+Grant the following permissions on the warehouse bucket to the identity being downscoped (the target account when impersonating, otherwise the base identity).
+
+- For object access, grant **Storage Object Viewer** (`roles/storage.objectViewer`) for read-only access or **Storage Object User** (`roles/storage.objectUser`) for reads and writes.
+- Clients that also read bucket metadata need [`storage.buckets.get`](https://cloud.google.com/storage/docs/access-control/iam-permissions) on that bucket. Without it, Hadoop's `getFileStatus` at the bucket root can return HTTP 403 even when listing objects succeeds.
+
+| Property                          | Description                                            | Default value                   | Required |
+|-----------------------------------|--------------------------------------------------------|---------------------------------|----------|
+| `gcs-service-account-file`        | Path to a credential JSON file readable by the server. | Application Default Credentials | No       |
+| `gcs-impersonate-service-account` | Target account for static Iceberg REST catalogs only.  | (none)                          | No       |
 
 ## Requesting Vended Credentials
 
@@ -502,7 +530,7 @@ Bundle jars on Maven Central:
 
 ## Upgrading From a Release Earlier Than 1.3.0
 
-Sensitive catalog properties such as `s3-access-key-id`, `s3-secret-access-key`, `jdbc-password`, `aws-access-key-id` / `aws-secret-access-key` (Glue), and `dlf-access-key-id` / `dlf-access-key-secret` / `dlf-security-token` (Paimon DLF) are masked or excluded from the default `GET /api/metalakes/{metalake}/catalogs/{catalog}` response (`jdbc-user` and `azure-storage-account-name` are returned in plaintext when not hidden). Plaintext secrets are available via `getSecrets` when the caller holds `USE_SECRETS` (or is metalake owner); cloud access-key pairs are included only with `INCLUDE_CREDENTIAL_SECRETS` (or metalake owner). Connectors use both `USE_SECRETS` and `INCLUDE_CREDENTIAL_SECRETS` (or metalake ownership) with catalog-level `getCredentials` / `GET .../credentials` to recover S3/OSS/COS/Azure/JDBC cloud keys, as well as Glue AWS API keys (`AwsSecretKeyCredential`) and Paimon DLF pairs (`DlfSecretKeyCredential`). Vended-only fields such as `s3-session-token` are not catalog properties. Clients written against earlier releases that read those properties directly from the default load lose access to them.
+Sensitive catalog properties such as `s3-access-key-id`, `s3-secret-access-key`, `jdbc-password`, `aws-access-key-id` / `aws-secret-access-key` (Glue), and `dlf-access-key-id` / `dlf-access-key-secret` / `dlf-security-token` (Paimon DLF) are masked or excluded from the default `GET /api/metalakes/{metalake}/catalogs/{catalog}` response (`jdbc-user` and `azure-storage-account-name` are returned in plaintext when not hidden). Plaintext non-static secrets are available via `getSecrets` when the caller holds `USE_SECRETS` (or is metalake owner). Static credential properties that apply to the metadata object — keys declared in that object's properties metadata, used by an enabled static `credential-providers` entry (`jdbc-user-password`, `s3-secret-key`, and similar), **or present on the object's own property map under a canonical static-credential key name** — are included in `getSecrets` only with `INCLUDE_CREDENTIAL_SECRETS` (or metalake owner). Catalog omit uses the effective provider list (including inferred providers). Schema, fileset, and other child objects are filtered from **their own** properties only; they do not inherit the parent catalog's inferred provider list. Only **canonical** key names (for example `s3-access-key-id`, not typos or aliases) participate in static omit. Other sensitive-named custom secrets remain visible with `USE_SECRETS` alone. Connectors use catalog-level `getCredentials` / `GET .../credentials` for vending. Static credentials (S3/OSS/COS/Azure/JDBC, Glue AWS API keys, Paimon DLF) need both `USE_SECRETS` and `INCLUDE_CREDENTIAL_SECRETS` (or metalake ownership); short-lived token providers need only metadata access. Vended-only fields such as `s3-session-token` are not catalog properties. Clients written against earlier releases that read those properties directly from the default load lose access to them.
 
 
 For a zero-downtime migration, set the following in `gravitino.conf`:
@@ -513,16 +541,18 @@ gravitino.catalog.credential.backfillToProperties = true
 
 The Gravitino server then re-includes the hidden properties in its catalog GET responses. Turn it off once all clients use the Gravitino credential endpoint, since it exposes credentials in plaintext.
 
-### Catalog credential access
+### Catalog and fileset credential access
 
-With authorization enabled, catalog-level credential vending requires both `USE_SECRETS`
-and `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership, in addition to metadata access.
-`USE_CATALOG` alone does not allow retrieving the source account. Engine users that need
-catalog credentials must receive these privileges explicitly. Catalog credentials are
-unscoped: they carry the source account's privileges, including access beyond a single
-Gravitino table. Fileset path-based credential authorization is unchanged. GVFS skips an optional catalog
-credential lookup when it is forbidden, then uses the fileset credential endpoint; denial at
-that fileset endpoint still prevents access.
+With authorization enabled, catalog and fileset credential vending always require metadata
+access (for filesets, the usual path-based read/write fileset check). **Token** providers
+(short-lived scoped credentials) need only that metadata access. **Static** providers are
+included only with both `USE_SECRETS` and `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership
+— without them the response is still `200` with token-only or empty credentials (soft-filter,
+not `403`). Engine users that need static credentials must receive the secrets privileges
+explicitly. Static credentials are unscoped: they carry the source account's privileges,
+including access beyond a single Gravitino table or fileset path. GVFS skips an optional
+catalog credential lookup when metadata access is denied, then uses the fileset credential
+endpoint; denial at that fileset endpoint still prevents access.
 
 For relational JDBC catalogs, `jdbc-url` must not contain passwords, tokens, or inline user
 information. Move login credentials to `jdbc-user` and `jdbc-password` (or secret references)

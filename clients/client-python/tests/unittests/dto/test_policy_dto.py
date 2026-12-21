@@ -110,14 +110,18 @@ class TestPolicyDTO(unittest.TestCase):
 
     def test_access_control_domain_conversion(self) -> None:
         dto = AccessControlContentDTO.from_dict(
-            {"privileges": ["select_table"], "applicableRoles": ["r1"]},
+            {"privileges": ["select_table", "use_ontology"], "applicableRoles": ["r1"]},
             infer_missing=True,
         )
         domain = dto.to_domain_content()
         self.assertEqual(
-            PolicyContents.access_control([Privilege.Name.SELECT_TABLE], ["r1"]),
+            PolicyContents.access_control(
+                [Privilege.Name.SELECT_TABLE, Privilege.Name.USE_ONTOLOGY], ["r1"]
+            ),
             domain,
         )
+        self.assertIn(MetadataObject.Type.ONTOLOGY, domain.supported_object_types())
+        self.assertEqual(domain.supported_object_types(), dto.supported_object_types())
         dto.validate()
         with self.assertRaises(IllegalArgumentException):
             AccessControlContentDTO.from_dict({}, infer_missing=True).validate()
@@ -143,8 +147,7 @@ class TestPolicyDTO(unittest.TestCase):
                 "system_iceberg_snapshot_expiration",
                 {
                     "olderThanDays": 9,
-                    "timeTrigger": "0 0 * * *",
-                    "commitTrigger": False,
+                    "commitTrigger": True,
                     "minIntervalMs": 60000,
                     "jobOptions": {"k": "v"},
                 },
@@ -155,16 +158,15 @@ class TestPolicyDTO(unittest.TestCase):
         self.assertEqual(9, content.older_than_days())
         self.assertEqual(1, content.retain_last())
         spec = content.execution_spec()
-        self.assertEqual("0 0 * * *", spec.time_trigger())
-        self.assertEqual(False, spec.commit_trigger())
+        self.assertIsNone(spec.time_trigger())
+        self.assertEqual(True, spec.commit_trigger())
         self.assertEqual(60000, spec.min_interval_ms())
         self.assertEqual({"k": "v"}, spec.job_options())
         domain = content.to_domain_content()
         self.assertEqual(
             PolicyContents.iceberg_snapshot_expiration(
                 older_than_days=9,
-                time_trigger="0 0 * * *",
-                commit_trigger=False,
+                commit_trigger=True,
                 min_interval_ms=60000,
                 job_options={"k": "v"},
             ),
@@ -329,7 +331,7 @@ class TestPolicyAssociationSelectorDTO(unittest.TestCase):
         with self.assertRaises(IllegalArgumentException):
             PolicyAssociationSelectorDTO("TAG_VALUE", " ").validate()
         with self.assertRaises(IllegalArgumentException):
-            PolicyAssociationSelectorDTO("TAG_VALUE", "x" * 257).validate()
+            PolicyAssociationSelectorDTO("TAG_VALUE", "x" * 257).validate_for_write()
         PolicyAssociationSelectorDTO("TAG_VALUE", "x" * 256).validate()
         with self.assertRaises(IllegalArgumentException):
             PolicyAssociationSelectorDTO("OTHER", None).validate()

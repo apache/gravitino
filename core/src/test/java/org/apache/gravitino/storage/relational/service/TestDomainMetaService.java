@@ -28,6 +28,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -68,6 +69,8 @@ import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.EntityChangeLogMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
+import org.apache.gravitino.storage.relational.po.DomainAssignmentPO;
 import org.apache.gravitino.storage.relational.po.DomainPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.cache.EntityChangeRecord;
@@ -180,8 +183,10 @@ public class TestDomainMetaService extends TestJDBCBackend {
         () ->
             domainMetaService.getDomainByIdentifier(
                 NameIdentifierUtil.ofDomain(METALAKE_NAME, "missing")));
-    Assertions.assertTrue(
-        domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).isEmpty());
+    DomainEntity general = generalDomain(METALAKE_NAME);
+    Assertions.assertEquals(
+        List.of(general),
+        domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)));
 
     DomainEntity finance = newDomain(METALAKE_NAME, "Finance", "finance comment");
     DomainEntity trading = newDomain(METALAKE_NAME, "Finance_Trading", null);
@@ -202,9 +207,8 @@ public class TestDomainMetaService extends TestJDBCBackend {
 
     List<DomainEntity> domains =
         backend.list(NamespaceUtil.ofDomain(METALAKE_NAME), Entity.EntityType.DOMAIN, true);
-    Assertions.assertEquals(2, domains.size());
-    Assertions.assertTrue(domains.contains(finance));
-    Assertions.assertTrue(domains.contains(trading));
+    Assertions.assertEquals(3, domains.size());
+    Assertions.assertEquals(Set.of(general, finance, trading), Set.copyOf(domains));
 
     List<DomainEntity> batch =
         domainMetaService.batchGetDomainByIdentifier(
@@ -238,7 +242,11 @@ public class TestDomainMetaService extends TestJDBCBackend {
     Assertions.assertEquals(
         anotherFinance, domainMetaService.getDomainByIdentifier(anotherFinance.nameIdentifier()));
     Assertions.assertEquals(
-        1, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
+        Set.of(generalDomain(METALAKE_NAME), finance),
+        Set.copyOf(domainMetaService.listDomainsByNamespace(finance.namespace())));
+    Assertions.assertEquals(
+        Set.of(generalDomain(anotherMetalakeName), anotherFinance),
+        Set.copyOf(domainMetaService.listDomainsByNamespace(anotherFinance.namespace())));
   }
 
   @TestTemplate
@@ -311,17 +319,16 @@ public class TestDomainMetaService extends TestJDBCBackend {
             domainMetaService.getDomainByIdentifier(
                 NameIdentifierUtil.ofDomain(METALAKE_NAME, "Finance_Tax")));
     Assertions.assertEquals(
-        1, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
+        2, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
 
     // The ID cannot be taken over by a domain of another metalake.
     DomainEntity elsewhere =
         finance.toBuilder().withNamespace(NamespaceUtil.ofDomain(anotherMetalakeName)).build();
     Assertions.assertThrows(
         EntityAlreadyExistsException.class, () -> domainMetaService.insertDomain(elsewhere, true));
-    Assertions.assertTrue(
-        domainMetaService
-            .listDomainsByNamespace(NamespaceUtil.ofDomain(anotherMetalakeName))
-            .isEmpty());
+    Assertions.assertEquals(
+        List.of(generalDomain(anotherMetalakeName)),
+        domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(anotherMetalakeName)));
   }
 
   @TestTemplate
@@ -711,6 +718,95 @@ public class TestDomainMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testDomainAssignmentsMatchBindingValue() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity valueless = createAndInsertCatalog(METALAKE_NAME, "valueless");
+    CatalogEntity valued = createAndInsertCatalog(METALAKE_NAME, "valued");
+    TagEntity dept = newTag("dept");
+    backend.insert(dept, false);
+    DomainEntity noValue =
+        newDomain(METALAKE_NAME, "NoValue", null).toBuilder().withBackingTagId(dept.id()).build();
+    DomainEntity finance =
+        newDomain(METALAKE_NAME, "Finance", null).toBuilder()
+            .withBackingTagId(dept.id())
+            .withBackingTagValue("finance")
+            .build();
+    backend.insert(noValue, false);
+    backend.insert(finance, false);
+    TagMetaService tags = TagMetaService.getInstance();
+    tags.associateTagValuesWithMetadataObject(
+        valueless.nameIdentifier(),
+        valueless.type(),
+        new TagValue[] {TagValue.noValue("dept")},
+        new TagValue[0]);
+    tags.associateTagValuesWithMetadataObject(
+        valued.nameIdentifier(),
+        valued.type(),
+        new TagValue[] {TagValue.of("dept", "finance")},
+        new TagValue[0]);
+
+    // A binding without a value matches only the assignment without a value, and a binding with
+    // a value matches only the assignment with that value.
+    Map<Long, List<GenericEntity>> assignments =
+        tags.listDomainAssignments(
+            METALAKE_NAME,
+            List.of(noValue, finance),
+            Set.of(MetadataObject.Type.CATALOG),
+            Collections.emptyMap());
+    Assertions.assertEquals(
+        List.of(valueless.id()),
+        assignments.get(noValue.id()).stream().map(GenericEntity::id).collect(Collectors.toList()));
+    Assertions.assertEquals(
+        List.of(valued.id()),
+        assignments.get(finance.id()).stream().map(GenericEntity::id).collect(Collectors.toList()));
+    // The query itself returns only the matching rows, before the Java filter in TagMetaService.
+    Assertions.assertEquals(
+        List.of(valueless.id()), listDomainAssignmentRows(noValue.id(), Collections.emptySet()));
+    Assertions.assertEquals(
+        List.of(valued.id()), listDomainAssignmentRows(finance.id(), Collections.emptySet()));
+
+    // The candidate semijoin applies the same rule: a candidate domain bound without a value does
+    // not select an object whose assignment of its tag has a value.
+    TagEntity region = newTag("region");
+    backend.insert(region, false);
+    DomainEntity emea =
+        newDomain(METALAKE_NAME, "Emea", null).toBuilder()
+            .withBackingTagId(region.id())
+            .withBackingTagValue("emea")
+            .build();
+    backend.insert(emea, false);
+    tags.associateTagValuesWithMetadataObject(
+        valued.nameIdentifier(),
+        valued.type(),
+        new TagValue[] {TagValue.of("region", "emea")},
+        new TagValue[0]);
+    GenericEntity valuedObject =
+        GenericEntity.builder()
+            .withId(valued.id())
+            .withName(valued.name())
+            .withEntityType(Entity.EntityType.CATALOG)
+            .build();
+    Map<Long, List<GenericEntity>> joined =
+        tags.listDomainAssignments(
+            METALAKE_NAME,
+            List.of(emea),
+            Set.of(MetadataObject.Type.CATALOG),
+            Map.of(noValue.id(), List.of(valuedObject)));
+    Assertions.assertTrue(joined.getOrDefault(emea.id(), List.of()).isEmpty());
+    Assertions.assertEquals(List.of(), listDomainAssignmentRows(emea.id(), Set.of(noValue.id())));
+    // A candidate domain whose binding matches selects it.
+    joined =
+        tags.listDomainAssignments(
+            METALAKE_NAME,
+            List.of(emea),
+            Set.of(MetadataObject.Type.CATALOG),
+            Map.of(finance.id(), List.of(valuedObject)));
+    Assertions.assertEquals(
+        List.of(valued.id()),
+        joined.get(emea.id()).stream().map(GenericEntity::id).collect(Collectors.toList()));
+  }
+
+  @TestTemplate
   public void testBackingTagIsStoredOnDomainRow() throws IOException {
     createAndInsertMakeLake(METALAKE_NAME);
     DomainMetaService domainMetaService = DomainMetaService.getInstance();
@@ -740,9 +836,12 @@ public class TestDomainMetaService extends TestJDBCBackend {
             .getDomainByIdentifier(financeDomain.nameIdentifier())
             .backingTag()
             .orElse(null));
-    Assertions.assertTrue(
+    Assertions.assertEquals(
+        Set.of(trading.name(), financeDomain.name()),
         domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).stream()
-            .allMatch(domain -> domain.backingTag().isPresent()));
+            .filter(domain -> domain.backingTag().isPresent())
+            .map(DomainEntity::name)
+            .collect(Collectors.toSet()));
 
     // The binding is by tag ID, so a renamed tag keeps backing the domain under its new name.
     TagMetaService.getInstance()
@@ -1014,7 +1113,7 @@ public class TestDomainMetaService extends TestJDBCBackend {
       Assertions.assertEquals(first, stored);
     }
     Assertions.assertEquals(
-        1, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
+        2, domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME)).size());
   }
 
   @TestTemplate
@@ -1645,6 +1744,11 @@ public class TestDomainMetaService extends TestJDBCBackend {
             .backingTagId());
   }
 
+  private static DomainEntity generalDomain(String metalake) {
+    return DomainMetaService.getInstance()
+        .getDomainByIdentifier(NameIdentifierUtil.ofDomain(metalake, Domain.GENERAL));
+  }
+
   private DomainEntity newDomain(String metalake, String name, String comment) {
     return DomainEntity.builder()
         .withId(RandomIdGenerator.INSTANCE.nextId())
@@ -1655,6 +1759,20 @@ public class TestDomainMetaService extends TestJDBCBackend {
         .withStatus(Domain.Status.DRAFT)
         .withAuditInfo(AUDIT_INFO)
         .build();
+  }
+
+  private List<Long> listDomainAssignmentRows(long domainId, Set<Long> candidateDomainIds) {
+    return SessionUtils.getWithoutCommit(
+            TagMetadataObjectRelMapper.class,
+            mapper ->
+                mapper.listDomainAssignments(
+                    METALAKE_NAME,
+                    Set.of(domainId),
+                    Set.of(MetadataObject.Type.CATALOG),
+                    candidateDomainIds))
+        .stream()
+        .map(DomainAssignmentPO::getMetadataObjectId)
+        .collect(Collectors.toList());
   }
 
   private TagEntity newTag(String name) {

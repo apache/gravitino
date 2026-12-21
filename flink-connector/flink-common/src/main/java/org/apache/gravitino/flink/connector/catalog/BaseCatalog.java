@@ -283,8 +283,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
     try {
       Table table = catalog().asTableCatalog().loadTable(ident);
       return toFlinkTable(table, tablePath);
-    } catch (NoSuchTableException e) {
-      // Fall through to check views.
+    } catch (NoSuchTableException | NoSuchSchemaException e) {
+      // Fall through to check views. A missing schema means the table does not exist.
     } catch (ForbiddenException e) {
       throw new CatalogException(e);
     } catch (CatalogException e) {
@@ -626,7 +626,9 @@ public abstract class BaseCatalog extends AbstractCatalog {
   @Override
   public List<CatalogPartitionSpec> listPartitions(
       ObjectPath tablePath, CatalogPartitionSpec partitionSpec)
-      throws TableNotExistException, TableNotPartitionedException, PartitionSpecInvalidException,
+      throws TableNotExistException,
+          TableNotPartitionedException,
+          PartitionSpecInvalidException,
           CatalogException {
     return realCatalog().listPartitions(tablePath, partitionSpec);
   }
@@ -656,8 +658,11 @@ public abstract class BaseCatalog extends AbstractCatalog {
       CatalogPartitionSpec catalogPartitionSpec,
       CatalogPartition catalogPartition,
       boolean b)
-      throws TableNotExistException, TableNotPartitionedException, PartitionSpecInvalidException,
-          PartitionAlreadyExistsException, CatalogException {
+      throws TableNotExistException,
+          TableNotPartitionedException,
+          PartitionSpecInvalidException,
+          PartitionAlreadyExistsException,
+          CatalogException {
     throw new UnsupportedOperationException();
   }
 
@@ -1119,7 +1124,7 @@ public abstract class BaseCatalog extends AbstractCatalog {
     try {
       View view = catalog().asViewCatalog().loadView(ident);
       return toFlinkView(view);
-    } catch (NoSuchViewException e) {
+    } catch (NoSuchViewException | NoSuchSchemaException e) {
       throw new TableNotExistException(catalogName(), tablePath, e);
     } catch (UnsupportedOperationException e) {
       LOG.debug(

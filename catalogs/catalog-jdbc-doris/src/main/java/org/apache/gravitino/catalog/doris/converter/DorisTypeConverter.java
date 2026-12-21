@@ -108,9 +108,9 @@ public class DorisTypeConverter extends JdbcTypeConverter {
       case BINARY:
       case VARBINARY:
         return Types.BinaryType.get();
-        // Explicitly enumerate known Doris-specific types to signal intentional coverage,
-        // even though the behaviour is the same as default. BIGINT_UNSIGNED is reachable
-        // from SHOW CREATE TABLE parsing; JDBC getColumns() returns "BIGINT" for this type.
+      // Explicitly enumerate known Doris-specific types to signal intentional coverage,
+      // even though the behaviour is the same as default. BIGINT_UNSIGNED is reachable
+      // from SHOW CREATE TABLE parsing; JDBC getColumns() returns "BIGINT" for this type.
       case BIGINT_UNSIGNED:
       case JSON:
       case VARIANT:
@@ -147,7 +147,7 @@ public class DorisTypeConverter extends JdbcTypeConverter {
     String baseType = parenIndex > 0 ? typeName.substring(0, parenIndex) : typeName;
     switch (baseType) {
       case DECIMAL:
-        return Types.DecimalType.of(p1, p2);
+        return decimalOrExternal(DECIMAL, p1, p2);
       case CHAR:
         // 1 = minimum valid length for CHAR; fallback when JDBC metadata and type string
         // both lack length info (unlikely in practice)

@@ -98,6 +98,7 @@ public class TestSemanticModelDefinitionDTO {
     assertFalse(relationship.has("from_columns"));
     assertFalse(relationship.has("to_columns"));
     assertFalse(relationship.has("custom_extensions"));
+    assertEquals("Revenue", metric.path("glossaryTerms").get(0).asText());
     assertTrue(metric.has("customExtensions"));
     assertFalse(metric.has("custom_extensions"));
     assertEquals("example", root.path("customExtensions").get(0).path("vendorName").textValue());
@@ -551,6 +552,7 @@ public class TestSemanticModelDefinitionDTO {
     Metric revenue =
         Metric.builder()
             .withName("revenue")
+            .withGlossaryTerms(new String[] {"Revenue"})
             .withExpression(expression("SUM(order_amount)"))
             .withDescription("Total recognized revenue")
             .withDatatype(DataType.DECIMAL)

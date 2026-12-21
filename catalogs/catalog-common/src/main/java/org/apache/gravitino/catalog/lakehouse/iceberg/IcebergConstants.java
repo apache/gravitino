@@ -102,6 +102,9 @@ public class IcebergConstants {
   /** Read-only partition spec ID projected from Iceberg table metadata. */
   public static final String DEFAULT_SPEC_ID = "default-spec-id";
 
+  /** Read-only JSON array of every Iceberg partition spec, including historical specs. */
+  public static final String PARTITION_SPECS = "partition-specs";
+
   public static final String CHERRY_PICK_SNAPSHOT_ID = "cherry-pick-snapshot-id";
   public static final String SORT_ORDER = "sort-order";
   public static final String IDENTIFIER_FIELDS = "identifier-fields";
@@ -193,6 +196,7 @@ public class IcebergConstants {
 
   /** Iceberg REST client property for the OAuth2 scope. */
   public static final String ICEBERG_REST_SCOPE = "scope";
+
   /** Gravitino config key for REST catalog backend HTTP connection timeout. */
   public static final String REST_CATALOG_BACKEND_CLIENT_CONNECTION_TIMEOUT_MS =
       "rest-client-connection-timeout-ms";

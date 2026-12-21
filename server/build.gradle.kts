@@ -53,7 +53,11 @@ dependencies {
   testAnnotationProcessor(libs.lombok)
   testCompileOnly(libs.lombok)
 
+  testImplementation(libs.awaitility)
   testImplementation(libs.commons.io)
+  testImplementation(project(":clients:client-java"))
+  testImplementation(project(":core", "testArtifacts"))
+  testImplementation(project(":integration-test-common", "testArtifacts"))
   testImplementation(project(":server-common", "testArtifacts"))
   testImplementation(libs.jersey.test.framework.core) {
     exclude(group = "org.junit.jupiter")
@@ -72,7 +76,39 @@ dependencies {
 
 tasks {
   test {
+    // Some tests run the scripts in bin/ directly, so a change to them must rerun the tests.
+    inputs.files(
+      rootProject.file("bin/common.sh.template"),
+      rootProject.file("bin/gravitino.sh.template"),
+      rootProject.file("bin/gravitino-iceberg-rest-server.sh.template"),
+      rootProject.file("bin/gravitino-lance-rest-server.sh.template")
+    ).withPropertyName("serverScripts").withPathSensitivity(PathSensitivity.RELATIVE)
     environment("GRAVITINO_HOME", rootDir.path)
     environment("GRAVITINO_TEST", "true")
+    useJUnitPlatform { excludeTags("server-tag-assignment-h2-test", "server-policy-h2-test") }
   }
 }
+
+tasks.register<Test>("serverTagAssignmentH2Test") {
+  group = "verification"
+  description = "Runs tag assignment persistence tests against H2."
+  testClassesDirs = sourceSets["test"].output.classesDirs
+  classpath = sourceSets["test"].runtimeClasspath
+  useJUnitPlatform { includeTags("server-tag-assignment-h2-test") }
+  systemProperty("gravitino.core.test.backend", "h2")
+  systemProperty("junit.jupiter.execution.parallel.enabled", "false")
+  maxParallelForks = 1
+}
+
+tasks.register<Test>("serverPolicyH2Test") {
+  group = "verification"
+  description = "Runs policy authorization persistence tests against H2."
+  testClassesDirs = sourceSets["test"].output.classesDirs
+  classpath = sourceSets["test"].runtimeClasspath
+  useJUnitPlatform { includeTags("server-policy-h2-test") }
+  systemProperty("gravitino.core.test.backend", "h2")
+  systemProperty("junit.jupiter.execution.parallel.enabled", "false")
+  maxParallelForks = 1
+}
+
+tasks.named("check") { dependsOn("serverTagAssignmentH2Test", "serverPolicyH2Test") }

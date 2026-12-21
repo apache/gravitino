@@ -44,14 +44,16 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.util.Locale
-import java.util.Properties
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 
 Locale.setDefault(Locale.US)
 
 abstract class SharedTestEnvironmentLock : BuildService<BuildServiceParameters.None>
+
+abstract class TestTaskSlots : BuildService<BuildServiceParameters.None>
 
 plugins {
   `maven-publish`
@@ -86,6 +88,17 @@ val sharedTestEnvironmentLock = gradle.sharedServices.registerIfAbsent(
   SharedTestEnvironmentLock::class
 ) {
   maxParallelUsages.set(1)
+}
+
+// -PmaxParallelTestTasks=N caps how many test tasks run at once, each in its own test JVM, while
+// compile, jar, Javadoc and publish tasks still use every Gradle worker. Unlike --max-workers, it
+// does not slow down the rest of the build to keep the test JVMs from competing for CPU and memory.
+val testTaskSlots = (findProperty("maxParallelTestTasks") as String?)?.let { value ->
+  val slots = value.trim().toIntOrNull()?.takeIf { it >= 1 }
+    ?: throw GradleException("maxParallelTestTasks must be a positive integer, but was '$value'")
+  gradle.sharedServices.registerIfAbsent("testTaskSlots", TestTaskSlots::class) {
+    maxParallelUsages.set(slots)
+  }
 }
 
 /** Packages the legal documents for one Maven artifact, retaining dependency provenance. */
@@ -312,95 +325,6 @@ class LegalFilesTransformer(
   }
 }
 
-/**
- * Removes the Apache Avro copy that hadoop-client-runtime shades under
- * org/apache/hadoop/shaded/org/apache/avro when it is older than 1.11.4.
- *
- * Hadoop 3.3.6 shades Avro 1.7.7, and a dependency constraint cannot replace classes that live inside
- * another jar. Within Hadoop the shaded Avro only backs Avro serialization (SequenceFile, MapReduce job
- * history, `hadoop fs -text`), which Gravitino does not use; the FileSystem, HDFS and Kerberos code
- * paths do not load it. Other jars pass through unchanged. Remove this transform once Hadoop is
- * upgraded to a release that shades Avro 1.11.4 or later (Hadoop 3.4.2+).
- */
-@CacheableTransform
-abstract class StripShadedAvroTransform : TransformAction<TransformParameters.None> {
-  companion object {
-    val STRIPPED: Attribute<Boolean> =
-      Attribute.of("org.apache.gravitino.shaded-avro-stripped", Boolean::class.javaObjectType)
-    const val SHADED_AVRO_PREFIX = "org/apache/hadoop/shaded/org/apache/avro/"
-    const val AVRO_METADATA_PREFIX = "META-INF/maven/org.apache.avro/"
-    const val AVRO_POM_PROPERTIES = "META-INF/maven/org.apache.avro/avro/pom.properties"
-    private val MIN_AVRO_VERSION = listOf(1, 11, 4)
-
-    /** Returns true if the dotted [version] is lower than 1.11.4. */
-    fun isOutdatedAvro(version: String): Boolean {
-      val parts = version.split('.', '-').map { it.toIntOrNull() ?: 0 }
-      for (i in MIN_AVRO_VERSION.indices) {
-        val part = parts.getOrElse(i) { 0 }
-        if (part != MIN_AVRO_VERSION[i]) {
-          return part < MIN_AVRO_VERSION[i]
-        }
-      }
-      return false
-    }
-  }
-
-  @get:InputArtifact
-  @get:PathSensitive(PathSensitivity.NAME_ONLY)
-  abstract val inputArtifact: Provider<FileSystemLocation>
-
-  override fun transform(outputs: TransformOutputs) {
-    val input = inputArtifact.get().asFile
-    if (!input.isFile || !input.name.startsWith("hadoop-client-runtime-") || !input.name.endsWith(".jar")) {
-      outputs.file(inputArtifact)
-      return
-    }
-
-    val avroVersion = ZipFile(input).use { jar ->
-      jar.getEntry(AVRO_POM_PROPERTIES)?.let { entry ->
-        Properties().apply { jar.getInputStream(entry).use { load(it) } }.getProperty("version")
-      }
-    }
-    if (avroVersion == null || !isOutdatedAvro(avroVersion)) {
-      outputs.file(inputArtifact)
-      return
-    }
-
-    // Keep the original file name so that the distribution layout and license reports do not change.
-    val output = outputs.file(input.name)
-    var removed = 0
-    ZipFile(input).use { jar ->
-      ZipOutputStream(output).use { out ->
-        jar.entries().asSequence().forEach { source ->
-          if (source.name.startsWith(SHADED_AVRO_PREFIX) || source.name.startsWith(AVRO_METADATA_PREFIX)) {
-            removed++
-            return@forEach
-          }
-          val entry = ZipEntry(source.name)
-          entry.time = source.time
-          out.putNextEntry(entry)
-          if (!source.isDirectory) {
-            jar.getInputStream(source).use { it.copyTo(out) }
-          }
-          out.closeEntry()
-        }
-      }
-    }
-    if (removed == 0) {
-      throw GradleException("Expected shaded Avro $avroVersion entries in ${input.name}, found none")
-    }
-  }
-}
-
-// Projects whose runtime libraries ship hadoop-client-runtime in the distribution.
-val shadedAvroStrippedProjects = setOf(
-  ":authorizations:authorization-ranger",
-  ":catalogs:catalog-fileset",
-  ":catalogs:catalog-lakehouse-iceberg",
-  ":iceberg:iceberg-rest-server",
-  ":iceberg:iceberg-rest-server-experiment"
-)
-
 val snappyJavaVersion: String = libs.versions.snappy.java.get()
 
 val scalaVersion: String = project.properties["scalaVersion"] as? String ?: extra["defaultScalaVersion"].toString()
@@ -409,6 +333,8 @@ if (scalaVersion !in listOf("2.12", "2.13")) {
 }
 
 val skipWeb: Boolean = (project.findProperty("skipWeb") as? String)?.toBoolean() ?: false
+val includeExperimentalIceberg: Boolean =
+  (project.findProperty("includeExperimentalIceberg") as? String)?.toBoolean() ?: false
 val distributionPackageDir = layout.projectDirectory.dir("distribution/package")
 val distributionPackageAllDir = layout.projectDirectory.dir("distribution/package-all")
 val subprojectJarOutputDirs = subprojects.map { it.layout.buildDirectory.dir("libs") }
@@ -463,8 +389,8 @@ allprojects {
   plugins.withType<com.diffplug.gradle.spotless.SpotlessPlugin>().configureEach {
     configure<com.diffplug.gradle.spotless.SpotlessExtension> {
       java {
-        // 1.15.0 supports both JDK8 and JDK17.
-        googleJavaFormat("1.15.0")
+        // 1.28.0 is the last release that runs on JDK 17. Later releases need JDK 21 to run.
+        googleJavaFormat("1.28.0")
         removeUnusedImports()
         trimTrailingWhitespace()
         replaceRegex(
@@ -523,7 +449,15 @@ allprojects {
 
       kotlinGradle {
         target("*.gradle.kts")
-        ktlint().editorConfigOverride(mapOf("indent_size" to 2))
+        // ktlint 0.48 is the oldest line Spotless 8.0 supports. It enforces trailing commas by
+        // default, so those rules are turned off to keep the existing formatting.
+        ktlint("0.48.2").editorConfigOverride(
+          mapOf(
+            "indent_size" to 2,
+            "ktlint_standard_trailing-comma-on-call-site" to "disabled",
+            "ktlint_standard_trailing-comma-on-declaration-site" to "disabled"
+          )
+        )
       }
     }
   }
@@ -692,14 +626,22 @@ subprojects {
     return@subprojects
   }
 
-  val isHiveMetastoreLib = project.path in setOf(
+  // Modules that only assemble third-party jars for the binary package and are never published.
+  val isPackagingOnlyLib = project.path in setOf(
+    ":catalogs:hadoop3-client-libs",
     ":catalogs:hive-metastore2-libs",
     ":catalogs:hive-metastore3-libs"
   )
 
   apply(plugin = "jacoco")
   apply(plugin = "java")
-  if (!isHiveMetastoreLib) {
+  // Declares the shared library groups of the binary package that a catalog or authorization
+  // plugin joins (see sharedLibGroups). It is not part of any classpath or published POM.
+  configurations.create("sharedLibGroup") {
+    isCanBeConsumed = false
+    isCanBeResolved = false
+  }
+  if (!isPackagingOnlyLib) {
     apply(plugin = "maven-publish")
   }
 
@@ -719,30 +661,6 @@ subprojects {
     // The safe log4j-1.2-api bridge from Log4j 2.x is already included in the log4j bundle.
     exclude(group = "log4j", module = "log4j")
   }
-  // Strip the outdated Avro shaded into hadoop-client-runtime, see StripShadedAvroTransform.
-  // The test classpaths use the same jar so that tests run against what the distribution ships.
-  if (project.path in shadedAvroStrippedProjects) {
-    dependencies {
-      attributesSchema {
-        attribute(StripShadedAvroTransform.STRIPPED)
-      }
-      artifactTypes.getByName(ArtifactTypeDefinition.JAR_TYPE) {
-        attributes.attribute(StripShadedAvroTransform.STRIPPED, false)
-      }
-      // The source is not restricted to the "jar" artifact type: with that restriction, artifacts
-      // such as hadoop-yarn-server-tests on the test classpaths had no matching variant. The
-      // transform passes every artifact other than hadoop-client-runtime through unchanged.
-      registerTransform(StripShadedAvroTransform::class) {
-        from.attribute(StripShadedAvroTransform.STRIPPED, false)
-        to.attribute(StripShadedAvroTransform.STRIPPED, true)
-      }
-    }
-    configurations.matching { it.name == "runtimeClasspath" || it.name == "testRuntimeClasspath" }
-      .configureEach {
-        attributes.attribute(StripShadedAvroTransform.STRIPPED, true)
-      }
-  }
-
   repositories {
     mavenCentral()
     mavenLocal()
@@ -924,7 +842,8 @@ subprojects {
       projectName == "client-java" ||
       projectName == "client-cli" ||
       projectName == "common" ||
-      projectName == "filesystem-hadoop3"
+      projectName == "filesystem-hadoop3" ||
+      project.path == ":plugins:maintenance"
     ) {
       options {
         (this as CoreJavadocOptions).addStringOption("Xwerror", "-quiet")
@@ -946,7 +865,7 @@ subprojects {
   // These notices cover copied production sources, not dependencies declared only in the POM.
   val sourceNoticeNames = mapOf(
     ":api" to listOf("spark", "iceberg"),
-    ":common" to listOf("iceberg", "hadoop"),
+    ":common" to listOf("iceberg", "hadoop", "ossie"),
     ":core" to listOf("spark", "iceberg", "kafka", "aws"),
     ":clients:client-java" to listOf("iceberg"),
     ":bundles:aws" to listOf("doris"),
@@ -1138,7 +1057,7 @@ subprojects {
     }
   }
 
-  if (!isHiveMetastoreLib) {
+  if (!isPackagingOnlyLib) {
     apply(plugin = "signing")
     publishing {
       publications {
@@ -1246,11 +1165,11 @@ subprojects {
       val isCoreSuiteTask =
         project.path == ":core" &&
           name in setOf(
-          "coreUnitTest",
-          "coreH2Test",
-          "coreMySQLTest",
-          "corePostgreSQLTest"
-        )
+            "coreUnitTest",
+            "coreH2Test",
+            "coreMySQLTest",
+            "corePostgreSQLTest"
+          )
       if (!isCoreSuiteTask) {
         finalizedBy(tasks.getByName("jacocoTestReport"))
       }
@@ -1371,6 +1290,61 @@ tasks.rat {
 }
 
 tasks.check.get().dependsOn(tasks.rat)
+// Fails when a module that ships Netty jars resolves any Netty artifact to a version other than
+// the single Netty version of the build (`netty` in gradle/libs.versions.toml). It guards against
+// transitive dependencies (Hadoop, Hive, Arrow, AWS SDK, ...) silently pulling older Netty releases
+// into the distribution.
+// Each module verifies its own runtimeClasspath, because Gradle only supports resolving a
+// configuration from the project that owns it. The root task aggregates the module tasks.
+val nettyVersion: String = libs.versions.netty.get()
+val nettyShippingModules = listOf(
+  ":server",
+  ":catalogs:catalog-glue",
+  ":catalogs:hive-metastore2-libs",
+  ":catalogs:hive-metastore3-libs"
+)
+// HiveClientClassLoader loads every jar staged under these modules' build/libs in tests, so a jar
+// left over from an earlier build would be loaded next to the current ones.
+val nettyStagedModules = listOf(":catalogs:hive-metastore2-libs", ":catalogs:hive-metastore3-libs")
+subprojects {
+  if (project.path in nettyShippingModules) {
+    val checkStagedLibs = project.path in nettyStagedModules
+    tasks.register("verifyNettyVersions") {
+      group = "verification"
+      description = "Fails when ${project.path} resolves Netty to a version other than $nettyVersion."
+      if (checkStagedLibs) {
+        dependsOn("copyDepends")
+      }
+      doLast {
+        val resolved = configurations.getByName("runtimeClasspath").incoming.resolutionResult
+          .allComponents
+          .mapNotNull { it.moduleVersion }
+          .filter { it.group == "io.netty" && it.version != nettyVersion }
+          .map { "${project.path} resolves ${it.group}:${it.name}:${it.version}" }
+          .distinct()
+        val staged = if (checkStagedLibs) {
+          layout.buildDirectory.dir("libs").get().asFile
+            .listFiles { f -> f.name.startsWith("netty-") && f.name.endsWith(".jar") }
+            .orEmpty()
+            .filter { !it.name.endsWith("-$nettyVersion.jar") }
+            .map { "${project.path} stages ${it.name}" }
+        } else {
+          emptyList()
+        }
+        check(resolved.isEmpty() && staged.isEmpty()) {
+          "Expected every io.netty artifact to be $nettyVersion:\n" +
+            (resolved + staged).joinToString("\n")
+        }
+      }
+    }
+  }
+}
+val verifyNettyVersions by tasks.registering {
+  group = "verification"
+  description = "Fails when a module that ships Netty resolves it to a version other than $nettyVersion."
+  nettyShippingModules.forEach { dependsOn("$it:verifyNettyVersions") }
+}
+tasks.check.get().dependsOn(verifyNettyVersions)
 
 apply(from = "dev/release/maven/test-legal-files.gradle")
 
@@ -1381,6 +1355,202 @@ tasks.cyclonedxBom {
 jacoco {
   toolVersion = "0.8.10"
   reportsDirectory.set(layout.buildDirectory.dir("JacocoReport"))
+}
+
+// Single source of truth for which runtime jars land in distribution/package/libs.
+// Consumers (e.g. optimizer packaging) must derive from packageLibsJarNames — do not re-list jars.
+fun Project.contributesRuntimeJarsToPackageLibs(): Boolean {
+  val parentName = parent?.name
+  return !name.startsWith("authorization") &&
+    !name.startsWith("catalog") &&
+    !name.startsWith("cli") &&
+    !name.startsWith("client") &&
+    !name.startsWith("filesystem") &&
+    !name.startsWith("flink") &&
+    !name.startsWith("iceberg") &&
+    !name.startsWith("lance") &&
+    !name.startsWith("optimizer") &&
+    !name.startsWith("spark") &&
+    !name.startsWith("hive-metastore") &&
+    !name.startsWith("trino-connector") &&
+    name != "hadoop-common" &&
+    name != "hadoop3-client-libs" &&
+    name != "integration-test" &&
+    parentName != "bundles" &&
+    parentName != "maintenance" &&
+    parentName != "plugins" &&
+    name != "mcp-server"
+}
+
+fun Project.packageLibsRuntimeJars(): FileCollection {
+  var collection: FileCollection = files()
+  subprojects.forEach { sp ->
+    if (!sp.contributesRuntimeJarsToPackageLibs()) {
+      return@forEach
+    }
+    val runtime = sp.configurations.findByName("runtimeClasspath") ?: return@forEach
+    if (!runtime.isCanBeResolved) {
+      return@forEach
+    }
+    collection =
+      collection.plus(
+        runtime.asFileTree.matching {
+          // Historical package exclude (annotation-only jar); keep beside this helper only.
+          exclude("error_prone_annotations-*.jar")
+        }
+      )
+  }
+  return collection
+}
+
+extra["packageLibsJarNames"] =
+  provider { packageLibsRuntimeJars().files.mapTo(sortedSetOf()) { it.name } }
+
+// Catalogs and authorization plugins are loaded by IsolatedClassLoader, whose parent is the
+// server class loader, so a class found in package/libs always wins over the copy in the plugin's
+// own libs directory. A jar that is byte-identical to one in package/libs is therefore never used
+// and only inflates the binary package. Auxiliary services (iceberg-rest-server,
+// lance-rest-server) keep all their jars, because they can also be started standalone from this
+// package with only their own libs on the classpath.
+// Only the top-level jars of each plugin's libs directory are pruned: nested directories such
+// as catalogs/hive/libs/hive-metastore{2,3}-libs are loaded by HiveClientClassLoader, which
+// does not delegate to the server class loader, and must keep their own copies.
+fun pruneJarsDuplicatedInPackageLibs(packageDir: File) {
+  val serverLibsDir = packageDir.resolve("libs")
+  var prunedFiles = 0
+  var prunedBytes = 0L
+  catalogAndAuthorizationLibsDirs(packageDir).forEach { libsDir ->
+    libsDir.listFiles { f -> f.isFile && f.name.endsWith(".jar") }?.forEach { jar ->
+      val serverJar = serverLibsDir.resolve(jar.name)
+      if (serverJar.isFile &&
+        serverJar.length() == jar.length() &&
+        Files.mismatch(serverJar.toPath(), jar.toPath()) == -1L
+      ) {
+        val size = jar.length()
+        Files.delete(jar.toPath())
+        prunedBytes += size
+        prunedFiles++
+      }
+    }
+  }
+  logger.lifecycle(
+    "Pruned $prunedFiles plugin jars ($prunedBytes bytes) already provided by ${serverLibsDir.path}"
+  )
+}
+
+// The top-level libs directories of the catalogs and authorization plugins in the binary package.
+// They are only loaded by IsolatedClassLoader.
+fun catalogAndAuthorizationLibsDirs(packageDir: File): List<File> =
+  listOf("catalogs", "authorizations").flatMap { parent ->
+    packageDir.resolve(parent).listFiles()?.map { it.resolve("libs") } ?: emptyList()
+  }.filter { it.isDirectory }
+
+// Shared library groups of the binary package, by the packaging-only project that holds the jars of
+// the group in its sharedJars configuration. The group's copyLibs task puts its jars, once, in
+// package/shared-libs/<group>. A catalog or authorization plugin joins a group with
+// "sharedLibGroup"(project("<group project>")), next to its usual dependencies on the same jars:
+// its packaged libs leave the group's jars out and list the group in libs/shared-libs.txt
+// (IsolatedClassLoader.SHARED_LIBS_MANIFEST) instead, and IsolatedClassLoader adds the group's
+// jars to the plugin's class loader. The sharedLibGroup configuration is not part of any
+// classpath or published POM. Embedded mode (build/libs) is not affected. Auxiliary services
+// keep their own copies, because they can also be started standalone from the package.
+val sharedLibGroups = mapOf(":catalogs:hadoop3-client-libs" to "hadoop3-client")
+
+// The artifact names (without version) of the jars of a shared library group, read from the
+// dependencies its project declares, so a plugin jar of another version is matched as well.
+fun sharedLibGroupArtifactNames(groupPath: String): Set<String> =
+  project(groupPath).configurations.getByName("sharedJars").dependencies.map { it.name }.toSet()
+
+// Whether a jar file name is a version of one of the given artifacts, e.g. hadoop-client-api-3.4.3.jar.
+fun isJarOfArtifacts(jarName: String, artifactNames: Set<String>): Boolean =
+  artifactNames.any {
+    jarName.startsWith("$it-") && jarName.endsWith(".jar") &&
+      jarName.removePrefix("$it-").firstOrNull()?.isDigit() == true
+  }
+
+// Returns true if the shared library group of the given project has the exact jar (same artifact
+// and version) that a plugin would package, so the plugin can leave it out. Fails the build
+// otherwise: the plugin was built and tested against another version than the group ships.
+fun checkSameJarAsSharedLibGroup(pluginPath: String, jarName: String, groupPath: String): Boolean {
+  val group = sharedLibGroups.getValue(groupPath)
+  val groupJars = rootProject.file("distribution/package/shared-libs/$group")
+    .listFiles { f -> f.isFile && f.name.endsWith(".jar") }?.map { it.name }?.sorted() ?: emptyList()
+  if (jarName !in groupJars) {
+    throw GradleException(
+      "$pluginPath packages $jarName, but the shared library group $group ($groupPath) has " +
+        "$groupJars. Use the same version as the group."
+    )
+  }
+  return true
+}
+
+subprojects {
+  afterEvaluate {
+    val groupPaths = configurations.findByName("sharedLibGroup")?.dependencies
+      ?.filterIsInstance<ProjectDependency>()
+      ?.map { it.dependencyProject.path }
+      ?.onEach {
+        if (it !in sharedLibGroups) {
+          throw GradleException("$path: $it is not a shared library group project")
+        }
+      }
+      ?.distinct()
+      ?: emptyList()
+    if (groupPaths.isEmpty()) {
+      return@afterEvaluate
+    }
+
+    val groupNames = groupPaths.map { sharedLibGroups.getValue(it) }.sorted()
+    val pluginPath = path
+    tasks.withType<Copy>()
+      .matching { it.name == "copyCatalogLibs" || it.name == "copyAuthorizationLibs" }
+      .configureEach {
+        // The plugin's packaged libs are only usable with the group's jars in place.
+        groupPaths.forEach { dependsOn("$it:copyLibs") }
+        exclude { details ->
+          groupPaths.any { groupPath ->
+            isJarOfArtifacts(details.name, sharedLibGroupArtifactNames(groupPath)) &&
+              checkSameJarAsSharedLibGroup(pluginPath, details.name, groupPath)
+          }
+        }
+        doLast {
+          destinationDir.resolve("shared-libs.txt")
+            .writeText(groupNames.joinToString("\n", postfix = "\n"))
+        }
+      }
+  }
+}
+
+// Fails the build if a catalog or authorization plugin in the binary package carries a jar of a
+// shared library group (of any version), if a group misses one of its jars, or if a plugin lists a
+// group that the package does not have.
+fun checkSharedLibGroups(packageDir: File) {
+  val sharedLibsDir = packageDir.resolve("shared-libs")
+  val problems = mutableListOf<String>()
+  val groupArtifacts = sharedLibGroups.entries.associate { (groupPath, group) ->
+    val artifactNames = sharedLibGroupArtifactNames(groupPath)
+    val groupJars = sharedLibsDir.resolve(group).listFiles()?.map { it.name } ?: emptyList()
+    artifactNames.filter { name -> groupJars.none { isJarOfArtifacts(it, setOf(name)) } }.forEach {
+      problems.add("shared library group $group has no $it jar in ${sharedLibsDir.resolve(group)}")
+    }
+    group to artifactNames
+  }
+  catalogAndAuthorizationLibsDirs(packageDir).forEach { libsDir ->
+    groupArtifacts.forEach { (group, artifactNames) ->
+      libsDir.listFiles { f -> isJarOfArtifacts(f.name, artifactNames) }?.forEach {
+        problems.add("${it.path} is a jar of the shared library group $group")
+      }
+    }
+    val manifest = libsDir.resolve("shared-libs.txt")
+    if (manifest.isFile) {
+      manifest.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        .filter { it !in groupArtifacts }
+        .forEach { problems.add("${manifest.path} lists unknown shared library group $it") }
+    }
+  }
+  if (problems.isNotEmpty()) {
+    throw GradleException("Invalid shared libraries in the binary package:\n" + problems.joinToString("\n"))
+  }
 }
 
 tasks {
@@ -1402,13 +1572,15 @@ tasks {
         "copyJobsLib",
         ":authorizations:copyLibAndConfig",
         ":iceberg:iceberg-rest-server:copyLibAndConfigs",
-        ":iceberg:iceberg-rest-server-experiment:copyLibAndConfigs",
         ":lance:lance-rest-server:copyLibAndConfigs",
         ":maintenance:optimizer:copyLibAndConfigs",
         ":plugins:idp-basic:copyLibAndConfigs",
         ":plugins:maintenance:copyLibAndConfigs",
         ":plugins:k8s-job-executor:copyLibAndConfigs"
       )
+    if (includeExperimentalIceberg) {
+      dependencies.add(":iceberg:iceberg-rest-server-experiment:copyLibAndConfigs")
+    }
     if (!skipWeb) {
       dependencies.add(":web:web:build")
       dependencies.add(":web-v2:web:build")
@@ -1471,6 +1643,29 @@ tasks {
       // Create the directory 'data' for storage.
       val directory = File("distribution/package/data")
       directory.mkdirs()
+
+      if (includeExperimentalIceberg) {
+        val experimentalVersion = libs.versions.datastrato.iceberg.get()
+        projectDir.file("distribution/package/LICENSE").asFile.appendText(
+          "\n" + """
+            This package includes Datastrato Experimental Iceberg $experimentalVersion
+            (com.datastrato:iceberg-*:$experimentalVersion), licensed under the
+            Apache License, Version 2.0 above. Source: https://github.com/datastrato/iceberg
+            This fork includes Datastrato read restrictions and retains the org.apache.iceberg
+            Java packages. It is not an official Apache Iceberg release. Each artifact includes
+            its licensing and attribution details in META-INF/LICENSE and META-INF/NOTICE.
+          """.trimIndent() + "\n"
+        )
+        projectDir.file("distribution/package/NOTICE").asFile.appendText(
+          "\n" + """
+            Datastrato Experimental Iceberg (fork of Apache Iceberg)
+            This product includes modifications developed at Datastrato.
+          """.trimIndent() + "\n"
+        )
+      }
+
+      pruneJarsDuplicatedInPackageLibs(distributionPackageDir.asFile)
+      checkSharedLibGroups(distributionPackageDir.asFile)
 
       // Copy the all directory distribution/package to distribution/package-all
       copy {
@@ -1715,32 +1910,8 @@ tasks {
   }
 
   register("copySubprojectDependencies", Copy::class) {
-    subprojects.forEach() {
-      if (!it.name.startsWith("authorization") &&
-        !it.name.startsWith("catalog") &&
-        !it.name.startsWith("cli") &&
-        !it.name.startsWith("client") &&
-        !it.name.startsWith("filesystem") &&
-        !it.name.startsWith("flink") &&
-        !it.name.startsWith("iceberg") &&
-        !it.name.startsWith("lance") &&
-        !it.name.startsWith("optimizer") &&
-        !it.name.startsWith("spark") &&
-        !it.name.startsWith("hive-metastore") &&
-        !it.name.startsWith("trino-connector") &&
-        it.name != "hadoop-common" &&
-        it.name != "integration-test" &&
-        it.parent?.name != "bundles" &&
-        it.parent?.name != "maintenance" &&
-        it.parent?.name != "plugins" &&
-        it.name != "mcp-server"
-      ) {
-        from(it.configurations.runtimeClasspath) {
-          exclude("error_prone_annotations-*.jar")
-        }
-        into("distribution/package/libs")
-      }
-    }
+    from(packageLibsRuntimeJars())
+    into("distribution/package/libs")
     setDuplicatesStrategy(DuplicatesStrategy.EXCLUDE)
   }
 
@@ -1781,6 +1952,7 @@ tasks {
         it.name != "docs" &&
         it.name != "hadoop-auth" &&
         it.name != "hadoop-common" &&
+        it.name != "hadoop3-client-libs" &&
         it.name != "web" &&
         it.name != "web-v2" &&
         it.parent?.name != "bundles" &&
@@ -1791,7 +1963,7 @@ tasks {
         dependsOn("${it.name}:build")
         from("${it.name}/build/libs") {
           include("*.jar")
-          exclude("*-jcstress.jar", "*-jmh.jar", "error_prone_annotations-*.jar")
+          exclude("*-jcstress.jar", "*-jmh.jar", "*-tests.jar", "error_prone_annotations-*.jar")
         }
         into("distribution/package/libs")
         setDuplicatesStrategy(DuplicatesStrategy.INCLUDE)
@@ -1813,6 +1985,7 @@ tasks {
       ":catalogs:catalog-lakehouse-iceberg:copyLibAndConfig",
       ":catalogs:catalog-lakehouse-paimon:copyLibAndConfig",
       ":catalogs:catalog-model:copyLibAndConfig",
+      ":catalogs:hadoop3-client-libs:copyLibs",
       ":catalogs:hive-metastore2-libs:copyLibs",
       ":catalogs:hive-metastore3-libs:copyLibs",
       ":catalogs:catalog-lakehouse-generic:copyLibAndConfig",
@@ -1846,9 +2019,50 @@ gradle.projectsEvaluated {
     // containers, and configuration files. Running them together lets one test stop or reset
     // resources while another test is still using them. Normal builds keep independent unit tests
     // parallel and serialize only projects that contain Docker-tagged tests.
+    // The settings that setTestEnvironment applies in doFirst change which tests run and against
+    // what, so declare them as inputs: a result from another backend, mode or test selection must
+    // not count as up to date or be taken from the build cache.
+    tasks.withType<Test>().configureEach {
+      inputs.property("gravitino.test.jdbcBackend", project.findProperty("jdbcBackend") ?: "h2")
+      inputs.property("gravitino.test.testMode", project.findProperty("testMode") ?: "embedded")
+      inputs.property("gravitino.test.skipTests", project.hasProperty("skipTests"))
+      inputs.property("gravitino.test.skipITs", project.hasProperty("skipITs"))
+      inputs.property("gravitino.test.dockerTest", rootProject.extra["dockerTest"] == true)
+      inputs.property(
+        "gravitino.test.dorisMultiVersionTest",
+        project.hasProperty("dorisMultiVersionTest")
+      )
+    }
+
+    // A normal test run also runs the integration tests of a project unless -PskipITs is set, even
+    // with Docker tests disabled.
+    val runsIntegrationTests =
+      runsIntegrationTestsOnly ||
+        (
+          !rootProject.hasProperty("skipITs") && !fileTree("src/test") {
+            include("**/integration/test/**/*.java", "**/integration/test/**/*.kt")
+          }.isEmpty
+          )
+
     if (runsIntegrationTestsOnly || hasDockerTests) {
       tasks.withType<Test>().configureEach {
         usesService(sharedTestEnvironmentLock)
+      }
+    }
+
+    if (testTaskSlots != null) {
+      tasks.withType<Test>().configureEach {
+        usesService(testTaskSlots)
+      }
+    }
+
+    if (runsIntegrationTests || hasDockerTests) {
+      tasks.withType<Test>().configureEach {
+        // These tests also depend on containers, servers and files outside the task's inputs and
+        // outputs, so run them every time: never skip them as up to date or take them from the
+        // build cache. Test tasks of projects without integration tests stay cacheable.
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("Integration tests depend on state that is not a task input") { true }
       }
     }
 

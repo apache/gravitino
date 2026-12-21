@@ -84,6 +84,7 @@ import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.PolicyTagAssociation;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagValueConstraint;
@@ -130,6 +131,24 @@ public class TestGravitinoMetalake extends TestBase {
   public static void tearDown() {
     TestBase.tearDown();
     gravitinoClient.close();
+  }
+
+  /** Verifies that full and relative REST identifiers use the same client representation. */
+  @Test
+  public void testListOntologyMappingsRelativeToMetalake() throws JsonProcessingException {
+    String path = "/api/metalakes/" + metalakeName + "/ontologies/Sales/mappings";
+    NameIdentifier relative = NameIdentifier.of("catalog", "schema", "model", "mapping");
+    NameIdentifier full = NameIdentifier.of(metalakeName, "catalog", "schema", "model", "mapping");
+    for (NameIdentifier identifier : List.of(full, relative)) {
+      buildMockResource(
+          Method.GET,
+          path,
+          null,
+          new EntityListResponse(new NameIdentifier[] {identifier}),
+          HttpStatus.SC_OK);
+      Assertions.assertArrayEquals(
+          new NameIdentifier[] {relative}, gravitinoClient.listOntologyMappings("Sales"));
+    }
   }
 
   @Test
@@ -853,6 +872,19 @@ public class TestGravitinoMetalake extends TestBase {
 
     PolicyTagAssociation added = gravitinoClient.addPolicyForTag(tagName, policyName);
     Assertions.assertEquals(AllValuesSelector.get(), added.selector());
+
+    TagValuesSelector namedValues = TagValuesSelector.of("finance", "risk");
+    PolicyAssociationSelectorDTO namedDto = PolicyAssociationSelectorDTO.fromSelector(namedValues);
+    buildMockResource(
+        Method.POST,
+        tagPolicyPath + "/" + policyName,
+        new PolicyTagAddRequest(namedDto),
+        new PolicyTagAssociationResponse(policyName, tagName, namedDto),
+        HttpStatus.SC_OK);
+    buildMockResource(Method.GET, policyPath, null, new PolicyResponse(policy), HttpStatus.SC_OK);
+    buildMockResource(Method.GET, tagPath, null, new TagResponse(tag), HttpStatus.SC_OK);
+    Assertions.assertEquals(
+        namedValues, gravitinoClient.addPolicyForTag(tagName, policyName, namedValues).selector());
 
     ErrorResponse alreadyAssociated =
         ErrorResponse.alreadyExists(
