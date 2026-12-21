@@ -232,6 +232,34 @@ public class TestBaseCatalogFunctions {
   }
 
   @Test
+  void testCharacterOverloadsUseStringExpressions() {
+    FunctionDefinition integer = definition(IncrementFunction.class, Types.IntegerType.get());
+    FunctionDefinition varchar = definition(StringLengthFunction.class, Types.VarCharType.of(20));
+    FunctionDefinition fixed = definition(StringLengthFunction.class, Types.FixedCharType.of(10));
+    StructType input = new StructType().add("s", DataTypes.StringType);
+    for (FunctionDefinition character : new FunctionDefinition[] {varchar, fixed}) {
+      UnboundFunction function =
+          new SparkFunctionOverloads(
+              "f",
+              Map.of(
+                  character, StringLengthFunction.class.getName(),
+                  integer, IncrementFunction.class.getName()));
+      assertArrayEquals(new DataType[] {DataTypes.StringType}, function.bind(input).inputTypes());
+    }
+
+    UnboundFunction ambiguous =
+        new SparkFunctionOverloads(
+            "f",
+            Map.of(
+                fixed, StringLengthFunction.class.getName(),
+                varchar, StringLengthFunction.class.getName()));
+    assertTrue(
+        assertThrows(UnsupportedOperationException.class, () -> ambiguous.bind(input))
+            .getMessage()
+            .contains("Ambiguous"));
+  }
+
+  @Test
   void testOverloadWithTrailingDefault() {
     FunctionDefinition optional =
         FunctionDefinitions.of(
@@ -297,6 +325,8 @@ public class TestBaseCatalogFunctions {
       Row result = spark.sql("SELECT udfs.db.casemix(41), udfs.db.casemix(10, 5)").first();
       assertEquals(42, result.getInt(0));
       assertEquals(15, result.getInt(1));
+      Row length = spark.sql("SELECT udfs.db.casemix(CAST('abc' AS VARCHAR(20)))").first();
+      assertEquals(3, length.getInt(0));
     }
   }
 
@@ -315,7 +345,7 @@ public class TestBaseCatalogFunctions {
 
   /** Test catalog that Spark SQL can load by class name. */
   public static class SqlFunctionCatalog extends FunctionTestCatalog {
-    /** Creates the catalog with the two registered CaseMix overloads. */
+    /** Creates the catalog with the registered CaseMix overloads. */
     public SqlFunctionCatalog() {
       super(registeredFunctions());
     }
@@ -334,7 +364,8 @@ public class TestBaseCatalogFunctions {
       FunctionDefinition unary = definition(IncrementFunction.class, Types.IntegerType.get());
       FunctionDefinition binary =
           definition(AddFunction.class, Types.IntegerType.get(), Types.IntegerType.get());
-      when(function.definitions()).thenReturn(new FunctionDefinition[] {unary, binary});
+      FunctionDefinition text = definition(StringLengthFunction.class, Types.VarCharType.of(20));
+      when(function.definitions()).thenReturn(new FunctionDefinition[] {unary, binary, text});
       when(functions.listFunctionInfos(Namespace.of(SCHEMA))).thenReturn(new Function[] {function});
       when(functions.getFunction(registered)).thenReturn(function);
       return catalog;

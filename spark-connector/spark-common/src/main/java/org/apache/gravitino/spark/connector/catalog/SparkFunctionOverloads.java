@@ -30,6 +30,7 @@ import org.apache.gravitino.function.FunctionDefinition;
 import org.apache.gravitino.function.FunctionParam;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.spark.connector.SparkTypeConverter;
+import org.apache.spark.sql.catalyst.util.CharVarcharUtils;
 import org.apache.spark.sql.connector.catalog.functions.BoundFunction;
 import org.apache.spark.sql.connector.catalog.functions.UnboundFunction;
 import org.apache.spark.sql.types.DataType;
@@ -64,6 +65,7 @@ final class SparkFunctionOverloads implements UnboundFunction {
               List<DataType> signature =
                   Arrays.stream(definition.parameters(), 0, count)
                       .map(param -> converter.toSparkType(param.dataType()))
+                      .map(CharVarcharUtils::replaceCharVarcharWithString)
                       .collect(Collectors.toList());
               signatures.put(signature, className);
             } catch (UnsupportedOperationException ignored) {
