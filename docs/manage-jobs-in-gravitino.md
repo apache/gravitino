@@ -350,9 +350,9 @@ A job carries three timestamps:
 Gravitino pulls job statuses from the job executor every `gravitino.job.statusPullIntervalInMs`,
 so a job's status can lag behind by up to this interval. Cancelling a job checks its current status
 with the job executor after the cancellation, so a job the job executor has already ended is
-reported as `CANCELLED` at once. The timestamps usually don't lag: the local and Kubernetes job
-executors report when each job actually started and finished, even for a job that starts and
-finishes between two pulls. A job executor that doesn't report these times gets the time
+reported with the status it ended with at once. The timestamps usually don't lag: the local and
+Kubernetes job executors report when each job actually started and finished, even for a job that
+starts and finishes between two pulls. A job executor that doesn't report these times gets the time
 Gravitino first observes the job running or finished instead. In that case, a job that finishes
 between two pulls has no `startedAt`.
 
