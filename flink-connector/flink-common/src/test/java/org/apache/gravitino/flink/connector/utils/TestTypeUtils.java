@@ -287,6 +287,16 @@ public class TestTypeUtils {
   }
 
   @Test
+  void testNativeBinaryColumnsKeepTheirBytes() {
+    for (String declaration : new String[] {"binary(0)", "binary(1)", "BINARY(16)"}) {
+      Assertions.assertEquals(
+          DataTypes.BYTES(),
+          TypeUtils.toFlinkType(Types.ExternalType.of(declaration)),
+          declaration);
+    }
+  }
+
+  @Test
   public void testExternalTypeFromOtherCatalogConversion() {
     for (String declaration : new String[] {"numeric(39,0)", "numeric(2,-3)", "numeric(3,5)"}) {
       Assertions.assertEquals(
