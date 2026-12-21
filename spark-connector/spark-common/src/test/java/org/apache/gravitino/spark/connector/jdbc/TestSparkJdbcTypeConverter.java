@@ -61,6 +61,16 @@ public class TestSparkJdbcTypeConverter {
   }
 
   @Test
+  void testNativeBinaryColumnsKeepTheirBytes() {
+    for (String declaration : new String[] {"binary(0)", "binary(1)", "BINARY(16)"}) {
+      Assertions.assertEquals(
+          DataTypes.BinaryType,
+          sparkJdbcTypeConverter.toSparkType(Types.ExternalType.of(declaration)),
+          declaration);
+    }
+  }
+
+  @Test
   void testConvertExternalTypeToSparkString() {
     for (String declaration : new String[] {"numeric(39,0)", "numeric(2,-3)", "numeric(3,5)"}) {
       Assertions.assertEquals(
