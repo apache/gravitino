@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.util.Arrays;
 import java.util.Map;
@@ -77,6 +78,19 @@ public class TestGravitinoCatalogVisibility {
     assertEquals("managed", environment.getCurrentCatalog());
     assertEquals(Arrays.asList("default"), Arrays.asList(environment.listDatabases()));
     assertEquals(0, store.deleteCalls);
+  }
+
+  @Test
+  void testListingAndEvictionShareOneDiscovery() {
+    environment = createEnvironment(store);
+    Catalog initial = environment.getCatalog("managed").get();
+    store.enabled = false;
+    store.listCalls = 0;
+    store.failAfterFirst = true;
+    assertFalse(Arrays.asList(environment.listCatalogs()).contains("managed"));
+    assertEquals(1, store.listCalls);
+    verify(initial).close();
+    assertThrows(CatalogException.class, environment::listCatalogs);
   }
 
   @Test
@@ -150,10 +164,25 @@ public class TestGravitinoCatalogVisibility {
   private static class TestStore extends GravitinoCatalogStore {
     private boolean enabled = true;
     private boolean failDiscovery;
+    private boolean failAfterFirst;
+    private int listCalls;
     private int deleteCalls;
 
     private TestStore() {
-      super(mock(GravitinoCatalogManager.class));
+      this(mock(GravitinoCatalogManager.class));
+    }
+
+    private TestStore(GravitinoCatalogManager manager) {
+      super(manager);
+      when(manager.listCatalogs())
+          .thenAnswer(
+              invocation -> {
+                listCalls++;
+                if (failDiscovery || (failAfterFirst && listCalls > 1)) {
+                  throw new CatalogException("Temporary metadata failure");
+                }
+                return enabled ? Set.of("managed") : Set.of();
+              });
     }
 
     @Override
@@ -163,14 +192,6 @@ public class TestGravitinoCatalogVisibility {
               CatalogDescriptor.of(
                   name, Configuration.fromMap(Map.of("type", "gravitino-test-visibility"))))
           : Optional.empty();
-    }
-
-    @Override
-    public Set<String> listCatalogs() {
-      if (failDiscovery) {
-        throw new CatalogException("Temporary metadata failure");
-      }
-      return enabled ? Set.of("managed") : Set.of();
     }
 
     @Override

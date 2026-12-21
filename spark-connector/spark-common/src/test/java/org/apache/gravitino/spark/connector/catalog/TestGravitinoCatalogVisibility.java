@@ -95,6 +95,53 @@ public class TestGravitinoCatalogVisibility {
   }
 
   @Test
+  void testReenabledSessionCatalogLoadsChangedProperties() {
+    GravitinoCatalogManager.get().close();
+    GravitinoClient client = mock(GravitinoClient.class);
+    Catalog original = mock(Catalog.class);
+    Catalog updated = mock(Catalog.class);
+    for (Catalog catalog : new Catalog[] {original, updated}) {
+      when(catalog.name()).thenReturn("late");
+      when(catalog.type()).thenReturn(Catalog.Type.RELATIONAL);
+    }
+    when(original.properties()).thenReturn(Map.of("uri", "old"));
+    when(updated.properties()).thenReturn(Map.of("uri", "new"));
+    when(client.loadCatalog("late")).thenReturn(original, updated);
+    visible.clear();
+    visible.put("late", original);
+    when(client.listCatalogsInfo(false))
+        .thenAnswer(invocation -> visible.values().toArray(new Catalog[0]));
+    GravitinoCatalogManager manager =
+        GravitinoCatalogManager.create(new SparkConf(false), "user", identity -> client);
+    SparkSession second = session.newSession();
+    SparkSession.setActiveSession(second);
+    second.conf().set("spark.sql.catalog.late", TestCatalog.class.getName());
+    GravitinoCatalogVisibility.enable(second);
+    CatalogPlugin initial = second.sessionState().catalogManager().catalog("late");
+    assertEquals("old", manager.getGravitinoCatalogInfo("late").properties().get("uri"));
+    visible.clear();
+    assertFalse(
+        second.catalog().listCatalogs().collectAsList().stream()
+            .anyMatch(c -> c.name().equals("late")));
+    visible.put("late", updated);
+    assertNotSame(initial, second.sessionState().catalogManager().catalog("late"));
+    assertEquals("new", manager.getGravitinoCatalogInfo("late").properties().get("uri"));
+  }
+
+  @Test
+  void testExtensionRegistrationDoesNotIncludeNativeCatalogOfSameClass() {
+    SparkSession second = session.newSession();
+    String provider = NativeCatalog.class.getName();
+    second.conf().set("spark.sql.catalog.extension", provider);
+    second
+        .conf()
+        .set(GravitinoSparkConfig.GRAVITINO_REGISTERED_CATALOG_PREFIX + "extension", provider);
+    assertEquals(Set.of("managed", "extension"), SparkCatalogCacheAccess.managedNames(second));
+    second.conf().set("spark.sql.catalog.extension", "org.example.Replacement");
+    assertEquals(Set.of("managed"), SparkCatalogCacheAccess.managedNames(second));
+  }
+
+  @Test
   void testDisableAndRestoreInitializedCurrentCatalog() {
     CatalogPlugin initial = session.sessionState().catalogManager().catalog("managed");
     CatalogPlugin nativeCatalog = session.sessionState().catalogManager().catalog("native_catalog");

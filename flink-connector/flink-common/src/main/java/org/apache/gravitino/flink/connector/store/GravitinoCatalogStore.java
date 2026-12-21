@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.catalog.AbstractCatalogStore;
@@ -48,6 +49,7 @@ import org.slf4j.LoggerFactory;
 public class GravitinoCatalogStore extends AbstractCatalogStore {
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogStore.class);
   private final GravitinoCatalogManager gravitinoCatalogManager;
+  private Consumer<Set<String>> onCatalogsListed = names -> {};
 
   public GravitinoCatalogStore(GravitinoCatalogManager catalogManager) {
     this.gravitinoCatalogManager = catalogManager;
@@ -119,13 +121,20 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     }
   }
 
+  void onCatalogsListed(Consumer<Set<String>> listener) {
+    onCatalogsListed = listener;
+  }
+
   @Override
   public Set<String> listCatalogs() throws CatalogException {
+    Set<String> catalogs;
     try {
-      return gravitinoCatalogManager.listCatalogs();
+      catalogs = gravitinoCatalogManager.listCatalogs();
     } catch (Exception e) {
       throw new CatalogException("Failed to list catalog.", e);
     }
+    onCatalogsListed.accept(catalogs);
+    return catalogs;
   }
 
   @Override

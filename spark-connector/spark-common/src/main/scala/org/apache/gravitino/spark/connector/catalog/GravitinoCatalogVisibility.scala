@@ -42,7 +42,7 @@ object GravitinoCatalogVisibility {
   def enable(session: SparkSession): Unit = {
     val managedNames = SparkCatalogCacheAccess.managedNames(session)
     if (!managedNames.isEmpty) {
-      enable(session, managedNames, () => SparkCatalogCacheAccess.listEnabledCatalogs(session))
+      enable(session, managedNames, () => SparkCatalogCacheAccess.listEnabledCatalogs(session, managedNames))
     }
   }
 

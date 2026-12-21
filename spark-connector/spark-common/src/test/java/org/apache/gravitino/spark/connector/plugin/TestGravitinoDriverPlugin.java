@@ -552,6 +552,9 @@ public class TestGravitinoDriverPlugin {
         sparkConf, ImmutableMap.of("my_clickhouse", catalogWithProvider("jdbc-clickhouse")));
 
     assertEquals("org.example.ClickHouseCatalog", sparkConf.get("spark.sql.catalog.my_clickhouse"));
+    assertEquals(
+        "org.example.ClickHouseCatalog",
+        sparkConf.get(GravitinoSparkConfig.GRAVITINO_REGISTERED_CATALOG_PREFIX + "my_clickhouse"));
   }
 
   @Test
@@ -564,6 +567,9 @@ public class TestGravitinoDriverPlugin {
         sparkConf, ImmutableMap.of("my_clickhouse", catalogWithProvider("jdbc-clickhouse")));
 
     assertEquals("org.example.ExistingCatalog", sparkConf.get("spark.sql.catalog.my_clickhouse"));
+    assertFalse(
+        sparkConf.contains(
+            GravitinoSparkConfig.GRAVITINO_REGISTERED_CATALOG_PREFIX + "my_clickhouse"));
   }
 
   @Test

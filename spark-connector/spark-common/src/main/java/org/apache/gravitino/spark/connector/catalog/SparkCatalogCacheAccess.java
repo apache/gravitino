@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.spark.connector.GravitinoSparkConfig;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.CatalogManager;
 import org.apache.spark.sql.internal.SQLConf;
@@ -39,13 +40,19 @@ final class SparkCatalogCacheAccess {
 
   static Set<String> managedNames(SparkSession session) {
     Set<String> names = new HashSet<>();
-    Iterator<Tuple2<String, String>> configurations =
-        session.sessionState().conf().getAllConfs().iterator();
+    SQLConf conf = session.sessionState().conf();
+    Iterator<Tuple2<String, String>> configurations = conf.getAllConfs().iterator();
     while (configurations.hasNext()) {
       Tuple2<String, String> configuration = configurations.next();
       if (configuration._1().startsWith(CATALOG_PREFIX)) {
         String name = configuration._1().substring(CATALOG_PREFIX.length());
         if (!name.contains(".")) {
+          // Extensions need not extend BaseCatalog. A session can override a driver's registration.
+          String registrationKey = GravitinoSparkConfig.GRAVITINO_REGISTERED_CATALOG_PREFIX + name;
+          if (configuration._2().equals(conf.getConfString(registrationKey, ""))) {
+            names.add(name);
+            continue;
+          }
           try {
             Class<?> catalogClass =
                 Class.forName(
@@ -62,9 +69,10 @@ final class SparkCatalogCacheAccess {
     return names;
   }
 
-  static Map<String, Catalog> listEnabledCatalogs(SparkSession session) {
+  static Map<String, Catalog> listEnabledCatalogs(SparkSession session, Set<String> managedNames) {
     // Catalog API discovery can run while another session is active on the calling thread.
-    return session.withActive(() -> GravitinoCatalogManager.get().listEnabledCatalogs());
+    return session.withActive(
+        () -> GravitinoCatalogManager.get().listEnabledCatalogs(managedNames));
   }
 
   static boolean isCurrentCatalog(SparkSession session, String name) {

@@ -30,6 +30,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -302,6 +303,10 @@ public class GravitinoCatalogManager {
    * @return enabled catalogs visible to the caller, keyed by name
    */
   public Map<String, Catalog> listEnabledCatalogs() {
+    return listEnabledCatalogs(applicationCatalogs.keySet());
+  }
+
+  Map<String, Catalog> listEnabledCatalogs(Set<String> managedNames) {
     GravitinoIdentity identity = currentIdentity();
     Map<String, Catalog> visible =
         Arrays.stream(getClient(identity).listCatalogsInfo(false))
@@ -309,7 +314,7 @@ public class GravitinoCatalogManager {
             .filter(GravitinoCatalogManager::isEnabled)
             .collect(Collectors.toMap(Catalog::name, Function.identity()));
     // Do not reuse a stale metadata handle when an evicted catalog is later re-enabled.
-    for (String name : applicationCatalogs.keySet()) {
+    for (String name : managedNames) {
       if (!visible.containsKey(name)) {
         gravitinoCatalogs.invalidate(cacheKey(identity, name));
       }

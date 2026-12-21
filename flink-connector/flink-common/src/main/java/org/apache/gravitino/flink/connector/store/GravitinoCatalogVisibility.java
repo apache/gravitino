@@ -71,7 +71,15 @@ public final class GravitinoCatalogVisibility {
         }
         @SuppressWarnings("unchecked")
         Map<String, Catalog> catalogs = (Map<String, Catalog>) existing;
-        catalogsField.set(manager, new VisibilityCache(catalogs, store));
+        VisibilityCache cache = new VisibilityCache(catalogs, store);
+        catalogsField.set(manager, cache);
+        // Flink opens a lazy keySet stream, then lists the store before consuming that stream.
+        // Reconcile only after the store has successfully assembled the complete listing.
+        if (store instanceof GravitinoSessionCatalogStore) {
+          ((GravitinoSessionCatalogStore) store).onCatalogsListed(cache::reconcile);
+        } else {
+          ((GravitinoCatalogStore) store).onCatalogsListed(cache::reconcile);
+        }
       } catch (ReflectiveOperationException | ClassCastException e) {
         throw new IllegalStateException("Unsupported Flink catalog cache layout", e);
       }
@@ -87,22 +95,14 @@ public final class GravitinoCatalogVisibility {
     }
 
     @Override
-    public Set<String> keySet() {
-      refresh();
-      return super.keySet();
-    }
-
-    @Override
     public boolean containsKey(Object name) {
       if (super.get(name) instanceof BaseCatalog) {
-        refresh();
+        store.listCatalogs();
       }
       return super.containsKey(name);
     }
 
-    private void refresh() {
-      // Read first. An unsuccessful refresh leaves every initialized connector intact.
-      Set<String> visible = store.listCatalogs();
+    private void reconcile(Set<String> visible) {
       for (Map.Entry<String, Catalog> entry : new ArrayList<>(super.entrySet())) {
         if (entry.getValue() instanceof BaseCatalog && !visible.contains(entry.getKey())) {
           super.remove(entry.getKey());
