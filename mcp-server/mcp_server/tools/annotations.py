@@ -37,4 +37,5 @@ ADDITIVE = ToolAnnotations(
 DESTRUCTIVE = ToolAnnotations(
     readOnlyHint=False, destructiveHint=True, idempotentHint=False
 )
-"""The tool may delete, replace, disable or undo something."""
+"""The tool may delete, replace, disable or undo something, or run a job
+whose code can change data outside Gravitino."""

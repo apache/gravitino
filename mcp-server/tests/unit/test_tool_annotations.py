@@ -28,8 +28,9 @@ from mcp_server.core.setting import Setting
 from mcp_server.server import GravitinoMCPServer
 from tests.unit.tools import MockOperation
 
-# Tools that delete, replace, disable or undo something. Changing this list
-# changes what clients ask the user to confirm, so keep it explicit.
+# Tools that delete, replace, disable or undo something, or run a job whose
+# code can change data outside Gravitino. Changing this list changes what
+# clients ask the user to confirm, so keep it explicit.
 EXPECTED_DESTRUCTIVE_TOOLS = frozenset(
     {
         "alter_catalog",
@@ -59,6 +60,7 @@ EXPECTED_DESTRUCTIVE_TOOLS = frozenset(
         "drop_schema",
         "drop_semantic_model",
         "drop_table",
+        "run_job",
         "set_catalog_in_use",
     }
 )

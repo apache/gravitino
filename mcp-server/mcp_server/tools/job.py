@@ -17,7 +17,7 @@
 
 from fastmcp import Context, FastMCP
 
-from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
+from mcp_server.tools.annotations import DESTRUCTIVE, READ_ONLY
 
 
 def load_job_tool(mcp: FastMCP):
@@ -176,7 +176,7 @@ def load_job_tool(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_job_operation().get_job_template_by_name(name)
 
-    @mcp.tool(tags={"job"}, annotations=ADDITIVE)
+    @mcp.tool(tags={"job"}, annotations=DESTRUCTIVE)
     async def run_job(
         ctx: Context,
         job_template_name: str,

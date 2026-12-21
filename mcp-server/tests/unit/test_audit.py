@@ -695,7 +695,9 @@ class TestExtractWriteTarget(unittest.TestCase):
 
         # test_tool_annotations.py ensures every tool sets readOnlyHint.
         mutating_tools = {
-            tool.name for tool in tools if not tool.annotations.readOnlyHint
+            tool.name
+            for tool in tools
+            if not (tool.annotations and tool.annotations.readOnlyHint)
         }
         self.assertEqual(mutating_tools, set(audit.WRITE_TARGET_SPECS.keys()))
 

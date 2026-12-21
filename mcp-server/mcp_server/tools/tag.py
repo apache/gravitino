@@ -222,7 +222,6 @@ def load_tag_tool(mcp: FastMCP):
             metadata_full_name: "catalog.schema.table"
             metadata_type: "table"
             tags_to_associate: ["tag1", "tag2"]
-            tags_to_disassociate: ["tag3"]
 
         Returns:
             str: JSON-formatted string containing the names of associated tags.
