@@ -32,6 +32,7 @@ import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.client.GravitinoClient;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.function.Function;
 import org.apache.gravitino.function.FunctionCatalog;
 import org.apache.gravitino.function.FunctionDefinition;
@@ -40,6 +41,7 @@ import org.apache.gravitino.function.FunctionImpl;
 import org.apache.gravitino.function.FunctionImpls;
 import org.apache.gravitino.function.FunctionParam;
 import org.apache.gravitino.function.FunctionParams;
+import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.spark.connector.PropertiesConverter;
@@ -178,6 +180,27 @@ public class TestBaseCatalogFunctions {
   }
 
   @Test
+  void testDeniedLookupRequiresServerResolution() throws Exception {
+    Identifier requested = Identifier.of(new String[] {SCHEMA}, "casemix");
+    NameIdentifier lower = NameIdentifier.of(SCHEMA, requested.name());
+    NameIdentifier mixed = NameIdentifier.of(SCHEMA, "CaseMix");
+    when(functionCatalog.getFunction(lower)).thenThrow(new ForbiddenException("denied"));
+    when(functionCatalog.listFunctionCandidates(lower))
+        .thenThrow(new UnsupportedOperationException())
+        .thenReturn(new NameIdentifier[0])
+        .thenReturn(new NameIdentifier[] {lower})
+        .thenReturn(new NameIdentifier[] {mixed});
+    Function visible = function("CaseMix", SPARK_JAVA);
+    when(functionCatalog.getFunction(mixed)).thenReturn(visible);
+    assertThrows(ForbiddenException.class, () -> catalog.loadFunction(requested));
+    assertThrows(ForbiddenException.class, () -> catalog.loadFunction(requested));
+    assertThrows(ForbiddenException.class, () -> catalog.loadFunction(requested));
+    verify(functionCatalog, never()).getFunction(mixed);
+    assertEquals(TestSparkFunction.class, catalog.loadFunction(requested).getClass());
+    verify(functionCatalog, never()).listFunctions(lower.namespace());
+  }
+
+  @Test
   void testOverloadsWithSameArity() throws Exception {
     NameIdentifier registered = NameIdentifier.of(SCHEMA, "typed");
     Function function = mock(Function.class);
@@ -206,6 +229,45 @@ public class TestBaseCatalogFunctions {
                 () -> catalog.loadFunction(requested).bind(stringInput))
             .getMessage()
             .contains("Ambiguous"));
+  }
+
+  @Test
+  void testOverloadWithTrailingDefault() {
+    FunctionDefinition optional =
+        FunctionDefinitions.of(
+            new FunctionParam[] {
+              FunctionParams.of("x", Types.IntegerType.get()),
+              FunctionParams.of("y", Types.IntegerType.get(), null, Literals.integerLiteral(1))
+            },
+            Types.IntegerType.get(),
+            new FunctionImpl[] {
+              FunctionImpls.ofJava(
+                  FunctionImpl.RuntimeType.SPARK, OptionalAddFunction.class.getName())
+            });
+    FunctionDefinition text = definition(StringLengthFunction.class, Types.StringType.get());
+    UnboundFunction loaded =
+        new SparkFunctionOverloads(
+            "f",
+            Map.of(
+                optional,
+                OptionalAddFunction.class.getName(),
+                text,
+                StringLengthFunction.class.getName()));
+    StructType one = new StructType().add("x", DataTypes.IntegerType);
+    assertEquals(IncrementFunction.class, loaded.bind(one).getClass());
+    assertEquals(AddFunction.class, loaded.bind(one.add("y", DataTypes.IntegerType)).getClass());
+    assertEquals(
+        DataTypes.IntegerType,
+        loaded.bind(new StructType().add("x", DataTypes.StringType)).resultType());
+    assertThrows(UnsupportedOperationException.class, () -> loaded.bind(new StructType()));
+  }
+
+  /** Binds the omitted second argument to the default increment of one. */
+  public static class OptionalAddFunction extends TestSparkFunction {
+    @Override
+    public BoundFunction bind(StructType inputType) {
+      return inputType.size() == 1 ? new IncrementFunction() : new AddFunction();
+    }
   }
 
   @Test

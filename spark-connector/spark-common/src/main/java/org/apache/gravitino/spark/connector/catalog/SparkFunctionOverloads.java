@@ -27,6 +27,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import org.apache.gravitino.function.FunctionDefinition;
+import org.apache.gravitino.function.FunctionParam;
+import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.spark.connector.SparkTypeConverter;
 import org.apache.spark.sql.connector.catalog.functions.BoundFunction;
 import org.apache.spark.sql.connector.catalog.functions.UnboundFunction;
@@ -42,14 +44,25 @@ final class SparkFunctionOverloads implements UnboundFunction {
   SparkFunctionOverloads(String name, Map<FunctionDefinition, String> implementations) {
     this.name = name;
     SparkTypeConverter converter = new SparkTypeConverter();
-    implementations.forEach(
-        (definition, className) -> byArity.put(definition.parameters().length, className));
-    implementations.forEach(
-        (definition, className) -> {
-          if (byArity.get(definition.parameters().length).size() > 1) {
+    ListMultimap<Integer, FunctionDefinition> definitions = ArrayListMultimap.create();
+    for (FunctionDefinition definition : implementations.keySet()) {
+      FunctionParam[] parameters = definition.parameters();
+      // Index every legal prefix. The Java binder handles the omitted defaults.
+      int count = parameters.length;
+      definitions.put(count, definition);
+      while (count > 0 && hasDefault(parameters[count - 1])) {
+        count--;
+        definitions.put(count, definition);
+      }
+    }
+    definitions.forEach(
+        (count, definition) -> {
+          String className = implementations.get(definition);
+          byArity.put(count, className);
+          if (definitions.get(count).size() > 1) {
             try {
               List<DataType> signature =
-                  Arrays.stream(definition.parameters())
+                  Arrays.stream(definition.parameters(), 0, count)
                       .map(param -> converter.toSparkType(param.dataType()))
                       .collect(Collectors.toList());
               signatures.put(signature, className);
@@ -104,6 +117,11 @@ final class SparkFunctionOverloads implements UnboundFunction {
     } catch (ReflectiveOperationException e) {
       throw new RuntimeException("Failed to instantiate function class: " + className, e);
     }
+  }
+
+  private static boolean hasDefault(FunctionParam parameter) {
+    return parameter.defaultValue() != null
+        && parameter.defaultValue() != Column.DEFAULT_VALUE_NOT_SET;
   }
 
   private static boolean matches(List<DataType> signature, StructType inputType) {

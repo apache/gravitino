@@ -59,9 +59,14 @@ FROM my_catalog.my_schema.my_table;
 ```
 
 Spark first looks up the registered name exactly. When `spark.sql.caseSensitive` is
-`false`, it also accepts a unique case-insensitive match.
+`false`, it also accepts a unique visible case-insensitive match. An exact name
+that you cannot access takes precedence over other spellings. If the server
+denies the initial lookup, resolving another spelling requires a server that
+supports function candidate lookup.
 
 For an overloaded function, Spark selects the Java implementation by argument count.
+Trailing parameters with defaults can be omitted. The Java implementation must
+handle the omitted arguments in its binder.
 If several definitions have that count, the SQL argument types must match exactly one
 registered Spark signature. Use an explicit `CAST` to select the intended signature.
 

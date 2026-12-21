@@ -413,6 +413,11 @@ abstract class BaseSchemaCatalog extends CatalogDTO
   }
 
   @Override
+  public NameIdentifier[] listFunctionCandidates(NameIdentifier ident) {
+    return functionOperations.listFunctionCandidates(ident);
+  }
+
+  @Override
   public Function[] listFunctionInfos(Namespace namespace) throws NoSuchSchemaException {
     return functionOperations.listFunctionInfos(namespace);
   }

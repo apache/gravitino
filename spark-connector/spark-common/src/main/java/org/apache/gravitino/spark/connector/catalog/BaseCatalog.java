@@ -871,20 +871,37 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
         gravitinoCatalog().asFunctionCatalog();
     try {
       return functions.getFunction(requested);
-    } catch (org.apache.gravitino.exceptions.NoSuchFunctionException missing) {
+    } catch (org.apache.gravitino.exceptions.NoSuchFunctionException | ForbiddenException failure) {
       if (SQLConf.get().caseSensitiveAnalysis()) {
-        throw missing;
+        throw failure;
+      }
+      NameIdentifier[] candidates;
+      if (failure instanceof ForbiddenException) {
+        // Authorization can run before existence checks. Only the server can tell whether a
+        // denied exact name shadows a visible variant. Older servers must fail closed.
+        try {
+          candidates = functions.listFunctionCandidates(requested);
+        } catch (NotFoundException
+            | UnsupportedOperationException
+            | ForbiddenException unavailable) {
+          throw failure;
+        }
+      } else {
+        candidates = functions.listFunctions(requested.namespace());
       }
       // The registry preserves spelling, while Spark may pass a folded routine name.
       NameIdentifier match = null;
-      for (NameIdentifier candidate : functions.listFunctions(requested.namespace())) {
+      for (NameIdentifier candidate : candidates) {
+        if (candidate.equals(requested)) {
+          throw failure;
+        }
         if (candidate.name().equalsIgnoreCase(requested.name())) {
           Preconditions.checkArgument(match == null, "Function name %s is ambiguous", requested);
           match = candidate;
         }
       }
       if (match == null) {
-        throw missing;
+        throw failure;
       }
       return functions.getFunction(match);
     }
