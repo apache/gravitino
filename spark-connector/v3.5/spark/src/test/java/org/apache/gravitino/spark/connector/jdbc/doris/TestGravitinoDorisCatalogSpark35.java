@@ -176,12 +176,7 @@ public class TestGravitinoDorisCatalogSpark35 {
     TableCatalog tables = mock(TableCatalog.class);
     when(tables.loadTable(NameIdentifier.of("db", "table"), Set.of(Privilege.Name.SELECT_TABLE)))
         .thenReturn(mock(Table.class));
-    Map<String, String> properties = new HashMap<>();
-    properties.put("jdbc-url", "jdbc:doris-validator-test://host/db");
-    properties.put("jdbc-driver", DorisTestDriver.class.getName());
-    if (changeEndpoint) {
-      properties.put("spark.bypass.doris.fenodes", "fe:8030");
-    }
+    Map<String, String> properties = catalogProperties(changeEndpoint);
     GravitinoDorisCatalogSpark35 catalog = initializeCatalog(tables, properties, Map.of());
     if (changeEndpoint) {
       properties.put("spark.bypass.doris.fenodes", "other:8030");
@@ -231,12 +226,7 @@ public class TestGravitinoDorisCatalogSpark35 {
     when(tables.loadTable(NameIdentifier.of("db", "table"), Set.of(Privilege.Name.SELECT_TABLE)))
         .thenThrow(new ForbiddenException("denied"));
     DorisTestDriver.setDelegate(driver);
-    Map<String, String> properties = new HashMap<>();
-    properties.put("jdbc-url", "jdbc:doris-validator-test://host/db");
-    properties.put("jdbc-driver", DorisTestDriver.class.getName());
-    if (nativeEnabled) {
-      properties.put("spark.bypass.doris.fenodes", "fe:8030");
-    }
+    Map<String, String> properties = catalogProperties(nativeEnabled);
     GravitinoDorisCatalogSpark35 catalog = initializeCatalog(tables, properties, Map.of());
     try (MockedConstruction<DorisFrontendClient> frontends =
         mockConstruction(DorisFrontendClient.class)) {
@@ -268,6 +258,16 @@ public class TestGravitinoDorisCatalogSpark35 {
       assertThrows(UnsupportedOperationException.class, operation);
     }
     verifyNoInteractions(client);
+  }
+
+  private static Map<String, String> catalogProperties(boolean nativeEnabled) {
+    Map<String, String> properties = new HashMap<>();
+    properties.put("jdbc-url", "jdbc:doris-validator-test://host/db");
+    properties.put("jdbc-driver", DorisTestDriver.class.getName());
+    if (nativeEnabled) {
+      properties.put("spark.bypass.doris.fenodes", "fe:8030");
+    }
+    return properties;
   }
 
   private GravitinoDorisCatalogSpark35 initializeCatalog(

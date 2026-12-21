@@ -24,6 +24,8 @@ import static org.apache.gravitino.spark.connector.jdbc.JdbcPropertiesConstants.
 import static org.apache.gravitino.spark.connector.jdbc.JdbcPropertiesConstants.GRAVITINO_JDBC_URL;
 import static org.apache.gravitino.spark.connector.jdbc.JdbcPropertiesConstants.GRAVITINO_JDBC_USER;
 
+import com.google.common.collect.ImmutableMultiset;
+import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.Date;
@@ -33,14 +35,21 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.apache.doris.spark.read.DorisScanV2;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.credential.JdbcCredential;
 import org.apache.gravitino.integration.test.container.ContainerSuite;
@@ -50,17 +59,21 @@ import org.apache.gravitino.spark.connector.GravitinoSparkConfig;
 import org.apache.gravitino.spark.connector.integration.test.SparkEnvIT;
 import org.apache.gravitino.spark.connector.jdbc.GravitinoJdbcCatalogSpark35;
 import org.apache.gravitino.spark.connector.jdbc.doris.GravitinoDorisCatalogSpark35;
+import org.apache.spark.scheduler.SparkListener;
+import org.apache.spark.scheduler.SparkListenerTaskEnd;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.RowFactory;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.connector.read.InputPartition;
 import org.apache.spark.sql.connector.read.Scan;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
 import org.apache.spark.sql.execution.datasources.v2.V1ScanWrapper;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScan;
 import org.apache.spark.sql.types.DataTypes;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -84,6 +97,12 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
   private static final String UNSUPPORTED_TABLE_NAME = "unsupported_char";
   private static final String JDBC_DRIVER = "com.mysql.cj.jdbc.Driver";
   private static final DorisImageName DORIS_IMAGE = DorisImageName.VERSION_3_0;
+
+  private static final String NATIVE_TABLE = "`select`";
+  private static final String FE_NODES = "spark.bypass.doris.fenodes";
+  private static final String UNAVAILABLE_FE = "unavailable.invalid:8030";
+  private static final String READ_MODE =
+      System.getenv().getOrDefault("GRAVITINO_TEST_DORIS_READ_MODE", "thrift");
 
   private String jdbcUrl;
   private String jdbcUser;
@@ -146,11 +165,20 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
 
   @Override
   protected Map<String, String> getExtraSparkConfigs() {
-    return Map.of(
-        GravitinoSparkConfig.GRAVITINO_ENABLE_DORIS_SUPPORT,
-        "true",
-        "spark.sql.catalog." + CATALOG_NAME + ".connectTimeout",
-        "20000");
+    Map<String, String> configs = new HashMap<>();
+    configs.put(GravitinoSparkConfig.GRAVITINO_ENABLE_DORIS_SUPPORT, "true");
+    configs.put("spark.sql.catalog." + CATALOG_NAME + ".connectTimeout", "20000");
+    if (Boolean.getBoolean("gravitino.test.doris.standalone")) {
+      String master = System.getenv("GRAVITINO_TEST_SPARK_MASTER");
+      Assertions.assertTrue(
+          master != null && master.startsWith("spark://"), "Set GRAVITINO_TEST_SPARK_MASTER");
+      configs.put("spark.master", master);
+      configs.put("spark.jars", System.getenv("GRAVITINO_TEST_SPARK_JARS"));
+      configs.put("spark.driver.host", System.getenv("GRAVITINO_TEST_SPARK_DRIVER_HOST"));
+      configs.put("spark.executor.cores", "1");
+      configs.put("spark.cores.max", "2");
+    }
+    return configs;
   }
 
   @Test
@@ -204,23 +232,13 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
     Assertions.assertEquals(expected, result.collectAsList());
     Assertions.assertTrue(expected.get(5).isNullAt(1));
 
-    Map<String, String> nativeProperties = getCatalogConfigs();
-    // A JSON table must remain readable over JDBC even without an available native FE endpoint.
-    nativeProperties.put("spark.bypass.doris.fenodes", "unavailable.invalid:8030");
-    String nativeCatalog = "jdbc_doris_native_json";
-    client
-        .loadMetalake("test")
-        .createCatalog(nativeCatalog, Catalog.Type.RELATIONAL, getProvider(), "", nativeProperties);
-    getSparkSession()
-        .conf()
-        .set("spark.sql.catalog." + nativeCatalog, GravitinoDorisCatalogSpark35.class.getName());
+    String table =
+        registerCatalog("native_json", Map.of(FE_NODES, UNAVAILABLE_FE))
+            + dorisTable(JSON_TABLE_NAME);
     Dataset<Row> detail =
-        getSparkSession()
-            .sql("SELECT id, payload FROM " + nativeCatalog + "." + dorisTable(JSON_TABLE_NAME));
+        getSparkSession().sql("SELECT id, payload FROM " + table + " ORDER BY id");
     jdbcScan(detail);
-    List<Row> actual = new ArrayList<>(detail.collectAsList());
-    actual.sort(Comparator.comparingInt(row -> row.getInt(0)));
-    Assertions.assertEquals(expected, actual);
+    Assertions.assertEquals(expected, detail.collectAsList());
 
     SparkSession pushdownSession = getSparkSession().newSession();
     pushdownSession.conf().set("spark.sql.catalog." + CATALOG_NAME + ".pushDownPredicate", "true");
@@ -437,23 +455,190 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
     }
   }
 
+  @Test
+  void testNativeDetailRead() throws Exception {
+    Dataset<Row> data = getSparkSession().sql("SELECT id FROM " + nativeTable() + " WHERE id = 1");
+    Assertions.assertInstanceOf(DorisScanV2.class, getScan(data));
+    Assertions.assertEquals(List.of(RowFactory.create(1)), data.collectAsList());
+  }
+
+  @Test
+  void testLimitUsesJdbcAndReturnsCorrectRows() {
+    String table =
+        registerCatalog(
+                "native_topn",
+                Map.of(FE_NODES, UNAVAILABLE_FE, "spark.bypass.pushDownPredicate", "true"))
+            + dorisTable(TABLE_NAME);
+    Dataset<Row> data =
+        getSparkSession().sql("SELECT id FROM " + table + " WHERE id > 0 ORDER BY id LIMIT 1");
+    jdbcScan(data);
+    Assertions.assertEquals(List.of(RowFactory.create(1)), data.collectAsList());
+  }
+
+  @Test
+  void testTimestampReadsUseJdbcWhenConnectionTimezoneDiffers() throws Exception {
+    String table = dorisTable("native_times");
+    executeJdbcSql(
+        "DROP TABLE IF EXISTS " + table,
+        "CREATE TABLE "
+            + table
+            + " (id INT NOT NULL, event_time DATETIME) DISTRIBUTED BY HASH(id) BUCKETS 2",
+        "INSERT INTO "
+            + table
+            + " VALUES (1, '2026-01-01 00:00:00'), (2, '2026-01-02 00:00:00'), (3, '2026-01-01"
+            + " 16:00:00')");
+    TimeZone previous = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
+      Map<String, String> options = new HashMap<>();
+      options.put("spark.bypass.connectionTimeZone", "UTC");
+      options.put("spark.bypass.preserveInstants", "true");
+      String baseline = registerCatalog("jdbc_times", options);
+      options.put(FE_NODES, UNAVAILABLE_FE);
+      options.put("spark.bypass.pushDownPredicate", "true");
+      String nativeCatalog = registerCatalog("native_times", options);
+      for (String source : List.of(nativeCatalog + table, baseline + table)) {
+        Dataset<Row> timestamp =
+            getSparkSession().sql("SELECT event_time FROM " + source + " WHERE id = 1");
+        jdbcScan(timestamp);
+        Assertions.assertEquals(
+            Instant.parse("2026-01-01T00:00:00Z"),
+            timestamp.collectAsList().get(0).getTimestamp(0).toInstant());
+        Dataset<Row> filtered =
+            getSparkSession()
+                .sql(
+                    "SELECT id FROM "
+                        + source
+                        + " WHERE event_time > TIMESTAMP '2026-01-01 12:00:00' ORDER BY id");
+        jdbcScan(filtered);
+        Assertions.assertEquals(
+            List.of(RowFactory.create(2), RowFactory.create(3)), filtered.collectAsList());
+      }
+    } finally {
+      TimeZone.setDefault(previous);
+    }
+  }
+
+  @Test
+  @Tag("doris-standalone")
+  void testNativePartitionsReadOnTwoExecutors() throws Exception {
+    Awaitility.await()
+        .atMost(60, TimeUnit.SECONDS)
+        .until(
+            () -> getSparkSession().sparkContext().statusTracker().getExecutorInfos().length >= 3);
+    String query = "SELECT id, name FROM %s WHERE id >= 3 AND id <= 8";
+    Dataset<Row> nativeRows = getSparkSession().sql(String.format(query, nativeTable()));
+    Dataset<Row> jdbcRows = getSparkSession().sql(String.format(query, sparkTable(NATIVE_TABLE)));
+    Scan scan = getScan(nativeRows);
+    Assertions.assertInstanceOf(DorisScanV2.class, scan);
+    Object factory = scan.toBatch().createReaderFactory();
+    Field mode = factory.getClass().getDeclaredField("mode");
+    mode.setAccessible(true);
+    Assertions.assertEquals(READ_MODE.toUpperCase(Locale.ROOT), mode.get(factory).toString());
+    Assertions.assertArrayEquals(new String[] {"id", "name"}, scan.readSchema().fieldNames());
+    InputPartition[] partitions = scan.toBatch().planInputPartitions();
+    Assertions.assertTrue(partitions.length > 1);
+    for (InputPartition partition : partitions) {
+      Assertions.assertEquals(
+          "org.apache.doris.spark.read.DorisInputPartition", partition.getClass().getName());
+      Assertions.assertArrayEquals(
+          new String[] {"`id`", "`name`"}, partitionValues(partition, "readCols"));
+      String[] predicates = partitionValues(partition, "predicates");
+      Assertions.assertTrue(
+          Arrays.stream(predicates)
+              .anyMatch(p -> p.contains("id") && p.contains(">=") && p.contains("3")));
+      Assertions.assertTrue(
+          Arrays.stream(predicates)
+              .anyMatch(p -> p.contains("id") && p.contains("<=") && p.contains("8")));
+    }
+    Set<String> executors = ConcurrentHashMap.newKeySet();
+    SparkListener listener =
+        new SparkListener() {
+          @Override
+          public void onTaskEnd(SparkListenerTaskEnd event) {
+            if (event.taskInfo().successful()) {
+              executors.add(event.taskInfo().executorId());
+            }
+          }
+        };
+    getSparkSession().sparkContext().addSparkListener(listener);
+    List<Row> nativeResult;
+    try {
+      nativeResult = nativeRows.collectAsList();
+      Awaitility.await().atMost(10, TimeUnit.SECONDS).until(() -> executors.size() >= 2);
+      Assertions.assertFalse(executors.contains("driver"));
+    } finally {
+      getSparkSession().sparkContext().removeSparkListener(listener);
+    }
+    jdbcScan(jdbcRows);
+    Assertions.assertEquals(
+        List.of(3, 4, 5, 6, 7, 8),
+        nativeResult.stream().map(row -> row.getInt(0)).sorted().collect(Collectors.toList()));
+    Assertions.assertEquals(
+        ImmutableMultiset.copyOf(jdbcRows.collectAsList()), ImmutableMultiset.copyOf(nativeResult));
+  }
+
+  private String registerCatalog(String name, Map<String, String> overrides) {
+    Map<String, String> properties = getCatalogConfigs();
+    properties.putAll(overrides);
+    client
+        .loadMetalake("test")
+        .createCatalog(name, Catalog.Type.RELATIONAL, getProvider(), "", properties);
+    getSparkSession()
+        .conf()
+        .set("spark.sql.catalog." + name, GravitinoDorisCatalogSpark35.class.getName());
+    return name + ".";
+  }
+
+  private String nativeTable() throws SQLException {
+    Map<String, String> options = new HashMap<>();
+    options.put("spark.bypass.pushDownPredicate", "true");
+    options.put("spark.bypass.doris.read.mode", READ_MODE);
+    options.put("spark.bypass.doris.request.tablet.size", "1");
+    try (Connection connection = DriverManager.getConnection(jdbcUrl, jdbcUser, jdbcPassword);
+        Statement statement = connection.createStatement();
+        ResultSet fe = statement.executeQuery("SHOW FRONTENDS")) {
+      Assertions.assertTrue(fe.next());
+      options.put(FE_NODES, fe.getString("Host") + ":" + fe.getInt("HttpPort"));
+      if ("arrow".equalsIgnoreCase(READ_MODE)) {
+        Assertions.assertTrue(fe.getInt("ArrowFlightSqlPort") > 0);
+        options.put(
+            "spark.bypass.doris.read.arrow-flight-sql.port", fe.getString("ArrowFlightSqlPort"));
+      }
+    }
+    String table = dorisTable(NATIVE_TABLE);
+    executeJdbcSql(
+        "DROP TABLE IF EXISTS " + table,
+        "CREATE TABLE "
+            + table
+            + " (id INT NOT NULL, name VARCHAR(64), event_time DATETIME) DISTRIBUTED BY HASH(id)"
+            + " BUCKETS 8",
+        "INSERT INTO "
+            + table
+            + " (id,name) VALUES"
+            + " (1,'one'),(2,'two'),(3,'three'),(4,'four'),(5,'five'),(6,'six'),(7,'seven'),(8,'eight')");
+    return registerCatalog("native_read", options) + table;
+  }
+
   private static JDBCScan jdbcScan(Dataset<Row> result) {
-    JDBCScan jdbcScan = null;
-    Iterator<LogicalPlan> leaves =
-        result.queryExecution().optimizedPlan().collectLeaves().iterator();
+    return Assertions.assertInstanceOf(JDBCScan.class, getScan(result));
+  }
+
+  private String[] partitionValues(InputPartition partition, String method)
+      throws ReflectiveOperationException {
+    return (String[]) partition.getClass().getMethod(method).invoke(partition);
+  }
+
+  private static Scan getScan(Dataset<Row> data) {
+    Iterator<LogicalPlan> leaves = data.queryExecution().optimizedPlan().collectLeaves().iterator();
     while (leaves.hasNext()) {
       LogicalPlan leaf = leaves.next();
       if (leaf instanceof DataSourceV2ScanRelation) {
         Scan scan = ((DataSourceV2ScanRelation) leaf).scan();
-        if (scan instanceof V1ScanWrapper) {
-          scan = ((V1ScanWrapper) scan).v1Scan();
-        }
-        Assertions.assertTrue(scan instanceof JDBCScan, scan.getClass().getName());
-        jdbcScan = (JDBCScan) scan;
+        return scan instanceof V1ScanWrapper ? ((V1ScanWrapper) scan).v1Scan() : scan;
       }
     }
-    Assertions.assertNotNull(jdbcScan);
-    return jdbcScan;
+    throw new AssertionError("No data source scan was planned");
   }
 
   private void executeJdbcSql(String... statements) throws SQLException {

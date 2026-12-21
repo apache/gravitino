@@ -20,9 +20,7 @@
 package org.apache.gravitino.spark.connector.jdbc.doris;
 
 import com.google.common.collect.ImmutableSet;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -73,7 +71,7 @@ final class DorisPropertiesConverter35 implements PropertiesConverter {
 
   Map<String, String> toSparkCatalogProperties(
       CaseInsensitiveStringMap options, Map<String, String> properties, boolean nativeEnabled) {
-    validateReadOptions(options);
+    validateReadOptions(options, nativeEnabled);
     if (properties != null) {
       for (String key : properties.keySet()) {
         if (key.startsWith(SPARK_PROPERTY_PREFIX)) {
@@ -101,42 +99,49 @@ final class DorisPropertiesConverter35 implements PropertiesConverter {
     return converted;
   }
 
-  static void validateReadOptions(CaseInsensitiveStringMap options) {
+  static void validateReadOptions(CaseInsensitiveStringMap options, boolean nativeEnabled) {
     if (options == null) {
       return;
     }
     for (String key : options.keySet()) {
       validateReadOption(key);
+      if (nativeEnabled
+          && key.toLowerCase(Locale.ROOT).replace('_', '.').startsWith(NATIVE_PREFIX)) {
+        throw new IllegalArgumentException(
+            "Doris native read options must be catalog-managed: " + key);
+      }
     }
   }
 
   static Map<String, String> nativeOptions(Map<String, String> properties) {
     Map<String, String> nativeOptions = new HashMap<>();
-    List<String> otherDorisOptions = new ArrayList<>();
     if (properties == null) {
       return nativeOptions;
     }
-    properties.forEach(
-        (key, value) -> {
-          String lower = key.toLowerCase(Locale.ROOT);
-          String prefix = SPARK_PROPERTY_PREFIX + NATIVE_PREFIX;
-          if (lower.startsWith(prefix)) {
-            String option = lower.substring(SPARK_PROPERTY_PREFIX.length());
-            if (!NATIVE_OPTIONS.contains(option)) {
-              otherDorisOptions.add(option);
-            } else if (value == null
-                || value.trim().isEmpty()
-                || nativeOptions.put(option, value) != null) {
-              throw new IllegalArgumentException(
-                  "Unsupported or duplicate Doris native option: " + option);
-            }
-          }
-        });
-    if (!nativeOptions.isEmpty() && !otherDorisOptions.isEmpty()) {
-      throw new IllegalArgumentException(
-          "Unsupported Doris native option: " + otherDorisOptions.get(0));
+    String unknown = null;
+    for (Map.Entry<String, String> entry : properties.entrySet()) {
+      String key = entry.getKey().toLowerCase(Locale.ROOT);
+      if (!key.startsWith(SPARK_PROPERTY_PREFIX + NATIVE_PREFIX)) {
+        continue;
+      }
+      String option = key.substring(SPARK_PROPERTY_PREFIX.length());
+      String value = entry.getValue();
+      if (!NATIVE_OPTIONS.contains(option)) {
+        unknown = option;
+      } else if (value == null
+          || value.trim().isEmpty()
+          || nativeOptions.put(option, value) != null) {
+        throw new IllegalArgumentException(
+            "Unsupported or duplicate Doris native option: " + option);
+      }
     }
-    if (!nativeOptions.isEmpty() && !nativeOptions.containsKey("doris.fenodes")) {
+    if (nativeOptions.isEmpty()) {
+      return nativeOptions;
+    }
+    if (unknown != null) {
+      throw new IllegalArgumentException("Unsupported Doris native option: " + unknown);
+    }
+    if (!nativeOptions.containsKey("doris.fenodes")) {
       throw new IllegalArgumentException(
           "Doris native reads require catalog-managed doris.fenodes");
     }
@@ -148,20 +153,6 @@ final class DorisPropertiesConverter35 implements PropertiesConverter {
     validatePositiveInteger(nativeOptions, "doris.batch.size", 65535);
     validatePositiveInteger(nativeOptions, "doris.read.arrow-flight-sql.port", 65535);
     return nativeOptions;
-  }
-
-  static void validateNativeReadOptions(CaseInsensitiveStringMap options) {
-    validateReadOptions(options);
-    if (options == null) {
-      return;
-    }
-    for (String key : options.keySet()) {
-      String lower = key.toLowerCase(Locale.ROOT).replace('_', '.');
-      if (lower.startsWith(NATIVE_PREFIX)) {
-        throw new IllegalArgumentException(
-            "Doris native read options must be catalog-managed: " + key);
-      }
-    }
   }
 
   @Override

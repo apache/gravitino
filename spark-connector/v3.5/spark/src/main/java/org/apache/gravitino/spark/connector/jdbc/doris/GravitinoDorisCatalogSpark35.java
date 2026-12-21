@@ -40,6 +40,7 @@ import org.apache.spark.sql.connector.catalog.TableChange;
 import org.apache.spark.sql.connector.catalog.TableWritePrivilege;
 import org.apache.spark.sql.connector.expressions.Transform;
 import org.apache.spark.sql.connector.read.ScanBuilder;
+import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScanBuilder;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTable;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
@@ -52,9 +53,6 @@ public class GravitinoDorisCatalogSpark35 extends GravitinoJdbcCatalogSpark35 {
   protected TableCatalog createAndInitSparkCatalog(
       String name, CaseInsensitiveStringMap options, Map<String, String> properties) {
     nativeOptions = DorisPropertiesConverter35.nativeOptions(properties);
-    if (!nativeOptions.isEmpty()) {
-      DorisPropertiesConverter35.validateNativeReadOptions(options);
-    }
     return initializeJdbcTableCatalog(
         name, options, connectionOptions(gravitinoCatalog(), options, properties, nativeOptions));
   }
@@ -139,7 +137,7 @@ public class GravitinoDorisCatalogSpark35 extends GravitinoJdbcCatalogSpark35 {
   }
 
   private static ScanBuilder createNativeScan(
-      ScanBuilder jdbcBuilder,
+      JDBCScanBuilder jdbcBuilder,
       Identifier identifier,
       StructType schema,
       Map<String, String> options,
@@ -148,7 +146,7 @@ public class GravitinoDorisCatalogSpark35 extends GravitinoJdbcCatalogSpark35 {
       throw new IllegalStateException("Doris native reads require Scala 2.12");
     }
     try {
-      return DorisNativeTableFactory35.create(jdbcBuilder, identifier, schema, options, credential);
+      return DorisHybridScanBuilder35.create(jdbcBuilder, identifier, schema, options, credential);
     } catch (LinkageError e) {
       throw new IllegalStateException(
           "Doris native reads require the Spark 3.5 Doris connector on the classpath");

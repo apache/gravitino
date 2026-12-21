@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.common.collect.ImmutableMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
@@ -98,6 +99,7 @@ public class TestDorisPropertiesConverter35 {
         Map.of(
             "jdbc-url", "jdbc:mysql://fe:9030/db",
             "jdbc-driver", "com.mysql.cj.jdbc.Driver",
+            "spark.bypass.doris.custom", "legacy-value",
             "spark.bypass.fetchSize", "100",
             "spark.bypass.pushDownPredicate", "false",
             "spark.bypass.sslMode", "PREFERRED");
@@ -111,6 +113,7 @@ public class TestDorisPropertiesConverter35 {
                         "sslMode", "VERIFY_IDENTITY")),
                 properties);
 
+    assertEquals("legacy-value", converted.get("doris.custom"));
     assertEquals("200", converted.get("fetchSize"));
     assertEquals("5000", converted.get("connectTimeout"));
     assertEquals("false", converted.get("pushDownPredicate"));
@@ -127,23 +130,17 @@ public class TestDorisPropertiesConverter35 {
 
   @Test
   void testNativeOptionsAreCatalogManagedAndNotPassedToJdbc() {
-    Map<String, String> properties =
-        Map.of(
-            "jdbc-url", "jdbc:mysql://fe:9030/db",
-            "spark.bypass.doris.fenodes", "fe:8030",
-            "spark.bypass.doris.read.mode", "thrift",
-            "spark.bypass.doris.request.tablet.size", "2",
-            "spark.bypass.doris.batch.size", "1024",
-            "spark.bypass.doris.read.arrow-flight-sql.port", "8070");
-    Map<String, String> options = DorisPropertiesConverter35.nativeOptions(properties);
-    assertEquals(
+    Map<String, String> options =
         Map.of(
             "doris.fenodes", "fe:8030",
             "doris.read.mode", "thrift",
             "doris.request.tablet.size", "2",
             "doris.batch.size", "1024",
-            "doris.read.arrow-flight-sql.port", "8070"),
-        options);
+            "doris.read.arrow-flight-sql.port", "8070");
+    Map<String, String> properties = new HashMap<>();
+    properties.put("jdbc-url", "jdbc:mysql://fe:9030/db");
+    options.forEach((key, value) -> properties.put("spark.bypass." + key, value));
+    assertEquals(options, DorisPropertiesConverter35.nativeOptions(properties));
     Map<String, String> jdbc =
         DorisPropertiesConverter35.getInstance().toSparkCatalogProperties(properties);
     assertTrue(options.keySet().stream().noneMatch(jdbc::containsKey));
@@ -161,24 +158,9 @@ public class TestDorisPropertiesConverter35 {
       assertThrows(
           IllegalArgumentException.class,
           () ->
-              DorisPropertiesConverter35.validateNativeReadOptions(
-                  new CaseInsensitiveStringMap(Map.of(name, "override"))));
+              DorisPropertiesConverter35.validateReadOptions(
+                  new CaseInsensitiveStringMap(Map.of(name, "override")), true));
     }
-  }
-
-  @Test
-  void testJdbcOnlyCatalogPreservesExistingDorisPrefixedBypassOption() {
-    Map<String, String> properties =
-        Map.of(
-            "jdbc-url", "jdbc:mysql://fe:9030/db",
-            "spark.bypass.doris.custom", "legacy-value");
-
-    assertTrue(DorisPropertiesConverter35.nativeOptions(properties).isEmpty());
-    assertEquals(
-        "legacy-value",
-        DorisPropertiesConverter35.getInstance()
-            .toSparkCatalogProperties(properties)
-            .get("doris.custom"));
   }
 
   @Test
