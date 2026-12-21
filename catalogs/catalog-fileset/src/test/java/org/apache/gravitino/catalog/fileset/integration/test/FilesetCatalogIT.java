@@ -776,7 +776,7 @@ public class FilesetCatalogIT extends BaseIT {
     Assertions.assertTrue(
         actualJson.contains(String.format("\"lastModified\":%d", lastMod)),
         String.format("Response JSON should contain \"lastModified\":%d", lastMod));
-    String suffix = "/" + filesetName + "/";
+    String suffix = "/" + filesetName + "/" + fileName;
     String regex = "\"path\"\\s*:\\s*\"[^\"]*" + Pattern.quote(suffix) + "\"";
     Pattern suffixChecker = Pattern.compile(regex);
     Assertions.assertTrue(
@@ -823,7 +823,7 @@ public class FilesetCatalogIT extends BaseIT {
     Assertions.assertTrue(
         actualJson.contains(String.format("\"lastModified\":%d", lastMod)),
         String.format("Response JSON should contain \"lastModified\":%d", lastMod));
-    String suffix = "/" + filesetName + "/" + subDirName;
+    String suffix = "/" + filesetName + "/" + subDirName + "/" + fileName;
     String regex = "\"path\"\\s*:\\s*\"[^\"]*" + Pattern.quote(suffix) + "\"";
     Pattern suffixChecker = Pattern.compile(regex);
     Assertions.assertTrue(
