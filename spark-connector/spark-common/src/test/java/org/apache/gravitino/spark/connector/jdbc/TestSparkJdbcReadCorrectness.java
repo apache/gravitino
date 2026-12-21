@@ -73,18 +73,23 @@ public class TestSparkJdbcReadCorrectness {
   @SuppressWarnings("overrides")
   public static class SafeCatalog extends JDBCTableCatalog {
     private boolean useTimestampNtz;
+    private String url;
 
     /** {@inheritDoc} */
     @Override
     public void initialize(String name, CaseInsensitiveStringMap options) {
       super.initialize(name, options);
+      url = options.get("url");
       useTimestampNtz = Boolean.parseBoolean(options.get("preferTimestampNTZ"));
     }
 
     /** {@inheritDoc} */
     @Override
     public JDBCTable loadTable(Identifier identifier) {
-      JDBCTable physical = (JDBCTable) super.loadTable(identifier);
+      JDBCTable physical =
+          (JDBCTable)
+              super.loadTable(
+                  GravitinoJdbcCatalog.readerIdentifier(Map.of("url", url), identifier));
       Table metadata = mock(Table.class);
       when(metadata.columns()).thenReturn(columns(identifier.name()));
       return new SparkJdbcTable(
@@ -99,6 +104,10 @@ public class TestSparkJdbcReadCorrectness {
 
     private static Column[] columns(String table) {
       switch (table) {
+        case "ho\"urs":
+          return new Column[] {
+            Column.of("id", Types.IntegerType.get()), Column.of("start\"time", Types.TimeType.of(3))
+          };
         case "timestamp_only":
           return new Column[] {
             Column.of("id", Types.IntegerType.get()),
@@ -151,6 +160,13 @@ public class TestSparkJdbcReadCorrectness {
               + " (2, 'B', decode('02','hex'), '0001-01-01 00:00:00',"
               + " '2026-10-31 12:34:56.123456+00', '{B}', null),"
               + " (3, '_x', decode('01','hex'), null, null, '{_x}', null)");
+      statement.execute("CREATE TABLE native_hours(id int, start_time time(3))");
+      statement.execute("CREATE SCHEMA \"wo\"\"rk\"");
+      statement.execute(
+          "CREATE TABLE \"wo\"\"rk\".\"ho\"\"urs\"(id int, \"start\"\"time\" time(3))");
+      statement.execute(
+          "INSERT INTO \"wo\"\"rk\".\"ho\"\"urs\" VALUES (1, '12:34:56.123'), (2, NULL)");
+      statement.execute("INSERT INTO native_hours SELECT * FROM \"wo\"\"rk\".\"ho\"\"urs\"");
       statement.execute("CREATE TABLE timestamp_only(id int, ts timestamp)");
       statement.execute(
           "INSERT INTO timestamp_only VALUES (1, '2024-01-01 03:04:05'), (2, '2024-01-03 03:04:05')");
@@ -175,6 +191,12 @@ public class TestSparkJdbcReadCorrectness {
             .config("spark.sql.catalog.nativejdbc.password", "test")
             .config("spark.sql.catalog.nativejdbc.driver", "org.postgresql.Driver")
             .config("spark.sql.catalog.nativejdbc.preferTimestampNTZ", "true")
+            .config("spark.sql.catalog.nativelegacy", JDBCTableCatalog.class.getName())
+            .config("spark.sql.catalog.nativelegacy.url", url)
+            .config("spark.sql.catalog.nativelegacy.user", "postgres")
+            .config("spark.sql.catalog.nativelegacy.password", "test")
+            .config("spark.sql.catalog.nativelegacy.driver", "org.postgresql.Driver")
+            .config("spark.sql.catalog.nativelegacy.preferTimestampNTZ", "false")
             .config("spark.sql.catalog.legacy", SafeCatalog.class.getName())
             .config("spark.sql.catalog.legacy.url", url)
             .config("spark.sql.catalog.legacy.user", "postgres")
@@ -202,6 +224,24 @@ public class TestSparkJdbcReadCorrectness {
     if (pg != null) {
       pg.stop();
     }
+  }
+
+  @Test
+  void testQuotedTimeColumn() {
+    for (String catalog : List.of("safe", "legacy")) {
+      String reference = catalog.equals("safe") ? "nativejdbc" : "nativelegacy";
+      List<Row> expected =
+          spark
+              .sql("SELECT * FROM " + reference + ".public.native_hours ORDER BY id")
+              .collectAsList();
+      List<Row> rows =
+          spark.sql("SELECT * FROM " + catalog + ".`wo\"rk`.`ho\"urs` ORDER BY id").collectAsList();
+      Assertions.assertEquals(expected, rows);
+    }
+    Assertions.assertEquals(
+        List.of(1), ids("SELECT id FROM safe.`wo\"rk`.`ho\"urs` WHERE `start\"time` IS NOT NULL"));
+    Assertions.assertEquals(
+        1, spark.sql("SELECT `start\"time` FROM safe.`wo\"rk`.`ho\"urs` WHERE id=1").head().size());
   }
 
   @Test

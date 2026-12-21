@@ -41,6 +41,7 @@ import org.apache.spark.sql.jdbc.JdbcDialects;
 import org.apache.spark.sql.types.ArrayType;
 import org.apache.spark.sql.types.DataType;
 import org.apache.spark.sql.types.DataTypes;
+import org.apache.spark.sql.types.MetadataBuilder;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
@@ -103,7 +104,9 @@ public class SparkJdbcTable extends SparkJdbcTableBase {
             propertiesConverter,
             sparkTransformConverter,
             sparkTypeConverter);
-    this.sparkSchema = alignTimestampArrays(gravitinoTableInfoHelper.schema(), jdbcTable.schema());
+    this.sparkSchema =
+        alignReaderTypes(
+            gravitinoTableInfoHelper.schema(), jdbcTable.schema(), gravitinoTable.columns());
     this.pushDownPolicy =
         new SparkJdbcPushDownPolicy(
             gravitinoTable.columns(),
@@ -203,15 +206,32 @@ public class SparkJdbcTable extends SparkJdbcTableBase {
   }
 
   /**
-   * Uses the reader's element type for timestamp arrays. Spark 3.5 reads PostgreSQL timestamp array
-   * elements as TIMESTAMP even when top-level columns use TIMESTAMP_NTZ.
+   * Uses the JDBC representation for TIME and the reader's element type for timestamp arrays. Spark
+   * 3.5 reads PostgreSQL timestamp array elements as TIMESTAMP even when top-level columns use
+   * TIMESTAMP_NTZ.
    */
-  private static StructType alignTimestampArrays(StructType sparkSchema, StructType readerSchema) {
+  private static StructType alignReaderTypes(
+      StructType sparkSchema, StructType readerSchema, Column[] columns) {
     StructField[] fields = sparkSchema.fields().clone();
     for (int i = 0; i < fields.length; i++) {
       DataType sparkType = fields[i].dataType();
-      DataType readerType = JdbcSchemaUtils.fieldType(readerSchema, fields[i].name());
-      if (sparkType instanceof ArrayType
+      StructField reader = JdbcSchemaUtils.findField(readerSchema, fields[i].name());
+      if (reader == null) {
+        continue;
+      }
+      DataType readerType = reader.dataType();
+      if (columns[i].dataType() instanceof Types.TimeType) {
+        // Spark uses field metadata to distinguish JDBC TIME from ordinary timestamps.
+        fields[i] =
+            new StructField(
+                fields[i].name(),
+                readerType,
+                fields[i].nullable(),
+                new MetadataBuilder()
+                    .withMetadata(reader.metadata())
+                    .withMetadata(fields[i].metadata())
+                    .build());
+      } else if (sparkType instanceof ArrayType
           && readerType instanceof ArrayType
           && isTimestamp(((ArrayType) sparkType).elementType())
           && isTimestamp(((ArrayType) readerType).elementType())) {

@@ -183,6 +183,12 @@ INSERT OVERWRITE. The error identifies the unsupported column. Spark binds these
 as VARCHAR, which does not preserve the PostgreSQL target type. Use a native PostgreSQL
 writer for these tables. Other PostgreSQL column types retain their existing write behavior.
 
+### Reading JDBC TIME columns
+
+The connector follows the Spark JDBC reader's representation of SQL `TIME`. Spark 3.5
+can return a timestamp with a synthetic date. The date is not part of the source value.
+Time zone handling and fractional precision follow the JDBC driver and Spark version.
+
 ### JDBC query consistency
 
 Spark pushes predicates, aggregates, Top-N, limits, and offsets down to the JDBC source when

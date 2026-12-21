@@ -28,7 +28,11 @@ import org.apache.spark.sql.connector.expressions.Expression;
 import org.apache.spark.sql.connector.expressions.SortOrder;
 import org.apache.spark.sql.connector.expressions.aggregate.Aggregation;
 import org.apache.spark.sql.connector.expressions.filter.Predicate;
+import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScan;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScanBuilder;
+import org.apache.spark.sql.jdbc.JdbcDialect;
+import org.apache.spark.sql.jdbc.JdbcDialects;
+import scala.Option;
 
 /**
  * A JDBC scan builder that keeps expressions in Spark when the source could evaluate them with
@@ -42,6 +46,38 @@ public class SparkJdbcScanBuilder extends SparkJdbcScanBuilderBase {
   SparkJdbcScanBuilder(JDBCScanBuilder delegate, SparkJdbcPushDownPolicy policy) {
     super(delegate);
     this.policy = policy;
+  }
+
+  /** Preserves logical column names while supplying escaped SQL to Spark's JDBC reader. */
+  @Override
+  public JDBCScan build() {
+    JDBCScan scan = super.build();
+    String[] names = scan.readSchema().fieldNames();
+    if (scan.groupByColumns().isDefined()
+        || Arrays.stream(names).noneMatch(name -> name.contains("\""))) {
+      return scan;
+    }
+    JdbcDialect dialect = JdbcDialects.get(jdbcOptions().url());
+    if (!GravitinoJdbcCatalog.needsQuoteEscaping(dialect)) {
+      return scan;
+    }
+    // With an explicit empty grouping list JDBCScan takes pre-quoted expressions verbatim.
+    // No GROUP BY clause is generated and the pruned schema keeps the original field names.
+    String[] projection =
+        Arrays.stream(names)
+            .map(GravitinoJdbcCatalog::escapeQuotes)
+            .map(dialect::quoteIdentifier)
+            .toArray(String[]::new);
+    return scan.copy(
+        scan.relation(),
+        scan.prunedSchema(),
+        scan.pushedPredicates(),
+        projection,
+        Option.apply(new String[0]),
+        scan.tableSample(),
+        scan.pushedLimit(),
+        scan.sortOrders(),
+        scan.pushedOffset());
   }
 
   /**
