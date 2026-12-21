@@ -55,6 +55,7 @@ import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.BadRequestException;
+import org.apache.iceberg.exceptions.NamespaceNotEmptyException;
 import org.apache.iceberg.exceptions.NoSuchViewException;
 import org.apache.iceberg.exceptions.RuntimeIOException;
 import org.apache.iceberg.jdbc.JdbcCatalog;
@@ -953,6 +954,71 @@ public class TestIcebergCatalogWrapper {
     config.put(IcebergConstants.URI, "jdbc:invalid://unreachable");
     config.put(IcebergConstants.WAREHOUSE, "unused");
     return config;
+  }
+
+  @Test
+  void testCascadeDropsOnlyDirectObjectsAndCanResume(@TempDir Path warehouseDir) throws Exception {
+    Namespace parent = Namespace.of("parent");
+    Namespace leaf = Namespace.of("parent", "leaf");
+    TableIdentifier parentTable = TableIdentifier.of(parent, "t");
+    TableIdentifier leafTable = TableIdentifier.of(leaf, "t");
+    TableIdentifier view = TableIdentifier.of(leaf, "v");
+    Schema schema = new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get()));
+    try (IcebergCatalogWrapper wrapper =
+        Mockito.spy(new IcebergCatalogWrapper(new IcebergConfig(sqliteConfig(warehouseDir))))) {
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(parent).build());
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(leaf).build());
+      JdbcCatalog catalog = (JdbcCatalog) wrapper.getCatalog();
+      catalog.createTable(parentTable, schema);
+      Table table = catalog.createTable(leafTable, schema);
+      String metadata = ((HasTableOperations) table).operations().current().metadataFileLocation();
+      catalog
+          .buildView(view)
+          .withSchema(schema)
+          .withDefaultNamespace(leaf)
+          .withQuery("trino", "SELECT id FROM t")
+          .create();
+
+      Assertions.assertThrows(
+          NamespaceNotEmptyException.class, () -> wrapper.dropNamespace(parent, true));
+      Assertions.assertTrue(catalog.tableExists(parentTable));
+      Assertions.assertThrows(NamespaceNotEmptyException.class, () -> wrapper.dropNamespace(leaf));
+      Assertions.assertTrue(catalog.viewExists(view));
+
+      Mockito.doThrow(new IllegalStateException("interrupted table drop"))
+          .doCallRealMethod()
+          .when(wrapper)
+          .dropTable(leafTable);
+      Assertions.assertThrows(IllegalStateException.class, () -> wrapper.dropNamespace(leaf, true));
+      Assertions.assertFalse(catalog.viewExists(view));
+      Assertions.assertTrue(catalog.tableExists(leafTable));
+      Assertions.assertTrue(catalog.namespaceExists(leaf));
+
+      wrapper.dropNamespace(leaf, true);
+      Assertions.assertFalse(catalog.tableExists(leafTable));
+      Assertions.assertFalse(catalog.namespaceExists(leaf));
+      Assertions.assertTrue(table.io().newInputFile(metadata).exists());
+      Assertions.assertTrue(catalog.tableExists(parentTable));
+    }
+  }
+
+  @Test
+  void testCascadeOnTableOnlyCatalog(@TempDir Path warehouseDir) throws Exception {
+    Map<String, String> config = sqliteConfig(warehouseDir);
+    config.put(IcebergConstants.ICEBERG_JDBC_SCHEMA_VERSION, "V0");
+    Namespace namespace = Namespace.of("db");
+    TableIdentifier table = TableIdentifier.of(namespace, "t");
+    try (IcebergCatalogWrapper wrapper = new IcebergCatalogWrapper(new IcebergConfig(config))) {
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      wrapper
+          .getCatalog()
+          .createTable(
+              table, new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get())));
+      Assertions.assertFalse(wrapper.supportsViewOperations());
+      wrapper.dropNamespace(namespace, true);
+      Assertions.assertFalse(wrapper.getCatalog().tableExists(table));
+      Assertions.assertFalse(wrapper.namespaceExists(namespace));
+    }
   }
 
   private static Map<String, String> sqliteConfig(Path warehouseDir) {

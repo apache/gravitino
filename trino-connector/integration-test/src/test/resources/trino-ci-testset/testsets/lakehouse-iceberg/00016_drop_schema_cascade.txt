@@ -1,0 +1,14 @@
+CREATE SCHEMA
+
+CREATE TABLE
+
+CREATE VIEW
+
+<QUERY_FAILED> Cannot drop non-empty schema 'gt_cascade_test'
+
+"t"
+"v"
+
+DROP SCHEMA
+
+"0"

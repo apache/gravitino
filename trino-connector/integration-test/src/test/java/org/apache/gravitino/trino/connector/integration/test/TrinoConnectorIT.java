@@ -1058,32 +1058,10 @@ public class TrinoConnectorIT extends BaseIT {
     sql = String.format("show schemas in %s like '%s'", catalogName, schemaName);
     Assertions.assertTrue(checkTrinoHasLoaded(sql, 30));
 
-    final String sql1 = String.format("drop schema %s.%s cascade", catalogName, schemaName);
-    // Will fail because the Iceberg catalog does not support cascade drop
     TrinoContainer trinoContainer = containerSuite.getTrinoContainer();
-    Assertions.assertThrows(
-        RuntimeException.class,
-        () -> {
-          trinoContainer.executeUpdateSQL(sql1);
-        });
-
-    final String sql2 = String.format("show schemas in %s like '%s'", catalogName, schemaName);
-    success = checkTrinoHasLoaded(sql2, 30);
-    if (!success) {
-      Assertions.fail("Trino fail to load catalogs created by gravitino: " + sql2);
-    }
-
-    // Do not support the cascade drop
-    Throwable excep =
-        Assertions.assertThrows(
-            IllegalArgumentException.class, () -> catalog.asSchemas().dropSchema(schemaName, true));
-    Assertions.assertTrue(
-        excep.getMessage().contains("Iceberg does not support cascading delete operations."));
-    final String sql3 = String.format("show schemas in %s like '%s'", catalogName, schemaName);
-    success = checkTrinoHasLoaded(sql3, 30);
-    if (!success) {
-      Assertions.fail("Trino fail to load catalogs created by gravitino: " + sql);
-    }
+    String qualifiedSchema = catalogName + "." + schemaName;
+    trinoContainer.executeUpdateSQL("DROP SCHEMA " + qualifiedSchema + " CASCADE");
+    Assertions.assertFalse(catalog.asSchemas().schemaExists(schemaName));
   }
 
   @Test
