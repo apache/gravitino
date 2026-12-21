@@ -319,7 +319,9 @@ public class TestRelationalEntityStore {
 
   @Test
   void testUpdateDropsCacheBeforeBackendUpdate()
-      throws IOException, NoSuchEntityException, EntityAlreadyExistsException,
+      throws IOException,
+          NoSuchEntityException,
+          EntityAlreadyExistsException,
           IllegalAccessException {
     NameIdentifier ident = NameIdentifier.of("metalake", "catalog");
     NoOpsCache cache = (NoOpsCache) FieldUtils.readField(store, "cache", true);
@@ -350,7 +352,9 @@ public class TestRelationalEntityStore {
 
   @Test
   void testRenamePendingBlocksNewIdentBeforeCommit()
-      throws IOException, NoSuchEntityException, EntityAlreadyExistsException,
+      throws IOException,
+          NoSuchEntityException,
+          EntityAlreadyExistsException,
           IllegalAccessException {
     NameIdentifier oldIdent = NameIdentifier.of("metalake", "catalog", "schema", "old");
     NameIdentifier newIdent = NameIdentifier.of("metalake", "catalog", "schema", "new");
@@ -386,7 +390,9 @@ public class TestRelationalEntityStore {
 
   @Test
   void testRenameBeginPendingRollsBackWhenInvalidateFails()
-      throws IOException, NoSuchEntityException, EntityAlreadyExistsException,
+      throws IOException,
+          NoSuchEntityException,
+          EntityAlreadyExistsException,
           IllegalAccessException {
     NameIdentifier oldIdent = NameIdentifier.of("metalake", "catalog", "schema", "old");
     NameIdentifier newIdent = NameIdentifier.of("metalake", "catalog", "schema", "new");
@@ -819,7 +825,9 @@ public class TestRelationalEntityStore {
 
   @Test
   void testUpdateEntityRelationsInvalidatesDestinationTypeAfterBackendUpdate()
-      throws IOException, NoSuchEntityException, EntityAlreadyExistsException,
+      throws IOException,
+          NoSuchEntityException,
+          EntityAlreadyExistsException,
           IllegalAccessException {
     NameIdentifier src = NameIdentifier.of("metalake", "catalog", "schema", "table1");
     NameIdentifier destToAdd = NameIdentifier.of("metalake", "dest1");
@@ -898,7 +906,9 @@ public class TestRelationalEntityStore {
 
   @Test
   void testUpdateRelationWithValuesInvalidatesCacheAfterBackendUpdate()
-      throws IOException, NoSuchEntityException, EntityAlreadyExistsException,
+      throws IOException,
+          NoSuchEntityException,
+          EntityAlreadyExistsException,
           IllegalAccessException {
     NameIdentifier src = NameIdentifier.of("metalake", "catalog", "schema", "table1");
     NameIdentifier destToAdd = NameIdentifier.of("metalake", "tag1");

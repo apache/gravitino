@@ -34,6 +34,7 @@ public class GravitinoSparkConfig {
       GRAVITINO_PREFIX + "enableIcebergSupport";
   public static final String GRAVITINO_ENABLE_PAIMON_SUPPORT =
       GRAVITINO_PREFIX + "enablePaimonSupport";
+
   /** Enables the specialized, read-only Apache Doris Spark catalog path. */
   public static final String GRAVITINO_ENABLE_DORIS_SUPPORT =
       GRAVITINO_PREFIX + "enableDorisSupport";

@@ -29,7 +29,9 @@ from gravitino.api.authorization.user import User
 from gravitino.api.domain.domain import Domain
 from gravitino.api.domain.domain_change import DomainChangeVariant
 from gravitino.api.domain.domain_operations import DomainOperations
+from gravitino.api.kb.article_operations import KnowledgeBaseArticleOperations
 from gravitino.client.generic_domain import GenericDomain
+from gravitino.client.article_operations import ArticleOperations
 from gravitino.dto.requests.domain_create_request import (
     BackingTagCreate,
     DomainCreateRequest,
@@ -819,6 +821,10 @@ class GravitinoMetalake(
 
         return GenericJobHandle(resp.job())
 
+    def article_operations(self) -> KnowledgeBaseArticleOperations:
+        """Return article operations using this metalake's authenticated client."""
+        return ArticleOperations(self.name(), self.rest_client)
+
     def list_domains(self) -> list[str]:
         """List visible domain names, including subdomains."""
         response = self.rest_client.get(
@@ -1204,8 +1210,6 @@ class GravitinoMetalake(
             encode_string(tag_name),
             encode_string(policy_name),
         )
-        # The server returns HTTP 204 with no body on success, so the
-        # response body must not be parsed here.
         self.rest_client.delete(
             url,
             error_handler=TAG_ERROR_HANDLER,

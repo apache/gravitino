@@ -120,13 +120,24 @@ public class TestKnowledgeBaseArticleContract {
         ArticleCreate.builder()
             .withTitle("Revenue Guide")
             .withBody(ArticleBody.of(ArticleBody.Format.MARKDOWN, "body"))
-            .addDomains("Finance", "Tax")
+            .addDomain("Finance")
             .addSynonyms("rev rec", "revenue")
             .withSourceReference("https://wiki.example/revenue")
             .withProperty("k", "v")
             .build();
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            ArticleCreate.builder()
+                .withTitle("Guide")
+                .withBody(create.body())
+                .addDomains("Finance", "Tax")
+                .build());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> KnowledgeBaseArticleChange.updateDomains(new String[] {"Finance", "Tax"}));
     assertEquals("Revenue Guide", create.title());
-    assertEquals(Arrays.asList("Finance", "Tax"), create.domains());
+    assertEquals(ImmutableList.of("Finance"), create.domains());
     assertEquals(Arrays.asList("rev rec", "revenue"), create.synonyms());
     assertEquals("https://wiki.example/revenue", create.sourceReference());
     assertEquals("v", create.properties().get("k"));
@@ -661,25 +672,23 @@ public class TestKnowledgeBaseArticleContract {
   public void testArrayChangeValueEqualityAndDefensiveCopy() {
     KnowledgeBaseArticleChange.UpdateDomains domains =
         (KnowledgeBaseArticleChange.UpdateDomains)
-            KnowledgeBaseArticleChange.updateDomains(new String[] {"Finance", "Tax"});
-    assertEquals(
-        domains, KnowledgeBaseArticleChange.updateDomains(new String[] {"Finance", "Tax"}));
+            KnowledgeBaseArticleChange.updateDomains(new String[] {"Finance"});
+    assertEquals(domains, KnowledgeBaseArticleChange.updateDomains(new String[] {"Finance"}));
     assertEquals(
         domains.hashCode(),
-        KnowledgeBaseArticleChange.updateDomains(new String[] {"Finance", "Tax"}).hashCode());
+        KnowledgeBaseArticleChange.updateDomains(new String[] {"Finance"}).hashCode());
+    assertFalse(domains.equals(KnowledgeBaseArticleChange.updateDomains(new String[] {"Tax"})));
     assertFalse(
-        domains.equals(KnowledgeBaseArticleChange.updateDomains(new String[] {"Tax", "Finance"})));
-    assertFalse(
-        domains.equals(KnowledgeBaseArticleChange.updateSynonyms(new String[] {"Finance", "Tax"})));
+        domains.equals(KnowledgeBaseArticleChange.updateSynonyms(new String[] {"Finance"})));
 
-    String[] input = {"Finance", "Tax"};
+    String[] input = {"Finance"};
     KnowledgeBaseArticleChange.UpdateDomains defensive =
         (KnowledgeBaseArticleChange.UpdateDomains) KnowledgeBaseArticleChange.updateDomains(input);
     input[0] = "Mutated";
-    assertArrayEquals(new String[] {"Finance", "Tax"}, defensive.getNewDomains());
+    assertArrayEquals(new String[] {"Finance"}, defensive.getNewDomains());
     String[] out = defensive.getNewDomains();
     out[0] = "Mutated";
-    assertArrayEquals(new String[] {"Finance", "Tax"}, defensive.getNewDomains());
+    assertArrayEquals(new String[] {"Finance"}, defensive.getNewDomains());
 
     KnowledgeBaseArticleChange.UpdateSynonyms synonyms =
         (KnowledgeBaseArticleChange.UpdateSynonyms)

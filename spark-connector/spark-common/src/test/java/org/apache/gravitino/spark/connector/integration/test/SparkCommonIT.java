@@ -394,6 +394,15 @@ public abstract class SparkCommonIT extends SparkEnvIT {
   }
 
   @Test
+  void testDropTableIfExistsWithNonExistentSchema() {
+    String missingSchema = "not_exists_schema_for_drop_table";
+    String tableIdentifier = String.join(".", getCatalogName(), missingSchema, "not_exists_table");
+
+    Assertions.assertDoesNotThrow(() -> sql("DROP TABLE IF EXISTS " + tableIdentifier));
+    Assertions.assertThrows(Exception.class, () -> sql("DROP TABLE " + tableIdentifier));
+  }
+
+  @Test
   protected void testRenameTable() {
     String tableName = "rename1";
     String newTableName = "rename2";

@@ -248,7 +248,8 @@ public class ManagedSemanticModelOperations {
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     Preconditions.checkArgument(properties != null, "Properties must not be null");
 
@@ -297,12 +298,14 @@ public class ManagedSemanticModelOperations {
    * @param changes The ordered changes to apply.
    * @return The updated model.
    * @throws NoSuchSemanticModelException If the model does not exist.
-   * @throws SemanticModelAlreadyExistsException If a rename conflicts with an existing model.
+   * @throws SemanticModelAlreadyExistsException If a rename or move conflicts with an existing
+   *     model.
    * @throws IllegalSemanticModelException If the changes or resulting definition are invalid.
    */
   public SemanticModel alterSemanticModel(
       NameIdentifier ident, SemanticModelSourceUpdate sourceUpdate, SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     return alterSemanticModel(ident, sourceUpdate, null, changes);
   }
@@ -419,13 +422,22 @@ public class ManagedSemanticModelOperations {
       boolean publish,
       SemanticModelChange[] changes) {
     String newName = oldEntity.name();
+    Namespace newNamespace = oldEntity.namespace();
     String newComment = oldEntity.comment();
     Map<String, String> newProperties = new HashMap<>(oldEntity.properties());
     SemanticModelDefinition newDefinition = oldEntity.definition();
 
     for (SemanticModelChange change : changes) {
       if (change instanceof SemanticModelChange.RenameSemanticModel) {
-        newName = ((SemanticModelChange.RenameSemanticModel) change).getNewName();
+        SemanticModelChange.RenameSemanticModel renameChange =
+            (SemanticModelChange.RenameSemanticModel) change;
+        newName = renameChange.getNewName();
+        Namespace current = oldEntity.namespace();
+        newNamespace =
+            renameChange
+                .getNewSchemaName()
+                .map(schema -> Namespace.of(current.level(0), current.level(1), schema))
+                .orElse(current);
       } else if (change instanceof SemanticModelChange.UpdateComment) {
         newComment = ((SemanticModelChange.UpdateComment) change).getNewComment();
       } else if (change instanceof SemanticModelChange.SetProperty) {
@@ -445,7 +457,7 @@ public class ManagedSemanticModelOperations {
         SemanticModelEntity.builder()
             .withId(oldEntity.id())
             .withName(newName)
-            .withNamespace(oldEntity.namespace())
+            .withNamespace(newNamespace)
             .withComment(newComment)
             .withDefinition(newDefinition)
             .withSourceUpdate(sourceUpdate)

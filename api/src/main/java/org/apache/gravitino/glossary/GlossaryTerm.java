@@ -28,9 +28,10 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
 
 /**
  * A glossary term defines a business word, such as "Active Customer", in a metalake. A term has a
- * definition, synonyms, links to documentation, and an optional source reference. It can belong to
- * zero or more domains, have several broader terms and any number of related terms, and be bound to
- * the metadata objects and metrics behind it.
+ * definition, synonyms, links to documentation, and an optional source reference. New terms have
+ * one governing domain, defaulting to General. Older terms may retain multiple domain memberships
+ * until an editor chooses their governing domain. A term can have several broader and related terms
+ * and can be bound to metadata objects and metrics.
  *
  * <p>Names and synonyms are compared by a normalized key: spaces at both ends are removed, each run
  * of whitespace becomes one space, and the text is lower-cased with {@code Locale.ROOT}. So {@code
@@ -46,7 +47,7 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
 public interface GlossaryTerm extends Auditable {
 
   /**
-   * Identifies the returned business version and its publication outcome on a version-aware write
+   * Identifies the returned business revision and its publication outcome on a revision-aware write
    * or history read. A submitted or saved candidate is private and uses DRAFT in the legacy status
    * field.
    *
@@ -153,6 +154,24 @@ public interface GlossaryTerm extends Auditable {
    * @return The names of the related terms, or an empty array if there are none.
    */
   String[] related();
+
+  /**
+   * Returns the names of visible parts whose identities were captured in this version.
+   *
+   * @return contained term names, or an empty array for projections without containment data
+   */
+  default String[] contains() {
+    return new String[0];
+  }
+
+  /**
+   * Returns the name of the visible successor whose identity was captured in this version.
+   *
+   * @return the designated replacement, or empty for projections without replacement data
+   */
+  default Optional<String> replacedBy() {
+    return Optional.empty();
+  }
 
   /**
    * Returns the documentation links of the term.

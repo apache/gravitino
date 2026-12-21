@@ -90,7 +90,7 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   and [1.0.90 MIT text](https://github.com/wrandelshofer/FastDoubleParser/blob/v1.0.90/LICENSE)
   respectively. Jackson 2.18.3 also needs the Boost text identified by its parser
   NOTICE. Existing fast_float and bigint texts are preserved.
-  Version 2.9.2 contains neither parser; 2.18.11, 2.18.12, 2.21.3, 2.21.8 and 2.22.4 already
+  Versions 2.18.11, 2.18.12, 2.21.3, 2.21.8 and 2.22.4 already
   include their full license texts (identical in all five). These audited versions
   require no supplements.
 - Reactive Streams 1.0.4: [MIT-0 LICENSE](https://github.com/reactive-streams/reactive-streams-jvm/blob/v1.0.4/LICENSE).
@@ -101,9 +101,9 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   Its native libraries include [Snappy 1.1.10](https://github.com/google/snappy/blob/1.1.10/COPYING)
   and [Bitshuffle 0.3.4](https://github.com/kiyo-masui/bitshuffle/blob/0.3.4/LICENSE),
   as recorded by the tagged Makefile and VERSION file.
-- Netty 4.1.118/140 and 4.2.19: [NOTICE](https://github.com/netty/netty/blob/netty-4.1.118.Final/NOTICE.txt)
+- Netty 4.1.118/142 and 4.2.19: [NOTICE](https://github.com/netty/netty/blob/netty-4.1.118.Final/NOTICE.txt)
   and [companion license texts](https://github.com/netty/netty/tree/netty-4.1.118.Final/license).
-  The NOTICE and companion texts are identical in 4.1.118 and 4.1.140 (compared file by file).
+  The NOTICE and companion texts are identical in 4.1.118, 4.1.140 and 4.1.142 (compared file by file).
   In 4.2.19 they are identical apart from trailing whitespace (compared with the license
   directory shipped in the 4.2.19 `netty-codec-native-quic` jar); the Hoehrmann UTF-8 text is
   also in the exact `Utf8Validator` source. The selected companions match across these versions.

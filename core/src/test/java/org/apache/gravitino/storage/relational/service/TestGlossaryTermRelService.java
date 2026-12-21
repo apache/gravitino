@@ -589,13 +589,8 @@ public class TestGlossaryTermRelService extends TestJDBCBackend {
           for (int round = 0; round < 20; round++) {
             race.execute();
             checkInvariants();
-            // Reset only this test's completed fixture, so each round starts without a mutex row.
-            // All worker futures have finished and owned transactions are closed before this reset.
-            execute("DELETE FROM glossary_term_rel WHERE metalake_id=100");
-            execute("DELETE FROM glossary_hierarchy_lock WHERE metalake_id=100");
-            execute("DELETE FROM glossary_term_synonym WHERE metalake_id=100");
-            execute("DELETE FROM glossary_term_meta WHERE metalake_id=100");
-            execute("DELETE FROM metalake_meta WHERE metalake_id=100");
+            // All writers have finished. Start the next round with a fresh metalake and mutex.
+            resetDatabase();
           }
         });
   }

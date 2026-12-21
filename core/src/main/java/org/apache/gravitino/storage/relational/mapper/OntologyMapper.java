@@ -303,6 +303,18 @@ public interface OntologyMapper {
   })
   void cascadeMappingBySchemas(@Param("ids") List<Long> ids, @Param("at") long at);
 
+  /** Moves the live mapping versions of a model to the schema the model was moved to. */
+  @Update(
+      "UPDATE ontology_mapping_version_info SET schema_id = #{schemaId}"
+          + " WHERE deleted_at = 0 AND mapping_id IN (SELECT mapping_id FROM ontology_mapping_meta WHERE semantic_model_id = #{modelId} AND deleted_at = 0)")
+  int moveMappingVersionsToSchema(@Param("modelId") long modelId, @Param("schemaId") long schemaId);
+
+  /** Moves the live mapping identities of a model to the schema the model was moved to. */
+  @Update(
+      "UPDATE ontology_mapping_meta SET schema_id = #{schemaId}"
+          + " WHERE deleted_at = 0 AND semantic_model_id = #{modelId}")
+  int moveMappingsToSchema(@Param("modelId") long modelId, @Param("schemaId") long schemaId);
+
   /** Cascades deletion to mapping versions within the model. */
   @Update(
       "UPDATE ontology_mapping_version_info SET deleted_at = #{at}"

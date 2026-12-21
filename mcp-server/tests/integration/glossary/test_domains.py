@@ -19,6 +19,7 @@
 
 import doctest
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -168,6 +169,41 @@ def test_reverse_reads_project_hidden_domains_and_relations_in_each_child(lake):
     assert sorted(lake.term(LEAF)["domains"]) == sorted(MEMBERS[LEAF])
 
 
+def test_general_governs_terms_and_articles_on_both_nodes(lake):
+    domain_grant = allow("USE_DOMAIN", "CREATE_DEFINITION")
+    lake.role("generalauthor", [("DOMAIN", "General", domain_grant)])
+    lake.role("financeauthor", [("DOMAIN", "Finance", domain_grant)])
+    user = "generalauthor"
+    term = lake.call("POST", "terms", {"name": "Company Term"}, user=user)[
+        "term"
+    ]
+    assert term["domains"] == ["General"]
+    body = {
+        "name": "company-guide",
+        "title": "Company Guide",
+        "body": {"format": "MARKDOWN", "content": "Shared guidance"},
+    }
+    lake.call("POST", "kb-articles", body, user=user)
+    article = lake.call("GET", "kb-articles/company-guide", user=user, node=1)[
+        "article"
+    ]
+    assert article["domains"] == ["General"]
+    lake.call(
+        "GET",
+        "kb-articles/company-guide",
+        user="financeauthor",
+        node=1,
+        status=404,
+    )
+    members = lake.call("GET", "domains/General/definition-members", node=1)[
+        "members"
+    ]
+    assert {
+        ("GLOSSARY_TERM", term["name"]),
+        ("KNOWLEDGE_BASE_ARTICLE", article["name"]),
+    } <= {(member["type"], member["name"]) for member in members}
+
+
 def test_move_rename_detach_and_recreate_domain(lake):
     # The reader's only domain grant follows the parent rather than the term.
     src, dst, child, new = (
@@ -256,7 +292,10 @@ def test_domain_classifier_and_glossary_bindings_are_independent(lake):
 
     assert members(child) == {"dw.s.orders": ["direct"]}
     assert members(root) == {"dw.s.orders": ["via_subdomain"]}
-    assert lake.term(n)["domains"] == [] and by_alias(lake, alias, root) == []
+    assert (
+        lake.term(n)["domains"] == ["General"]
+        and by_alias(lake, alias, root) == []
+    )
     lake.alter(n, edit("addDomain", domain=child))
     assert by_alias(lake, alias, root) == [n]
     lake.call(
@@ -325,7 +364,7 @@ def assert_scoped_names(lake, root, expected):
         assert sorted(scoped["names"]) == sorted(expected_names), user
 
 
-def test_wide_domain_scope_shared_membership_and_hidden_children(lake):
+def test_wide_domain_scope_and_hidden_children(lake):
     root = "WideScope"
     lake.domain(root)
     lake.role(
@@ -351,8 +390,6 @@ def test_wide_domain_scope_shared_membership_and_hidden_children(lake):
             domains=[domain],
             synonyms=[alias] if i in (0, 497, 500) else [],
         )
-        if i in (0, 500):
-            lake.alter(both, edit("addDomain", domain=domain))
         expected["admin"].append(name)
         if not (draft_term or draft_domain):
             expected["scope_reader"].append(name)
@@ -375,9 +412,7 @@ def test_wide_domain_scope_shared_membership_and_hidden_children(lake):
             lake.lookup(user, node=1, domain=root, nameContains="Term500")
         ) == ["ScopeTerm500"]
         term = next(t for t in scoped if t["name"] == both)
-        assert sorted(term["domains"]) == sorted(
-            [root, "ScopeD000", "ScopeD500"]
-        )
+        assert term["domains"] == [root]
         assert term["bindings"] == []
 
 
@@ -387,7 +422,7 @@ def test_term_move_and_hidden_membership_survives_ordinary_edit(lake):
     first = lake.create(
         n,
         definition="one",
-        domains=["Retail", "Finance"],
+        domains=["Retail"],
         synonyms=[alias],
         broader=["Concept"],
     )
@@ -401,10 +436,7 @@ def test_term_move_and_hidden_membership_survives_ordinary_edit(lake):
     r = lake.alter(
         n, edit("updateDefinition", newDefinition="two"), user="manager"
     )["term"]
-    assert r["domains"] == [] and sorted(lake.term(n, node=1)["domains"]) == [
-        "Finance",
-        "Retail",
-    ]
+    assert r["domains"] == [] and lake.term(n, node=1)["domains"] == ["Retail"]
     assert by_alias(lake, alias, "Sales", user="sales", node=1) == [n]
     body = {
         "expectedRevision": r["revisionToken"],
@@ -417,7 +449,7 @@ def test_term_move_and_hidden_membership_survives_ordinary_edit(lake):
     assert moved["version"] == r["version"] + 1
     assert by_alias(lake, alias, "Sales", user="sales", node=1) == []
     assert by_alias(lake, alias, "Ops", node=1) == [n]
-    assert by_alias(lake, alias, "Finance", node=1) == [n]
+    assert by_alias(lake, alias, "Finance", node=1) == []
     assert lake.term(n, node=1, user="sales")["domains"] == []
     assert lake.term(n, node=1, user="sales")["broader"] == ["Concept"]
     assert (
@@ -436,17 +468,46 @@ def test_term_move_and_hidden_membership_survives_ordinary_edit(lake):
     assert term["domains"] == [] and term["definition"] == "two"
 
 
-def test_business_glossary_guide(lake, monkeypatch):
-    """Run the published REST walkthrough in order against the fixture metalake."""
+@pytest.mark.parametrize("language", ["pycon", "shell"])
+def test_business_glossary_guide(lake, monkeypatch, language):
+    """Run each tab of the published walkthrough against its own fixture metalake."""
     monkeypatch.setenv("METALAKE", lake.name)
     monkeypatch.setenv("GRAVITINO_USER", "admin")
-    guide = Path(__file__).resolve().parents[4] / "docs" / "glossary.md"
+    guide = (
+        Path(__file__).resolve().parents[4]
+        / "docs"
+        / "manage-glossary-terms-in-gravitino.md"
+    )
     sessions = re.findall(
-        r"^```pycon\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.M | re.S
+        rf"^```{language}\n(.*?)^```$",
+        guide.read_text(encoding="utf-8"),
+        re.M | re.S,
     )
-    assert sessions, "The glossary guide must contain a runnable walkthrough"
-    examples = doctest.DocTestParser().get_doctest(
-        "\n\n".join(sessions), {}, "Business glossary", str(guide), 0
-    )
-    result = doctest.DocTestRunner().run(examples)
-    assert result.attempted and result.failed == 0
+    assert sessions, f"The glossary guide must contain {language} examples"
+    script = "\n\n".join(sessions)
+    if language == "shell":
+        shell = subprocess.run(
+            ["bash", "-eo", "pipefail"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert shell.returncode == 0, shell.stderr
+        assert re.search(r"^HTTP/\S+ 409\b", shell.stdout, re.M)
+        assert "TermVersionConflictException" in shell.stdout
+        lines = shell.stdout.splitlines()
+        assert (
+            "Value of an order before discounts, in the order currency."
+            in lines
+        )
+        assert '["dw.s.metrics","volume"]' in lines
+        assert "Order amount\tSYNONYM" in lines
+        assert "amount" in lines
+        assert lines[-2:] == ["true", "true"]
+    else:
+        examples = doctest.DocTestParser().get_doctest(
+            script, {}, "Business glossary", str(guide), 0
+        )
+        result = doctest.DocTestRunner().run(examples)
+        assert result.attempted and result.failed == 0

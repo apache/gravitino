@@ -55,7 +55,7 @@ def test_mcp_multi_batch_domain_followup_and_reverse(mcp_url, lake):
                 ) == sorted((LEAF, "RetailAlt"))
                 (match,) = result["results"][1]["matches"]
                 assert (match["term"], match["matched_by"]) == (LEAF, "NAME")
-                assert sorted(match["domains"]) == ["Retail", "Sales"]
+                assert match["domains"] == ["Retail"]
                 assert sorted(match["broader"]) == ["Left", "Right"] and match[
                     "related"
                 ] == ["LivePeer"]

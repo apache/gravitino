@@ -20,6 +20,7 @@ package org.apache.gravitino.semantic;
 
 import com.google.common.base.Preconditions;
 import java.util.Objects;
+import java.util.Optional;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.annotation.Evolving;
@@ -38,7 +39,19 @@ public interface SemanticModelChange {
    * @return The rename change.
    */
   static SemanticModelChange rename(String newName) {
-    return new RenameSemanticModel(newName);
+    return new RenameSemanticModel(newName, null);
+  }
+
+  /**
+   * Creates a change that renames a Semantic Model and optionally moves it to another schema in the
+   * same catalog.
+   *
+   * @param newName The new Semantic Model name.
+   * @param newSchemaName The target schema name, or {@code null} to keep the current schema.
+   * @return The rename change.
+   */
+  static SemanticModelChange rename(String newName, @Nullable String newSchemaName) {
+    return new RenameSemanticModel(newName, newSchemaName);
   }
 
   /**
@@ -91,11 +104,16 @@ public interface SemanticModelChange {
   /** A change that renames a Semantic Model. */
   final class RenameSemanticModel implements SemanticModelChange {
     private final String newName;
+    private final Optional<String> newSchemaName;
 
-    private RenameSemanticModel(String newName) {
+    private RenameSemanticModel(String newName, @Nullable String newSchemaName) {
       Preconditions.checkArgument(
           StringUtils.isNotBlank(newName), "New name must not be null or blank");
+      Preconditions.checkArgument(
+          newSchemaName == null || StringUtils.isNotBlank(newSchemaName),
+          "New schema name must not be blank");
       this.newName = newName;
+      this.newSchemaName = Optional.ofNullable(newSchemaName);
     }
 
     /**
@@ -105,6 +123,15 @@ public interface SemanticModelChange {
      */
     public String getNewName() {
       return newName;
+    }
+
+    /**
+     * Returns the target schema name, if the rename moves the Semantic Model to another schema.
+     *
+     * @return The target schema name, or empty to keep the current schema.
+     */
+    public Optional<String> getNewSchemaName() {
+      return newSchemaName;
     }
 
     /** {@inheritDoc} */
@@ -117,19 +144,23 @@ public interface SemanticModelChange {
         return false;
       }
       RenameSemanticModel that = (RenameSemanticModel) obj;
-      return newName.equals(that.newName);
+      return newName.equals(that.newName) && newSchemaName.equals(that.newSchemaName);
     }
 
     /** {@inheritDoc} */
     @Override
     public int hashCode() {
-      return Objects.hash(newName);
+      return Objects.hash(newName, newSchemaName);
     }
 
     /** {@inheritDoc} */
     @Override
     public String toString() {
-      return "RenameSemanticModel{newName='" + newName + "'}";
+      return "RenameSemanticModel{newName='"
+          + newName
+          + "'"
+          + newSchemaName.map(schema -> ", newSchemaName='" + schema + "'").orElse("")
+          + "}";
     }
   }
 

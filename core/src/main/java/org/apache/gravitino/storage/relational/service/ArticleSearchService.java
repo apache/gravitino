@@ -50,6 +50,29 @@ public final class ArticleSearchService {
       List<Binding> targets,
       boolean allDrafts,
       ArticleOwnerIds ownerIds) {
+    return search(
+        lake,
+        filter,
+        domains,
+        targets,
+        allDrafts,
+        ownerIds,
+        filter.limit() + 1,
+        filter.offset(),
+        null);
+  }
+
+  /** Reads a bounded window of matching candidates for domain-scoped authorization. */
+  public static List<KnowledgeBaseArticlePO> search(
+      long lake,
+      ArticleListFilter filter,
+      @Nullable Set<Long> domains,
+      List<Binding> targets,
+      boolean allDrafts,
+      ArticleOwnerIds ownerIds,
+      int limit,
+      int offset,
+      @Nullable KnowledgeBaseArticlePO cursor) {
     if (domains != null && domains.isEmpty()) {
       return List.of();
     }
@@ -64,6 +87,16 @@ public final class ArticleSearchService {
         KnowledgeBaseArticleMapper.class,
         mapper ->
             mapper.search(
-                lake, filter, domains, targets, allDrafts, ownerIds, pattern, nulPatternParts));
+                lake,
+                filter,
+                domains,
+                targets,
+                allDrafts,
+                ownerIds,
+                pattern,
+                nulPatternParts,
+                limit,
+                offset,
+                cursor));
   }
 }

@@ -239,7 +239,17 @@ class SemanticModelCatalogOperations(SemanticModelCatalog):
             json=updates_request,
             error_handler=SEMANTIC_MODEL_ERROR_HANDLER,
         )
-        return self._to_semantic_model(resp, full_namespace)
+        # A rename that moves the model returns it under the target schema.
+        target_schema = None
+        for change in changes:
+            if isinstance(change, RenameSemanticModel) and change.new_schema_name():
+                target_schema = change.new_schema_name()
+        result_namespace = (
+            Namespace.of(full_namespace.level(0), full_namespace.level(1), target_schema)
+            if target_schema is not None
+            else full_namespace
+        )
+        return self._to_semantic_model(resp, result_namespace)
 
     def drop_semantic_model(self, identifier: NameIdentifier) -> bool:
         self._check_semantic_model_name_identifier(identifier)
@@ -290,7 +300,8 @@ class SemanticModelCatalogOperations(SemanticModelCatalog):
     ) -> SemanticModelUpdateRequestBase:
         if isinstance(change, RenameSemanticModel):
             return SemanticModelUpdateRequest.RenameSemanticModelRequest(
-                _new_name=change.new_name()
+                _new_name=change.new_name(),
+                _new_schema_name=change.new_schema_name(),
             )
 
         if isinstance(change, UpdateComment):

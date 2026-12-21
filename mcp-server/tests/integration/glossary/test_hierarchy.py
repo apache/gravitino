@@ -91,6 +91,7 @@ def test_cross_cut_related_conflict_rolls_back_mixed_changes(
         a,
         edit("setProperty", property="marker", value="bad"),
         edit("addSynonym", synonym="ghost" + suffix),
+        edit("removeDomain", domain="Retail"),
         edit("addDomain", domain="Finance"),
         edit("rename", newName="FailedRename" + suffix),
         edit("addBroader", broader=b),
@@ -109,7 +110,10 @@ def test_cross_cut_related_conflict_rolls_back_mixed_changes(
     assert names(lake.hierarchy(x, "BROADER", node=1)) == [a]
     lake.alter(x, edit("removeRelated", related=y))
     lake.alter(
-        a, edit("addBroader", broader=b), edit("addDomain", domain="Finance")
+        a,
+        edit("addBroader", broader=b),
+        edit("removeDomain", domain="Retail"),
+        edit("addDomain", domain="Finance"),
     )
     assert names(lake.hierarchy(x, "BROADER", node=1)) == sorted([a, b, y])
     lake.alter(y, edit("addRelated", related=x), status=400)
@@ -125,9 +129,7 @@ def test_cleanup_multi_parent_domain_and_reverse_bindings(lake):
     )
     for p in (parent, other, peer):
         lake.create(p)
-    lake.create(
-        n, broader=[parent, other], related=[peer], domains=["Sales", "Retail"]
-    )
+    lake.create(n, broader=[parent, other], related=[peer], domains=["Retail"])
     lake.create(child, broader=[n, other], domains=["Retail"])
     target = "column/dw.s.orders.amount"
     lake.call(
@@ -148,7 +150,7 @@ def test_cleanup_multi_parent_domain_and_reverse_bindings(lake):
     reverse = lake.call("GET", "objects/" + target + "/terms", node=1)["names"]
     assert n not in reverse and child in reverse
     lake.create(n)
-    assert lake.term(n, node=1)["domains"] == []
+    assert lake.term(n, node=1)["domains"] == ["General"]
     assert (
         lake.call("GET", "terms/" + segment(n) + "/objects", node=1)["bindings"]
         == []
@@ -196,7 +198,7 @@ def test_seeded_graph_against_independent_reachability_model(lake, seed):
             n,
             broader=edges[n],
             status=statuses[n],
-            domains=["Finance", "Retail"] if i % 3 else ["Wholesale"],
+            domains=["Retail"] if i % 3 else ["Wholesale"],
         )
     for user, filter_status in (
         ("admin", None),
@@ -275,16 +277,18 @@ def test_rejected_proposed_parent_from_invisible_draft(lake):
             ("DOMAIN", "Sales", allow("USE_DOMAIN")),
         ],
     )
-    before = lake.call(
+    lake.call(
         "POST",
         "terms",
         {"name": n, "domains": ["Retail"], "broader": ["Left"]},
         user="graph_writer",
-    )["term"]
+    )
+    before = lake.term(n, node=1, user="graph_writer")
     for kind, key in (("addBroader", "broader"), ("addRelated", "related")):
         body = {
             "updates": [
                 edit("setProperty", property="added", value="no"),
+                edit("removeDomain", domain="Retail"),
                 edit("addDomain", domain="Sales"),
                 edit(kind, **{key: "DraftPeer"}),
             ]
@@ -313,9 +317,7 @@ def test_status_filtered_subgraph_after_parent_changes_state(lake, status):
         (barrier, [other], "APPROVED"),
         (leaf, [via, barrier], status),
     ]:
-        lake.create(
-            n, broader=parents, status=current, domains=["Retail", "Finance"]
-        )
+        lake.create(n, broader=parents, status=current, domains=["Retail"])
     lake.call(
         "POST",
         "objects/column/dw.s.orders.amount/terms",

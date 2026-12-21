@@ -42,7 +42,6 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Function;
-import java.util.function.LongConsumer;
 import java.util.function.LongFunction;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
@@ -55,6 +54,7 @@ import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.ArticleRevisionConflictException;
 import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
@@ -138,6 +138,21 @@ public final class KnowledgeBaseArticleMetaService {
      */
     void onChange(
         @Nullable KnowledgeBaseArticleEntity before, @Nullable KnowledgeBaseArticleEntity after);
+
+    /**
+     * Reports an effective change, including whether it wrote new body content. The snapshots
+     * remain metadata-only.
+     *
+     * @param before the previous Article, or null on creation
+     * @param after the resulting Article, or null on deletion
+     * @param bodyChanged whether a new body was persisted
+     */
+    default void onChange(
+        @Nullable KnowledgeBaseArticleEntity before,
+        @Nullable KnowledgeBaseArticleEntity after,
+        boolean bodyChanged) {
+      onChange(before, after);
+    }
   }
 
   /** Stable identity and revision decoded from an editing token by the caller. */
@@ -420,10 +435,11 @@ public final class KnowledgeBaseArticleMetaService {
       return write(
           mapper -> {
             long metalakeId = lockParent.getAsLong();
-            KnowledgeBaseArticleEntity entity = prepare.get();
+            KnowledgeBaseArticleEntity input = prepare.get();
             Preconditions.checkArgument(
-                ident.equals(entity.nameIdentifier()), "Expected Article %s", ident);
-            KnowledgeBaseArticleEntity before = overwrite ? observe(ident) : null;
+                ident.equals(input.nameIdentifier()), "Expected Article %s", ident);
+            KnowledgeBaseArticleEntity before = overwrite ? observe(ident, true) : null;
+            KnowledgeBaseArticleEntity entity = governingDomain(metalakeId, before, input);
             InsertConflict conflict = insertConflict.get();
             if (conflict != null
                 && (conflict.metalakeId() != metalakeId
@@ -462,7 +478,7 @@ public final class KnowledgeBaseArticleMetaService {
             }
             addBindings(mapper, row, initial.bindings());
             changeMemberships(row, Set.of(), initial.domainIds());
-            hook.onChange(null, initial);
+            hook.onChange(null, initial, true);
             return new ScopedArticle(metalakeId, project.apply(initial));
           });
     } catch (RuntimeException e) {
@@ -531,7 +547,7 @@ public final class KnowledgeBaseArticleMetaService {
           } catch (NoSuchEntityException missing) {
             throw onMissingTarget.apply(missing);
           }
-          KnowledgeBaseArticleEntity before = observe(ident);
+          KnowledgeBaseArticleEntity before = observe(ident, true);
           if (before == null) {
             throw onMissingTarget.apply(missing(ident));
           }
@@ -544,7 +560,8 @@ public final class KnowledgeBaseArticleMetaService {
             // Reject a stale token under lock before evaluating the transformation.
             lockForChange(mapper, metalakeId, before, before.domainIds(), expected);
           }
-          KnowledgeBaseArticleEntity proposed = updater.apply(before);
+          KnowledgeBaseArticleEntity proposed =
+              governingDomain(metalakeId, before, updater.apply(before));
           KnowledgeBaseArticlePO row =
               lockForChange(mapper, metalakeId, before, proposed.domainIds(), expected);
           return new ScopedArticle(metalakeId, replace(mapper, row, before, proposed, hook));
@@ -622,7 +639,7 @@ public final class KnowledgeBaseArticleMetaService {
             }
             before = materialize(ident.namespace(), row, mapper, domainIds(row));
           } else {
-            before = observe(ident);
+            before = observe(ident, true);
             if (before == null) {
               throw onMissingTarget.apply(missing(ident));
             }
@@ -663,39 +680,6 @@ public final class KnowledgeBaseArticleMetaService {
               throw new NoSuchTermException("Requested Term does not exist");
             }
           }
-        });
-  }
-
-  /** Locks and checks the Domain before looking up the member, including on an absent member. */
-  public void detachDomain(
-      NameIdentifier ident,
-      long domainId,
-      LongConsumer lockDomain,
-      Function<KnowledgeBaseArticleEntity, AuditInfo> modifiedAudit,
-      TransactionHook hook) {
-    write(
-        mapper -> {
-          long lake = lockMetalake(ident.namespace());
-          lockDomain.accept(lake);
-          KnowledgeBaseArticlePO row =
-              mapper.lock(lake, KnowledgeBaseArticle.normalizeName(ident.name()));
-          if (row == null) {
-            return null;
-          }
-          Set<Long> domains = domainIds(row);
-          if (!domains.contains(domainId)) {
-            return null;
-          }
-          KnowledgeBaseArticleEntity before = materialize(ident.namespace(), row, mapper, domains);
-          Set<Long> remaining = new HashSet<>(domains);
-          remaining.remove(domainId);
-          KnowledgeBaseArticleEntity after =
-              before.toBuilder()
-                  .withDomainIds(remaining)
-                  .withAuditInfo(modifiedAudit.apply(before))
-                  .build();
-          replace(mapper, row, before, after, hook);
-          return null;
         });
   }
 
@@ -802,16 +786,23 @@ public final class KnowledgeBaseArticleMetaService {
             }
             throw e;
           }
-          KnowledgeBaseArticleEntity old = observe(ident);
-          if (old == null) {
+          KnowledgeBaseArticleEntity observed = observe(ident, false);
+          if (observed == null) {
             return Optional.empty();
           }
-          Long firstId = targetId.compareAndExchange(null, old.id());
-          if (firstId != null && !firstId.equals(old.id())) {
+          Long firstId = targetId.compareAndExchange(null, observed.id());
+          if (firstId != null && !firstId.equals(observed.id())) {
             return Optional.empty();
           }
-          KnowledgeBaseArticlePO row = lockObservedArticle(mapper, metalakeId, old, Set.of(), null);
-          if (row == null || !canDelete.test(old)) {
+          KnowledgeBaseArticlePO row =
+              lockObservedArticle(mapper, metalakeId, observed, Set.of(), null);
+          if (row == null) {
+            return Optional.empty();
+          }
+          // Cleanup can retire bindings without changing the Article revision.
+          KnowledgeBaseArticleEntity old =
+              observed.toBuilder().withBindings(mapper.lockBindings(row.getArticleId())).build();
+          if (!canDelete.test(old)) {
             return Optional.empty();
           }
           hook.beforeChange(old, null);
@@ -821,7 +812,7 @@ public final class KnowledgeBaseArticleMetaService {
           }
           mapper.deleteBindings(row.getArticleId(), now);
           changeMemberships(row, old.domainIds(), Set.of());
-          hook.onChange(old, null);
+          hook.onChange(old, null, false);
           return Optional.of(old);
         });
   }
@@ -1016,9 +1007,10 @@ public final class KnowledgeBaseArticleMetaService {
   }
 
   @Nullable
-  private KnowledgeBaseArticleEntity observe(NameIdentifier ident) {
+  private KnowledgeBaseArticleEntity observe(NameIdentifier ident, boolean includeBindings) {
     ScopedArticle current =
-        joinedArticle(ident.namespace(), KnowledgeBaseArticle.normalizeName(ident.name()), true);
+        joinedArticle(
+            ident.namespace(), KnowledgeBaseArticle.normalizeName(ident.name()), includeBindings);
     return current == null ? null : current.article();
   }
 
@@ -1155,6 +1147,9 @@ public final class KnowledgeBaseArticleMetaService {
         before.id().equals(proposed.id())
             && before.nameIdentifier().equals(proposed.nameIdentifier()),
         "An Article edit must retain its ID, name and metalake");
+    Preconditions.checkArgument(
+        before.domainIds().equals(proposed.domainIds()) || proposed.domainIds().size() == 1,
+        "An Article membership change must select exactly one governing domain");
     proposed.validateTextForWrite(before);
     ArticleBody body = proposed.bodyUpdate();
     boolean bodyChanged =
@@ -1188,8 +1183,22 @@ public final class KnowledgeBaseArticleMetaService {
     }
     addBindings(mapper, next, Sets.difference(after.bindings(), before.bindings()));
     changeMemberships(next, before.domainIds(), after.domainIds());
-    hook.onChange(before, after);
+    hook.onChange(before, after, bodyChanged);
     return after;
+  }
+
+  private KnowledgeBaseArticleEntity governingDomain(
+      long lake, @Nullable KnowledgeBaseArticleEntity before, KnowledgeBaseArticleEntity proposed) {
+    if (before != null
+        && !before.domainIds().isEmpty()
+        && before.domainIds().equals(proposed.domainIds())) return proposed;
+    Preconditions.checkArgument(
+        proposed.domainIds().size() <= 1, "An Article can have only one governing domain");
+    if (!proposed.domainIds().isEmpty()) return proposed;
+    DomainPO general = GlossaryTermDomainService.getInstance().findDomain(lake, Domain.GENERAL);
+    Preconditions.checkState(
+        general != null, "Missing built-in General domain; complete the metastore upgrade");
+    return proposed.toBuilder().withDomainIds(Set.of(general.domainId())).build();
   }
 
   private Set<Long> domainIds(KnowledgeBaseArticlePO row) {

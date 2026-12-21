@@ -68,6 +68,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
         catalogFactory.gravitinoCatalogProvider(),
         gravitinoProperties);
   }
+
   /**
    * Removes the specified catalog.
    *

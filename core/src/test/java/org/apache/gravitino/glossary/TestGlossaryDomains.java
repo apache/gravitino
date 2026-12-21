@@ -41,6 +41,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -101,6 +102,8 @@ import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper
 import org.apache.gravitino.storage.relational.po.GlossaryTermPO;
 import org.apache.gravitino.storage.relational.service.GlossaryDomainFixtures;
 import org.apache.gravitino.storage.relational.service.GlossaryInvariants;
+import org.apache.gravitino.storage.relational.service.GlossaryTermDomainService;
+import org.apache.gravitino.storage.relational.service.GlossaryTermRevisions;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
@@ -211,7 +214,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
     user("salesAuthor", "salesCreate", "useSales", "useFinance");
     user("financeSteward", "financeManage", "useFinance", "useSales");
-    create("Both", "Retail", "Finance");
+    legacyTerm("Both", "Retail", "Finance");
     create("Unassigned");
     as(
         "salesAuthor",
@@ -235,9 +238,14 @@ class TestGlossaryDomains extends TestJDBCBackend {
                       LAKE, own.name(), TermChange.setStatus(GlossaryTerm.Status.APPROVED)));
           assertThrows(
               ForbiddenException.class,
-              () -> manager.alterTerm(LAKE, own.name(), TermChange.addDomain("Finance")));
+              () ->
+                  manager.alterTerm(
+                      LAKE,
+                      own.name(),
+                      TermChange.removeDomain("Retail"),
+                      TermChange.addDomain("Finance")));
           assertThrows(
-              ForbiddenException.class,
+              IllegalArgumentException.class,
               () ->
                   manager.createTerm(
                       LAKE, TermSpec.builder("Mixed").withDomains("Retail", "Finance").build()));
@@ -267,11 +275,621 @@ class TestGlossaryDomains extends TestJDBCBackend {
           assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "Child term"));
           assertThrows(
               ForbiddenException.class,
-              () -> manager.alterTerm(LAKE, "Both", TermChange.removeDomain("Retail")));
-          manager.alterTerm(LAKE, "Both", TermChange.removeDomain("Finance"));
-          assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "Both"));
+              () -> manager.alterTerm(LAKE, "Both", TermChange.removeDomain("Finance")));
+          manager.alterTerm(LAKE, "Both", TermChange.removeDomain("Retail"));
+          assertArrayEquals(new String[] {"Finance"}, manager.getTerm(LAKE, "Both").domains());
           return null;
         });
+  }
+
+  @TestTemplate
+  void testDraftMoveChecksFinalGoverningDomain() throws Exception {
+    domainRole("financeCreate", "Finance", Privileges.CreateDefinition.allow());
+    domainRole("salesCreate", "Sales", Privileges.CreateDefinition.allow());
+    user("alice", "financeCreate", "useFinance", "useSales");
+    GlossaryTermEntity draft =
+        as(
+            "alice",
+            () ->
+                manager.createTerm(
+                    LAKE,
+                    TermSpec.builder("Net revenue")
+                        .withDomains("Finance")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
+                        .build()));
+    as(
+        "alice",
+        () -> {
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> manager.alterTerm(LAKE, draft.name(), TermChange.addDomain("Sales")));
+          assertThrows(
+              ForbiddenException.class,
+              () -> manager.alterTerm(LAKE, draft.name(), TermChange.removeDomain("Finance")));
+          assertThrows(
+              ForbiddenException.class,
+              () ->
+                  manager.alterTerm(
+                      LAKE,
+                      draft.name(),
+                      TermChange.removeDomain("Finance"),
+                      TermChange.addDomain("Sales")));
+          assertEquals(draft.revisionToken(), manager.getTerm(LAKE, draft.name()).revisionToken());
+          return null;
+        });
+    user("bothAuthor", "financeCreate", "salesCreate", "useSales", "useFinance");
+    as("lakeOwner", () -> transfer(draft, "bothAuthor"));
+    as(
+        "bothAuthor",
+        () ->
+            manager.alterTerm(
+                LAKE,
+                draft.name(),
+                TermChange.addDomain("Sales"),
+                TermChange.removeDomain("Finance")));
+    assertArrayEquals(
+        new String[] {"Sales"},
+        as("lakeOwner", () -> manager.getTerm(LAKE, draft.name())).domains());
+  }
+
+  @TestTemplate
+  void testGeneralAuthorNeedsNoMetalakeGrant() throws Exception {
+    domainRole("generalCreate", Domain.GENERAL, Privileges.CreateDefinition.allow());
+    domainRole("useGeneral", Domain.GENERAL);
+    user("generalAuthor", "generalCreate", "useGeneral");
+    GlossaryTermEntity term =
+        as(
+            "generalAuthor",
+            () ->
+                manager.createTerm(
+                    LAKE,
+                    TermSpec.builder("Company standard")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
+                        .build()));
+    assertArrayEquals(new String[] {Domain.GENERAL}, term.domains());
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "generalAuthor",
+                () ->
+                    manager.createTerm(
+                        LAKE,
+                        TermSpec.builder("Finance standard").withDomains("Finance").build())));
+  }
+
+  @TestTemplate
+  void testPublicationRequiresReadAccessOnlyToChangedRelationEndpoints() throws Exception {
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "salesManage", "useSales");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity root = create("Root", "Sales");
+    create("Part", "Finance");
+    create("Peer", "Finance");
+    as(
+        "lakeOwner",
+        () ->
+            manager.alterTerm(
+                LAKE,
+                root.name(),
+                TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+                TermChange.addContains("Part"),
+                TermChange.setReplacement("Part"),
+                TermChange.addBroader("Part"),
+                TermChange.addRelated("Peer")));
+
+    long edit =
+        as(
+                "lakeOwner",
+                () ->
+                    gated.alterTerm(
+                        LAKE, root.name(), TermChange.updateDefinition("New definition")))
+            .publication()
+            .revisionId();
+    as("salesSteward", () -> gated.publishCandidate(LAKE, root.id(), edit));
+    assertEquals(
+        "New definition", as("lakeOwner", () -> manager.getTerm(LAKE, root.name())).definition());
+
+    record Removal(GlossaryManager.Direction direction, String target, TermChange change) {}
+    for (Removal removal :
+        List.of(
+            new Removal(
+                GlossaryManager.Direction.CONTAINS, "Part", TermChange.removeContains("Part")),
+            new Removal(
+                GlossaryManager.Direction.REPLACED_BY, "Part", TermChange.clearReplacement("Part")),
+            new Removal(
+                GlossaryManager.Direction.BROADER, "Part", TermChange.removeBroader("Part")),
+            new Removal(
+                GlossaryManager.Direction.RELATED, "Peer", TermChange.removeRelated("Peer")))) {
+      String liveToken = as("lakeOwner", () -> manager.getTerm(LAKE, root.name())).revisionToken();
+      long version =
+          as("lakeOwner", () -> gated.alterTerm(LAKE, root.name(), removal.change()))
+              .publication()
+              .revisionId();
+      assertThrows(
+          NoSuchTermException.class,
+          () -> as("salesSteward", () -> gated.publishCandidate(LAKE, root.id(), version)));
+      assertEquals(
+          liveToken, as("lakeOwner", () -> manager.getTerm(LAKE, root.name())).revisionToken());
+      assertEquals(
+          TermPublication.State.SUBMITTED,
+          as("lakeOwner", () -> gated.getTermRevision(LAKE, root.id(), version))
+              .term()
+              .publication()
+              .state());
+      assertEquals(
+          List.of(removal.target()),
+          names(
+              as(
+                  "lakeOwner",
+                  () ->
+                      manager.listRelations(LAKE, root.name(), removal.direction(), false, null))));
+
+      as("lakeOwner", () -> gated.publishCandidate(LAKE, root.id(), version));
+      assertTrue(
+          as(
+                  "lakeOwner",
+                  () -> manager.listRelations(LAKE, root.name(), removal.direction(), false, null))
+              .isEmpty());
+    }
+  }
+
+  @TestTemplate
+  void testReplacementEndpointsAreReadInOneBatch() throws Exception {
+    create("Old");
+    long previous = create("Previous").id();
+    long intermediate = create("Intermediate").id();
+    long successor = create("Successor").id();
+    as(
+        "lakeOwner",
+        () ->
+            manager.alterTerm(
+                LAKE,
+                "Old",
+                TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+                TermChange.setReplacement("Previous")));
+    Set<Long> endpoints = Set.of(previous, intermediate, successor);
+    List<Set<Long>> batches = new ArrayList<>();
+    try (MockedStatic<SqlSessions> ignored =
+        observeMapper(
+            GlossaryTermMetaMapper.class,
+            call -> {
+              if (call.getMethod().getName().equals("selectTermSnapshotsByIds")) {
+                Set<Long> batch = Set.copyOf(call.<List<Long>>getArgument(2));
+                if (!Collections.disjoint(batch, endpoints)) batches.add(batch);
+              }
+            })) {
+      as(
+          "lakeOwner",
+          () ->
+              manager.alterTerm(
+                  LAKE,
+                  "Old",
+                  TermChange.setReplacement("Intermediate"),
+                  TermChange.setReplacement("Successor")));
+    }
+    assertEquals(List.of(endpoints), batches);
+    assertEquals(
+        "Successor",
+        as("lakeOwner", () -> new GlossaryTermViews(manager).getTerm(LAKE, "Old", null))
+            .getReplacedBy());
+  }
+
+  @TestTemplate
+  void testReviewedMoveUsesOnlyDestinationForDecision() throws Exception {
+    domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("financeSteward", "financeManage", "useFinance", "useSales");
+    user("salesSteward", "salesManage", "useSales");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity term = create("Net revenue", "Finance");
+    GlossaryTermEntity moved =
+        as(
+            "financeSteward",
+            () ->
+                gated.alterTerm(
+                    LAKE,
+                    term.name(),
+                    TermChange.removeDomain("Finance"),
+                    TermChange.addDomain("Sales")));
+    long version = moved.publication().revisionId();
+    assertEquals(
+        List.of(version), as("salesSteward", () -> gated.listTermRevisions(LAKE, term.id())));
+    assertEquals(
+        version,
+        as("salesSteward", () -> gated.getTermRevision(LAKE, term.id(), version))
+            .term()
+            .publication()
+            .revisionId());
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("salesSteward", () -> gated.getTermRevision(LAKE, term.id(), 1)));
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("financeSteward", () -> gated.publishCandidate(LAKE, term.id(), version)));
+    assertArrayEquals(
+        new String[] {"Finance"},
+        as("lakeOwner", () -> manager.getTerm(LAKE, term.name())).domains());
+    as("salesSteward", () -> gated.publishCandidate(LAKE, term.id(), version));
+    assertArrayEquals(
+        new String[] {"Sales"},
+        as("salesSteward", () -> manager.getTerm(LAKE, term.name())).domains());
+    long cleared =
+        as(
+                "salesSteward",
+                () -> gated.alterTerm(LAKE, term.name(), TermChange.removeDomain("Sales")))
+            .publication()
+            .revisionId();
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("salesSteward", () -> gated.rejectCandidate(LAKE, term.id(), cleared)));
+    domainRole("generalManage", Domain.GENERAL, Privileges.ManageDefinitions.allow());
+    user("generalSteward", "generalManage");
+    as("generalSteward", () -> gated.publishCandidate(LAKE, term.id(), cleared));
+    assertArrayEquals(
+        new String[] {Domain.GENERAL},
+        as("lakeOwner", () -> manager.getTerm(LAKE, term.name())).domains());
+  }
+
+  @TestTemplate
+  void testSourceStewardCanRejectMoveAfterDestinationIsDeleted() throws Exception {
+    GlossaryDomainFixtures.insertDomain(LAKE, "Staging", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
+    domainRole("financeView", "Finance", Privileges.ViewDefinition.allow());
+    domainRole("useStaging", "Staging");
+    user("financeSteward", "financeManage", "useFinance", "useStaging");
+    user("financeViewer", "financeView", "useFinance");
+    GlossaryTermEntity term = create("Gross margin", "Finance");
+    GlossaryManager gated = approvalManager();
+    long version =
+        as(
+                "financeSteward",
+                () ->
+                    gated.alterTerm(
+                        LAKE,
+                        term.name(),
+                        TermChange.removeDomain("Finance"),
+                        TermChange.addDomain("Staging")))
+            .publication()
+            .revisionId();
+    env.internalDomainDispatcher().unpublishDomain(LAKE, "Staging");
+    assertTrue(env.internalDomainDispatcher().deleteDomain(LAKE, "Staging"));
+    assertThrows(
+        NoSuchDomainException.class,
+        () -> as("lakeOwner", () -> gated.publishCandidate(LAKE, term.id(), version)));
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("financeViewer", () -> gated.rejectCandidate(LAKE, term.id(), version)));
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("financeViewer", () -> gated.returnCandidateToDraft(LAKE, term.id(), version)));
+    TermPublication rejected =
+        as("financeSteward", () -> gated.rejectCandidate(LAKE, term.id(), version));
+    assertEquals(TermPublication.State.REJECTED, rejected.state());
+    assertArrayEquals(
+        new String[] {"Finance"},
+        as("lakeOwner", () -> manager.getTerm(LAKE, term.name())).domains());
+  }
+
+  @TestTemplate
+  void testDestinationStewardCannotReadPublishedHistoryOfHiddenDraft() throws Exception {
+    domainRole("financeView", "Finance", Privileges.ViewDefinition.allow());
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    user("salesSteward", "financeView", "salesManage", "useSales");
+    GlossaryTermEntity original = create("Regional rate", "Finance");
+    as(
+        "lakeOwner",
+        () ->
+            manager.alterTerm(
+                LAKE, original.name(), TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
+    GlossaryManager gated = approvalManager();
+    long candidate =
+        as(
+                "lakeOwner",
+                () ->
+                    gated.alterTerm(
+                        LAKE,
+                        original.name(),
+                        TermChange.removeDomain("Finance"),
+                        TermChange.addDomain("Sales")))
+            .publication()
+            .revisionId();
+    as(
+        "salesSteward",
+        () -> {
+          assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, original.name()));
+          assertEquals(List.of(candidate), gated.listTermRevisions(LAKE, original.id()));
+          assertTrue(gated.listTermRevisions(LAKE, original.id(), candidate, 1).isEmpty());
+          assertEquals(
+              candidate,
+              gated
+                  .getTermRevision(LAKE, original.id(), candidate)
+                  .term()
+                  .publication()
+                  .revisionId());
+          assertThrows(
+              NoSuchTermException.class,
+              () ->
+                  gated.getTermRevision(LAKE, original.id(), original.publication().revisionId()));
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testDestinationReviewerCannotRewriteProposalAfterSourceMoves() throws Exception {
+    GlossaryDomainFixtures.insertDomain(
+        LAKE, "Operations", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    domainRole("salesManage", "Sales", Privileges.ManageDefinitions.allow());
+    domainRole("opsManage", "Operations", Privileges.ManageDefinitions.allow());
+    domainRole("useOps", "Operations");
+    user("editor", "salesManage", "opsManage", "useSales", "useOps");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity original = create("Revenue", "Retail");
+    GlossaryTermEntity candidate =
+        as(
+            "editor",
+            () ->
+                gated.alterTerm(
+                    LAKE,
+                    original.name(),
+                    TermChange.removeDomain("Retail"),
+                    TermChange.addDomain("Operations"),
+                    TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          NoSuchTermException.class,
+          () ->
+              as(
+                  "editor",
+                  () ->
+                      gated.alterTerm(
+                          LAKE,
+                          original.name(),
+                          candidate.revisionToken(),
+                          TermChange.updateDefinition("changed"))));
+    }
+    GlossaryTermEntity saved =
+        as(
+                "lakeOwner",
+                () ->
+                    gated.getTermRevision(
+                        LAKE, original.id(), candidate.publication().revisionId()))
+            .term();
+    assertEquals(candidate.definition(), saved.definition());
+    assertEquals(candidate.revisionToken(), saved.revisionToken());
+  }
+
+  @TestTemplate
+  void testSavedDraftMoveUsesCurrentDestinationGrantWhenSubmitted() throws Exception {
+    domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
+    domainRole("salesCreate", "Sales", Privileges.CreateDefinition.allow());
+    user("editor", "financeManage", "salesCreate", "useFinance", "useSales");
+    GlossaryDomainFixtures.insertDomain(LAKE, "Other", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    GlossaryTermEntity original =
+        as(
+            "lakeOwner",
+            () ->
+                manager.createTerm(
+                    LAKE,
+                    TermSpec.builder("Regional draft")
+                        .withDomains("Finance")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
+                        .build()));
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity candidate =
+        as(
+            "editor",
+            () ->
+                gated.alterTerm(
+                    LAKE,
+                    original.name(),
+                    TermChange.removeDomain("Finance"),
+                    TermChange.addDomain("Retail"),
+                    TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
+    env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Other");
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "editor",
+                () ->
+                    gated.submitDraft(LAKE, original.id(), candidate.publication().revisionId())));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "editor",
+                () ->
+                    gated.alterTerm(
+                        LAKE,
+                        original.name(),
+                        candidate.revisionToken(),
+                        TermChange.updateDefinition("changed"))));
+    assertEquals(
+        TermPublication.State.DRAFT,
+        as(
+                "lakeOwner",
+                () ->
+                    gated.getTermRevision(
+                        LAKE, original.id(), candidate.publication().revisionId()))
+            .term()
+            .publication()
+            .state());
+    assertEquals(
+        original.revisionToken(),
+        as("lakeOwner", () -> manager.getTerm(LAKE, original.name())).revisionToken());
+  }
+
+  @TestTemplate
+  void testChoosingRetainedLegacyDomainRequiresVisibility() throws Exception {
+    domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
+    domainRole("salesCreate", "Sales", Privileges.CreateDefinition.allow());
+    user("editor", "financeManage", "salesCreate", "useFinance");
+    GlossaryTermEntity term = legacyTerm("Legacy", "Finance", "Sales");
+    GlossaryManager gated = approvalManager();
+    as(
+        "editor",
+        () -> {
+          for (GlossaryManager service : List.of(manager, gated)) {
+            ForbiddenException failure =
+                assertThrows(
+                    ForbiddenException.class,
+                    () -> service.alterTerm(LAKE, term.name(), TermChange.removeDomain("Finance")));
+            assertFalse(failure.getMessage().contains("Sales"));
+          }
+          GlossaryTermEntity proposed =
+              gated.alterTerm(
+                  LAKE,
+                  term.name(),
+                  TermChange.updateDefinition("revised"),
+                  TermChange.setStatus(GlossaryTerm.Status.DRAFT));
+          assertThrows(
+              ForbiddenException.class,
+              () ->
+                  gated.alterTerm(
+                      LAKE,
+                      term.name(),
+                      proposed.revisionToken(),
+                      TermChange.removeDomain("Finance")));
+          return null;
+        });
+    assertArrayEquals(
+        new String[] {"Finance", "Sales"},
+        as("lakeOwner", () -> manager.getTerm(LAKE, term.name())).domains());
+  }
+
+  @TestTemplate
+  void testSavedApprovedMoveRechecksDestinationVisibilityAndIdentity() throws Exception {
+    GlossaryDomainFixtures.insertDomain(
+        LAKE, "Destination", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    domainRole("useDestination", "Destination");
+    domainRole("financeManage", "Finance", Privileges.ManageDefinitions.allow());
+    user("editor", "financeManage", "useFinance", "useDestination");
+    GlossaryTermEntity term = create("Regional rate", "Finance");
+    GlossaryManager gated = approvalManager();
+    GlossaryTermEntity draft =
+        as(
+            "editor",
+            () ->
+                gated.alterTerm(
+                    LAKE,
+                    term.name(),
+                    TermChange.removeDomain("Finance"),
+                    TermChange.addDomain("Destination"),
+                    TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
+    env.internalDomainDispatcher().unpublishDomain(LAKE, "Destination");
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "editor",
+                () -> gated.submitDraft(LAKE, term.id(), draft.publication().revisionId())));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "editor",
+                () ->
+                    gated.alterTerm(
+                        LAKE,
+                        term.name(),
+                        draft.revisionToken(),
+                        TermChange.updateDefinition("changed"))));
+    env.internalDomainDispatcher().publishDomain(LAKE, "Destination");
+    long submitted =
+        as("editor", () -> gated.submitDraft(LAKE, term.id(), draft.publication().revisionId()))
+            .revisionId();
+    env.internalDomainDispatcher().unpublishDomain(LAKE, "Destination");
+    assertTrue(env.internalDomainDispatcher().deleteDomain(LAKE, "Destination"));
+    assertThrows(
+        NoSuchDomainException.class,
+        () -> as("admin", () -> gated.publishCandidate(LAKE, term.id(), submitted)));
+    TermPublication rejected = as("admin", () -> gated.rejectCandidate(LAKE, term.id(), submitted));
+    assertEquals(TermPublication.State.REJECTED, rejected.state());
+    assertArrayEquals(
+        new String[] {"Finance"},
+        as("lakeOwner", () -> manager.getTerm(LAKE, term.name())).domains());
+  }
+
+  @TestTemplate
+  void testLegacyClearRetainsGeneralInPublishedVersion() throws Exception {
+    GlossaryTermEntity term = create("Historical clear", "Finance");
+    GlossaryManager gated = approvalManager();
+    as(
+        "lakeOwner",
+        () -> {
+          long lake = GlossaryManager.resolveMetalakeId(LAKE);
+          SessionUtils.doMultipleWithCommit(
+              () -> {
+                var snapshot =
+                    GlossaryTermRevisions.captureSnapshot(lake, term, Set.of(), Set.of(), Set.of());
+                GlossaryTermRevisions.recordTermRevision(
+                    lake, snapshot, term.version(), TermPublication.State.SUBMITTED, null);
+              });
+          long version = gated.listTermRevisions(LAKE, term.id()).get(0);
+          assertArrayEquals(
+              new String[] {Domain.GENERAL},
+              gated.getTermRevision(LAKE, term.id(), version).term().domains());
+          gated.publishCandidate(LAKE, term.id(), version);
+          assertArrayEquals(
+              new String[] {Domain.GENERAL},
+              gated.getTermRevision(LAKE, term.id(), version).term().domains());
+          assertArrayEquals(
+              new String[] {Domain.GENERAL}, manager.getTerm(LAKE, term.name()).domains());
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testLegacyDraftMoveRequiresOneDestinationBeforeSubmission() throws Exception {
+    GlossaryTermEntity term = create("Historical move", "Finance");
+    GlossaryManager gated = approvalManager();
+    as(
+        "lakeOwner",
+        () -> {
+          long lake = GlossaryManager.resolveMetalakeId(LAKE);
+          Set<Long> selected = Set.of(domainId("Sales"), domainId("Retail"));
+          // Recreate a saved move from an earlier version that allowed two proposed destinations.
+          SessionUtils.doMultipleWithCommit(
+              () -> {
+                GlossaryTermRevisions.Snapshot snapshot =
+                    GlossaryTermRevisions.captureSnapshot(lake, term, selected, Set.of(), Set.of());
+                GlossaryTermRevisions.recordTermRevision(
+                    lake, snapshot, term.version(), TermPublication.State.DRAFT, null);
+              });
+          List<Long> versions = gated.listTermRevisions(LAKE, term.id());
+          long draftId = versions.get(0);
+          String token = gated.getTermRevision(LAKE, term.id(), draftId).term().revisionToken();
+          assertThrows(
+              IllegalArgumentException.class, () -> gated.submitDraft(LAKE, term.id(), draftId));
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  gated.alterTerm(
+                      LAKE, term.name(), token, TermChange.updateDefinition("updated")));
+          assertEquals(versions, gated.listTermRevisions(LAKE, term.id()));
+          GlossaryTermEntity corrected =
+              gated.alterTerm(LAKE, term.name(), token, TermChange.removeDomain("Retail"));
+          gated.publishCandidate(LAKE, term.id(), corrected.publication().revisionId());
+          assertArrayEquals(new String[] {"Sales"}, manager.getTerm(LAKE, term.name()).domains());
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testLegacyTermContentCanBeReviewedBeforeChoosingItsDomain() throws Exception {
+    GlossaryTermEntity term = legacyTerm("Legacy", "Retail", "Finance");
+    GlossaryManager gated = approvalManager();
+    long proposed =
+        as(
+                "lakeOwner",
+                () -> gated.alterTerm(LAKE, term.name(), TermChange.updateDefinition("corrected")))
+            .publication()
+            .revisionId();
+    as("admin", () -> gated.publishCandidate(LAKE, term.id(), proposed));
+    GlossaryTermEntity published = as("lakeOwner", () -> manager.getTerm(LAKE, term.name()));
+    assertEquals("corrected", published.definition());
+    assertArrayEquals(new String[] {"Finance", "Retail"}, published.domains());
   }
 
   @TestTemplate
@@ -354,7 +972,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     user("blocked", "salesManage", "lakeDenyView");
     create("Parent term", "Sales");
     create("Hidden child", "Retail");
-    create("Shared", "Sales", "Finance");
+    legacyTerm("Shared", "Sales", "Finance");
     as(
         "steward",
         () -> {
@@ -382,7 +1000,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
         as(
             "salesSteward",
             () -> gated.alterTerm(LAKE, live.name(), TermChange.updateDefinition("amended")));
-    long version = candidate.publication().versionId();
+    long version = candidate.publication().revisionId();
     assertThrows(
         ForbiddenException.class,
         () -> as("financeSteward", () -> gated.publishCandidate(LAKE, live.id(), version)));
@@ -390,7 +1008,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
     assertThrows(
         NoSuchTermException.class,
-        () -> as("salesSteward", () -> gated.getTermVersion(LAKE, live.id(), 1)));
+        () -> as("salesSteward", () -> gated.getTermRevision(LAKE, live.id(), 1)));
     assertThrows(
         ForbiddenException.class,
         () -> as("salesSteward", () -> gated.rejectCandidate(LAKE, live.id(), version)));
@@ -413,10 +1031,11 @@ class TestGlossaryDomains extends TestJDBCBackend {
             as(
                 "replacementSteward",
                 () ->
-                    gated.publishCandidate(LAKE, pending.id(), pending.publication().versionId())));
+                    gated.publishCandidate(
+                        LAKE, pending.id(), pending.publication().revisionId())));
     assertThrows(
         NoSuchTermException.class,
-        () -> as("replacementSteward", () -> gated.listTermVersions(LAKE, pending.id())));
+        () -> as("replacementSteward", () -> gated.listTermRevisions(LAKE, pending.id())));
   }
 
   /** T7.1. */
@@ -424,11 +1043,9 @@ class TestGlossaryDomains extends TestJDBCBackend {
   void testCreateWithVisibleDomains() throws Exception {
     as(
         "writer",
-        () ->
-            manager.createTerm(
-                LAKE, TermSpec.builder("Churn").withDomains("Sales", "Retail").build()));
+        () -> manager.createTerm(LAKE, TermSpec.builder("Churn").withDomains("Retail").build()));
     GlossaryTermEntity term = as("lakeOwner", () -> manager.getTerm(LAKE, "Churn"));
-    assertArrayEquals(new String[] {"Retail", "Sales"}, term.domains());
+    assertArrayEquals(new String[] {"Retail"}, term.domains());
     assertEquals(1, term.version());
   }
 
@@ -475,7 +1092,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
               LAKE,
               TermSpec.builder("Active Customer")
                   .withSynonyms("active user")
-                  .withDomains("Retail", "Finance")
+                  .withDomains("Retail")
                   .build());
           manager.createTerm(
               LAKE,
@@ -513,7 +1130,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
           assertArrayEquals(new String[] {"Retail"}, term.getDomains());
           GlossaryTermViews restricted =
               new GlossaryTermViews(
-                  manager.withTermVisibility(t -> Arrays.asList(t.domains()).contains("Finance")));
+                  manager.withTermVisibility(t -> Arrays.asList(t.domains()).contains("Retail")));
           assertArrayEquals(
               new String[] {"Active Customer"},
               restricted.listTermNames(LAKE, null, null, null, words));
@@ -550,7 +1167,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
           return null;
         });
     assertArrayEquals(
-        new String[] {"Finance", "Retail"},
+        new String[] {"Retail"},
         as("lakeOwner", () -> manager.getTerm(LAKE, "Active Customer")).domains());
   }
 
@@ -823,7 +1440,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
   void testTermResponseSnapshot() throws Exception {
     GlossaryTermViews views = new GlossaryTermViews(manager);
     GlossaryTerm.Status approved = GlossaryTerm.Status.APPROVED;
-    GlossaryTermEntity leaf = create("Leaf", "Sales", "Finance");
+    GlossaryTermEntity leaf = create("Leaf", "Sales");
     as("lakeOwner", () -> transfer(leaf, "writer"));
     as(
         "lakeOwner",
@@ -903,7 +1520,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
           return null;
         });
     assertArrayEquals(
-        new String[] {"Finance", "Sales"},
+        new String[] {"Sales"},
         as("lakeOwner", () -> views.getTerm(LAKE, "Leaf", null)).getDomains());
 
     GlossaryTermViews unauthzViews =
@@ -956,7 +1573,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                 "writer",
                 () ->
                     manager.createTerm(
-                        LAKE, TermSpec.builder("Churn").withDomains("Sales", "Finance").build())));
+                        LAKE, TermSpec.builder("Churn").withDomains("Finance").build())));
     assertTrue(as("lakeOwner", () -> manager.listTerms(LAKE)).isEmpty());
     assertThrows(
         NoSuchDomainException.class,
@@ -965,7 +1582,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                 "lakeOwner",
                 () ->
                     manager.createTerm(
-                        LAKE, TermSpec.builder("Churn").withDomains("Sales", "NoSuch").build())));
+                        LAKE, TermSpec.builder("Churn").withDomains("NoSuch").build())));
     assertTrue(as("lakeOwner", () -> manager.listTerms(LAKE)).isEmpty());
   }
 
@@ -982,7 +1599,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     GlossaryTermEntity removed =
         as("writer", () -> manager.alterTerm(LAKE, "Churn", TermChange.removeDomain("Sales")));
     assertEquals(3, removed.version());
-    assertArrayEquals(new String[0], removed.domains());
+    assertArrayEquals(new String[] {Domain.GENERAL}, removed.domains());
     GlossaryTermEntity noop =
         as("writer", () -> manager.alterTerm(LAKE, "Churn", TermChange.removeDomain("Sales")));
     assertEquals(3, noop.version());
@@ -1002,7 +1619,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     TermChange.addDomain("Sales"),
                     TermChange.removeDomain("Sales")));
     assertEquals(1, first.version());
-    assertArrayEquals(new String[0], first.domains());
+    assertArrayEquals(new String[] {Domain.GENERAL}, first.domains());
     as("writer", () -> manager.alterTerm(LAKE, "Churn", TermChange.addDomain("Sales")));
     GlossaryTermEntity second =
         as(
@@ -1051,8 +1668,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                         "writer",
                         () ->
                             manager.createTerm(
-                                LAKE,
-                                TermSpec.builder("Denied").withDomains(other, name).build())));
+                                LAKE, TermSpec.builder("Denied").withDomains(name).build())));
         NoSuchDomainException alterFailure =
             assertThrows(
                 NoSuchDomainException.class,
@@ -1081,13 +1697,18 @@ class TestGlossaryDomains extends TestJDBCBackend {
         as(
             "lakeOwner",
             () ->
-                manager.createTerm(
-                    LAKE, TermSpec.builder("Churn").withDomains("Sales", "Finance").build()));
+                manager.createTerm(LAKE, TermSpec.builder("Churn").withDomains("Finance").build()));
     as("lakeOwner", () -> transfer(term, "writer"));
     as("writer", () -> manager.alterTerm(LAKE, "Churn", TermChange.updateDefinition("edited")));
     GlossaryTermEntity read = as("admin", () -> manager.getTerm(LAKE, "Churn"));
     assertEquals("edited", read.definition());
-    assertArrayEquals(new String[] {"Finance", "Sales"}, read.domains());
+    assertArrayEquals(new String[] {"Finance"}, read.domains());
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as("writer", () -> manager.alterTerm(LAKE, "Churn", TermChange.addDomain("Finance"))));
+    assertEquals(
+        read.revisionToken(), as("admin", () -> manager.getTerm(LAKE, "Churn")).revisionToken());
   }
 
   /** A caller without edit access cannot probe which domains exist. */
@@ -1121,7 +1742,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     GlossaryTermEntity unchanged = as("lakeOwner", () -> manager.getTerm(LAKE, "Mixed"));
     assertEquals(before.revisionToken(), unchanged.revisionToken());
     assertEquals(before.definition(), unchanged.definition());
-    assertArrayEquals(new String[0], unchanged.domains());
+    assertArrayEquals(new String[] {Domain.GENERAL}, unchanged.domains());
     assertTrue(
         as(
                 "lakeOwner",
@@ -1168,7 +1789,10 @@ class TestGlossaryDomains extends TestJDBCBackend {
                   TermChange.addBroader("Parent"),
                   TermChange.addDomain("Sales"),
                   TermChange.updateDefinition("mixed")));
-      assertEquals(List.of(parent.id(), before.id(), sales), locks.stream().distinct().toList());
+      long general = domainId(Domain.GENERAL);
+      assertEquals(
+          List.of(parent.id(), before.id(), Math.min(general, sales), Math.max(general, sales)),
+          locks.stream().distinct().toList());
       locks.clear();
       GlossaryTermEntity created =
           as(
@@ -1232,7 +1856,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
   /** T7.8: hidden domains never appear in returned terms, and reads change nothing. */
   @TestTemplate
   void testHiddenDomainsAreFilteredFromResults() throws Exception {
-    GlossaryTermEntity both = create("Both", "Sales", "Finance");
+    GlossaryTermEntity both = legacyTerm("Both", "Sales", "Finance");
     create("FinanceOnly", "Finance");
     as("lakeOwner", () -> manager.alterTerm(LAKE, "FinanceOnly", TermChange.addRelated("Both")));
     String[] sales = {"Sales"};
@@ -1269,7 +1893,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     env.internalDomainDispatcher().alterDomain(LAKE, "Sales", DomainChange.rename("Revenue"));
     assertArrayEquals(
         new String[] {"Sales"},
-        as("lakeOwner", () -> manager.getTermVersion(LAKE, created.id(), 1)).term().domains());
+        as("lakeOwner", () -> manager.getTermRevision(LAKE, created.id(), 1)).term().domains());
     assertArrayEquals(
         new String[] {"Revenue"}, as("lakeOwner", () -> manager.getTerm(LAKE, "Churn")).domains());
     assertThrows(
@@ -1284,10 +1908,10 @@ class TestGlossaryDomains extends TestJDBCBackend {
     GlossaryManager gated = new GlossaryManager(ids::incrementAndGet, true, lake -> true);
     GlossaryManager filtered =
         gated.withTermVisibility(
-            term -> term.publication() == null || term.publication().candidateVersionId() == null);
+            term -> term.publication() == null || term.publication().candidateRevisionId() == null);
     long id = live.id();
-    long published = live.publication().versionId();
-    assertEquals(List.of(published), as("viewer", () -> filtered.listTermVersions(LAKE, id)));
+    long published = live.publication().revisionId();
+    assertEquals(List.of(published), as("viewer", () -> filtered.listTermRevisions(LAKE, id)));
 
     GlossaryTermEntity draft =
         as(
@@ -1295,26 +1919,110 @@ class TestGlossaryDomains extends TestJDBCBackend {
             () ->
                 gated.alterTerm(
                     LAKE, "published", TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
-    long candidate = draft.publication().versionId();
-    assertEquals(List.of(published), as("viewer", () -> filtered.listTermVersions(LAKE, id)));
+    long candidate = draft.publication().revisionId();
+    assertEquals(List.of(published), as("viewer", () -> filtered.listTermRevisions(LAKE, id)));
     TermPublication publication =
-        as("viewer", () -> filtered.getTermVersion(LAKE, id, published)).term().publication();
-    assertEquals(published, publication.versionId());
-    assertNull(publication.candidateVersionId());
+        as("viewer", () -> filtered.getTermRevision(LAKE, id, published)).term().publication();
+    assertEquals(published, publication.revisionId());
+    assertNull(publication.candidateRevisionId());
     assertThrows(
         NoSuchTermException.class,
-        () -> as("viewer", () -> filtered.getTermVersion(LAKE, id, candidate)));
+        () -> as("viewer", () -> filtered.getTermRevision(LAKE, id, candidate)));
 
     assertEquals(
         candidate,
-        as("lakeOwner", () -> gated.getTermVersion(LAKE, id, published))
+        as("lakeOwner", () -> gated.getTermRevision(LAKE, id, published))
             .term()
             .publication()
-            .candidateVersionId());
-    assertTrue(as("lakeOwner", () -> filtered.listTermVersions(LAKE, id)).isEmpty());
+            .candidateRevisionId());
+    assertTrue(as("lakeOwner", () -> filtered.listTermRevisions(LAKE, id)).isEmpty());
     assertThrows(
         NoSuchTermException.class,
-        () -> as("lakeOwner", () -> filtered.getTermVersion(LAKE, id, published)));
+        () -> as("lakeOwner", () -> filtered.getTermRevision(LAKE, id, published)));
+  }
+
+  @TestTemplate
+  void testNamedHistoryVisibility() throws Exception {
+    GlossaryManager gated = approvalManager();
+    GlossaryTermViews history = new GlossaryTermViews(gated);
+    String missingListMessage =
+        assertThrows(
+                NoSuchTermException.class,
+                () -> as("viewer", () -> history.listTermRevisions(LAKE, "Private", null, 1)))
+            .getMessage();
+    String missingVersionMessage =
+        assertThrows(
+                NoSuchTermException.class,
+                () -> as("viewer", () -> history.getTermRevision(LAKE, "Private", 1)))
+            .getMessage();
+    GlossaryTermEntity draft =
+        as(
+            "writer",
+            () ->
+                gated.createTerm(
+                    LAKE,
+                    TermSpec.builder("Private").withStatus(GlossaryTerm.Status.DRAFT).build()));
+    assertEquals(
+        draft.id().longValue(),
+        as("writer", () -> history.getTermRevision(LAKE, "Private", 1))
+            .getPublication()
+            .getTermId());
+    assertEquals(
+        missingListMessage,
+        assertThrows(
+                NoSuchTermException.class,
+                () -> as("viewer", () -> history.listTermRevisions(LAKE, "Private", null, 1)))
+            .getMessage());
+    assertEquals(
+        missingVersionMessage,
+        assertThrows(
+                NoSuchTermException.class,
+                () -> as("viewer", () -> history.getTermRevision(LAKE, "Private", 1)))
+            .getMessage());
+    create("Published");
+    as(
+        "lakeOwner",
+        () -> gated.alterTerm(LAKE, "Published", TermChange.updateDefinition("proposal")));
+    assertArrayEquals(
+        new long[] {1}, as("viewer", () -> history.listTermRevisions(LAKE, "Published", null, 1)));
+    assertArrayEquals(
+        new long[] {2}, as("admin", () -> history.listTermRevisions(LAKE, "Published", null, 1)));
+    assertArrayEquals(
+        new long[] {1}, as("admin", () -> history.listTermRevisions(LAKE, "Published", 2L, 1)));
+    assertThrows(
+        NoSuchTermException.class,
+        () -> as("viewer", () -> history.getTermRevision(LAKE, "Published", 2)));
+    assertNull(
+        as("viewer", () -> history.getTermRevision(LAKE, "Published", 1))
+            .getPublication()
+            .getCandidateRevisionId());
+  }
+
+  @TestTemplate
+  void testHistoryVisibilityOfRetiredEndpointWithSavedName() throws Exception {
+    create("Parent");
+    as(
+        "lakeOwner",
+        () -> manager.createTerm(LAKE, TermSpec.builder("Child").withBroader("Parent").build()));
+    GlossaryTermViews authorized = new GlossaryTermViews(manager);
+    GlossaryManager unrestricted = new GlossaryManager(ids::incrementAndGet, false);
+    GlossaryTermViews history = new GlossaryTermViews(unrestricted);
+    GlossaryTermViews filtered = new GlossaryTermViews(unrestricted.withTermVisibility(t -> true));
+    as("lakeOwner", () -> manager.alterTerm(LAKE, "Parent", TermChange.rename("Renamed")));
+    assertArrayEquals(
+        new String[] {"Parent"},
+        as("viewer", () -> authorized.getTermRevision(LAKE, "Child", 1)).getBroader());
+    assertArrayEquals(
+        new String[] {"Parent"}, filtered.getTermRevision(LAKE, "Child", 1).getBroader());
+
+    assertTrue(as("lakeOwner", () -> manager.dropTerm(LAKE, "Renamed")));
+    create("Parent");
+    assertArrayEquals(
+        new String[] {"Parent"}, history.getTermRevision(LAKE, "Child", 1).getBroader());
+    assertArrayEquals(
+        new String[0],
+        as("viewer", () -> authorized.getTermRevision(LAKE, "Child", 1)).getBroader());
+    assertArrayEquals(new String[0], filtered.getTermRevision(LAKE, "Child", 1).getBroader());
   }
 
   @TestTemplate
@@ -1327,16 +2035,17 @@ class TestGlossaryDomains extends TestJDBCBackend {
             () ->
                 gated.alterTerm(
                     LAKE, "published", TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
-    assertEquals(List.of(1L), as("viewer", () -> gated.listTermVersions(LAKE, live.id(), null, 1)));
     assertEquals(
-        List.of(draft.publication().versionId()),
-        as("lakeOwner", () -> gated.listTermVersions(LAKE, live.id(), null, 1)));
+        List.of(1L), as("viewer", () -> gated.listTermRevisions(LAKE, live.id(), null, 1)));
+    assertEquals(
+        List.of(draft.publication().revisionId()),
+        as("lakeOwner", () -> gated.listTermRevisions(LAKE, live.id(), null, 1)));
     assertEquals(
         List.of(1L),
         as(
             "lakeOwner",
-            () -> gated.listTermVersions(LAKE, live.id(), draft.publication().versionId(), 1)));
-    for (long version : List.of(1L, draft.publication().versionId(), 3L)) {
+            () -> gated.listTermRevisions(LAKE, live.id(), draft.publication().revisionId(), 1)));
+    for (long version : List.of(1L, draft.publication().revisionId(), 3L)) {
       assertThrows(
           NoSuchTermException.class,
           () -> as("viewer", () -> gated.submitDraft(LAKE, live.id(), version)));
@@ -1345,7 +2054,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
         TermPublication.State.DRAFT,
         as(
                 "lakeOwner",
-                () -> gated.getTermVersion(LAKE, live.id(), draft.publication().versionId()))
+                () -> gated.getTermRevision(LAKE, live.id(), draft.publication().revisionId()))
             .term()
             .publication()
             .state());
@@ -1370,7 +2079,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     user("writer", "create", "useSales");
     assertThrows(
         NoSuchTermException.class,
-        () -> as("writer", () -> gated.getTermVersion(LAKE, candidate.id(), 1)));
+        () -> as("writer", () -> gated.getTermRevision(LAKE, candidate.id(), 1)));
     assertThrows(
         NoSuchTermException.class,
         () ->
@@ -1427,7 +2136,11 @@ class TestGlossaryDomains extends TestJDBCBackend {
             "lakeOwner",
             () ->
                 gated.createTerm(
-                    LAKE, TermSpec.builder("removeDomain").withDomains("Sales").build()));
+                    LAKE,
+                    TermSpec.builder("removeDomain")
+                        .withDomains("Sales")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
+                        .build()));
     env.internalDomainDispatcher().alterDomain(LAKE, "Sales", DomainChange.rename("Revenue"));
     GlossaryManager salesOnly =
         gated.withTermVisibility(term -> Arrays.asList(term.domains()).contains("Sales"));
@@ -1447,12 +2160,13 @@ class TestGlossaryDomains extends TestJDBCBackend {
         as(
             "lakeOwner",
             () -> gated.alterTerm(LAKE, "removeDomain", TermChange.removeDomain("Sales")));
-    assertArrayEquals(new String[0], removed.domains());
+    assertArrayEquals(new String[] {Domain.GENERAL}, removed.domains());
     as(
         "lakeOwner",
-        () -> gated.publishCandidate(LAKE, toRemove.id(), removed.publication().versionId()));
+        () -> gated.publishCandidate(LAKE, toRemove.id(), removed.publication().revisionId()));
     assertArrayEquals(
-        new String[0], as("lakeOwner", () -> manager.getTerm(LAKE, "removeDomain")).domains());
+        new String[] {Domain.GENERAL},
+        as("lakeOwner", () -> manager.getTerm(LAKE, "removeDomain")).domains());
     GlossaryTermEntity deletedDomainCandidate =
         as(
             "lakeOwner",
@@ -1490,17 +2204,18 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     "DeletedDomDraft",
                     TermChange.removeDomain("Finance"),
                     TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
-    assertArrayEquals(new String[0], cleaned.domains());
+    assertArrayEquals(new String[] {Domain.GENERAL}, cleaned.domains());
     as(
         "lakeOwner",
-        () -> gated.submitDraft(LAKE, deletedDomainDraft.id(), cleaned.publication().versionId()));
+        () -> gated.submitDraft(LAKE, deletedDomainDraft.id(), cleaned.publication().revisionId()));
     as(
         "lakeOwner",
         () ->
             gated.publishCandidate(
-                LAKE, deletedDomainDraft.id(), cleaned.publication().versionId() + 1));
+                LAKE, deletedDomainDraft.id(), cleaned.publication().revisionId() + 1));
     assertArrayEquals(
-        new String[0], as("lakeOwner", () -> manager.getTerm(LAKE, "DeletedDomDraft")).domains());
+        new String[] {Domain.GENERAL},
+        as("lakeOwner", () -> manager.getTerm(LAKE, "DeletedDomDraft")).domains());
   }
 
   @TestTemplate
@@ -1533,7 +2248,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
             "admin",
             () ->
                 gated.alterTerm(LAKE, "HiddenDomainTerm", TermChange.updateDefinition("typo fix")));
-    as("reviewer", () -> gated.publishCandidate(LAKE, term.id(), edit.publication().versionId()));
+    as("reviewer", () -> gated.publishCandidate(LAKE, term.id(), edit.publication().revisionId()));
     GlossaryTermEntity published = as("admin", () -> manager.getTerm(LAKE, "HiddenDomainTerm"));
     assertEquals("typo fix", published.definition());
     assertArrayEquals(new String[] {"Finance"}, published.domains());
@@ -1584,31 +2299,31 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
     as("lakeOwner", () -> transfer(owned, "writer2"));
 
-    // Former owner can still read published history with candidateVersionId masked, but cannot
+    // Former owner can still read published history with candidateRevisionId masked, but cannot
     // read, continue, or submit the private draft.
     TermPublication formerView =
-        as("writer", () -> gated.getTermVersion(LAKE, owned.id(), 1)).term().publication();
-    assertNull(formerView.candidateVersionId());
-    assertEquals(List.of(1L), as("writer", () -> gated.listTermVersions(LAKE, owned.id())));
+        as("writer", () -> gated.getTermRevision(LAKE, owned.id(), 1)).term().publication();
+    assertNull(formerView.candidateRevisionId());
+    assertEquals(List.of(1L), as("writer", () -> gated.listTermRevisions(LAKE, owned.id())));
     assertThrows(
         NoSuchTermException.class,
         () ->
             as(
                 "writer",
-                () -> gated.getTermVersion(LAKE, owned.id(), draft.publication().versionId())));
+                () -> gated.getTermRevision(LAKE, owned.id(), draft.publication().revisionId())));
     assertThrows(
         NoSuchTermException.class,
         () ->
             as(
                 "writer",
-                () -> gated.submitDraft(LAKE, owned.id(), draft.publication().versionId())));
+                () -> gated.submitDraft(LAKE, owned.id(), draft.publication().revisionId())));
 
     // New owner inherits draft visibility and can submit it for publication.
     assertEquals(
-        List.of(draft.publication().versionId(), 1L),
-        as("writer2", () -> gated.listTermVersions(LAKE, owned.id())));
+        List.of(draft.publication().revisionId(), 1L),
+        as("writer2", () -> gated.listTermRevisions(LAKE, owned.id())));
     TermPublication submitted =
-        as("writer2", () -> gated.submitDraft(LAKE, owned.id(), draft.publication().versionId()));
+        as("writer2", () -> gated.submitDraft(LAKE, owned.id(), draft.publication().revisionId()));
     assertEquals(TermPublication.State.SUBMITTED, submitted.state());
   }
 
@@ -1624,15 +2339,16 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     TermSpec.builder("term")
                         .withDomains("Retail")
                         .withDefinition("original")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
                         .build()));
-    long version = candidate.publication().versionId();
+    long version = candidate.publication().revisionId();
     GlossaryManager filtered =
         gated.withTermVisibility(
             term -> term.publication() == null || Arrays.asList(term.domains()).contains("Retail"));
     env.internalDomainDispatcher().alterDomain(LAKE, "Retail", DomainChange.rename("Stores"));
 
     GlossaryTermEntity snapshot =
-        as("writer", () -> filtered.getTermVersion(LAKE, candidate.id(), version)).term();
+        as("writer", () -> filtered.getTermRevision(LAKE, candidate.id(), version)).term();
     assertArrayEquals(new String[] {"Retail"}, snapshot.domains());
     GlossaryTermEntity unchanged =
         as(
@@ -1642,7 +2358,8 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     LAKE,
                     "term",
                     snapshot.revisionToken(),
-                    TermChange.updateDefinition("original")));
+                    TermChange.updateDefinition("original"),
+                    TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
     assertEquals(snapshot.revisionToken(), unchanged.revisionToken());
     assertArrayEquals(snapshot.domains(), unchanged.domains());
 
@@ -1658,7 +2375,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                         snapshot.revisionToken(),
                         TermChange.updateDefinition("changed"))));
     assertEquals(
-        List.of(version), as("writer", () -> gated.listTermVersions(LAKE, candidate.id())));
+        List.of(version), as("writer", () -> gated.listTermRevisions(LAKE, candidate.id())));
   }
 
   @TestTemplate
@@ -1671,7 +2388,9 @@ class TestGlossaryDomains extends TestJDBCBackend {
             "writer",
             () ->
                 published.createTerm(LAKE, TermSpec.builder("term").withDomains("Retail").build()));
-    TermChange[] propose = {TermChange.updateDefinition("proposal")};
+    TermChange[] propose = {
+      TermChange.updateDefinition("proposal"), TermChange.setStatus(GlossaryTerm.Status.DRAFT)
+    };
     TermChange[] noChange = {TermChange.updateDefinition(null)};
     TermDTO candidate =
         as("writer", () -> gated.alterTerm(LAKE, "term", live.getRevisionToken(), propose));
@@ -1827,7 +2546,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
             as(
                 "salesSteward",
                 () ->
-                    gated.publishCandidate(LAKE, live.id(), candidate.publication().versionId())));
+                    gated.publishCandidate(LAKE, live.id(), candidate.publication().revisionId())));
     assertEquals(
         live.definition(), as("lakeOwner", () -> manager.getTerm(LAKE, live.name())).definition());
   }
@@ -1856,7 +2575,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
         as(
             "lakeOwner",
             () -> gated.alterTerm(LAKE, live.name(), TermChange.updateDefinition("amended")));
-    long version = candidate.publication().versionId();
+    long version = candidate.publication().revisionId();
 
     try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
       assertThrows(
@@ -1865,12 +2584,26 @@ class TestGlossaryDomains extends TestJDBCBackend {
     }
     assertEquals(
         TermPublication.State.SUBMITTED,
-        as("lakeOwner", () -> gated.getTermVersion(LAKE, live.id(), version))
+        as("lakeOwner", () -> gated.getTermRevision(LAKE, live.id(), version))
             .term()
             .publication()
             .state());
     assertEquals(
         live.definition(), as("lakeOwner", () -> manager.getTerm(LAKE, live.name())).definition());
+  }
+
+  @TestTemplate
+  void testUnpublishedDeletionRequiresManagement() throws Exception {
+    GlossaryManager gated = approvalManager();
+    as(
+        "writer",
+        () ->
+            gated.createTerm(
+                LAKE, TermSpec.builder("Private").withStatus(GlossaryTerm.Status.DRAFT).build()));
+    assertFalse(as("viewer", () -> gated.dropTerm(LAKE, "Private")));
+    assertThrows(
+        ForbiddenException.class, () -> as("writer", () -> gated.dropTerm(LAKE, "Private")));
+    assertTrue(as("admin", () -> gated.dropTerm(LAKE, "Private")));
   }
 
   @TestTemplate
@@ -1889,7 +2622,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                         .withStatus(GlossaryTerm.Status.DRAFT)
                         .build()));
     long id = draft.id();
-    long version = draft.publication().versionId();
+    long version = draft.publication().revisionId();
 
     try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
       assertThrows(
@@ -1898,11 +2631,11 @@ class TestGlossaryDomains extends TestJDBCBackend {
     }
     assertEquals(
         TermPublication.State.DRAFT,
-        as("lakeOwner", () -> gated.getTermVersion(LAKE, id, version))
+        as("lakeOwner", () -> gated.getTermRevision(LAKE, id, version))
             .term()
             .publication()
             .state());
-    long submitted = as("lakeOwner", () -> gated.submitDraft(LAKE, id, version)).versionId();
+    long submitted = as("lakeOwner", () -> gated.submitDraft(LAKE, id, version)).revisionId();
     env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Sales");
     try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
       assertThrows(
@@ -1911,7 +2644,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     }
     assertEquals(
         TermPublication.State.SUBMITTED,
-        as("lakeOwner", () -> gated.getTermVersion(LAKE, id, submitted))
+        as("lakeOwner", () -> gated.getTermRevision(LAKE, id, submitted))
             .term()
             .publication()
             .state());
@@ -1940,6 +2673,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     TermSpec.builder("Pending")
                         .withDomains("Retail")
                         .withDefinition("original")
+                        .withStatus(GlossaryTerm.Status.DRAFT)
                         .build()));
     GravitinoAuthorizer observed =
         Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
@@ -1971,7 +2705,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
         "original",
         as(
                 "lakeOwner",
-                () -> gated.getTermVersion(LAKE, pending.id(), pending.publication().versionId()))
+                () -> gated.getTermRevision(LAKE, pending.id(), pending.publication().revisionId()))
             .term()
             .definition());
   }
@@ -1985,7 +2719,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
             true,
             (original, updated, persist) -> {
               assertArrayEquals(new String[] {"Stores"}, original.domains());
-              assertArrayEquals(new String[] {"Sales", "Stores"}, updated.domains());
+              assertArrayEquals(new String[] {"Sales"}, updated.domains());
               persist.run();
             });
     GlossaryTermEntity edited =
@@ -1996,9 +2730,10 @@ class TestGlossaryDomains extends TestJDBCBackend {
                     LAKE,
                     "Churn",
                     TermChange.updateDefinition("changed"),
+                    TermChange.removeDomain("Stores"),
                     TermChange.addDomain("Sales")));
     assertEquals(before.version() + 1, edited.version());
-    assertArrayEquals(new String[] {"Sales", "Stores"}, edited.domains());
+    assertArrayEquals(new String[] {"Sales"}, edited.domains());
     assertArrayEquals(
         edited.domains(), as("writer", () -> manager.getTerm(LAKE, "Churn")).domains());
   }
@@ -2021,6 +2756,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
                         LAKE,
                         "Churn",
                         TermChange.updateDefinition("changed"),
+                        TermChange.removeDomain("Stores"),
                         TermChange.addDomain("Sales"))));
     assertEquals(
         before.revisionToken(),
@@ -2069,14 +2805,14 @@ class TestGlossaryDomains extends TestJDBCBackend {
                               tag, term.id(), type))));
           assertTrue(manager.listTerms(LAKE, "Tagged").isEmpty());
           assertArrayEquals(new String[] {"Sales"}, manager.getTerm(LAKE, term.name()).domains());
-          manager.alterTerm(LAKE, term.name(), TermChange.addDomain("Tagged"));
+          manager.alterTerm(
+              LAKE, term.name(), TermChange.removeDomain("Sales"), TermChange.addDomain("Tagged"));
           SessionUtils.doWithCommit(
               TagMetadataObjectRelMapper.class,
               mapper ->
                   mapper.batchDeleteTagMetadataObjectRelsByTagIdsAndMetadataObject(
                       term.id(), type, List.of(tag)));
-          assertArrayEquals(
-              new String[] {"Sales", "Tagged"}, manager.getTerm(LAKE, term.name()).domains());
+          assertArrayEquals(new String[] {"Tagged"}, manager.getTerm(LAKE, term.name()).domains());
           return null;
         });
   }
@@ -2147,8 +2883,8 @@ class TestGlossaryDomains extends TestJDBCBackend {
             () -> as("domainAdmin", () -> domains.deleteDomain(LAKE, "Retail")));
     assertEquals(
         "Domain Retail under metalake glossary contains definition members. Remove their memberships first."
-            + " For glossary terms, ask a term editor with read access to this domain and effective"
-            + " VIEW_DEFINITION and CREATE_DEFINITION on it to remove the membership.",
+            + " For glossary terms, move the term to another governing domain or clear its domain."
+            + " Clearing moves the term to General and requires creation authority or approval at that destination.",
         error.getMessage());
     // The term owner needs visibility of Retail to remove its membership.
     as("domainAdmin", () -> domains.publishDomain(LAKE, "Retail"));
@@ -2167,7 +2903,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
     GlossaryTermEntity after = as("writer", () -> manager.getTerm(LAKE, draft.name()));
     assertEquals(draft.id(), after.id());
     assertEquals("original", after.definition());
-    assertArrayEquals(new String[0], after.domains());
+    assertArrayEquals(new String[] {Domain.GENERAL}, after.domains());
   }
 
   @TestTemplate
@@ -2177,7 +2913,8 @@ class TestGlossaryDomains extends TestJDBCBackend {
         () -> manager.createTerm(LAKE, TermSpec.builder("Churn").withDomains("Finance").build()));
     assertTrue(as("admin", () -> manager.dropTerm(LAKE, "Churn")));
     as("admin", () -> manager.createTerm(LAKE, TermSpec.builder("Churn").build()));
-    assertArrayEquals(new String[0], as("admin", () -> manager.getTerm(LAKE, "Churn")).domains());
+    assertArrayEquals(
+        new String[] {Domain.GENERAL}, as("admin", () -> manager.getTerm(LAKE, "Churn")).domains());
     as("lakeOwner", () -> env.internalDomainDispatcher().unpublishDomain(LAKE, "Finance"));
     assertTrue(as("lakeOwner", () -> env.internalDomainDispatcher().deleteDomain(LAKE, "Finance")));
   }
@@ -2279,7 +3016,7 @@ class TestGlossaryDomains extends TestJDBCBackend {
       second.get(20, TimeUnit.SECONDS);
       GlossaryTermEntity after = as("lakeOwner", () -> manager.getTerm(LAKE, before.name()));
       if (dropFirst) {
-        assertArrayEquals(new String[0], after.domains());
+        assertArrayEquals(new String[] {Domain.GENERAL}, after.domains());
         assertEquals(before.revisionToken(), after.revisionToken());
       } else {
         assertArrayEquals(new String[] {domain}, after.domains());
@@ -2407,6 +3144,20 @@ class TestGlossaryDomains extends TestJDBCBackend {
         .isGlossaryTermOwner(
             Mockito.any(), Mockito.eq(LAKE), Mockito.eq(before.id()), Mockito.any());
     return before;
+  }
+
+  // Simulate a membership written by a version that supported several governing domains.
+  private GlossaryTermEntity legacyTerm(String name, String first, String second) throws Exception {
+    GlossaryTermEntity term = create(name, first);
+    long lake = GlossaryManager.resolveMetalakeId(LAKE);
+    long extra = domainId(second);
+    return as(
+        "lakeOwner",
+        () -> {
+          SessionUtils.doMultipleWithCommit(
+              () -> GlossaryTermDomainService.getInstance().add(lake, term.id(), extra));
+          return manager.getTerm(LAKE, name);
+        });
   }
 
   private GlossaryTermEntity create(String name, String... domains) throws Exception {

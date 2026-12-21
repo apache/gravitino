@@ -48,7 +48,6 @@ public final class ArticleSearchSQLProvider {
   public static String search(ProviderContext context) {
     return """
         <script>
-        <bind name="limit" value="filter.limit() + 1"/>
         <bind name="owner" value="filter.owner()"/>
         <bind name="ownedDrafts" value="!allDrafts and targets.isEmpty and (ownerIds.userId != null or !ownerIds.groupIds.isEmpty)"/>
         SELECT a.article_id AS articleId, a.article_name AS articleName, a.title, a.status, a.audit_info AS auditInfo
@@ -95,7 +94,10 @@ public final class ArticleSearchSQLProvider {
               AND r.target_type=#{target.targetType} AND r.target_id=#{target.targetId})
         </foreach>
         <if test='pattern != null'>AND (%s)</if>
-        ORDER BY a.title, a.article_name LIMIT #{limit} OFFSET #{filter.offset}
+        <if test='cursor != null'>
+          AND (a.title &gt; #{cursor.title} OR (a.title=#{cursor.title} AND a.article_name &gt; #{cursor.articleName}))
+        </if>
+        ORDER BY a.title, a.article_name LIMIT #{limit} OFFSET #{offset}
         </script>
         """
         .formatted(CURRENT_OWNER_ID, keyword(JDBCBackendType.fromString(context.getDatabaseId())));
@@ -105,20 +107,21 @@ public final class ArticleSearchSQLProvider {
     String fields = "LOWER(a.title)" + LIKE + " OR LOWER(a.body_content)" + LIKE + " OR ";
     return switch (database) {
       case H2 ->
-      // Array indexing preserves element boundaries. H2 returns a serialized JSON string, so
-      // remove its outer quotes and decode the canonical escapes before applying LOWER().
-      fields
-          + "EXISTS (SELECT 1 FROM SYSTEM_RANGE(1,"
-          + KnowledgeBaseArticle.SYNONYMS_MAX_COUNT
-          + ") slots WHERE LOWER(STRINGDECODE(REGEXP_REPLACE(CAST((a.synonyms FORMAT JSON)[slots.x] AS VARCHAR), '^\"|\"$', '')))"
-          + LIKE
-          + ")";
-      case MYSQL -> fields
-          + "EXISTS (SELECT 1 FROM ("
-          + MYSQL_SLOTS
-          + ") slots WHERE LOWER(JSON_UNQUOTE(JSON_EXTRACT(a.synonyms, CONCAT('$[',slots.pos,']'))))"
-          + LIKE
-          + ")";
+          // Array indexing preserves element boundaries. H2 returns a serialized JSON string, so
+          // remove its outer quotes and decode the canonical escapes before applying LOWER().
+          fields
+              + "EXISTS (SELECT 1 FROM SYSTEM_RANGE(1,"
+              + KnowledgeBaseArticle.SYNONYMS_MAX_COUNT
+              + ") slots WHERE LOWER(STRINGDECODE(REGEXP_REPLACE(CAST((a.synonyms FORMAT JSON)[slots.x] AS VARCHAR), '^\"|\"$', '')))"
+              + LIKE
+              + ")";
+      case MYSQL ->
+          fields
+              + "EXISTS (SELECT 1 FROM ("
+              + MYSQL_SLOTS
+              + ") slots WHERE LOWER(JSON_UNQUOTE(JSON_EXTRACT(a.synonyms, CONCAT('$[',slots.pos,']'))))"
+              + LIKE
+              + ")";
       case POSTGRESQL -> postgresKeyword(fields);
     };
   }

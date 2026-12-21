@@ -140,8 +140,11 @@ public class DomainManager implements DomainDispatcher {
       @Nullable Map<String, String> properties,
       TagValue backingTag,
       boolean createBackingTag)
-      throws DomainAlreadyExistsException, NoSuchTagException, TagAlreadyExistsException,
-          BackingTagAlreadyBoundException, IllegalArgumentException {
+      throws DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          IllegalArgumentException {
     return insertDomain(metalake, null, name, comment, properties, backingTag, createBackingTag);
   }
 
@@ -154,8 +157,12 @@ public class DomainManager implements DomainDispatcher {
       @Nullable Map<String, String> properties,
       TagValue backingTag,
       boolean createBackingTag)
-      throws NoSuchDomainException, DomainAlreadyExistsException, NoSuchTagException,
-          TagAlreadyExistsException, BackingTagAlreadyBoundException, IllegalArgumentException {
+      throws NoSuchDomainException,
+          DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          IllegalArgumentException {
     checkParentName(name, parent);
     return insertDomain(metalake, parent, name, comment, properties, backingTag, createBackingTag);
   }
@@ -244,7 +251,9 @@ public class DomainManager implements DomainDispatcher {
 
   @Override
   public DomainEntity updateBackingTag(String metalake, String name, @Nullable TagValue backingTag)
-      throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,
+      throws NoSuchDomainException,
+          NoSuchTagException,
+          BackingTagAlreadyBoundException,
           IllegalArgumentException {
     checkMetalake(NameIdentifierUtil.ofMetalake(metalake), entityStore);
     try {
@@ -367,16 +376,23 @@ public class DomainManager implements DomainDispatcher {
 
   /**
    * Checks a new domain against the locked state: the parent of a new sub-domain must be top-level,
-   * so that a sub-domain has no sub-domains, and the backing tag must allow the value and not
-   * conflict with the bindings of other domains. A new domain has no sub-domains of its own and is
-   * a draft, so the other rules of an attach hold for it.
+   * so that a sub-domain has no sub-domains, and must not be the built-in General domain, which has
+   * no sub-domains. The backing tag must allow the value and not conflict with the bindings of
+   * other domains. A new domain has no sub-domains of its own and is a draft, so the other rules of
+   * an attach hold for it.
    *
    * @param state The locked state of the insert.
    */
   @VisibleForTesting
   static void checkNewDomain(LockedDomainState state) {
     DomainEntity domain = state.domain();
-    state.parent().ifPresent(parent -> checkParentIsTopLevel(domain, parent));
+    state
+        .parent()
+        .ifPresent(
+            parent -> {
+              checkParentIsNotGeneral(domain, parent);
+              checkParentIsTopLevel(domain, parent);
+            });
     checkBinding(domain, Optional.ofNullable(domain.backingTagValue()), state);
   }
 
@@ -402,8 +418,9 @@ public class DomainManager implements DomainDispatcher {
   }
 
   /**
-   * Checks an attach or a move against the locked domains. Attaching a domain to its current parent
-   * changes nothing and is not checked.
+   * Checks an attach or a move against the locked domains. The built-in General domain cannot be
+   * attached, and no domain can be attached to it. Attaching a domain to its current parent changes
+   * nothing and is not checked further.
    *
    * @param state The locked state of the attach.
    */
@@ -419,6 +436,10 @@ public class DomainManager implements DomainDispatcher {
         !Objects.equals(domain.id(), parent.id()),
         "Domain %s cannot be its own parent",
         domain.name());
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(domain.name()),
+        "The built-in General domain cannot be attached to another domain");
+    checkParentIsNotGeneral(domain, parent);
     if (domain.parent().filter(parent.name()::equals).isPresent()) {
       return;
     }
@@ -441,13 +462,17 @@ public class DomainManager implements DomainDispatcher {
   }
 
   /**
-   * Checks a delete against the locked domain: only a draft domain can be deleted. The check runs
-   * before the sub-domain check, so a published domain with sub-domains fails here.
+   * Checks a delete against the locked domain: the built-in General domain cannot be deleted, and
+   * only a draft domain can be deleted. The check runs before the sub-domain check, so a published
+   * domain with sub-domains fails here.
    *
    * @param state The locked state of the delete.
    */
   @VisibleForTesting
   static void checkDelete(LockedDomainState state) {
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(state.domain().name()),
+        "The built-in General domain cannot be deleted");
     Preconditions.checkArgument(
         state.domain().status() == Domain.Status.DRAFT,
         "Domain %s cannot be deleted while it is published, unpublish it first",
@@ -476,12 +501,16 @@ public class DomainManager implements DomainDispatcher {
   }
 
   /**
-   * Checks an unpublish against the locked domains: no sub-domain may be published.
+   * Checks an unpublish against the locked domains: the built-in General domain is always
+   * published, and no sub-domain may be published.
    *
    * @param state The locked state of the status change.
    */
   @VisibleForTesting
   static void checkUnpublish(LockedDomainState state) {
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(state.domain().name()),
+        "The built-in General domain cannot be unpublished");
     if (state.domain().status() == Domain.Status.DRAFT) {
       return;
     }
@@ -684,14 +713,23 @@ public class DomainManager implements DomainDispatcher {
         !Objects.equals(name, parent), "Domain %s cannot be its own parent", name);
   }
 
-  // Checks that the locked backing tag allows the value, if any, and that no other domain has a
-  // binding of the tag that conflicts with it: a tag has either one binding without a value, or
-  // bindings with values where each value backs at most one domain. A binding without a value
-  // matches every assignment of the tag, so it is accepted whatever values the tag allows.
+  // Checks that the locked backing tag allows the value, and that no other domain has a binding of
+  // the tag that conflicts with it: a tag has either one binding without a value, or bindings with
+  // values where each value backs at most one domain. A binding without a value matches only
+  // assignments without a value, so the tag must accept an assignment without a value.
   private static void checkBinding(
       DomainEntity domain, Optional<String> value, LockedDomainState state) {
     TagEntity tag = lockedBackingTag(state);
-    value.ifPresent(v -> tag.validateAllowedValue(TagValue.of(tag.name(), v)));
+    // The binding follows the same rule as an assignment of the tag with the same value.
+    TagValue binding =
+        value.map(v -> TagValue.of(tag.name(), v)).orElseGet(() -> TagValue.noValue(tag.name()));
+    try {
+      value.ifPresent(TagValue::validateValue);
+      tag.validateAllowedValue(binding);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(
+          String.format("%s, so it cannot back domain %s", e.getMessage(), domain.name()), e);
+    }
 
     for (DomainEntity bound : state.backingTagBindings()) {
       if (Objects.equals(bound.id(), domain.id())) {
@@ -720,6 +758,13 @@ public class DomainManager implements DomainDispatcher {
     return state
         .backingTag()
         .orElseThrow(() -> new IllegalStateException("A backing tag binding needs a tag"));
+  }
+
+  private static void checkParentIsNotGeneral(DomainEntity domain, DomainEntity parent) {
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(parent.name()),
+        "Domain %s cannot be a sub-domain of the built-in General domain, which has no sub-domains",
+        domain.name());
   }
 
   private static void checkParentIsTopLevel(DomainEntity domain, DomainEntity parent) {

@@ -41,6 +41,7 @@ import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.IllegalOntologyException;
 import org.apache.gravitino.exceptions.IllegalOntologyMappingException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchOntologyMappingException;
@@ -48,6 +49,7 @@ import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
 import org.apache.gravitino.exceptions.OntologyAlreadyExistsException;
 import org.apache.gravitino.exceptions.OntologyInUseException;
 import org.apache.gravitino.exceptions.OntologyMappingAlreadyExistsException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.OntologyEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.ontology.OntologyChange;
@@ -279,6 +281,100 @@ public class TestOntologyMetaService extends TestJDBCBackend {
     assertEquals(0, STORE.retireVersions(false, 1, 100));
   }
 
+  /**
+   * A mapping can be repaired before removing an invalid inheritance edge from a stored ontology.
+   */
+  @TestTemplate
+  public void testRepairMappingBeforeOntology() throws SQLException, IOException {
+    String inherited =
+        """
+        version: 0.3.0.dev0
+        name: Sales
+        ontology:
+          - concept: Code
+            type: %s
+            extends: [%s]
+            relationships:
+              - {name: number, roles: [{concept: Integer}], verbalizes: [number]}
+          - {concept: Order, type: EntityType, extends: [Code], identify_by: [number]}
+        """;
+    OntologyDefinition legacy =
+        OssieOntologyDocuments.importOntology(
+                OssieDocument.yaml(inherited.formatted("ValueType", "Integer")))
+            .definition();
+    assertThrows(IllegalOntologyException.class, () -> createOntology(legacy));
+    OntologyDefinition valid =
+        OssieOntologyDocuments.importOntology(
+                OssieDocument.yaml(inherited.formatted("EntityType", "Any")))
+            .definition();
+    OntologyEntity original = createOntology(valid);
+    STORE.createMapping(
+        RandomIdGenerator.INSTANCE,
+        MODEL,
+        MAPPING,
+        null,
+        ONTOLOGY,
+        orderMapping("Code.number"),
+        Map.of(),
+        ignored -> {});
+    assertThrows(
+        IllegalOntologyException.class,
+        () ->
+            STORE.alterOntology(
+                METALAKE,
+                ONTOLOGY,
+                (mapping, published) -> true,
+                OntologyChange.replaceDefinition(legacy)));
+
+    // Simulate the snapshot written before supertype validation was introduced.
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
+        PreparedStatement update =
+            session
+                .getConnection()
+                .prepareStatement(
+                    "UPDATE ontology_version_info SET definition = ? WHERE ontology_id = ?")) {
+      update.setString(1, JsonUtils.anyFieldMapper().writeValueAsString(legacy.fields()));
+      update.setLong(2, original.id());
+      assertEquals(1, update.executeUpdate());
+      session.commit(true);
+    }
+
+    String repairedDocument =
+        """
+        version: 0.3.0.dev0
+        name: Sales
+        ontology:
+          - {concept: Code, type: ValueType, extends: [Integer]}
+          - concept: Order
+            type: EntityType
+            identify_by: [number]
+            relationships:
+              - {name: number, roles: [{concept: Integer}], verbalizes: [number]}
+        """;
+    OntologyDefinition repaired =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(repairedDocument)).definition();
+    OntologyChange repair = OntologyChange.replaceDefinition(repaired);
+    assertThrows(
+        OntologyInUseException.class,
+        () -> STORE.alterOntology(METALAKE, ONTOLOGY, (mapping, published) -> true, repair));
+    assertThrows(
+        IllegalOntologyMappingException.class,
+        () ->
+            STORE.alterMapping(
+                MODEL,
+                MAPPING,
+                ignored -> {},
+                OntologyMappingChange.replaceDefinition(orderMapping("missing"))));
+    OntologyMappingDefinition unqualified = orderMapping("number");
+    STORE.alterMapping(
+        MODEL, MAPPING, ignored -> {}, OntologyMappingChange.replaceDefinition(unqualified));
+    STORE.alterOntology(METALAKE, ONTOLOGY, (mapping, published) -> true, repair);
+    assertEquals(
+        repaired, STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
+    assertEquals(unqualified, STORE.loadMapping(MODEL, MAPPING, ignored -> true).definition());
+  }
+
   /** Verifies that reverse lookup and conflict reporting use the logical schema name. */
   @TestTemplate
   public void testMappingIdentifiersUseLogicalSchemaNames() throws SQLException {
@@ -346,6 +442,62 @@ public class TestOntologyMetaService extends TestJDBCBackend {
             .listOntologyMappings(METALAKE, ONTOLOGY, (ignoredMapping, published) -> true)
             .isEmpty());
     assertTrue(STORE.dropOntology(METALAKE, ONTOLOGY, (mapping, published) -> true));
+  }
+
+  /** Verifies that moving a model to another schema carries its mappings with it. */
+  @TestTemplate
+  public void testModelMoveCarriesMappings() throws IOException {
+    createOntology();
+    createMapping();
+    String target = "curated";
+    createAndInsertSchema(METALAKE, CATALOG, target);
+    NameIdentifier moved = NameIdentifier.of(METALAKE, CATALOG, target, MODEL.name());
+
+    SemanticModelMetaService.getInstance()
+        .updateSemanticModel(
+            MODEL,
+            null,
+            true,
+            current -> {
+              SemanticModelEntity model = (SemanticModelEntity) current;
+              return SemanticModelEntity.builder()
+                  .withId(model.id())
+                  .withName(model.name())
+                  .withNamespace(moved.namespace())
+                  .withComment(model.comment())
+                  .withDefinition(model.definition())
+                  .withProperties(model.properties())
+                  .withAuditInfo(model.auditInfo())
+                  .withRevision(
+                      model.revision(), model.status(), model.publishedBy(), model.publishedAt())
+                  .build();
+            });
+
+    NameIdentifier movedMapping =
+        NameIdentifier.of(METALAKE, CATALOG, target, MODEL.name(), MAPPING);
+    assertEquals(
+        List.of(movedMapping),
+        STORE.listOntologyMappings(METALAKE, ONTOLOGY, (ignoredMapping, published) -> true));
+    assertEquals(
+        MAPPING_DEFINITION, STORE.loadMapping(moved, MAPPING, ignored -> true).definition());
+
+    // Cascading the old schema leaves the moved mapping in place.
+    assertTrue(
+        SchemaMetaService.getInstance()
+            .deleteSchema(NameIdentifier.of(METALAKE, CATALOG, SCHEMA), true));
+    assertEquals(
+        List.of(movedMapping),
+        STORE.listOntologyMappings(METALAKE, ONTOLOGY, (ignoredMapping, published) -> true));
+    assertEquals(
+        MAPPING_DEFINITION, STORE.loadMapping(moved, MAPPING, ignored -> true).definition());
+
+    assertTrue(
+        SchemaMetaService.getInstance()
+            .deleteSchema(NameIdentifier.of(METALAKE, CATALOG, target), true));
+    assertTrue(
+        STORE
+            .listOntologyMappings(METALAKE, ONTOLOGY, (ignoredMapping, published) -> true)
+            .isEmpty());
   }
 
   /** Checks the catalog and metalake cascade paths. */
@@ -720,14 +872,12 @@ public class TestOntologyMetaService extends TestJDBCBackend {
   }
 
   private OntologyEntity createOntology() {
+    return createOntology(definition("Customer"));
+  }
+
+  private OntologyEntity createOntology(OntologyDefinition definition) {
     return STORE.createOntology(
-        RandomIdGenerator.INSTANCE,
-        METALAKE,
-        ONTOLOGY,
-        null,
-        definition("Customer"),
-        Map.of(),
-        ignored -> {});
+        RandomIdGenerator.INSTANCE, METALAKE, ONTOLOGY, null, definition, Map.of(), ignored -> {});
   }
 
   private void createMapping() {
@@ -744,6 +894,14 @@ public class TestOntologyMetaService extends TestJDBCBackend {
         MAPPING_DEFINITION,
         Map.of(),
         ignored -> {});
+  }
+
+  private static OntologyMappingDefinition orderMapping(String relationship) {
+    Map<String, String> referent =
+        Map.of("relationship", relationship, "expression", "customer.id");
+    Map<String, Object> object = Map.of("referentMappings", List.of(referent));
+    Map<String, Object> concept = Map.of("concept", "Order", "objectMappings", List.of(object));
+    return OntologyMappingDefinition.of(Map.of("conceptMappings", List.of(concept)));
   }
 
   private static OntologyMappingDefinition mappingDefinition(String expression) {

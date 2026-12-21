@@ -55,6 +55,26 @@ public class TestGlossaryContracts {
   }
 
   @Test
+  void testLegacyOperationsDoNotSupportDirectRelationReads() {
+    LegacyOperations operations = new LegacyOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            operations.listTermRelations(
+                "Customer", GlossaryOperations.RelationDirection.CONTAINS, null));
+  }
+
+  @Test
+  void testUnsupportedRevisionHistory() {
+    LegacyOperations operations = new LegacyOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> operations.listTermRevisions("Customer", null, 1));
+    Assertions.assertThrows(
+        UnsupportedOperationException.class, () -> operations.getTermRevision("Customer", 1));
+  }
+
+  @Test
   void testBindingLookupDefaultsPreserveExistingRequest() {
     LegacyOperations operations = new LegacyOperations();
     String[] words = {"active user"};
@@ -93,13 +113,21 @@ public class TestGlossaryContracts {
   }
 
   @Test
+  void testLegacyDirectionalRelationshipDefaults() {
+    GlossaryTerm legacy =
+        term((proxy, method, args) -> InvocationHandler.invokeDefault(proxy, method, args));
+    Assertions.assertEquals(0, legacy.contains().length);
+    Assertions.assertTrue(legacy.replacedBy().isEmpty());
+  }
+
+  @Test
   void testTermPublicationValidation() {
     TermPublication p = new TermPublication(10L, 2L, TermPublication.State.SUBMITTED, 1L, 2L);
     Assertions.assertEquals(10L, p.termId());
-    Assertions.assertEquals(2L, p.versionId());
+    Assertions.assertEquals(2L, p.revisionId());
     Assertions.assertEquals(TermPublication.State.SUBMITTED, p.state());
-    Assertions.assertEquals(1L, p.publishedVersionId());
-    Assertions.assertEquals(2L, p.candidateVersionId());
+    Assertions.assertEquals(1L, p.publishedRevisionId());
+    Assertions.assertEquals(2L, p.candidateRevisionId());
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> new TermPublication(10L, 0L, TermPublication.State.DRAFT, null, null));

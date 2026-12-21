@@ -28,7 +28,7 @@ import lombok.Getter;
 import org.apache.gravitino.dto.kb.ArticleObjectDTO;
 import org.apache.gravitino.kb.AssetBindingPage;
 
-/** A page of readable assets bound to an Article. */
+/** A page of Article asset bindings. */
 @Getter
 public class ArticleAssetBindingsResponse extends BaseResponse {
   private final List<ArticleObjectDTO> objects;
@@ -52,5 +52,16 @@ public class ArticleAssetBindingsResponse extends BaseResponse {
     super(0);
     this.objects = ImmutableList.copyOf(objects);
     this.hasMore = Preconditions.checkNotNull(hasMore, "hasMore is required");
+  }
+
+  /**
+   * @return the page of structured asset identifiers and its continuation flag
+   */
+  public AssetBindingPage toPage() {
+    return new AssetBindingPage(
+        objects.stream()
+            .map(ArticleObjectDTO::toIdentifier)
+            .collect(ImmutableList.toImmutableList()),
+        hasMore);
   }
 }

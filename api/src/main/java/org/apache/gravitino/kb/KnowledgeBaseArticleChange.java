@@ -57,9 +57,7 @@ public interface KnowledgeBaseArticleChange {
   }
 
   /**
-   * Creates a change to replace the Domain list. The server computes the delta from the complete
-   * stored set and preserves memberships that are not visible to the caller; submitting a filtered
-   * read response must not remove hidden memberships.
+   * Selects the governing Domain. An empty selection moves the Article to General.
    *
    * @param newDomains the new Domain names
    * @return the change
@@ -350,7 +348,7 @@ public interface KnowledgeBaseArticleChange {
     }
   }
 
-  /** A change to replace the caller-visible Domain set while preserving hidden memberships. */
+  /** A change to select the governing Domain. */
   final class UpdateDomains implements KnowledgeBaseArticleChange {
     private final String[] newDomains;
 

@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.glossary;
 
+import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.gravitino.meta.GlossaryTermEntity;
 import org.apache.gravitino.storage.relational.service.GlossaryTermRelService.RelationType;
@@ -34,12 +35,14 @@ interface TermChangeHandler {
   void handle(
       @Nullable GlossaryTermEntity before, @Nullable GlossaryTermEntity after, Runnable persist);
 
-  /** Supplies the lost relation and the survivor's resulting revision to cleanup audit handlers. */
+  /**
+   * Supplies all lost edge kinds and the survivor's resulting revision to cleanup audit handlers.
+   */
   default void handleRelationLoss(
       GlossaryTermEntity before,
       GlossaryTermEntity after,
       GlossaryTermEntity removed,
-      RelationType type,
+      Set<RelationType> types,
       Runnable persist) {
     handle(before, after, persist);
   }

@@ -63,6 +63,7 @@ public final class GlossaryAccess {
   private final MetadataObject lake;
   private final AuthorizationRequestContext context;
   private final boolean unrestricted;
+  private final boolean lakeOwner;
   private final Map<MetadataObject, Map<Name, Decision>> decisions = new HashMap<>();
   private final Map<String, DomainEntity> domains = new HashMap<>();
   private final Map<String, Boolean> visibleDomains = new HashMap<>();
@@ -70,17 +71,28 @@ public final class GlossaryAccess {
   private final Map<Long, List<String>> termDomains = new HashMap<>();
   private final Map<Long, Boolean> ownedTerms = new HashMap<>();
 
+  /** Evaluates Article privileges, including explicit denials for a metalake owner. */
+  public static GlossaryAccess forArticles(
+      GravitinoAuthorizer authorizer,
+      Principal principal,
+      String metalake,
+      AuthorizationRequestContext context) {
+    return new GlossaryAccess(authorizer, principal, metalake, context, true);
+  }
+
   private GlossaryAccess(
       @Nullable GravitinoAuthorizer authorizer,
       Principal principal,
       String metalake,
-      AuthorizationRequestContext context) {
+      AuthorizationRequestContext context,
+      boolean enforceOwnerDenials) {
     this.authorizer = authorizer;
     this.principal = principal;
     this.metalake = metalake;
     this.context = context;
     lake = MetadataObjects.of(null, metalake, MetadataObject.Type.METALAKE);
-    unrestricted = authorizer == null || authorizer.isOwner(principal, metalake, lake, context);
+    lakeOwner = authorizer != null && authorizer.isOwner(principal, metalake, lake, context);
+    unrestricted = authorizer == null || (lakeOwner && !enforceOwnerDenials);
   }
 
   /** Returns the current principal's Glossary access for a single operation. */
@@ -89,7 +101,8 @@ public final class GlossaryAccess {
         enabled ? Objects.requireNonNull(GravitinoEnv.getInstance().gravitinoAuthorizer()) : null,
         PrincipalUtils.getCurrentPrincipal(),
         metalake,
-        new AuthorizationRequestContext());
+        new AuthorizationRequestContext(),
+        false);
   }
 
   /** Checks the same term visibility used by glossary reads for generic metadata endpoints. */
@@ -104,12 +117,13 @@ public final class GlossaryAccess {
     }
     Supplier<Boolean> read =
         () ->
-            new GlossaryAccess(authorizer, principal, metalake, context)
+            new GlossaryAccess(authorizer, principal, metalake, context, false)
                 .canReadNamedTerm(object.name());
     return SqlSessions.hasActiveSession() ? read.get() : SqlSessions.readSnapshot(read);
   }
 
-  boolean lakeViewDenied() {
+  /** Returns whether a metalake-wide denial rules out all definition reads. */
+  public boolean lakeViewDenied() {
     return !unrestricted && decision(lake, Name.VIEW_DEFINITION) == Decision.DENY;
   }
 
@@ -122,7 +136,8 @@ public final class GlossaryAccess {
    */
   GlossaryAccess forLockedTerm(long termId) {
     GlossaryAccess fresh =
-        new GlossaryAccess(authorizer, principal, metalake, new AuthorizationRequestContext());
+        new GlossaryAccess(
+            authorizer, principal, metalake, new AuthorizationRequestContext(), false);
     Boolean owner = ownedTerms.get(termId);
     if (owner != null) {
       fresh.ownedTerms.put(termId, owner);
@@ -214,11 +229,18 @@ public final class GlossaryAccess {
     }
   }
 
-  private boolean effective(Name privilege, Collection<String> names) {
+  /** Checks a resolved governing domain using its stable ID and parent from the same snapshot. */
+  public boolean effective(Name privilege, DomainEntity domain) {
+    rememberDomain(domain);
+    return effective(privilege, List.of(domain.name()));
+  }
+
+  /** Evaluates a definition privilege over the metalake and the supplied governing domains. */
+  public boolean effective(Name privilege, Collection<String> names) {
     if (unrestricted) return true;
     Decision global = decision(lake, privilege);
     if (global == Decision.DENY) return false;
-    boolean allowed = global == Decision.ALLOW;
+    boolean allowed = lakeOwner || global == Decision.ALLOW;
     for (String name : names) {
       DomainEntity domain = domain(name);
       if (domain == null) return false;

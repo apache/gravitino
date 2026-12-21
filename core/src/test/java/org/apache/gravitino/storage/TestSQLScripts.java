@@ -75,6 +75,7 @@ public class TestSQLScripts extends TestJDBCBackend {
               SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
           Connection connection = session.getConnection();
           Statement statement = connection.createStatement()) {
+        assertGeneralColumn(connection);
         String table =
             connection.getMetaData().storesUpperCaseIdentifiers()
                 ? "DOMAIN_MEMBER_REL"
@@ -138,6 +139,49 @@ public class TestSQLScripts extends TestJDBCBackend {
           Assertions.assertEquals(2, rows.getInt(1));
         }
       }
+    }
+  }
+
+  @TestTemplate
+  void testGeneralBackfillPreservesExistingMembershipsOnRetry() throws Exception {
+    Path scripts = upgradeScriptDirectory();
+    String suffix = "-" + backendType.toLowerCase(Locale.ROOT) + ".sql";
+    File upgrade = scripts.resolve("upgrade-1.3.0-to-2.0.0" + suffix).toFile();
+    dropAllTables();
+    executeScript(scripts.resolve("schema-2.0.0" + suffix).toFile());
+    executeStatements(
+        List.of(
+            "ALTER TABLE domain_meta DROP COLUMN is_general",
+            "INSERT INTO metalake_meta (metalake_id,metalake_name,audit_info,schema_version) VALUES (17,'lake','{}','{}')",
+            "INSERT INTO domain_meta (domain_id,domain_name,metalake_id,domain_status,properties,audit_info) VALUES (20,'Sales',17,'PUBLISHED','{}','{}')",
+            "INSERT INTO glossary_term_meta (term_id,metalake_id,name,name_key,status,links,properties,audit_info) VALUES (1,17,'Shared','shared','APPROVED','[]','{}','{}'), (2,17,'Revenue','revenue','APPROVED','[]','{}','{}')",
+            "INSERT INTO kb_article_meta (article_id,metalake_id,article_name,title,body_format,body_content,status,synonyms,properties,audit_info) VALUES (1,17,'guide','Guide','MARKDOWN','Body','DRAFT','[]','{}','{}')",
+            "INSERT INTO domain_member_rel (metalake_id,domain_id,member_id,member_type,audit_info) VALUES (17,20,2,'GLOSSARY_TERM','{}')"),
+        "seed definitions from before General existed");
+    executeScript(upgrade);
+    // Earlier development schemas can already contain the marker without its column comment.
+    String clearComment =
+        "mysql".equals(backendType)
+            ? "ALTER TABLE domain_meta MODIFY COLUMN is_general BOOLEAN NOT NULL DEFAULT FALSE"
+            : "COMMENT ON COLUMN domain_meta.is_general IS NULL";
+    executeStatements(List.of(clearComment), "remove the General marker comment");
+    executeScript(upgrade);
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
+        Statement query = session.getConnection().createStatement();
+        ResultSet rows =
+            query.executeQuery(
+                "SELECT d.domain_name,r.member_type,r.member_id FROM domain_member_rel r JOIN domain_meta d ON d.domain_id = r.domain_id WHERE r.deleted_at = 0 ORDER BY r.member_type,r.member_id")) {
+      assertGeneralColumn(session.getConnection());
+      List<String> memberships = new ArrayList<>();
+      while (rows.next())
+        memberships.add(rows.getString(1) + "/" + rows.getString(2) + "/" + rows.getLong(3));
+      Assertions.assertEquals(
+          List.of(
+              "General/GLOSSARY_TERM/1",
+              "Sales/GLOSSARY_TERM/2",
+              "General/KNOWLEDGE_BASE_ARTICLE/1"),
+          memberships);
     }
   }
 
@@ -896,7 +940,9 @@ public class TestSQLScripts extends TestJDBCBackend {
       }
     }
     Assertions.assertEquals(
-        Set.of("metalake_id", "term_id", "target_type", "target_id", "deleted_at"), columns);
+        Set.of(
+            "metalake_id", "term_id", "target_type", "target_id", "view_column_name", "deleted_at"),
+        columns);
   }
 
   private void seedExternalGovernance(int generation) throws SQLException {
@@ -1432,20 +1478,20 @@ public class TestSQLScripts extends TestJDBCBackend {
       // Multiple published/rejected rows with NULL reserved_name may coexist in the same metalake,
       // while two unpublished candidates cannot reserve the same normalized name.
       statement.executeUpdate(
-          "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (101, 100, 1, NULL)");
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (101, 100, 1, NULL)");
       statement.executeUpdate(
-          "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (102, 100, 1, NULL)");
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (102, 100, 1, NULL)");
       statement.executeUpdate(
-          "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (103, 100, 1, 'pending')");
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (103, 100, 1, 'pending')");
       Assertions.assertThrows(
           SQLException.class,
           () ->
               statement.executeUpdate(
-                  "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (104, 100, 1, 'pending')"));
+                  "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (104, 100, 1, 'pending')"));
       statement.executeUpdate(
-          "INSERT INTO glossary_term_version_head (term_id, metalake_id, last_version, reserved_name) VALUES (105, 101, 1, 'pending')");
+          "INSERT INTO glossary_term_revision_head (term_id, metalake_id, last_revision, reserved_name) VALUES (105, 101, 1, 'pending')");
       statement.executeUpdate(
-          "DELETE FROM glossary_term_version_head WHERE term_id BETWEEN 101 AND 105");
+          "DELETE FROM glossary_term_revision_head WHERE term_id BETWEEN 101 AND 105");
     }
   }
 
@@ -1454,8 +1500,8 @@ public class TestSQLScripts extends TestJDBCBackend {
             SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
         Connection connection = session.getConnection();
         Statement statement = connection.createStatement()) {
-      assertTableAndColumnComments(connection, "glossary_term_version_head");
-      assertTableAndColumnComments(connection, "glossary_term_version_info");
+      assertTableAndColumnComments(connection, "glossary_term_revision_head");
+      assertTableAndColumnComments(connection, "glossary_term_revision_info");
       try (ResultSet rows =
           statement.executeQuery(
               "SELECT term_id, metalake_id, name, name_key, definition, status, links, source_ref, properties, audit_info, current_version, deleted_at FROM glossary_term_meta WHERE 1=0")) {
@@ -1468,14 +1514,31 @@ public class TestSQLScripts extends TestJDBCBackend {
       }
       try (ResultSet rows =
           statement.executeQuery(
-              "SELECT term_id, version_id, base_revision, lifecycle, snapshot FROM glossary_term_version_info WHERE 1=0")) {
+              "SELECT term_id, revision_id, base_meta_version, lifecycle, snapshot FROM glossary_term_revision_info WHERE 1=0")) {
         Assertions.assertEquals(5, rows.getMetaData().getColumnCount());
       }
       try (ResultSet rows =
           statement.executeQuery(
-              "SELECT term_id, metalake_id, published_version, candidate_version, last_version, reserved_name FROM glossary_term_version_head WHERE 1=0")) {
+              "SELECT term_id, metalake_id, published_revision, candidate_revision, last_revision, reserved_name FROM glossary_term_revision_head WHERE 1=0")) {
         Assertions.assertEquals(6, rows.getMetaData().getColumnCount());
       }
+    }
+  }
+
+  private void assertGeneralColumn(Connection connection) throws SQLException {
+    DatabaseMetaData metadata = connection.getMetaData();
+    boolean upper = metadata.storesUpperCaseIdentifiers();
+    try (ResultSet columns =
+        metadata.getColumns(
+            connection.getCatalog(),
+            null,
+            upper ? "DOMAIN_META" : "domain_meta",
+            upper ? "IS_GENERAL" : "is_general")) {
+      Assertions.assertTrue(columns.next(), "Missing domain_meta.is_general");
+      Assertions.assertEquals(DatabaseMetaData.columnNoNulls, columns.getInt("NULLABLE"));
+      Assertions.assertEquals(
+          "whether this is the built-in General domain of the metalake",
+          columns.getString("REMARKS"));
     }
   }
 

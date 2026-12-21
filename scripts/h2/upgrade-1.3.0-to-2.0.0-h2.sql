@@ -537,26 +537,26 @@ CREATE TABLE IF NOT EXISTS `ontology_mapping_version_info` (
     KEY `idx_onmvi_deleted` (`deleted_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT 'ontology mapping versions';
 
-CREATE TABLE IF NOT EXISTS glossary_term_version_head (
-    term_id BIGINT PRIMARY KEY COMMENT 'Stable term ID shared by all versions, including candidates created before first publication',
+CREATE TABLE IF NOT EXISTS glossary_term_revision_head (
+    term_id BIGINT PRIMARY KEY COMMENT 'Stable term ID shared by all revisions, including candidates created before first publication',
     metalake_id BIGINT NOT NULL COMMENT 'Metalake that owns the term and scopes its reserved name',
-    last_version BIGINT NOT NULL COMMENT 'Highest business version allocated for this term, including superseded and rejected versions',
-    published_version BIGINT COMMENT 'Version currently served to readers, NULL until the first publication',
-    candidate_version BIGINT COMMENT 'Current draft or submitted version, NULL when the term has no pending changes',
+    last_revision BIGINT NOT NULL COMMENT 'Highest business revision_id allocated in glossary_term_revision_info for this term (independent of glossary_term_meta.current_version)',
+    published_revision BIGINT COMMENT 'References glossary_term_revision_info.revision_id for the live snapshot in glossary_term_meta, NULL before first publication',
+    candidate_revision BIGINT COMMENT 'References glossary_term_revision_info.revision_id for the active DRAFT or SUBMITTED snapshot, NULL when no pending change exists',
     reserved_name VARCHAR(384) COMMENT 'Normalized term name held by an unpublished candidate, released on publication or rejection',
     CONSTRAINT uk_glossary_candidate_name UNIQUE (metalake_id, reserved_name)
 );
-COMMENT ON TABLE glossary_term_version_head IS 'Publication pointers and pending name reservation for one glossary term';
+COMMENT ON TABLE glossary_term_revision_head IS 'Business revision pointers (referencing glossary_term_revision_info.revision_id) and pending name reservation for one glossary term';
 
-CREATE TABLE IF NOT EXISTS glossary_term_version_info (
+CREATE TABLE IF NOT EXISTS glossary_term_revision_info (
     term_id BIGINT NOT NULL COMMENT 'Stable term ID to which this snapshot belongs',
-    version_id BIGINT NOT NULL COMMENT 'Business version number within the term, used to address this exact snapshot',
-    base_revision BIGINT NOT NULL COMMENT 'Concurrency revision of the live definition when this snapshot was taken, zero for an unpublished creation',
-    lifecycle VARCHAR(16) NOT NULL COMMENT 'Publication state of this version: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED',
+    revision_id BIGINT NOT NULL COMMENT 'Business revision number within this term, referenced by glossary_term_revision_head.(last_revision, published_revision, candidate_revision), independent of glossary_term_meta.current_version',
+    base_meta_version BIGINT NOT NULL COMMENT 'Snapshot of glossary_term_meta.current_version when this revision was created (0 before first publication), checked on publication to prevent overwriting concurrent live updates',
+    lifecycle VARCHAR(16) NOT NULL COMMENT 'Publication state of this revision: DRAFT, SUBMITTED, PUBLISHED, REJECTED or SUPERSEDED',
     snapshot CLOB NOT NULL COMMENT 'JSON containing the definition, audit fields, synonyms, domain membership and term relationships at capture time',
-    PRIMARY KEY (term_id, version_id)
+    PRIMARY KEY (term_id, revision_id)
 );
-COMMENT ON TABLE glossary_term_version_info IS 'Historical glossary term snapshots and their publication outcomes';
+COMMENT ON TABLE glossary_term_revision_info IS 'Immutable business revision snapshots where revision_id is referenced by glossary_term_revision_head and base_meta_version tracks glossary_term_meta.current_version';
 
 CREATE TABLE IF NOT EXISTS glossary_term_meta (
     term_id BIGINT NOT NULL PRIMARY KEY COMMENT 'globally unique glossary term id',
@@ -569,14 +569,14 @@ CREATE TABLE IF NOT EXISTS glossary_term_meta (
     source_ref VARCHAR(256) COMMENT 'optional external source identifier, e.g. "crm:123", case and trailing spaces are significant',
     properties CLOB NOT NULL COMMENT 'glossary term properties as a JSON object',
     audit_info CLOB NOT NULL COMMENT 'glossary term audit info as a JSON object',
-    current_version BIGINT NOT NULL DEFAULT 1 COMMENT 'glossary term revision, starting at 1 and incremented on update or overwrite',
+    current_version BIGINT NOT NULL DEFAULT 1 COMMENT 'Live row concurrency version starting at 1 and incremented on each live update, referenced by glossary_term_revision_info.base_meta_version and independent of business revision_id',
     deleted_at BIGINT NOT NULL DEFAULT 0 COMMENT 'soft deletion time in epoch milliseconds, 0 means live',
     -- NULL exempts deleted generations from uniqueness, even at the same deletion time.
     live_row INT GENERATED ALWAYS AS (CASE WHEN deleted_at = 0 THEN 1 ELSE NULL END) COMMENT 'generated live-row discriminator, only live rows reserve unique keys, e.g. deleted_at=0 -> 1 and deleted_at=1700000000000 -> NULL',
     CONSTRAINT uk_glossary_name UNIQUE (metalake_id, name_key, live_row),
     CONSTRAINT uk_glossary_source UNIQUE (metalake_id, source_ref, live_row)
 );
-COMMENT ON TABLE glossary_term_meta IS 'glossary term definitions';
+COMMENT ON TABLE glossary_term_meta IS 'Live published glossary term definitions where row concurrency is tracked by current_version (independent of glossary_term_revision_info.revision_id)';
 
 CREATE TABLE IF NOT EXISTS glossary_term_synonym (
     term_id BIGINT NOT NULL COMMENT 'globally unique glossary term id',
@@ -604,7 +604,7 @@ COMMENT ON TABLE glossary_term_rel IS 'glossary directed broader and canonical r
 COMMENT ON COLUMN glossary_term_rel.metalake_id IS 'owning metalake id';
 COMMENT ON COLUMN glossary_term_rel.from_term_id IS 'child id for BROADER, smaller endpoint id for RELATED';
 COMMENT ON COLUMN glossary_term_rel.to_term_id IS 'parent id for BROADER, larger endpoint id for RELATED';
-COMMENT ON COLUMN glossary_term_rel.rel_type IS 'BROADER or RELATED, e.g. A BROADER B means A is a kind of B';
+COMMENT ON COLUMN glossary_term_rel.rel_type IS 'BROADER, RELATED, CONTAINS or REPLACED_BY (only RELATED is symmetric)';
 COMMENT ON COLUMN glossary_term_rel.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
 
 CREATE TABLE IF NOT EXISTS glossary_hierarchy_lock (
@@ -634,8 +634,10 @@ CREATE TABLE IF NOT EXISTS glossary_term_binding (
     term_id BIGINT NOT NULL,
     target_type VARCHAR(64) NOT NULL,
     target_id BIGINT NOT NULL,
+    -- H2 counts UTF-16 units. Allow two per Unicode code point.
+    view_column_name VARCHAR(600) NOT NULL DEFAULT '',
     deleted_at BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY (term_id, target_type, target_id, deleted_at)
+    PRIMARY KEY (term_id, target_type, target_id, view_column_name, deleted_at)
 );
 CREATE INDEX IF NOT EXISTS idx_glossary_binding_target ON glossary_term_binding (target_type, target_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_glossary_binding_metalake ON glossary_term_binding (metalake_id, deleted_at);
@@ -643,8 +645,9 @@ CREATE INDEX IF NOT EXISTS idx_glossary_binding_deleted ON glossary_term_binding
 COMMENT ON TABLE glossary_term_binding IS 'glossary term bindings to metadata objects and semantic-model metrics';
 COMMENT ON COLUMN glossary_term_binding.metalake_id IS 'owning metalake id';
 COMMENT ON COLUMN glossary_term_binding.term_id IS 'bound glossary term id';
-COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, or METRIC)';
+COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, VIEW_COLUMN, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, or METRIC)';
 COMMENT ON COLUMN glossary_term_binding.target_id IS 'stable id of the bound metadata object, table column, or semantic-model metric';
+COMMENT ON COLUMN glossary_term_binding.view_column_name IS 'view output name for VIEW_COLUMN targets, empty for all other targets';
 COMMENT ON COLUMN glossary_term_binding.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
 
 CREATE INDEX IF NOT EXISTS idx_column_id_live_version ON table_column_version_info (column_id, deleted_at, table_id, table_version);
@@ -689,3 +692,39 @@ CREATE INDEX IF NOT EXISTS idx_kba_relation_deleted ON kb_article_relation_meta 
 CREATE INDEX IF NOT EXISTS idx_owner_meta_metalake ON owner_meta (metalake_id, deleted_at);
 
 CREATE INDEX IF NOT EXISTS idx_kba_binding_scan ON kb_article_relation_meta (target_type, deleted_at, id);
+
+ALTER TABLE `domain_meta` ADD COLUMN IF NOT EXISTS `is_general` BOOLEAN NOT NULL DEFAULT FALSE;
+COMMENT ON COLUMN `domain_meta`.`is_general` IS 'whether this is the built-in General domain of the metalake';
+
+-- Existing metalakes receive the same published General domain as newly created metalakes.
+-- A pre-existing user domain named General causes a unique-key conflict, preserving its grants.
+INSERT INTO `domain_meta` (`domain_id`, `domain_name`, `metalake_id`, `domain_status`, `properties`, `audit_info`, `is_general`)
+SELECT FLOOR(RAND() * 9007199254740991), 'General', m.`metalake_id`, 'PUBLISHED', '{}', m.`audit_info`, TRUE
+FROM `metalake_meta` m
+WHERE m.`deleted_at` = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM `domain_meta` d
+      WHERE d.`metalake_id` = m.`metalake_id` AND d.`is_general` = TRUE AND d.`deleted_at` = 0
+  );
+
+INSERT INTO `domain_member_rel` (`metalake_id`, `domain_id`, `member_type`, `member_id`, `audit_info`)
+SELECT t.`metalake_id`, d.`domain_id`, 'GLOSSARY_TERM', t.`term_id`, t.`audit_info`
+FROM `glossary_term_meta` t
+JOIN `domain_meta` d ON d.`metalake_id` = t.`metalake_id` AND d.`is_general` = TRUE AND d.`deleted_at` = 0
+WHERE t.`deleted_at` = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM `domain_member_rel` r
+      WHERE r.`metalake_id` = t.`metalake_id` AND r.`member_type` = 'GLOSSARY_TERM'
+        AND r.`member_id` = t.`term_id` AND r.`deleted_at` = 0
+  );
+
+INSERT INTO `domain_member_rel` (`metalake_id`, `domain_id`, `member_type`, `member_id`, `audit_info`)
+SELECT a.`metalake_id`, d.`domain_id`, 'KNOWLEDGE_BASE_ARTICLE', a.`article_id`, a.`audit_info`
+FROM `kb_article_meta` a
+JOIN `domain_meta` d ON d.`metalake_id` = a.`metalake_id` AND d.`is_general` = TRUE AND d.`deleted_at` = 0
+WHERE a.`deleted_at` = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM `domain_member_rel` r
+      WHERE r.`metalake_id` = a.`metalake_id` AND r.`member_type` = 'KNOWLEDGE_BASE_ARTICLE'
+        AND r.`member_id` = a.`article_id` AND r.`deleted_at` = 0
+  );

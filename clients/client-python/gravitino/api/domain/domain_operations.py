@@ -55,9 +55,10 @@ class DomainOperations(ABC):
     ) -> Domain:
         """Create a draft top-level domain, explicitly creating or binding its tag.
 
-        A new tag is created without values; an existing tag is bound whatever
-        values it allows, and backs at most one domain. Existing tags are never
-        adopted implicitly.
+        A new tag is created without values; an existing tag must accept an
+        assignment without a value (a tag with allowed values raises
+        IllegalArgumentException), and backs at most one domain. Existing tags
+        are never adopted implicitly.
         Domain and new tag creation are atomic. Conflicts raise
         DomainAlreadyExistsException, TagAlreadyExistsException or
         BackingTagAlreadyBoundException; missing tags raise NoSuchTagException.
@@ -74,7 +75,7 @@ class DomainOperations(ABC):
         """Delete a draft domain, preserving its backing tag and object tags.
 
         Return False if the domain is missing or hidden from the caller.
-        A published domain raises IllegalArgumentException, even if it has members.
+        A published domain or the built-in General domain raises IllegalArgumentException.
         A draft with subdomains, glossary terms, or Knowledge Base Articles raises
         NonEmptyDomainException.
         """

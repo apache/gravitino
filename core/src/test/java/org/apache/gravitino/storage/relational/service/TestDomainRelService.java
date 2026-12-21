@@ -149,7 +149,11 @@ public class TestDomainRelService extends TestJDBCBackend {
 
     List<DomainEntity> domains =
         domainMetaService.listDomainsByNamespace(NamespaceUtil.ofDomain(METALAKE_NAME));
-    Assertions.assertEquals(2, domains.size());
+    DomainEntity general =
+        domainMetaService.getDomainByIdentifier(
+            NameIdentifierUtil.ofDomain(METALAKE_NAME, Domain.GENERAL));
+    Assertions.assertEquals(3, domains.size());
+    Assertions.assertTrue(domains.contains(general));
     Assertions.assertTrue(domains.contains(finance));
     Assertions.assertTrue(domains.contains(tradingWithParent));
     List<DomainEntity> batch =

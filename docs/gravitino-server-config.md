@@ -488,7 +488,9 @@ Gravitino masks credential-like property keys on list/get responses and can reco
 inline values via `getSecrets`. By default, a key matches when its name contains `secret`,
 `password`, `token`, `credential`, `access`, or `account` (case-insensitive).
 
-`gravitino.secret.sensitiveKeyKeywords` **replaces** that default list. Use it to drop a default
+`gravitino.secret.sensitiveKeyKeywords` **replaces** that default list. It does not store
+values in the secret manager. Provider registration, bindings, references, and the secrets API
+are in [Secret Manager](security/secret-manager.md). Use it to drop a default
 keyword that masks unrelated properties (for example omit `access` and `account`), to add a typo
 or extra word (for example `passwrod` or `private`), or set it to empty to disable name-based
 matching. The value is a comma-separated list. Each entry is a case-insensitive literal substring
@@ -897,6 +899,7 @@ means the property is left alone.
 | `GRAVITINO_ICEBERG_REST_WAREHOUSE`                       | `gravitino.iceberg-rest.warehouse`                   | `/tmp/`                                              |
 | `GRAVITINO_ICEBERG_REST_CREDENTIAL_PROVIDERS`            | `gravitino.iceberg-rest.credential-providers`        | (none)                                               |
 | `GRAVITINO_ICEBERG_REST_GCS_SERVICE_ACCOUNT_FILE`        | `gravitino.iceberg-rest.gcs-service-account-file`    | (none)                                               |
+| `GRAVITINO_ICEBERG_REST_GCS_IMPERSONATE_SERVICE_ACCOUNT` | `gravitino.iceberg-rest.gcs-impersonate-service-account` | (none)                                               |
 | `GRAVITINO_ICEBERG_REST_S3_ACCESS_KEY`                   | `gravitino.iceberg-rest.s3-access-key-id`            | (none)                                               |
 | `GRAVITINO_ICEBERG_REST_S3_SECRET_KEY`                   | `gravitino.iceberg-rest.s3-secret-access-key`        | (none)                                               |
 | `GRAVITINO_ICEBERG_REST_S3_ENDPOINT`                     | `gravitino.iceberg-rest.s3-endpoint`                 | (none)                                               |
@@ -961,6 +964,8 @@ in `conf/gravitino-env.sh`.
   into the underlying systems through Apache Ranger or a native permission model
 - [Credential Vending](security/credential-vending.md), for issuing temporary storage credentials to
   engines instead of distributing long-lived keys
+- [Secret Manager](security/secret-manager.md), for storing connection secrets as URNs and reading
+  them back through `getSecrets`
 - [HTTPS](security/how-to-use-https.md), for the `gravitino.server.webserver.*` key store, trust
   store, and client certificate properties
 - [CORS](security/how-to-use-cors.md), for letting browser clients served from another origin call

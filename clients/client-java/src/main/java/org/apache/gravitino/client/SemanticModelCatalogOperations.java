@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.gravitino.NameIdentifier;
@@ -163,7 +164,8 @@ class SemanticModelCatalogOperations implements SemanticModelCatalog {
       @Nullable String comment,
       SemanticModelDefinition definition,
       Map<String, String> properties)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     checkSemanticModelNameIdentifier(ident);
     Preconditions.checkArgument(definition != null, "Semantic Model definition must not be null");
@@ -192,7 +194,8 @@ class SemanticModelCatalogOperations implements SemanticModelCatalog {
   /** {@inheritDoc} */
   @Override
   public SemanticModel importOssieDocument(Namespace namespace, OssieDocument document)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     checkSemanticModelNamespace(namespace);
     Preconditions.checkArgument(document != null, "Ossie document must not be null");
@@ -231,7 +234,8 @@ class SemanticModelCatalogOperations implements SemanticModelCatalog {
   /** {@inheritDoc} */
   @Override
   public SemanticModel alterSemanticModel(NameIdentifier ident, SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     return alter(ident, null, changes);
   }
@@ -339,7 +343,17 @@ class SemanticModelCatalogOperations implements SemanticModelCatalog {
             ErrorHandlers.semanticModelErrorHandler());
     response.validate();
 
-    return new GenericSemanticModel(response.getSemanticModel(), restClient, fullNamespace);
+    // A rename that moves the model returns it under the target schema.
+    Namespace resultNamespace =
+        Arrays.stream(changes)
+            .filter(SemanticModelChange.RenameSemanticModel.class::isInstance)
+            .map(change -> ((SemanticModelChange.RenameSemanticModel) change).getNewSchemaName())
+            .filter(Optional::isPresent)
+            .map(Optional::get)
+            .reduce((first, last) -> last)
+            .map(schema -> Namespace.of(fullNamespace.level(0), fullNamespace.level(1), schema))
+            .orElse(fullNamespace);
+    return new GenericSemanticModel(response.getSemanticModel(), restClient, resultNamespace);
   }
 
   private Namespace getSemanticModelFullNamespace(Namespace semanticModelNamespace) {

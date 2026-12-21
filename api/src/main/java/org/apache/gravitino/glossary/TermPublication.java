@@ -24,12 +24,16 @@ import java.util.Objects;
 import javax.annotation.Nullable;
 import org.apache.gravitino.annotation.Evolving;
 
-/** Result of a glossary write or history read. Version numbers are scoped to the stable term ID. */
+/**
+ * Result of a glossary write or history read. Revision numbers are scoped to the stable term ID.
+ */
 @Evolving
 public final class TermPublication {
-  /** Lifecycle of this exact version. */
+  /** Lifecycle of this exact revision. */
   public enum State {
-    /** Published at least once. The published version ID identifies the currently live snapshot. */
+    /**
+     * Published at least once. The published revision ID identifies the currently live snapshot.
+     */
     PUBLISHED,
     /** Saved privately without submission. */
     DRAFT,
@@ -42,39 +46,39 @@ public final class TermPublication {
   }
 
   private final long termId;
-  private final long versionId;
+  private final long revisionId;
   private final State state;
-  @Nullable private final Long publishedVersionId;
-  @Nullable private final Long candidateVersionId;
+  @Nullable private final Long publishedRevisionId;
+  @Nullable private final Long candidateRevisionId;
 
   /**
-   * Describes one version and the current publication state of its term.
+   * Describes one revision and the current publication state of its term.
    *
-   * @param termId stable term ID shared by all its versions
-   * @param versionId positive version number of the returned snapshot
-   * @param state lifecycle state of the returned version
-   * @param publishedVersionId current published version, or null before first publication
-   * @param candidateVersionId current candidate version, or null if no candidate is visible
+   * @param termId stable term ID shared by all its revisions
+   * @param revisionId positive revision number of the returned snapshot
+   * @param state lifecycle state of the returned revision
+   * @param publishedRevisionId current published revision, or null before first publication
+   * @param candidateRevisionId current candidate revision, or null if no candidate is visible
    */
   public TermPublication(
       long termId,
-      long versionId,
+      long revisionId,
       State state,
-      @Nullable Long publishedVersionId,
-      @Nullable Long candidateVersionId) {
-    Preconditions.checkArgument(versionId >= 1, "versionId must be positive");
+      @Nullable Long publishedRevisionId,
+      @Nullable Long candidateRevisionId) {
+    Preconditions.checkArgument(revisionId >= 1, "revisionId must be positive");
     Preconditions.checkArgument(state != null, "state cannot be null");
     Preconditions.checkArgument(
-        publishedVersionId == null || publishedVersionId >= 1,
-        "publishedVersionId must be positive");
+        publishedRevisionId == null || publishedRevisionId >= 1,
+        "publishedRevisionId must be positive");
     Preconditions.checkArgument(
-        candidateVersionId == null || candidateVersionId >= 1,
-        "candidateVersionId must be positive");
+        candidateRevisionId == null || candidateRevisionId >= 1,
+        "candidateRevisionId must be positive");
     this.termId = termId;
-    this.versionId = versionId;
+    this.revisionId = revisionId;
     this.state = state;
-    this.publishedVersionId = publishedVersionId;
-    this.candidateVersionId = candidateVersionId;
+    this.publishedRevisionId = publishedRevisionId;
+    this.candidateRevisionId = candidateRevisionId;
   }
 
   /**
@@ -85,33 +89,33 @@ public final class TermPublication {
   }
 
   /**
-   * @return the version number of the returned snapshot
+   * @return the revision number of the returned snapshot
    */
-  public long versionId() {
-    return versionId;
+  public long revisionId() {
+    return revisionId;
   }
 
   /**
-   * @return the lifecycle state of the returned version
+   * @return the lifecycle state of the returned revision
    */
   public State state() {
     return state;
   }
 
   /**
-   * @return the current published version, or null before first publication
+   * @return the current published revision, or null before first publication
    */
   @Nullable
-  public Long publishedVersionId() {
-    return publishedVersionId;
+  public Long publishedRevisionId() {
+    return publishedRevisionId;
   }
 
   /**
-   * @return the current candidate version, or null if no candidate is visible
+   * @return the current candidate revision, or null if no candidate is visible
    */
   @Nullable
-  public Long candidateVersionId() {
-    return candidateVersionId;
+  public Long candidateRevisionId() {
+    return candidateRevisionId;
   }
 
   @Override
@@ -124,29 +128,29 @@ public final class TermPublication {
     }
     TermPublication that = (TermPublication) o;
     return termId == that.termId
-        && versionId == that.versionId
+        && revisionId == that.revisionId
         && state == that.state
-        && Objects.equals(publishedVersionId, that.publishedVersionId)
-        && Objects.equals(candidateVersionId, that.candidateVersionId);
+        && Objects.equals(publishedRevisionId, that.publishedRevisionId)
+        && Objects.equals(candidateRevisionId, that.candidateRevisionId);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(termId, versionId, state, publishedVersionId, candidateVersionId);
+    return Objects.hash(termId, revisionId, state, publishedRevisionId, candidateRevisionId);
   }
 
   @Override
   public String toString() {
     return "TermPublication{termId="
         + termId
-        + ", versionId="
-        + versionId
+        + ", revisionId="
+        + revisionId
         + ", state="
         + state
-        + ", publishedVersionId="
-        + publishedVersionId
-        + ", candidateVersionId="
-        + candidateVersionId
+        + ", publishedRevisionId="
+        + publishedRevisionId
+        + ", candidateRevisionId="
+        + candidateRevisionId
         + "}";
   }
 }
