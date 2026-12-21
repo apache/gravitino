@@ -85,7 +85,9 @@ class SingleFieldTransform(Transform):
         return [self.ref]
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, SingleFieldTransform):
+        # Type-strict equality is intentional: two different transform types over
+        # the same field (e.g. year(ts) and identity(ts)) must not compare equal.
+        if type(self) is not type(other):
             return False
         return self.ref == other.ref
 
