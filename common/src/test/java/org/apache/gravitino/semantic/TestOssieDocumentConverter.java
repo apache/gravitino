@@ -687,6 +687,24 @@ public class TestOssieDocumentConverter {
         imported.definition(), OssieDocumentConverter.importDocument(exported).definition());
   }
 
+  @Test
+  void testYamlDecimalsInAiContext() {
+    ParsedSemanticModel model =
+        OssieDocumentConverter.importDocument(
+            OssieDocument.json(
+                """
+        {"version":"0.2.0.dev0","name":"sales",
+         "ai_context":{"values":[1e-8,100.0,1.234567890123456789e-12,100,"1E-8"]},
+         "datasets":[{"name":"orders","source":"sales.mart.orders"}]}
+        """));
+    OssieDocument yaml =
+        OssieDocumentConverter.exportDocument(
+            semanticModel(model.definition(), model.properties()), OssieFormat.YAML);
+    assertTrue(yaml.content().contains("1.0E-8"));
+    assertTrue(yaml.content().contains("1.0E+2"));
+    assertEquals(model.definition(), OssieDocumentConverter.importDocument(yaml).definition());
+  }
+
   @ParameterizedTest
   @EnumSource(OssieFormat.class)
   public void testPreservesAbsentAndEmptyOptionalValues(OssieFormat format) throws Exception {
