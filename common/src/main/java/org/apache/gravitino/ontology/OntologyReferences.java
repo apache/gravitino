@@ -124,7 +124,7 @@ public final class OntologyReferences {
           visit(
               node.path("linkMappings"),
               path + ".linkMappings",
-              (link, linkPath) -> checkLinkMapping(link, concept, linkPath, 1));
+              (link, linkPath) -> checkLinkMapping(link, concept, linkPath, 1, null));
         });
   }
 
@@ -314,7 +314,8 @@ public final class OntologyReferences {
         });
   }
 
-  private void checkLinkMapping(JsonNode node, String concept, String path, int depth) {
+  private void checkLinkMapping(
+      JsonNode node, String concept, String path, int depth, @Nullable JsonNode parentRoles) {
     JsonNode relationship = null;
     if (node.has("relationship")) {
       String name = node.path("relationship").asText();
@@ -325,15 +326,43 @@ public final class OntologyReferences {
             "%s.relationship: '%s' has arity %s but is mapped at depth %s",
             path, name, arity, depth);
       }
+      // The first role is always the concept of this link tree.
+      for (int i = 0; parentRoles != null && i < parentRoles.size(); i++) {
+        String parent = parentRoles.get(i).path("concept").asText();
+        String child = relationship.path("roles").get(i).path("concept").asText();
+        if (!related(parent, child)) {
+          throw new IllegalOntologyMappingException(
+              "%s.relationship: '%s' expects '%s' at position %s of the parent tuple, found '%s'",
+              path, name, child, i + 2, parent);
+        }
+      }
     }
-    checkObjectMapping(
-        node.path("objectMapping"),
-        depth == 1 ? concept : lastRole(relationship),
-        path + ".objectMapping");
+    JsonNode object = node.path("objectMapping");
+    String expected = depth == 1 ? concept : lastRole(relationship);
+    if (expected != null && object.has("concept")) {
+      String actual = object.path("concept").asText();
+      if (hasConcept(actual) && !related(actual, expected)) {
+        throw new IllegalOntologyMappingException(
+            "%s.objectMapping.concept: '%s' cannot play role '%s'", path, actual, expected);
+      }
+    }
+    checkObjectMapping(object, expected, path + ".objectMapping");
+    // An unnamed intermediate link must not discard the last declared tuple.
+    JsonNode prefix = relationship == null ? parentRoles : relationship.path("roles");
     visit(
         node.path("children"),
         path + ".children",
-        (child, childPath) -> checkLinkMapping(child, concept, childPath, depth + 1));
+        (child, childPath) -> checkLinkMapping(child, concept, childPath, depth + 1, prefix));
+  }
+
+  private boolean related(String left, String right) {
+    if (left.equals(right)) {
+      return true;
+    }
+    if ("Any".equals(left) || "Any".equals(right)) {
+      return !isValueType(left) && !isValueType(right);
+    }
+    return lineage(left).contains(right) || lineage(right).contains(left);
   }
 
   private JsonNode requireRelationship(@Nullable String concept, String name, String path) {
