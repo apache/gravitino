@@ -25,6 +25,7 @@ import com.google.common.collect.Lists;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
@@ -41,15 +42,19 @@ import org.apache.gravitino.catalog.SchemaDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
+import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
 import org.apache.gravitino.exceptions.IllegalNamespaceException;
+import org.apache.gravitino.hook.CatalogHookDispatcher;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.utils.ThrowableFunction;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -721,6 +726,8 @@ class TestAuthorizationUtils {
     AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
     CatalogTestUtils.mockDoWithCatalog(catalogManager, catalog);
     Mockito.when(catalog.name()).thenReturn("canonical_catalog");
+    Mockito.when(plugin.onMetadataUpdated(Mockito.any(MetadataObjectChange[].class)))
+        .thenReturn(true);
     Mockito.when(catalog.getAuthorizationPlugin()).thenReturn(plugin);
 
     GravitinoEnv env = Mockito.mock(GravitinoEnv.class);
@@ -780,5 +787,117 @@ class TestAuthorizationUtils {
 
     Assertions.assertEquals(List.of(firstPlugin, secondPlugin), visited);
     Mockito.verify(catalogManager).doWithCatalog(Mockito.eq(withoutAuthorization), Mockito.any());
+  }
+
+  @Test
+  void testCatalogWithoutPluginSkipsLocationDiscovery() {
+    CatalogManager manager = Mockito.mock(CatalogManager.class);
+    CatalogTestUtils.mockDoWithCatalog(manager, Mockito.mock(BaseCatalog.class));
+    GravitinoEnv env = Mockito.mock(GravitinoEnv.class);
+    Mockito.when(env.catalogManager()).thenReturn(manager);
+    try (MockedStatic<GravitinoEnv> mocked = Mockito.mockStatic(GravitinoEnv.class)) {
+      mocked.when(GravitinoEnv::getInstance).thenReturn(env);
+      AuthorizationUtils.removeCatalogPrivileges(NameIdentifier.of("ml", "no_plugin"));
+      Mockito.verify(env, Mockito.never()).internalSchemaDispatcher();
+      Mockito.verify(manager, Mockito.never())
+          .listCatalogsInfo(Mockito.any(), Mockito.anyBoolean());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"false", "null", "exception"})
+  void testFailedRemovalStopsCatalogDrop(String result) {
+    NameIdentifier id = NameIdentifier.of("ml", "warehouse");
+    CatalogManager manager = Mockito.mock(CatalogManager.class);
+    BaseCatalog<?> catalog = Mockito.mock(BaseCatalog.class);
+    AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
+    CatalogTestUtils.mockDoWithCatalog(manager, catalog);
+    Mockito.when(catalog.name()).thenReturn(id.name());
+    Mockito.when(manager.catalogExists(id)).thenReturn(true);
+    Mockito.when(catalog.getAuthorizationPlugin()).thenReturn(plugin);
+    Mockito.when(plugin.onMetadataUpdated(Mockito.any(MetadataObjectChange[].class)))
+        .thenAnswer(
+            call -> {
+              if ("exception".equals(result)) {
+                throw new AuthorizationPluginException("Cleanup failed for warehouse");
+              }
+              return "null".equals(result) ? null : Boolean.FALSE;
+            });
+    GravitinoEnv env = Mockito.mock(GravitinoEnv.class);
+    Mockito.when(env.catalogManager()).thenReturn(manager);
+    try (MockedStatic<GravitinoEnv> mocked = Mockito.mockStatic(GravitinoEnv.class)) {
+      mocked.when(GravitinoEnv::getInstance).thenReturn(env);
+      AuthorizationPluginException error =
+          Assertions.assertThrows(
+              AuthorizationPluginException.class,
+              () -> new CatalogHookDispatcher(manager).dropCatalog(id, true));
+      Assertions.assertTrue(error.getMessage().contains(id.name()));
+      Mockito.verify(manager, Mockito.never()).dropCatalog(id, true);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"missing", "lookup", "peerFailure", "shared", "exclusive"})
+  void testWarehouseCleanupBeforeCatalogDrop(String scenario) {
+    NameIdentifier id = NameIdentifier.of("ml", "warehouse");
+    CatalogManager manager = Mockito.mock(CatalogManager.class);
+    BaseCatalog<?> catalog = Mockito.mock(BaseCatalog.class);
+    AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
+    CatalogTestUtils.mockDoWithCatalog(manager, catalog);
+    Mockito.when(catalog.name()).thenReturn(id.name());
+    Mockito.when(catalog.provider()).thenReturn("hive");
+    Mockito.when(manager.catalogExists(id)).thenReturn(true);
+    Mockito.when(catalog.getAuthorizationPlugin()).thenReturn(plugin);
+    Mockito.when(plugin.requiresCatalogLocation()).thenReturn(true);
+    Mockito.when(plugin.onMetadataUpdated(Mockito.any(MetadataObjectChange[].class)))
+        .thenReturn(true);
+    GravitinoEnv env = Mockito.mock(GravitinoEnv.class);
+    Mockito.when(env.catalogManager()).thenReturn(manager);
+    SchemaDispatcher schemas = Mockito.mock(SchemaDispatcher.class);
+    Mockito.when(env.internalSchemaDispatcher()).thenReturn(schemas);
+    Catalog peer = Mockito.mock(Catalog.class);
+    Mockito.when(peer.name()).thenReturn("peer");
+    Mockito.when(peer.provider()).thenReturn("hive");
+    Mockito.when(manager.listCatalogsInfo(id.namespace(), false))
+        .thenReturn(new Catalog[] {catalog, peer});
+    String warehouse = "hdfs://nn/warehouse";
+    Mockito.when(schemas.loadSchema(Mockito.any()))
+        .thenAnswer(
+            call -> {
+              NameIdentifier schema = call.getArgument(0);
+              boolean other = schema.namespace().level(1).equals("peer");
+              if ("lookup".equals(scenario) || other && "peerFailure".equals(scenario)) {
+                throw new IllegalStateException("HMS unavailable");
+              }
+              Schema info = Mockito.mock(Schema.class);
+              String location =
+                  other
+                      ? ("shared".equals(scenario) ? warehouse + "/" : "hdfs://nn/other")
+                      : warehouse;
+              Mockito.when(info.properties())
+                  .thenReturn("missing".equals(scenario) ? Map.of() : Map.of("location", location));
+              return info;
+            });
+    try (MockedStatic<GravitinoEnv> mocked = Mockito.mockStatic(GravitinoEnv.class)) {
+      mocked.when(GravitinoEnv::getInstance).thenReturn(env);
+      CatalogHookDispatcher hook = new CatalogHookDispatcher(manager);
+      if ("shared".equals(scenario) || "exclusive".equals(scenario)) {
+        hook.dropCatalog(id, true);
+        ArgumentCaptor<MetadataObjectChange[]> changes =
+            ArgumentCaptor.forClass(MetadataObjectChange[].class);
+        Mockito.verify(plugin).onMetadataUpdated(changes.capture());
+        MetadataObjectChange.RemoveMetadataObject removal =
+            (MetadataObjectChange.RemoveMetadataObject) changes.getValue()[0];
+        Assertions.assertEquals(
+            "shared".equals(scenario) ? List.of() : List.of(warehouse), removal.getLocations());
+        Mockito.verify(manager).dropCatalog(id, true);
+      } else {
+        Assertions.assertThrows(
+            AuthorizationPluginException.class, () -> hook.dropCatalog(id, true));
+        Mockito.verify(plugin, Mockito.never())
+            .onMetadataUpdated(Mockito.any(MetadataObjectChange[].class));
+        Mockito.verify(manager, Mockito.never()).dropCatalog(id, true);
+      }
+    }
   }
 }

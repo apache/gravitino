@@ -952,10 +952,18 @@ public class GravitinoEnv {
     metricsSystem.register(new JVMMetricsSource());
   }
 
-  private MetadataOperations initMetadataComponents(@Nullable EventBus articleEventBus) {
+  private MetadataOperations initMetadataComponents(@Nullable EventBus metadataEventBus) {
     initEntityStoreAndCatalogManager();
 
-    this.metalakeManager = new MetalakeManager(entityStore, idGenerator, catalogManager);
+    // Build the catalog chain first so a forced metalake drop uses the same hooks and events
+    // as a direct catalog drop. The metadata-only profile has no public event dispatchers.
+    CatalogDispatcher catalogDrops =
+        new CatalogNormalizeDispatcher(new CatalogHookDispatcher(catalogManager));
+    if (metadataEventBus != null) {
+      this.catalogDispatcher = new CatalogEventDispatcher(metadataEventBus, catalogDrops);
+      catalogDrops = catalogDispatcher;
+    }
+    this.metalakeManager = new MetalakeManager(entityStore, idGenerator, catalogDrops);
     this.internalMetalakeDispatcher = new MetalakeNormalizeDispatcher(metalakeManager);
     this.internalCatalogDispatcher = new CatalogNormalizeDispatcher(catalogManager);
 
@@ -990,7 +998,7 @@ public class GravitinoEnv {
             idGenerator,
             config.get(Configs.KB_ARTICLE_MAX_BODY_BYTES),
             config.get(Configs.ENABLE_AUTHORIZATION),
-            articleEventBus);
+            metadataEventBus);
     this.domainManager = new DomainManager(idGenerator, entityStore);
     this.internalDomainDispatcher = new DomainNormalizeDispatcher(domainManager);
 
@@ -1143,13 +1151,6 @@ public class GravitinoEnv {
     MetalakeNormalizeDispatcher metalakeNormalizeDispatcher =
         new MetalakeNormalizeDispatcher(metalakeHookDispatcher);
     this.metalakeDispatcher = new MetalakeEventDispatcher(eventBus, metalakeNormalizeDispatcher);
-
-    // CatalogEventDispatcher -> CatalogNormalizeDispatcher -> CatalogHookDispatcher ->
-    // CatalogManager
-    CatalogHookDispatcher catalogHookDispatcher = new CatalogHookDispatcher(catalogManager);
-    CatalogNormalizeDispatcher catalogNormalizeDispatcher =
-        new CatalogNormalizeDispatcher(catalogHookDispatcher);
-    this.catalogDispatcher = new CatalogEventDispatcher(eventBus, catalogNormalizeDispatcher);
 
     FilesetHookDispatcher filesetHookDispatcher =
         new FilesetHookDispatcher(metadataOperations.filesetOperationDispatcher);

@@ -38,6 +38,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetalakeChange;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.exceptions.AlreadyExistsException;
@@ -73,7 +74,7 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
 
   private final IdGenerator idGenerator;
 
-  private final CatalogManager catalogManager;
+  private final CatalogDispatcher catalogDispatcher;
 
   @Override
   public void close() {
@@ -102,9 +103,21 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
    */
   public MetalakeManager(
       EntityStore store, IdGenerator idGenerator, CatalogManager catalogManager) {
+    this(store, idGenerator, (CatalogDispatcher) catalogManager);
+  }
+
+  /**
+   * Creates a manager that drops child catalogs through the supplied dispatch chain.
+   *
+   * @param store entity store
+   * @param idGenerator metalake identifier generator
+   * @param catalogDispatcher catalog dispatcher used before deleting the parent
+   */
+  public MetalakeManager(
+      EntityStore store, IdGenerator idGenerator, CatalogDispatcher catalogDispatcher) {
     this.store = store;
     this.idGenerator = idGenerator;
-    this.catalogManager = catalogManager;
+    this.catalogDispatcher = catalogDispatcher;
 
     // preload all metalakes and put them into cache, this is useful when user load schema/table
     // directly without list/get metalake first.
@@ -391,19 +404,15 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
 
               List<CatalogEntity> catalogEntities =
                   store.list(Namespace.of(ident.name()), CatalogEntity.class, EntityType.CATALOG);
-              if (!catalogEntities.isEmpty() && !force) {
-                throw new NonEmptyMetalakeException(
-                    "Metalake %s has catalogs, please drop them first or use force option", ident);
+              if (!catalogEntities.isEmpty() && (!force || catalogDispatcher != null)) {
+                throw nonEmptyMetalake(ident, force);
               }
 
-              // The list above is only an early check: another server may create a catalog
-              // before this delete. Let the store recheck under its metalake row lock.
-              return store.delete(ident, EntityType.METALAKE, force);
+              // After dispatching child drops, require an empty metalake under the store's row
+              // lock. A concurrent catalog must never be cascade-deleted behind the hooks.
+              return store.delete(ident, EntityType.METALAKE, force && catalogDispatcher == null);
             } catch (NonEmptyEntityException e) {
-              NonEmptyMetalakeException failure =
-                  new NonEmptyMetalakeException(
-                      "Metalake %s has catalogs, please drop them first or use force option",
-                      ident);
+              NonEmptyMetalakeException failure = nonEmptyMetalake(ident, force);
               failure.initCause(e);
               throw failure;
             } catch (NoSuchMetalakeException | NoSuchEntityException e) {
@@ -424,9 +433,17 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
     }
   }
 
+  private static NonEmptyMetalakeException nonEmptyMetalake(NameIdentifier ident, boolean force) {
+    return new NonEmptyMetalakeException(
+        force
+            ? "Metalake %s still has catalogs after cleanup, retry the force drop"
+            : "Metalake %s has catalogs, please drop them first or use force option",
+        ident);
+  }
+
   /**
-   * Force-drop child catalogs via {@link CatalogManager#dropCatalog} so schema/fileset secrets are
-   * cleaned on the same path as a normal catalog force-drop ({@code ops.dropSchema} →
+   * Force-drop child catalogs via {@link CatalogDispatcher#dropCatalog} so schema/fileset secrets
+   * are cleaned on the same path as a normal catalog force-drop ({@code ops.dropSchema} →
    * FilesetCatalogOperations, then catalog secrets in CatalogManager).
    *
    * <p>Callers typically {@code disableMetalake} before force-drop. {@link
@@ -441,7 +458,7 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
    *     restore the disabled state if the subsequent metalake delete fails
    */
   private boolean dropCatalogsUnderMetalake(NameIdentifier metalakeIdent) {
-    if (catalogManager == null) {
+    if (catalogDispatcher == null) {
       return false;
     }
     // True once this call has flipped the metalake to in-use. Set under the metalake write lock
@@ -455,7 +472,7 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
         List<CatalogEntity> catalogs =
             store.list(Namespace.of(metalakeIdent.name()), CatalogEntity.class, EntityType.CATALOG);
         for (CatalogEntity catalog : catalogs) {
-          catalogManager.dropCatalog(
+          catalogDispatcher.dropCatalog(
               NameIdentifier.of(metalakeIdent.name(), catalog.name()), true /* force */);
         }
         // Report whether we enabled the metalake so the caller can re-disable it if the metalake

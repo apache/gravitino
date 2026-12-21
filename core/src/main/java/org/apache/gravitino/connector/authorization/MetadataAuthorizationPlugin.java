@@ -34,4 +34,13 @@ interface MetadataAuthorizationPlugin {
    * @throws RuntimeException If update role encounters storage issues.
    */
   Boolean onMetadataUpdated(MetadataObjectChange... changes) throws RuntimeException;
+
+  /**
+   * Whether dropping a Hive catalog requires resolving its warehouse before changing privileges.
+   *
+   * @return true for plugins that manage catalog paths
+   */
+  default boolean requiresCatalogLocation() {
+    return false;
+  }
 }
