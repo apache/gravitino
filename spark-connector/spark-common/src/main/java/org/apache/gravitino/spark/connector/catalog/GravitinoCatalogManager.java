@@ -294,6 +294,30 @@ public class GravitinoCatalogManager {
   }
 
   /**
+   * Loads enabled relational catalogs using the current caller's credentials.
+   *
+   * <p>Discovery deliberately bypasses the metadata cache so disabling a catalog or revoking a
+   * privilege takes effect on the next discovery operation.
+   *
+   * @return enabled catalogs visible to the caller, keyed by name
+   */
+  public Map<String, Catalog> listEnabledCatalogs() {
+    GravitinoIdentity identity = currentIdentity();
+    Map<String, Catalog> visible =
+        Arrays.stream(getClient(identity).listCatalogsInfo(false))
+            .filter(catalog -> Catalog.Type.RELATIONAL.equals(catalog.type()))
+            .filter(GravitinoCatalogManager::isEnabled)
+            .collect(Collectors.toMap(Catalog::name, Function.identity()));
+    // Do not reuse a stale metadata handle when an evicted catalog is later re-enabled.
+    for (String name : applicationCatalogs.keySet()) {
+      if (!visible.containsKey(name)) {
+        gravitinoCatalogs.invalidate(cacheKey(identity, name));
+      }
+    }
+    return visible;
+  }
+
+  /**
    * Resolves the identity of the caller. Outside {@code token} mode this is the application
    * identity and no session state is consulted at all. In {@code token} mode the bearer token is
    * read exactly as the request-time provider reads it, active session configuration first and
@@ -346,8 +370,14 @@ public class GravitinoCatalogManager {
     Catalog catalog = client.loadCatalog(catalogName);
     Preconditions.checkArgument(
         Catalog.Type.RELATIONAL.equals(catalog.type()), "Only support relational catalog");
+    Preconditions.checkState(isEnabled(catalog), "Catalog is disabled: %s", catalogName);
     LOG.debug("Load catalog {} from Gravitino successfully for {}.", catalogName, identity);
     return catalog;
+  }
+
+  private static boolean isEnabled(Catalog catalog) {
+    Map<String, String> properties = catalog.properties();
+    return properties == null || !"false".equalsIgnoreCase(properties.get(Catalog.PROPERTY_IN_USE));
   }
 
   private static String cacheKey(GravitinoIdentity identity, String catalogName) {

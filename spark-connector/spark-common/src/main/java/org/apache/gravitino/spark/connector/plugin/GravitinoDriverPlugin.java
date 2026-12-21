@@ -111,6 +111,8 @@ public class GravitinoDriverPlugin implements DriverPlugin {
     this.bindings = bindings;
     this.gravitinoDriverExtensions =
         new ArrayList<>(Collections.singletonList(bindings.authorizationExtension()));
+    this.gravitinoDriverExtensions.add(
+        "org.apache.gravitino.spark.connector.catalog.GravitinoCatalogVisibilitySparkSessionExtensions");
   }
 
   @Override

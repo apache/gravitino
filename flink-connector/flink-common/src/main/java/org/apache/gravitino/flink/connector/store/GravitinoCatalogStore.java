@@ -99,6 +99,10 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
   public Optional<CatalogDescriptor> getCatalog(String catalogName) throws CatalogException {
     try {
       Catalog catalog = gravitinoCatalogManager.getGravitinoCatalogInfo(catalogName);
+      Map<String, String> properties = catalog.properties();
+      if (properties != null && "false".equalsIgnoreCase(properties.get(Catalog.PROPERTY_IN_USE))) {
+        return Optional.empty();
+      }
       BaseCatalogFactory catalogFactory = catalogFactoryForProvider(catalog.provider());
       CatalogPropertiesConverter catalogPropertiesConverter =
           catalogFactory.catalogPropertiesConverter();
