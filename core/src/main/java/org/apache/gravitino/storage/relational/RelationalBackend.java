@@ -280,6 +280,18 @@ public interface RelationalBackend
       throws IOException;
 
   /**
+   * Atomically deletes the table and its dependents if the registration ID still matches.
+   *
+   * @param ident the table identifier
+   * @param expectedId the registration ID observed before the external drop
+   * @return true if the expected registration was deleted
+   * @throws IOException if the delete fails
+   */
+  default boolean deleteTableIfIdMatches(NameIdentifier ident, long expectedId) throws IOException {
+    throw new UnsupportedOperationException("Conditional table deletion is not supported");
+  }
+
+  /**
    * Deletes an entity and returns the snapshot used by that delete.
    *
    * <p>Backends with a native compare-and-set delete should override this method so the returned

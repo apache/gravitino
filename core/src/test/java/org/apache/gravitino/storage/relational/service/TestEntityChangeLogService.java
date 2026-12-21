@@ -300,6 +300,29 @@ public class TestEntityChangeLogService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testConditionalTableDeleteLogsOnlyTheMatchingDrop() throws IOException {
+    createParentEntities(METALAKE_NAME, CATALOG_NAME, SCHEMA_NAME, AUDIT_INFO);
+    TableEntity table =
+        createTableEntity(
+            RandomIdGenerator.INSTANCE.nextId(),
+            Namespace.of(METALAKE_NAME, CATALOG_NAME, SCHEMA_NAME),
+            "orders",
+            AUDIT_INFO);
+    backend.insert(table, false);
+    long beforeDrop = maxEntityChangeId();
+
+    Assertions.assertFalse(backend.deleteTableIfIdMatches(table.nameIdentifier(), table.id() + 1));
+    Assertions.assertEquals(beforeDrop, maxEntityChangeId());
+    Assertions.assertTrue(backend.deleteTableIfIdMatches(table.nameIdentifier(), table.id()));
+    assertEntityChange(
+        beforeDrop,
+        METALAKE_NAME,
+        Entity.EntityType.TABLE,
+        table.nameIdentifier().toString(),
+        OperateType.DROP);
+  }
+
+  @TestTemplate
   void testLeafEntityChangeLogOnRenameAndDrop() throws IOException {
     createParentEntities(METALAKE_NAME, CATALOG_NAME, SCHEMA_NAME, AUDIT_INFO);
     Namespace namespace = Namespace.of(METALAKE_NAME, CATALOG_NAME, SCHEMA_NAME);

@@ -409,7 +409,22 @@ public class TableMetaService {
 
   @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "deleteTable")
   public boolean deleteTable(NameIdentifier identifier) {
+    return deleteTable(identifier, null);
+  }
+
+  /**
+   * Deletes a registration using the same ID and version for the row check and dependent cleanup.
+   *
+   * @param identifier the table identifier
+   * @param expectedId the table ID observed before the external drop, or null for a normal delete
+   * @return false if the name now belongs to another table
+   * @throws NoSuchEntityException if the registration no longer exists
+   */
+  public boolean deleteTable(NameIdentifier identifier, @Nullable Long expectedId) {
     TablePO tablePO = getTablePOByIdentifier(identifier);
+    if (expectedId != null && !expectedId.equals(tablePO.getTableId())) {
+      return false;
+    }
 
     // Delete the table row first and only if it still has the version we read. A stale drop stops
     // there, before it can remove columns, tags, policies, or any other related data.

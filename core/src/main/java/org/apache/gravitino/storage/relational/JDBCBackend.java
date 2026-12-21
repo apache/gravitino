@@ -119,6 +119,7 @@ import org.apache.gravitino.storage.relational.service.ViewMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.TagValue;
+import org.apache.gravitino.utils.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -500,27 +501,16 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     if (!shouldRecordEntityDrop(entityType)) {
       return deleteEntity(ident, entityType, cascade);
     }
+    return deleteWithChangeLog(ident, entityType, () -> deleteEntity(ident, entityType, cascade));
+  }
 
-    boolean transactionOwner = !SessionUtils.isInTransaction();
-    if (transactionOwner) {
-      SessionUtils.beginTransaction();
-    }
-    boolean committed = false;
-    try {
-      boolean deleted = deleteEntity(ident, entityType, cascade);
-      if (deleted) {
-        EntityChangeLogWriter.append(ident, entityType, OperateType.DROP);
-      }
-      if (transactionOwner) {
-        SessionUtils.commitTransaction();
-      }
-      committed = true;
-      return deleted;
-    } finally {
-      if (transactionOwner && !committed) {
-        SessionUtils.rollbackTransaction();
-      }
-    }
+  /** {@inheritDoc} */
+  @Override
+  public boolean deleteTableIfIdMatches(NameIdentifier ident, long expectedId) throws IOException {
+    return deleteWithChangeLog(
+        ident,
+        Entity.EntityType.TABLE,
+        () -> TableMetaService.getInstance().deleteTable(ident, expectedId));
   }
 
   @Override
@@ -1145,6 +1135,31 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
                   update.auditInfo().orElse(null));
     }
     return RelationUpdateResult.withoutChanges(this.<E>updateEntityRelations(update));
+  }
+
+  private boolean deleteWithChangeLog(
+      NameIdentifier ident, Entity.EntityType entityType, Executable<Boolean, IOException> delete)
+      throws IOException {
+    boolean transactionOwner = !SessionUtils.isInTransaction();
+    if (transactionOwner) {
+      SessionUtils.beginTransaction();
+    }
+    boolean committed = false;
+    try {
+      boolean deleted = delete.execute();
+      if (deleted) {
+        EntityChangeLogWriter.append(ident, entityType, OperateType.DROP);
+      }
+      if (transactionOwner) {
+        SessionUtils.commitTransaction();
+      }
+      committed = true;
+      return deleted;
+    } finally {
+      if (transactionOwner && !committed) {
+        SessionUtils.rollbackTransaction();
+      }
+    }
   }
 
   private <E extends Entity & HasIdentifier> Optional<E> deleteWithCallback(

@@ -271,6 +271,95 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testDropRetiresOldRegistrationEvenIfNameAlreadyRecreated() throws Exception {
+    try (Fixture f = new Fixture()) {
+      NameIdentifier table = f.createDropTestTable();
+      f.tables.loadTable(table);
+      long oldId = f.store.getTableId(table);
+      f.tagColumn(table, "original");
+      TableIdentifier id = TableIdentifier.of("recreate", table.name());
+      IcebergTableOperationDispatcher operations = mock(IcebergTableOperationDispatcher.class);
+      doAnswer(
+              call -> {
+                Assertions.assertTrue(f.source.dropTable(table));
+                // The name exists again before the dropping replica starts its cleanup.
+                f.createSourceTable(table);
+                return null;
+              })
+          .when(operations)
+          .dropTable(f.context, id, false);
+      when(operations.tableExists(f.context, id)).thenAnswer(call -> f.source.tableExists(table));
+
+      f.dropWithoutAuthorization(operations, id);
+
+      Assertions.assertFalse(f.store.exists(table, Entity.EntityType.TABLE));
+      f.tables.loadTable(table);
+      Assertions.assertNotEquals(oldId, f.store.getTableId(table));
+      f.checkColumnTag(table, "original", false);
+    }
+  }
+
+  @TestTemplate
+  void testDropOfUnregisteredTablePreservesPeerImport() throws Exception {
+    try (Fixture f = new Fixture()) {
+      NameIdentifier table = f.createDropTestTable();
+      Assertions.assertFalse(f.store.exists(table, Entity.EntityType.TABLE));
+      TableIdentifier id = TableIdentifier.of("recreate", table.name());
+      IcebergTableOperationDispatcher operations = mock(IcebergTableOperationDispatcher.class);
+      doAnswer(
+              call -> {
+                Assertions.assertTrue(f.source.dropTable(table));
+                // A peer imports and tags the replacement before this replica can clean up.
+                f.createSourceTable(table);
+                f.tables.loadTable(table);
+                f.tagColumn(table, "replacement");
+                return null;
+              })
+          .when(operations)
+          .dropTable(f.context, id, false);
+
+      f.dropWithoutAuthorization(operations, id);
+
+      f.checkColumnTag(table, "replacement", true);
+    }
+  }
+
+  @TestTemplate
+  void testDelayedDropCannotDeleteReplacementRegistration() throws Exception {
+    try (Fixture f = new Fixture()) {
+      NameIdentifier table = f.createDropTestTable();
+      f.tables.loadTable(table);
+      long oldId = f.store.getTableId(table);
+      TableIdentifier id = TableIdentifier.of("recreate", table.name());
+      IcebergTableOperationDispatcher operations = mock(IcebergTableOperationDispatcher.class);
+      doAnswer(
+              call -> {
+                Assertions.assertTrue(f.source.dropTable(table));
+                return null;
+              })
+          .when(operations)
+          .dropTable(f.context, id, false);
+      doAnswer(
+              call -> {
+                // A peer has already retired the old registration and published a new one at this
+                // name.
+                Assertions.assertTrue(f.store.delete(table, Entity.EntityType.TABLE));
+                f.createSourceTable(table);
+                f.tables.loadTable(table);
+                f.tagColumn(table, "replacement");
+                return call.callRealMethod();
+              })
+          .when(f.store)
+          .deleteTableIfIdMatches(table, oldId);
+
+      f.dropWithoutAuthorization(operations, id);
+
+      Assertions.assertNotEquals(oldId, f.store.getTableId(table));
+      f.checkColumnTag(table, "replacement", true);
+    }
+  }
+
+  @TestTemplate
   void testMixedCaseHiveSchemaCommitKeepsTagsWithIcebergFields() throws Exception {
     try (Fixture f = new Fixture();
         InMemoryCatalog iceberg = new InMemoryCatalog()) {
@@ -793,6 +882,55 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
       context = mock(IcebergRequestContext.class);
       when(context.catalogName()).thenReturn(CATALOG);
       when(context.userName()).thenReturn("alice");
+    }
+
+    private NameIdentifier createDropTestTable() throws Exception {
+      schemas.createSchema(ident("recreate"), "", Map.of("k1", "v1", "k2", "v2"));
+      NameIdentifier table = NameIdentifier.of(METALAKE, CATALOG, "recreate", "orders");
+      createSourceTable(table);
+      return table;
+    }
+
+    private void createSourceTable(NameIdentifier table) {
+      source.createTable(
+          table,
+          new Column[] {Column.of("a", Types.StringType.get())},
+          "",
+          Map.of(),
+          new Transform[0],
+          Distributions.NONE,
+          new SortOrder[0],
+          Indexes.EMPTY_INDEXES);
+    }
+
+    private void dropWithoutAuthorization(
+        IcebergTableOperationDispatcher operations, TableIdentifier id) {
+      new IcebergTableHookDispatcher(
+              operations, mock(IcebergNamespaceOperationDispatcher.class), true)
+          .dropTable(context, id, false);
+    }
+
+    private MetadataObject column(NameIdentifier table) {
+      return MetadataObjects.of(
+          CATALOG + ".recreate." + table.name(), "a", MetadataObject.Type.COLUMN);
+    }
+
+    private void tagColumn(NameIdentifier table, String tag) throws Exception {
+      TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
+      tags.createTag(METALAKE, tag, "", Map.of());
+      tags.associateTagsForMetadataObject(
+          METALAKE, column(table), new String[] {tag}, new String[0]);
+    }
+
+    private void checkColumnTag(NameIdentifier table, String tag, boolean expected)
+        throws Exception {
+      TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
+      Assertions.assertArrayEquals(
+          expected ? new String[] {tag} : new String[0],
+          tags.listTagsForMetadataObject(METALAKE, column(table)));
+      Assertions.assertArrayEquals(
+          expected ? new MetadataObject[] {column(table)} : new MetadataObject[0],
+          tags.listMetadataObjectsForTag(METALAKE, tag));
     }
 
     // Give the test catalog the same field lookup as the Iceberg connector's loaded table.

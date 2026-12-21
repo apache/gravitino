@@ -250,6 +250,20 @@ public class TestRelationalEntityStore {
   }
 
   @Test
+  void testDropUsesPersistedTableIdAndInvalidatesCache() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("metalake", "catalog", "schema", "table");
+    NoOpsCache cache = (NoOpsCache) FieldUtils.readField(store, "cache", true);
+    Mockito.when(backend.getTableId(ident)).thenReturn(42L);
+    Assertions.assertEquals(42L, store.getTableIdForDrop(ident));
+    Mockito.verify(cache, Mockito.never()).getIfPresent(ident, Entity.EntityType.TABLE);
+
+    Mockito.when(backend.deleteTableIfIdMatches(ident, 42L)).thenReturn(true);
+    Assertions.assertTrue(store.deleteTableIfIdMatches(ident, 42L));
+    Mockito.verify(cache, Mockito.atLeastOnce()).invalidate(ident, Entity.EntityType.TABLE);
+    Mockito.verify(backend, Mockito.never()).delete(any(), any(), Mockito.anyBoolean());
+  }
+
+  @Test
   void testTableIdLookupPropagatesMissingTableAndStorageFailure() throws Exception {
     NameIdentifier ident = NameIdentifier.of("metalake", "catalog", "schema", "missing");
     Mockito.when(backend.getTableId(ident))

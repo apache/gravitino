@@ -32,6 +32,7 @@ import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
+import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
@@ -325,6 +326,33 @@ public interface EntityStore extends Closeable {
    * @throws IOException if the delete operation fails
    */
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
+
+  /**
+   * Reads the persisted table ID before an external drop. Caching stores must bypass their local
+   * cache so that cleanup targets the registration present at the start of the operation.
+   *
+   * @param ident the table identifier
+   * @return the current registration ID
+   * @throws NoSuchEntityException if the table is not registered
+   * @throws IOException if the read fails
+   */
+  default long getTableIdForDrop(NameIdentifier ident) throws IOException {
+    return get(ident, EntityType.TABLE, TableEntity.class).id();
+  }
+
+  /**
+   * Deletes a table and its dependents only if the name still refers to the expected ID. The ID
+   * check must be atomic with the delete, including when another server reuses the name.
+   *
+   * @param ident the table identifier
+   * @param expectedId the registration ID observed before the external drop
+   * @return true if the expected registration was deleted
+   * @throws IOException if the delete fails
+   * @throws UnsupportedOperationException if conditional deletion is unavailable
+   */
+  default boolean deleteTableIfIdMatches(NameIdentifier ident, long expectedId) throws IOException {
+    throw new UnsupportedOperationException("Conditional table deletion is not supported");
+  }
 
   /**
    * The only post-delete action an implementation that cannot run it before commit accepts.

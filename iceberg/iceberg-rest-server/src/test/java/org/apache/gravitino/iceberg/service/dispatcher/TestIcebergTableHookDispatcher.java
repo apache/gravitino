@@ -20,6 +20,7 @@ package org.apache.gravitino.iceberg.service.dispatcher;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -775,35 +776,64 @@ public class TestIcebergTableHookDispatcher {
             AuditInfo.EMPTY,
             Map.of());
 
+    when(mockEntityStore.getTableIdForDrop(registered)).thenReturn(42L);
     hooks.dropTable(mockContext, table, true);
     InOrder order = inOrder(mockDispatcher, mockEntityStore);
+    order.verify(mockEntityStore).getTableIdForDrop(registered);
     order.verify(mockDispatcher).dropTable(mockContext, table, true);
-    order.verify(mockEntityStore).delete(registered, Entity.EntityType.TABLE);
+    order.verify(mockEntityStore).deleteTableIfIdMatches(registered, 42L);
+    verify(mockDispatcher, never()).tableExists(any(), any());
     verifyNoInteractions(mockInternalOwnerDispatcher, mockNamespaceDispatcher);
   }
 
   @Test
-  void testFailedDropOrConcurrentRecreationKeepsRegistrationWithoutAuthorization()
-      throws IOException {
+  void testFailedDropKeepsRegistrationWithoutAuthorization() throws IOException {
     IcebergTableHookDispatcher hooks =
         new IcebergTableHookDispatcher(mockDispatcher, mockNamespaceDispatcher, true);
     TableIdentifier table = TableIdentifier.of("db", "orders");
+    NameIdentifier ident = NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "orders");
+    when(mockEntityStore.getTableIdForDrop(ident)).thenReturn(42L);
     doThrow(new IllegalStateException("drop failed"))
-        .doNothing()
         .when(mockDispatcher)
         .dropTable(mockContext, table, false);
     Assertions.assertThrows(
         IllegalStateException.class, () -> hooks.dropTable(mockContext, table, false));
-
-    when(mockDispatcher.tableExists(mockContext, table)).thenReturn(true);
-    hooks.dropTable(mockContext, table, false);
+    verify(mockEntityStore, never()).deleteTableIfIdMatches(ident, 42L);
     verify(mockEntityStore, never()).delete(any(), any());
-    verifyNoInteractions(
-        mockInternalTableDispatcher, mockInternalOwnerDispatcher, mockNamespaceDispatcher);
+  }
+
+  @Test
+  void testFailedRegistrationLookupStopsDropBeforeIceberg() throws IOException {
+    IcebergTableHookDispatcher hooks =
+        new IcebergTableHookDispatcher(mockDispatcher, mockNamespaceDispatcher, true);
+    TableIdentifier table = TableIdentifier.of("db", "orders");
+    when(mockEntityStore.getTableIdForDrop(any())).thenThrow(new IOException("lookup failed"));
+
+    Assertions.assertThrows(
+        RuntimeException.class, () -> hooks.dropTable(mockContext, table, false));
+    verify(mockDispatcher, never()).dropTable(any(), any(), anyBoolean());
+    verify(mockEntityStore, never()).deleteTableIfIdMatches(any(), anyLong());
+  }
+
+  @Test
+  void testDropDoesNotRetryFailedCleanupByName() throws IOException {
+    IcebergTableHookDispatcher hooks =
+        new IcebergTableHookDispatcher(mockDispatcher, mockNamespaceDispatcher, true);
+    TableIdentifier table = TableIdentifier.of("db", "orders");
+    NameIdentifier ident = NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "orders");
+    when(mockEntityStore.getTableIdForDrop(ident)).thenReturn(42L);
+    when(mockEntityStore.deleteTableIfIdMatches(ident, 42L))
+        .thenThrow(new IOException("cleanup failed"));
+    hooks.dropTable(mockContext, table, false);
+    verify(mockDispatcher).dropTable(mockContext, table, false);
+    verify(mockEntityStore).deleteTableIfIdMatches(ident, 42L);
+    verify(mockEntityStore, never()).delete(any(), any());
   }
 
   @Test
   void testRegisteredTableHooksLeaveUnregisteredTablesAndOwnershipAlone() throws IOException {
+    when(mockEntityStore.getTableIdForDrop(any()))
+        .thenThrow(new NoSuchEntityException("Table not registered"));
     when(mockEntityStore.get(any(), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
         .thenThrow(new NoSuchEntityException("Table not registered"));
     IcebergTableHookDispatcher hooks =
@@ -834,6 +864,8 @@ public class TestIcebergTableHookDispatcher {
     verify(mockDispatcher).updateTable(mockContext, table, update);
     verify(mockDispatcher).renameTable(mockContext, rename);
     verify(mockDispatcher).dropTable(mockContext, rename.destination(), false);
+    verify(mockEntityStore, never()).deleteTableIfIdMatches(any(), anyLong());
+    verify(mockEntityStore, never()).delete(any(), any());
     verifyNoInteractions(
         mockInternalTableDispatcher, mockInternalOwnerDispatcher, mockNamespaceDispatcher);
   }

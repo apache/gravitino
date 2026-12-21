@@ -154,15 +154,25 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
   @Override
   public void dropTable(
       IcebergRequestContext context, TableIdentifier tableIdentifier, boolean purgeRequested) {
+    if (registeredTablesOnly) {
+      NameIdentifier ident = normalizedTable(requestedTable(context, tableIdentifier));
+      TreeLockUtils.doWithTreeLock(
+          ident,
+          LockType.WRITE,
+          () -> {
+            dropWithoutAuthorization(context, tableIdentifier, purgeRequested, ident);
+            return null;
+          });
+      return;
+    }
+
     dispatcher.dropTable(context, tableIdentifier, purgeRequested);
     // Reconcile against Iceberg backend state — without a distributed TreeLock,
     // another node may recreate the same table between the drop above and the
     // EntityStore delete, leaving a stale Gravitino entity if we blindly delete.
     bestEffortReconcileTableEntity(context, tableIdentifier);
-    if (!registeredTablesOnly) {
-      IcebergOrphanSchemaCleanup.bestEffortCleanUp(
-          metalake, namespaceDispatcher, context, tableIdentifier.namespace());
-    }
+    IcebergOrphanSchemaCleanup.bestEffortCleanUp(
+        metalake, namespaceDispatcher, context, tableIdentifier.namespace());
   }
 
   @Override
@@ -448,24 +458,39 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
     }
   }
 
-  private void reconcileTableEntity(
-      IcebergRequestContext context, TableIdentifier tableIdentifier) {
-    if (registeredTablesOnly) {
-      // A replacement can reuse both the old field names and their Iceberg IDs. Retire the
-      // registration on drop so a later rename cannot move the old tags onto the new table.
-      NameIdentifier ident = normalizedTable(requestedTable(context, tableIdentifier));
-      TreeLockUtils.doWithTreeLock(
-          ident,
-          LockType.WRITE,
-          () -> {
-            if (!dispatcher.tableExists(context, tableIdentifier)) {
-              deleteTableEntity(ident);
-            }
-            return null;
-          });
-      return;
+  private void dropWithoutAuthorization(
+      IcebergRequestContext context,
+      TableIdentifier table,
+      boolean purgeRequested,
+      NameIdentifier ident) {
+    // Another replica can recreate the table at any point after the drop. Capture the registration
+    // before calling Iceberg, since checking tableExists afterwards cannot identify the old table.
+    EntityStore store = GravitinoEnv.getInstance().entityStore();
+    Long expectedId;
+    try {
+      expectedId = store.getTableIdForDrop(ident);
+    } catch (NoSuchEntityException missing) {
+      expectedId = null;
+    } catch (IOException e) {
+      throw new RuntimeException("Failed to check table registration for " + ident, e);
     }
 
+    dispatcher.dropTable(context, table, purgeRequested);
+    if (expectedId == null) {
+      // No registration to retire. A later import may already belong to a replacement.
+      return;
+    }
+    try {
+      store.deleteTableIfIdMatches(ident, expectedId);
+    } catch (IOException | RuntimeException e) {
+      // The backend drop succeeded. Retrying it by name could drop a replacement.
+      LOG.warn(
+          "Failed to retire registration {} for dropped Iceberg table {}", expectedId, ident, e);
+    }
+  }
+
+  private void reconcileTableEntity(
+      IcebergRequestContext context, TableIdentifier tableIdentifier) {
     // IRC requests can be served by different Gravitino nodes. Without a distributed TreeLock,
     // another node may drop or recreate the same Iceberg table between the backend operation and
     // this hook's EntityStore mutation. Reconcile the local Gravitino entity with the Iceberg

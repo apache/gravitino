@@ -538,6 +538,12 @@ public class RelationalEntityStore
     return entity;
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public long getTableIdForDrop(NameIdentifier ident) throws IOException {
+    return backend.getTableId(ident);
+  }
+
   @Override
   public long getTableId(NameIdentifier ident) throws IOException {
     Entity.EntityType entityType = Entity.EntityType.TABLE;
@@ -603,17 +609,15 @@ public class RelationalEntityStore
   @Override
   public boolean delete(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException {
-    boolean deferRelease = shouldDeferCacheRelease();
-    beginOrDeferWrite(ident, entityType, deferRelease);
-    try {
-      return backend.delete(ident, entityType, cascade);
-    } catch (NoSuchEntityException e) {
-      return false;
-    } catch (RuntimeException re) {
-      throw ExceptionUtils.lockWaitTimeoutAsConflict(re, entityType, ident);
-    } finally {
-      endOrDeferWrite(ident, entityType, deferRelease);
-    }
+    return deleteWithCacheInvalidation(
+        ident, entityType, () -> backend.delete(ident, entityType, cascade));
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean deleteTableIfIdMatches(NameIdentifier ident, long expectedId) throws IOException {
+    return deleteWithCacheInvalidation(
+        ident, Entity.EntityType.TABLE, () -> backend.deleteTableIfIdMatches(ident, expectedId));
   }
 
   @Override
@@ -1197,6 +1201,22 @@ public class RelationalEntityStore
   private boolean shouldDeferCacheRelease() {
     // An uncached store has nothing to fence across the caller's commit.
     return SessionUtils.isInTransaction() && cache.coherence() != Coherence.NONE;
+  }
+
+  private boolean deleteWithCacheInvalidation(
+      NameIdentifier ident, Entity.EntityType entityType, Executable<Boolean, IOException> delete)
+      throws IOException {
+    boolean deferRelease = shouldDeferCacheRelease();
+    beginOrDeferWrite(ident, entityType, deferRelease);
+    try {
+      return delete.execute();
+    } catch (NoSuchEntityException e) {
+      return false;
+    } catch (RuntimeException re) {
+      throw ExceptionUtils.lockWaitTimeoutAsConflict(re, entityType, ident);
+    } finally {
+      endOrDeferWrite(ident, entityType, deferRelease);
+    }
   }
 
   /**

@@ -445,6 +445,8 @@ public class TestTableMetaService extends TestJDBCBackend {
             .build();
     TableMetaService.getInstance().insertTable(recreated, true);
 
+    // A delayed cleanup of the dropped registration must not delete its replacement.
+    Assertions.assertFalse(backend.deleteTableIfIdMatches(stale.nameIdentifier(), stale.id()));
     TableEntity stored =
         TableMetaService.getInstance().getTableByIdentifier(recreated.nameIdentifier());
     Assertions.assertEquals(recreated.id(), stored.id());
