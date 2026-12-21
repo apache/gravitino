@@ -114,11 +114,9 @@ package org.apache.gravitino.catalog.lakehouse.generic;
  *       implementation did internally, which is exactly the inference this interface leaves to the
  *       provider; and a retried creation is the ordinary way to reach it, so an implementation that
  *       allocates has to reconcile these along with the failures above.
- *   <li>A table format that drops a table through its own internals, rather than through the
- *       catalog, does not trigger {@link #unprovisionTableLocation(TableLocationContext)}. Lance's
- *       {@code OVERWRITE} creation mode does this: it drops the existing table and creates a new
- *       one, so the old location is never handed back. A format-internal drop is not visible to the
- *       catalog, so this cannot be closed from here.
+ *   <li>A Lance overwrite switches metadata without dropping the table. The previous location is
+ *       retained for recovery and is not returned to the provider. A replacement dataset needs a
+ *       fresh location, so a deterministic provider may require an explicit location override.
  *   <li>A provider deriving a deterministic path from a table's identity hands out the same path
  *       again when a table of the same name is created after the old one is gone, and the built-in
  *       provider is one such provider. If anything survived under that path -- a drop whose data

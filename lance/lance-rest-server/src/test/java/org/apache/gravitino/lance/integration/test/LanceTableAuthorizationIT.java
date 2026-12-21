@@ -316,6 +316,25 @@ public class LanceTableAuthorizationIT extends BaseIT {
   }
 
   @Test
+  void testRegistrationOverwriteKeepsOwnerAndReaderGrant() throws Exception {
+    assertStatus(403, table(MUTATOR, SCHEMA, VISIBLE_TABLE, "deregister"));
+    assertStatus(
+        200, register(MUTATOR, SCHEMA, VISIBLE_TABLE, "overwrite", location(VISIBLE_TABLE)));
+
+    Owner owner =
+        client
+            .loadMetalake(getLanceRESTServerMetalakeName())
+            .getOwner(
+                MetadataObjects.of(
+                    List.of(CATALOG, SCHEMA, VISIBLE_TABLE), MetadataObject.Type.TABLE))
+            .orElseThrow();
+    Assertions.assertEquals(ADMIN, owner.name());
+    assertStatus(200, table(READER, SCHEMA, VISIBLE_TABLE, "describe"));
+    assertStatus(403, table(MUTATOR, SCHEMA, VISIBLE_TABLE, "deregister"));
+    Assertions.assertTrue(Files.exists(Path.of(location(VISIBLE_TABLE))));
+  }
+
+  @Test
   public void testExistOkCreateKeepsTheExistingOwner() throws Exception {
     // The prober may create tables in the write schema but cannot read or remove this one.
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "describe"));

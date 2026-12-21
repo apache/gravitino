@@ -83,6 +83,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.catalog.ManagedSchemaOperations;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.lance.common.ops.gravitino.LanceDataTypeConverter;
@@ -253,13 +254,7 @@ public class TestLanceTableOperations {
       Map<String, String> replacement = Maps.newHashMap(properties);
       replacement.put(LANCE_CREATION_MODE, "OVERWRITE");
       replacement.putAll(StringIdentifier.newPropertiesWithId(StringIdentifier.fromId(2L), null));
-      Mockito.doAnswer(
-              invocation -> {
-                stored.set(invocation.getArgument(0));
-                return null;
-              })
-          .when(store)
-          .put(any(TableEntity.class), eq(false));
+      stubMutableTable(ident, stored);
       Table replaced =
           PrincipalUtils.doAs(
               new UserPrincipal("tester"),
@@ -280,7 +275,7 @@ public class TestLanceTableOperations {
     } else {
       Assertions.assertTrue(lanceTableOps.dropTable(ident));
     }
-    verify(store, Mockito.times("purge".equals(operation) ? 0 : 1))
+    verify(store, Mockito.times("drop".equals(operation) ? 1 : 0))
         .delete(ident, Entity.EntityType.TABLE);
     try (Dataset dataset = Dataset.open().uri(location).build()) {
       Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
@@ -407,6 +402,108 @@ public class TestLanceTableOperations {
     verify(store, never()).delete(any(), any());
     try (Dataset dataset = Dataset.open().uri(location).build()) {
       Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"write", "commit", "concurrent", "success"})
+  void testManagedOverwritePreservesOriginalDataset(String scenario) throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "orders");
+    String source = tempDir.resolve("orders").toString();
+    String target = tempDir.resolve("replacement").toString();
+    try (Dataset ignored =
+        lanceTableOps.createDataset(
+            source, new Column[] {Column.of("id", Types.IntegerType.get())}, Map.of())) {
+      // Exercise native storage for both versions.
+    }
+    TableEntity before =
+        tableEntity(
+            ident,
+            List.of(),
+            Map.of(Table.PROPERTY_TABLE_FORMAT, "lance", Table.PROPERTY_LOCATION, source));
+    AtomicReference<TableEntity> stored = new AtomicReference<>(before);
+    stubMutableTable(ident, stored);
+    when(idGenerator.nextId()).thenReturn(10L);
+    if ("write".equals(scenario)) {
+      doThrow(new IllegalStateException("storage unavailable"))
+          .when(lanceTableOps)
+          .writeDataset(eq(target), any());
+    } else if ("commit".equals(scenario)) {
+      doThrow(new IOException("commit failed"))
+          .when(store)
+          .update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
+    } else if ("concurrent".equals(scenario)) {
+      TableEntity winner =
+          tableEntity(
+              ident,
+              List.of(),
+              Map.of(
+                  Table.PROPERTY_TABLE_FORMAT,
+                  "lance",
+                  Table.PROPERTY_LOCATION,
+                  source,
+                  "writer",
+                  "winner"));
+      Mockito.doAnswer(
+              call -> {
+                Dataset dataset = (Dataset) call.callRealMethod();
+                stored.set(winner);
+                return dataset;
+              })
+          .when(lanceTableOps)
+          .writeDataset(eq(target), any());
+    }
+    Map<String, String> properties =
+        Map.of(
+            Table.PROPERTY_TABLE_FORMAT,
+            "lance",
+            Table.PROPERTY_LOCATION,
+            target,
+            LANCE_CREATION_MODE,
+            "OVERWRITE",
+            StringIdentifier.ID_KEY,
+            StringIdentifier.fromId(2L).toString());
+    Callable<Table> overwrite =
+        () ->
+            PrincipalUtils.doAs(
+                new UserPrincipal("writer"),
+                () ->
+                    lanceTableOps.createTable(
+                        ident,
+                        new Column[] {Column.of("new_id", Types.LongType.get())},
+                        "updated",
+                        properties,
+                        new Transform[0],
+                        null,
+                        new SortOrder[0],
+                        new Index[0]));
+    if ("success".equals(scenario)) {
+      Table result = overwrite.call();
+      Assertions.assertEquals(1L, StringIdentifier.fromProperties(result.properties()).id());
+      Assertions.assertEquals(before.id(), stored.get().id());
+      Assertions.assertEquals("creator", stored.get().auditInfo().creator());
+      Assertions.assertEquals("writer", stored.get().auditInfo().lastModifier());
+      Assertions.assertEquals(target, result.properties().get(Table.PROPERTY_LOCATION));
+    } else if ("concurrent".equals(scenario)) {
+      Assertions.assertThrows(OptimisticLockException.class, overwrite::call);
+      Assertions.assertEquals("winner", stored.get().properties().get("writer"));
+    } else {
+      RuntimeException failure = Assertions.assertThrows(RuntimeException.class, overwrite::call);
+      Assertions.assertTrue(
+          failure
+              .getMessage()
+              .contains("write".equals(scenario) ? "storage unavailable" : "commit failed"));
+      Assertions.assertSame(before, stored.get());
+    }
+    verify(store, never()).delete(any(), any());
+    verify(store, never()).put(any(), anyBoolean());
+    try (Dataset dataset = Dataset.open().uri(source).build()) {
+      Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
+    }
+    if (!"write".equals(scenario)) {
+      try (Dataset dataset = Dataset.open().uri(target).build()) {
+        Assertions.assertEquals("new_id", dataset.getSchema().getFields().get(0).getName());
+      }
     }
   }
 
@@ -2437,6 +2534,8 @@ public class TestLanceTableOperations {
   @CsvSource({"CREATE,true", "CREATE,false", "OVERWRITE,true", "OVERWRITE,false"})
   void testRegisterStorageFailureIsNotBadInput(String mode, boolean io) throws Exception {
     NameIdentifier ident = NameIdentifier.of("schema", "table");
+    when(store.get(ident, Entity.EntityType.TABLE, TableEntity.class))
+        .thenThrow(new NoSuchEntityException("absent"));
     Exception storageFailure =
         io ? new IOException("storage timed out") : new RuntimeException("storage unavailable");
     Mockito.doAnswer(
@@ -2458,8 +2557,49 @@ public class TestLanceTableOperations {
   }
 
   @Test
+  void testRegisterOverwriteDetectsConcurrentChangeDuringValidation() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "table");
+    Map<String, String> properties =
+        Map.of(
+            Table.PROPERTY_TABLE_FORMAT,
+            "lance",
+            Table.PROPERTY_EXTERNAL,
+            "true",
+            Table.PROPERTY_LOCATION,
+            "original");
+    AtomicReference<TableEntity> stored =
+        new AtomicReference<>(tableEntity(ident, List.of(), properties));
+    stubMutableTable(ident, stored);
+    Map<String, String> changed = Maps.newHashMap(properties);
+    changed.put(Table.PROPERTY_LOCATION, "concurrent");
+    Mockito.doAnswer(
+            call -> {
+              stored.set(tableEntity(ident, List.of(), changed));
+              return mock(Dataset.class);
+            })
+        .when(lanceTableOps)
+        .openDataset(anyString(), anyMap());
+    Assertions.assertThrows(OptimisticLockException.class, () -> register(ident, "OVERWRITE"));
+    Assertions.assertEquals("concurrent", stored.get().properties().get(Table.PROPERTY_LOCATION));
+    verify(store, never()).delete(any(), any());
+  }
+
+  @Test
+  void testRegisterOverwriteAbsentTableUsesStrictInsert() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "table");
+    when(store.get(ident, Entity.EntityType.TABLE, TableEntity.class))
+        .thenThrow(new NoSuchEntityException("absent"));
+    Mockito.doReturn(mock(Dataset.class)).when(lanceTableOps).openDataset(anyString(), anyMap());
+    register(ident, "OVERWRITE");
+    verify(store).put(any(TableEntity.class), eq(false));
+    verify(store, never()).delete(any(), any());
+  }
+
+  @Test
   void testRegisterCloseFailureIsNotBadInput() throws Exception {
     NameIdentifier ident = NameIdentifier.of("schema", "table");
+    when(store.get(ident, Entity.EntityType.TABLE, TableEntity.class))
+        .thenThrow(new NoSuchEntityException("absent"));
     Dataset dataset = mock(Dataset.class);
     IllegalArgumentException closeFailure =
         new IllegalArgumentException("allocator cleanup failed");
