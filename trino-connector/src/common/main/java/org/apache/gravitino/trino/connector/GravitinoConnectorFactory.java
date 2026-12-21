@@ -60,7 +60,7 @@ public class GravitinoConnectorFactory implements ConnectorFactory {
   /** The default connector name. */
   public static final String DEFAULT_CONNECTOR_NAME = "gravitino";
 
-  private CatalogConnectorManager catalogConnectorManager;
+  private volatile CatalogConnectorManager catalogConnectorManager;
 
   private boolean catalogConnectorManagerStartTriggered = false;
 

@@ -32,34 +32,117 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ConnectorContext;
+import io.trino.spi.security.ConnectorIdentity;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.JdbcCredential;
 import org.apache.gravitino.credential.SupportsCredentials;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.RESTException;
 import org.apache.gravitino.secret.SupportsSecrets;
 import org.apache.gravitino.trino.connector.GravitinoConfig;
 import org.apache.gravitino.trino.connector.GravitinoErrorCode;
 import org.apache.gravitino.trino.connector.metadata.GravitinoCatalog;
+import org.apache.gravitino.trino.connector.security.GravitinoAuthProvider;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 public class TestCatalogConnectorManager {
+
+  @Test
+  void testFailedConnectorRetainsCatalogIdentity() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("memory", "memory", Catalog.Type.RELATIONAL);
+    fixture.withCatalogs(catalog);
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    when(fixture.catalogFactory.createCatalogConnectorContextBuilder(any()))
+        .thenThrow(new IllegalStateException("backend unavailable"));
+    assertThrows(
+        TrinoException.class,
+        () ->
+            manager.createCatalogConnectorContext(
+                "memory",
+                createConnectorConfig(catalogConfigJson("test", "memory")),
+                mockContext()));
+    assertEquals(
+        Map.of("memory", NameIdentifier.of("test", "memory")), manager.getCatalogIdentifiers());
+    assertFalse(manager.catalogConnectorExist("memory"));
+  }
+
+  @Test
+  void testUserCatalogListingRefreshesPrivilegesAndClosesClients() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    CatalogConnectorManager manager =
+        fixture.createManager(
+            Map.of(
+                GravitinoAuthProvider.AUTH_TYPE_KEY, "simple",
+                GravitinoAuthProvider.FORWARD_SESSION_USER_KEY, "true"));
+    ConnectorIdentity alice = ConnectorIdentity.ofUser("alice");
+    GravitinoAdminClient userClient = mock(GravitinoAdminClient.class);
+    GravitinoMetalake userMetalake = mock(GravitinoMetalake.class);
+    when(userClient.loadMetalake("test")).thenReturn(userMetalake);
+    when(userClient.loadMetalake("private")).thenThrow(new ForbiddenException("denied"));
+    when(userMetalake.listCatalogs()).thenReturn(new String[] {"allowed"}, new String[0]);
+    fixture.userClient = userClient;
+    assertEquals(
+        Map.of("test", Set.of("allowed"), "private", Set.of()),
+        manager.listCatalogsForUser(alice, Set.of("test", "private")));
+    assertEquals(Map.of("test", Set.of()), manager.listCatalogsForUser(alice, Set.of("test")));
+    verify(userClient, times(2)).close();
+    verify(userMetalake, times(2)).listCatalogs();
+    verify(fixture.metalake, never()).listCatalogs();
+  }
+
+  @Test
+  void testUserCatalogListingFailureClosesClientAndPropagates() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    CatalogConnectorManager manager =
+        fixture.createManager(
+            Map.of(
+                GravitinoAuthProvider.AUTH_TYPE_KEY, "simple",
+                GravitinoAuthProvider.FORWARD_SESSION_USER_KEY, "true"));
+    ConnectorIdentity alice = ConnectorIdentity.ofUser("alice");
+    GravitinoAdminClient userClient = mock(GravitinoAdminClient.class);
+    when(userClient.loadMetalake("test")).thenThrow(new RESTException("server unavailable"));
+    fixture.userClient = userClient;
+    assertThrows(TrinoException.class, () -> manager.listCatalogsForUser(alice, Set.of("test")));
+    verify(userClient).close();
+    verify(fixture.metalake, never()).listCatalogs();
+  }
+
+  @Test
+  void testMissingOAuthTokenDoesNotUseServiceIdentity() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    CatalogConnectorManager manager =
+        fixture.createManager(
+            Map.of(
+                GravitinoAuthProvider.AUTH_TYPE_KEY, "oauth2",
+                GravitinoAuthProvider.FORWARD_SESSION_USER_KEY, "true"));
+    fixture.userClient = mock(GravitinoAdminClient.class);
+    assertEquals(
+        Map.of("test", Set.of()),
+        manager.listCatalogsForUser(ConnectorIdentity.ofUser("alice"), Set.of("test")));
+    verifyNoInteractions(fixture.userClient);
+    verify(fixture.metalake, never()).listCatalogs();
+  }
 
   @Test
   public void testSingleMetalakeCatalogNaming() throws Exception {
@@ -1682,6 +1765,7 @@ public class TestCatalogConnectorManager {
     private final GravitinoMetalake metalake = mock(GravitinoMetalake.class);
     private final CatalogConnectorFactory catalogFactory = mock(CatalogConnectorFactory.class);
     private boolean metalakeConfigured = true;
+    private GravitinoAdminClient userClient;
 
     LoadFixture() throws Exception {
       when(catalogRegister.isTrinoReachable()).thenReturn(true);
@@ -1718,7 +1802,12 @@ public class TestCatalogConnectorManager {
         Map<String, String> extraConfig,
         CatalogConnectorManager.TrinoCatalogNameHandler nameHandler) {
       CatalogConnectorManager manager =
-          new CatalogConnectorManager(catalogRegister, catalogFactory, nameHandler);
+          new CatalogConnectorManager(catalogRegister, catalogFactory, nameHandler) {
+            @Override
+            protected GravitinoAdminClient createUserClient(ConnectorIdentity identity) {
+              return userClient == null ? super.createUserClient(identity) : userClient;
+            }
+          };
       manager.config(config(extraConfig), client);
       return manager;
     }
