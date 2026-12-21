@@ -101,6 +101,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
   private static final String NON_LANCE_TABLE = "j_non_lance_table";
   private static final String EXIST_OK_TABLE = "k_exist_ok_table";
   private static final String EXIST_OK_NEW_TABLE = "l_exist_ok_new_table";
+  private static final String CREATE_OVERWRITE_TABLE = "m_create_overwrite_table";
   private static final String DELIMITER = ".";
 
   @TempDir private static Path tempDir;
@@ -134,6 +135,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
     registerTable(HIDDEN_TABLE);
     createTable(WRITE_SCHEMA, MUTABLE_TABLE);
     createTable(WRITE_SCHEMA, EXIST_OK_TABLE);
+    createTable(WRITE_SCHEMA, CREATE_OVERWRITE_TABLE);
     Catalog catalog = metalake.loadCatalog(CATALOG);
     catalog
         .asTableCatalog()
@@ -183,6 +185,10 @@ public class LanceTableAuthorizationIT extends BaseIT {
             SecurableObjects.ofTable(
                 writeSchemaScope,
                 MUTABLE_TABLE,
+                new ArrayList<>(List.of(Privileges.SelectTable.allow()))),
+            SecurableObjects.ofTable(
+                writeSchemaScope,
+                CREATE_OVERWRITE_TABLE,
                 new ArrayList<>(List.of(Privileges.SelectTable.allow())))));
 
     grant(
@@ -332,6 +338,34 @@ public class LanceTableAuthorizationIT extends BaseIT {
     assertStatus(200, table(READER, SCHEMA, VISIBLE_TABLE, "describe"));
     assertStatus(403, table(MUTATOR, SCHEMA, VISIBLE_TABLE, "deregister"));
     Assertions.assertTrue(Files.exists(Path.of(location(VISIBLE_TABLE))));
+  }
+
+  @Test
+  void testCreateOverwriteKeepsOwnerAndReaderGrant() throws Exception {
+    String originalLocation = location(CREATE_OVERWRITE_TABLE);
+    String replacementLocation = tempDir.resolve(CREATE_OVERWRITE_TABLE + "_overwritten") + "/";
+    assertStatus(403, table(MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "deregister"));
+    assertStatus(403, table(MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "drop"));
+    assertStatus(
+        200,
+        createTable(
+            MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "overwrite", replacementLocation));
+
+    Owner owner =
+        client
+            .loadMetalake(getLanceRESTServerMetalakeName())
+            .getOwner(
+                MetadataObjects.of(
+                    List.of(CATALOG, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE),
+                    MetadataObject.Type.TABLE))
+            .orElseThrow();
+    Assertions.assertEquals(ADMIN, owner.name());
+    Assertions.assertEquals(
+        replacementLocation, describe(READER, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE).getLocation());
+    assertStatus(403, table(MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "deregister"));
+    assertStatus(403, table(MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "drop"));
+    Assertions.assertTrue(Files.exists(Path.of(originalLocation)));
+    Assertions.assertTrue(Files.exists(Path.of(replacementLocation)));
   }
 
   @Test
@@ -620,6 +654,12 @@ public class LanceTableAuthorizationIT extends BaseIT {
 
   private HttpResponse<String> createTable(
       String user, String schemaName, String tableName, String mode) throws Exception {
+    return createTable(user, schemaName, tableName, mode, location(tableName));
+  }
+
+  private HttpResponse<String> createTable(
+      String user, String schemaName, String tableName, String mode, String tableLocation)
+      throws Exception {
     Schema schema =
         new Schema(
             List.of(
@@ -631,7 +671,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
                 "/v1/table/" + id(CATALOG, schemaName, tableName) + "/create",
                 mode == null ? "" : "&mode=" + mode)
             .setHeader("Content-Type", "application/vnd.apache.arrow.stream")
-            .setHeader(LanceConstants.LANCE_TABLE_LOCATION_HEADER, location(tableName))
+            .setHeader(LanceConstants.LANCE_TABLE_LOCATION_HEADER, tableLocation)
             .POST(HttpRequest.BodyPublishers.ofByteArray(ArrowUtils.generateIpcStream(schema)))
             .build();
     return httpClient.send(request, HttpResponse.BodyHandlers.ofString());

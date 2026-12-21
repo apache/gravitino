@@ -442,9 +442,10 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
       String location)
       throws NoSuchSchemaException, TableAlreadyExistsException {
 
-    // Capture the target before any storage I/O, including registration validation.
+    // Capture and validate the target before any storage I/O, including registration validation.
     Optional<TableEntity> existing =
         mode == CreationMode.OVERWRITE ? overwriteTarget(ident) : Optional.empty();
+    existing.ifPresent(target -> validateOverwriteTarget(target, register));
     if (register) {
       validateExistingDatasetLocation(ident, location, properties);
       properties = LancePropertiesUtils.normalizeTableProperties(properties);
@@ -836,7 +837,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         .withName(tableEntity.name())
         .withNamespace(tableEntity.namespace())
         .withComment(tableEntity.comment())
-        .withColumns(replacementColumns(tableEntity, columns))
+        .withColumns(replacementColumns(tableEntity, columns, true))
         .withProperties(updatedProperties)
         .withPartitioning(tableEntity.partitioning())
         .withDistribution(tableEntity.distribution())
@@ -855,7 +856,8 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         .build();
   }
 
-  private List<ColumnEntity> replacementColumns(TableEntity tableEntity, Column[] columns) {
+  private List<ColumnEntity> replacementColumns(
+      TableEntity tableEntity, Column[] columns, boolean preserveExistingComment) {
     if (columns == null) {
       return Collections.emptyList();
     }
@@ -865,8 +867,8 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
             .withCreateTime(Instant.now())
             .build();
     // Tags, owners and privileges are attached to a column by id, so a column that is still in the
-    // dataset keeps its id. It also keeps its comment and audit info, which the dataset doesn't
-    // carry.
+    // table keeps its id. Schema refresh from a dataset also preserves existing comments, which
+    // Arrow does not carry; an explicit overwrite replaces comments with the incoming definition.
     Map<String, ColumnEntity> existingColumns =
         tableEntity.columns().stream()
             .collect(
@@ -876,7 +878,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         .mapToObj(
             i -> {
               ColumnEntity.validateCommentForWrite(columns[i].name(), columns[i].comment());
-              ColumnEntity existing = existingColumns.get(columns[i].name());
+              ColumnEntity existing = existingColumns.remove(columns[i].name());
               if (existing == null) {
                 return ColumnEntity.toColumnEntity(
                     columns[i], i, idGenerator.nextId(), columnAuditInfo);
@@ -887,7 +889,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
                   .withPosition(i)
                   .withDataType(columns[i].dataType())
                   .withComment(
-                      columns[i].comment() != null ? columns[i].comment() : existing.comment())
+                      columns[i].comment() != null || !preserveExistingComment
+                          ? columns[i].comment()
+                          : existing.comment())
                   .withNullable(columns[i].nullable())
                   .withAutoIncrement(columns[i].autoIncrement())
                   .withDefaultValue(columns[i].defaultValue())
@@ -1163,6 +1167,18 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     }
   }
 
+  private void validateOverwriteTarget(TableEntity target, boolean register) {
+    NameIdentifier ident = target.nameIdentifier();
+    validateLanceTable(ident, toGenericTable(target));
+    if (register) {
+      Preconditions.checkArgument(
+          LancePropertiesUtils.isExternalTable(target.properties()),
+          "Cannot overwrite managed Lance table %s with a registration; "
+              + "explicitly drop or purge the managed table before registering a replacement",
+          ident);
+    }
+  }
+
   private Table replaceTable(
       TableEntity original,
       Column[] columns,
@@ -1175,16 +1191,6 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
       boolean register,
       String location) {
     NameIdentifier ident = original.nameIdentifier();
-    validateLanceTable(ident, toGenericTable(original));
-    if (register) {
-      Preconditions.checkArgument(
-          LancePropertiesUtils.isExternalTable(original.properties()),
-          "Cannot overwrite managed Lance table %s with a registration; "
-              + "explicitly drop or purge the managed table before registering a replacement",
-          ident);
-    } else {
-      checkPurgeAllowed(original.properties());
-    }
 
     Map<String, String> replacement = new HashMap<>(properties);
     replacement.put(StringIdentifier.ID_KEY, StringIdentifier.fromId(original.id()).toString());
@@ -1192,10 +1198,12 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
       Map<String, String> storage =
           LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
       WriteDatasetBuilder builder = prepareDataset(location, columns, storage);
-      Preconditions.checkArgument(
-          !location.equals(original.properties().get(Table.PROPERTY_LOCATION)),
-          "Overwriting Lance table %s requires a fresh dataset location",
-          ident);
+      if (!isDeclaredOnly(original.properties())) {
+        Preconditions.checkArgument(
+            !location.equals(original.properties().get(Table.PROPERTY_LOCATION)),
+            "Overwriting Lance table %s requires a fresh dataset location",
+            ident);
+      }
       // CREATE cannot replace another writer's dataset. Finish and close it before publication.
       try (Dataset dataset = writeDataset(location, builder)) {
         replacement.put(LanceConstants.LANCE_TABLE_VERSION, String.valueOf(dataset.version()));
@@ -1219,7 +1227,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
                     .withName(current.name())
                     .withNamespace(current.namespace())
                     .withComment(comment)
-                    .withColumns(replacementColumns(current, columns))
+                    .withColumns(replacementColumns(current, columns, false))
                     .withProperties(replacement)
                     .withPartitioning(partitions)
                     .withDistribution(distribution)

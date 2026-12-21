@@ -184,12 +184,15 @@ Required and optional properties for tables in a Generic Lakehouse Catalog:
 
 - `CREATE`: Create a new table, fail if the table already exists.
 - `EXIST_OK`: Create a new table if it does not exist, otherwise do nothing.
-- `OVERWRITE` keeps the table ID and creator. When creating a replacement dataset, specify a fresh
-  location separate from the old dataset. The writer uses create-only mode. A location that already
-  contains a dataset cannot be overwritten in place. Existing external tables still require
-  `lance.allow-external-table-purge=true` for create overwrite.
-  A registration overwrite validates the dataset and replaces only external-table metadata. It can
-  reuse the same dataset. Registering over a managed table is rejected.
+- `OVERWRITE` keeps the table ID, creator, owner, and table-level privileges. When creating a
+  replacement dataset, specify a fresh location separate from the old dataset (a declared-only
+  table without an existing dataset may reuse its declared location). The writer uses create-only
+  mode, so a location that already contains a dataset cannot be overwritten in place. Create
+  overwrite retains the original dataset and does not require `lance.allow-external-table-purge=true`,
+  and preserves matching column IDs.
+  A registration overwrite validates the dataset and replaces only external-table metadata without
+  populating columns (columns are hydrated on the next load). It can reuse the same dataset.
+  Registering over a managed table is rejected.
 
 Gravitino switches metadata only after preparing the replacement. If the table changed in the
 meantime, reload it before retrying. After a timeout or a commit error, check the current location
@@ -212,7 +215,7 @@ For create requests dispatched to the Lance table delegator, an existing non-Lan
 a normal name conflict for `CREATE` (`409`). `EXIST_OK`, create `OVERWRITE`, and register
 `OVERWRITE` are rejected with `IllegalArgumentException` by the direct Gravitino API, which is
 returned as HTTP `400` by the Lance REST service. In particular, overwrite validation happens
-before metadata removal or a Lance dataset delete. Generic Catalog `ListTables` behavior is
+before storage I/O or metadata replacement. Generic Catalog `ListTables` behavior is
 unchanged; it continues to list all formats. Format-specific listing is a separate follow-up
 concern.
 
