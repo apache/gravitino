@@ -58,13 +58,15 @@ paths:
         "400":
           $ref: "./openapi.yaml#/components/responses/BadRequestErrorResponse"
         "403":
-          description: The caller cannot access the metalake
+          description: >-
+            The caller failed the metalake access check. With authorization enabled, this
+            includes a missing metalake when the caller cannot bypass the membership check.
           content:
             application/vnd.gravitino.v1+json:
               schema:
                 $ref: "./openapi.yaml#/components/schemas/ErrorModel"
         "404":
-          description: A required request-level resource does not exist
+          description: The metalake does not exist and the request passed the metalake access check
           content:
             application/vnd.gravitino.v1+json:
               schema:

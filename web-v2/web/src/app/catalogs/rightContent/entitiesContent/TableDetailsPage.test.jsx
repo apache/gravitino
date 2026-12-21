@@ -22,7 +22,7 @@ import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import reducer, { getCurrentEntityTags, getTableDetails } from '@/lib/store/metalakes'
+import reducer, { fetchSchemas, getCurrentEntityTags, getTableDetails } from '@/lib/store/metalakes'
 import { defHttp } from '@/lib/utils/axios'
 import TableDetailsPage from './TableDetailsPage'
 
@@ -34,7 +34,12 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn() } }))
 vi.mock('@/components/CustomTags', () => ({
-  default: ({ readOnly, tags }) => readOnly && <span data-test='table-tags'>{tags?.map(tag => tag.name)}</span>
+  default: ({ readOnly, tags, metadataObjectFullName }) =>
+    readOnly ? (
+      <span data-test='table-tags'>{tags?.map(tag => tag.name)}</span>
+    ) : (
+      <span data-test='column-tag-target'>{metadataObjectFullName}</span>
+    )
 }))
 vi.mock('antd', async importOriginal => ({
   ...(await importOriginal()),
@@ -116,10 +121,18 @@ async function renderTable(columns, route = namespaces, tags = []) {
 }
 
 it('shows the same tag in the count and popover for a mixed-case table link', async () => {
-  await renderTable([], { ...namespaces, table: 'Orders' }, [{ name: 'tier' }])
+  await renderTable([{ name: 'id', type: 'long' }], { ...namespaces, table: 'Orders' }, [{ name: 'tier' }])
 
   expect([...container.querySelectorAll('a')].some(link => link.textContent === '1')).toBe(true)
   expect(container.querySelector('[data-test="table-tags"]').textContent).toBe('tier')
+  expect(container.querySelector('[data-test="column-tag-target"]').textContent).toBe('sales.mart.orders.id')
+})
+
+it('uses the loaded schema name for column tags on a mixed-case schema link', async () => {
+  store.dispatch({ type: fetchSchemas.fulfilled.type, payload: { schemas: [{ name: 'mart' }] } })
+  await renderTable([{ name: 'id', type: 'long' }], { ...namespaces, schema: 'Mart' })
+
+  expect(container.querySelector('[data-test="column-tag-target"]').textContent).toBe('sales.mart.orders.id')
 })
 
 function columnHeaders() {

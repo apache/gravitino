@@ -391,7 +391,7 @@ export default function SchemaDetailsPage() {
 
   const tagContent = (
     <div>
-      <Tags readOnly={true} metadataObjectType={'schema'} metadataObjectFullName={`${catalog}.${schema}`} />
+      <Tags readOnly={true} tags={store.currentEntityTags} />
     </div>
   )
 

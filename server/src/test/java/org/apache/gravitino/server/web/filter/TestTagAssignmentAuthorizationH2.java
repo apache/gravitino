@@ -25,6 +25,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -47,6 +49,7 @@ import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.SupportsRelationOperations;
@@ -997,7 +1000,7 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testBulkTagsAuthorizeStoredScopesWhenConnectorIsUnavailable() throws Exception {
+  void testBulkTagsAuthorizeStoredScopesWhenConnectorIsUnavailable() throws Throwable {
     String metalake = "bulk_table_auth_h2";
     createAndInsertMakeLake(metalake);
     createAndInsertCatalog(metalake, "catalog");
@@ -1090,7 +1093,9 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
       overrides
           .set("config", config)
           .set("entityStore", store)
-          .set("catalogManager", unavailableConnector);
+          .set("catalogManager", unavailableConnector)
+          .set("gravitinoAuthorizer", authorizer)
+          .set("eventBus", mock(EventBus.class));
       authorizer.initialize();
       GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
       providers.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
@@ -1107,6 +1112,17 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
               .build();
       BulkMetadataObjectsRequest request =
           new BulkMetadataObjectsRequest(new MetadataObjectDTO[] {target});
+      UserPrincipal tableReader = new UserPrincipal("tableReader");
+      assertTrue(
+          PrincipalUtils.doAs(
+              tableReader,
+              () ->
+                  authorizer.authorize(
+                      tableReader,
+                      metalake,
+                      MetadataObjects.parse(metalake, MetadataObject.Type.METALAKE),
+                      Privilege.Name.USE_CATALOG,
+                      new AuthorizationRequestContext())));
       for (String user :
           List.of(
               "tableReader",
@@ -1126,6 +1142,26 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
           assertEquals(allowed ? 1 : 0, body.getResults().length, user);
           assertEquals(allowed ? 0 : 1, body.getErrors().length, user);
         }
+      }
+      Method route =
+          BulkMetadataObjectTagOperations.class.getMethod(
+              "listTags", String.class, BulkMetadataObjectsRequest.class);
+      UserPrincipal outsider = new UserPrincipal("outsider");
+      for (String lake : List.of(metalake, "missing_bulk_metalake")) {
+        MethodInvocation call = invocation(route, new Object[] {lake, request});
+        try (Response response =
+            PrincipalUtils.doAs(
+                outsider,
+                () -> {
+                  try {
+                    return intercept(route, call);
+                  } catch (Throwable failure) {
+                    throw new AssertionError(failure);
+                  }
+                })) {
+          assertEquals(403, response.getStatus(), lake);
+        }
+        verify(call, never()).proceed();
       }
       verifyNoInteractions(unavailableConnector);
     }

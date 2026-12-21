@@ -104,6 +104,12 @@ export default function TableDetailsPage({ ...props }) {
   const [tabKey, setTabKey] = useState('Columns')
   const { ref, width } = useResizeObserver()
   const store = useAppSelector(state => state.metalakes)
+
+  // Bulk lookups match stored names exactly, so prefer the loaded schema name over the URL spelling.
+  const loadedSchemaName =
+    store.schemas.find(item => item.name === schema)?.name ||
+    store.schemas.find(item => item.name.toLowerCase() === schema?.toLowerCase())?.name ||
+    schema
   const dispatch = useAppDispatch()
   const [catalogData, setCatalogData] = useState(null)
   const [ownerData, setOwnerData] = useState(null)
@@ -452,7 +458,7 @@ export default function TableDetailsPage({ ...props }) {
             record?.node === 'tableColumn' ? (
               <Tags
                 metadataObjectType={'column'}
-                metadataObjectFullName={`${catalog}.${schema}.${table}.${record.name}`}
+                metadataObjectFullName={`${catalog}.${loadedSchemaName}.${store.activatedDetails.name}.${record.name}`}
               />
             ) : null
         },
@@ -498,7 +504,7 @@ export default function TableDetailsPage({ ...props }) {
           render: value => value || '-'
         }
       ].filter(column => !column.metadataKey || visibleMetadataColumns.includes(column.metadataKey)),
-    [store.activatedDetails, visibleMetadataColumns]
+    [store.activatedDetails, loadedSchemaName, visibleMetadataColumns]
   )
 
   const { resizableColumns, components, tableWidth } = useAntdColumnResize(() => {

@@ -260,7 +260,8 @@ const CatalogsListPage = () => {
                     init: true,
                     metalake,
                     metadataObjectType: 'table',
-                    metadataObjectFullName: `${catalog}.${schema}.${table}`
+                    metadataObjectFullName: `${catalog}.${schema}.${table}`,
+                    details: true
                   })
                 )
                 load(

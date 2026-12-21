@@ -23,20 +23,39 @@ import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import { defHttp } from '@/lib/utils/axios'
-import reducer, { fetchSemanticModels, setActiveCatalogEntity } from '@/lib/store/metalakes'
+import reducer, {
+  fetchSemanticModels,
+  getCurrentEntityTags,
+  getSchemaDetails,
+  setActiveCatalogEntity
+} from '@/lib/store/metalakes'
 import SchemaDetailsPage from './SchemaDetailsPage'
 
 const namespace = { metalake: 'demo', catalog: 'sales', schema: 'mart' }
+let route = namespace
 vi.mock('next/navigation', () => ({
-  useSearchParams: () => new URLSearchParams({ ...namespace, catalogType: 'relational' }),
+  useSearchParams: () => new URLSearchParams({ ...route, catalogType: 'relational' }),
   useRouter: () => ({ push: vi.fn() })
 }))
 vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn() } }))
 vi.mock('react-hot-toast', () => ({ default: { error: vi.fn() } }))
+vi.mock('@/components/CustomTags', () => ({
+  default: ({ readOnly, tags }) => readOnly && <span data-test='schema-tags'>{tags?.map(tag => tag.name)}</span>
+}))
+vi.mock('antd', async importOriginal => ({
+  ...(await importOriginal()),
+  Popover: ({ children, content }) => (
+    <>
+      {children}
+      {content}
+    </>
+  )
+}))
 let store
 let root
 let container
 beforeEach(() => {
+  route = namespace
   vi.resetAllMocks()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const getComputedStyle = window.getComputedStyle
@@ -124,3 +143,37 @@ it.each(['success', 'failure', 'abort'])(
     })
   }
 )
+
+it('shows the prefetched tags for a mixed-case schema link', async () => {
+  route = { ...namespace, schema: 'Mart' }
+  store.dispatch(setActiveCatalogEntity(route))
+  defHttp.get.mockImplementation(({ url }) =>
+    Promise.resolve(
+      url.endsWith('/schemas/Mart')
+        ? { schema: { name: 'mart' } }
+        : url.endsWith('/tags')
+          ? { tags: [{ name: 'tier' }] }
+          : { catalog: { name: 'sales', provider: 'hive' } }
+    )
+  )
+  await store.dispatch(getSchemaDetails({ ...route, init: true })).unwrap()
+  await store
+    .dispatch(
+      getCurrentEntityTags({
+        init: true,
+        metalake: route.metalake,
+        metadataObjectType: 'schema',
+        metadataObjectFullName: 'sales.Mart',
+        details: true
+      })
+    )
+    .unwrap()
+  await act(async () =>
+    root.render(
+      <Provider store={store}>
+        <SchemaDetailsPage />
+      </Provider>
+    )
+  )
+  expect(container.querySelector('[data-test="schema-tags"]').textContent).toBe('tier')
+})
