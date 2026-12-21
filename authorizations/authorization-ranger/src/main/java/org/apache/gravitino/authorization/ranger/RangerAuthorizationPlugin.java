@@ -857,11 +857,23 @@ public abstract class RangerAuthorizationPlugin
           e, "Failed to create Ranger service %s, exception: %s", serviceName, e.getMessage());
     }
 
-    // Preserve the existing policy cleanup for a newly created service. A caller that
-    // reuses the service has no ownership of its policies.
     try {
       for (RangerPolicy policy : rangerClient.getPoliciesInService(serviceName)) {
-        rangerClient.deletePolicy(policy.getId());
+        // Another initializer may have pushed grants since Ranger created the service.
+        if (!RangerHelper.hasGravitinoManagedPolicyItem(policy)) {
+          rangerClient.deletePolicy(policy.getId());
+          continue;
+        }
+
+        // A grant can share a policy with Ranger's default allows, such as Hive's public CREATE.
+        List<RangerPolicy.RangerPolicyItem> managedAllows =
+            policy.getPolicyItems().stream()
+                .filter(RangerHelper::isGravitinoManagedPolicyItemAccess)
+                .collect(Collectors.toList());
+        if (managedAllows.size() != policy.getPolicyItems().size()) {
+          policy.setPolicyItems(managedAllows);
+          rangerClient.updatePolicy(policy.getId(), policy);
+        }
       }
     } catch (RangerServiceException e) {
       throw new AuthorizationPluginException(
