@@ -158,8 +158,9 @@ public interface JobExecutor extends Closeable {
    * @param context The context of the job, with the same job id and metalake as the submission. Its
    *     staging directory is the one of the calling server, which may not exist, rather than the
    *     one the job was submitted with.
-   * @param jobTemplate The runtime job template the job was submitted with, whose resources are
-   *     URIs.
+   * @param jobTemplate The runtime job template recovered from the stored job, whose resources are
+   *     URIs. Credentials in its arguments may be masked, so don't rely on the original credential
+   *     values to find the execution.
    * @return The unique identifier of the execution of the job, or empty if there is none.
    */
   default Optional<String> findSubmittedJob(JobContext context, JobTemplate jobTemplate) {
