@@ -41,20 +41,37 @@ several associations, any matching association selects it.
 
 ## Syntax
 
+The `expression` field must contain one complete expression in the following EBNF grammar.
+
+```ebnf
+expression  ::= conjunction ("OR" conjunction)*
+conjunction ::= unary ("AND" unary)*
+unary       ::= "NOT" unary | "(" expression ")" | predicate
+predicate   ::= "VALUE" "CONTAINS" string
+              | "TAG" "(" string ")" ("CONTAINS" string)?
+string      ::= "'" ([^'] | "''")+ "'"
+```
+
+Keywords are case-insensitive. Whitespace separates adjacent keywords and is optional
+between other tokens. Tag names and values must be nonblank. Inside a string, two single
+quotes represent one single quote, as in `'O''Brien'`.
+
+`NOT` binds more tightly than `AND`, which binds more tightly than `OR`. Parentheses override
+this order. For example, `NOT TAG('A') OR TAG('B')` means `(NOT TAG('A')) OR TAG('B')`,
+whereas `NOT (TAG('A') OR TAG('B'))` requires both tags to be absent.
+
+Reject invalid expressions when creating or updating the association.
+
+## Predicate semantics
+
 | Predicate | True when |
 | --- | --- |
 | `VALUE CONTAINS 'pii'` | The bound tag's effective values include `pii`. |
 | `TAG('domain')` | The object has an effective `domain` assignment, even with no values. |
 | `TAG('domain') CONTAINS 'finance'` | The effective `domain` values include `finance`. |
 
-Combine predicates with `NOT`, `AND` and `OR`, in decreasing order of precedence.
-Parentheses override precedence. For example, `NOT (TAG('A') OR TAG('B'))` requires both tags
-to be absent. To require two values on the same tag, use
+Values match exactly and are case-sensitive. To require two values on the bound tag, use
 `VALUE CONTAINS 'pii' AND VALUE CONTAINS 'financial'`.
-
-Keywords are case-insensitive. Tag names and values are nonblank, single-quoted strings.
-Escape a single quote by doubling it, as in `'O''Brien'`. Value matching is exact and
-case-sensitive. Reject invalid syntax when creating or updating the association.
 
 ## Missing and empty assignments
 
