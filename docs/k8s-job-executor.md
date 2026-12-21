@@ -604,9 +604,10 @@ The actual times are lost in these cases:
 
 - When the driver pod is gone before Gravitino records the finished job, the times are the ones the
   operator recorded, which can be later than the actual ones.
-- When the `SparkApplication` is gone before Gravitino records the finished job, for example a
-  cancelled job, the finish time is the time Gravitino observes it. The finish time of a cancelled
-  job is therefore usually up to `gravitino.job.statusPullIntervalInMs` late.
+- When the `SparkApplication` is gone before Gravitino records the finished job, the finish time is
+  the time Gravitino observes it. Cancelling a job refreshes its status right away, so a cancelled
+  job only lags by up to `gravitino.job.statusPullIntervalInMs` if that refresh fails or the job was
+  cancelled during submission.
 
 ## Multiple Servers and Restarts
 
@@ -635,7 +636,8 @@ The job executor keeps no job state on the Gravitino server:
 - A job whose executors can't be scheduled stays `STARTED`: there is no timeout for the executors.
 - The operator checks the start timeouts about every 2 minutes, so a job can fail up to 2 minutes
   after `spark.driverStartTimeoutInMs` or `spark.driverReadyTimeoutInMs`.
-- The finish time of a cancelled job is usually up to `gravitino.job.statusPullIntervalInMs` late.
+- If the immediate status refresh on cancel fails, or a job is cancelled during submission, its
+  finish time can be up to `gravitino.job.statusPullIntervalInMs` late.
 - The output of a job is no longer available `spark.resourceRetainDurationInMs` after it finishes,
   and a cancelled job loses its output right away.
 - Unfinished jobs fail if Gravitino is down for longer than `spark.ttlAfterStopInMs` after they stop.

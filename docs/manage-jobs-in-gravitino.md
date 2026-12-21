@@ -335,7 +335,10 @@ cancelling = client.cancel_job(job_id)
 </Tabs>
 
 Cancelling is a request rather than an instant. The job moves to `CANCELLING` and then to
-`CANCELLED`, and one that finishes first keeps the status it finished with.
+`CANCELLED`, and one that finishes first keeps the status it finished with. After asking the job
+executor to cancel a job owned by the handling server, Gravitino refreshes its status from the job
+executor, so the cancel request can already return a finished status if the job executor has ended
+it.
 
 A job carries three timestamps:
 
@@ -344,8 +347,10 @@ A job carries three timestamps:
 - `finishedAt`: when the job finished.
 
 Gravitino pulls job statuses from the job executor every `gravitino.job.statusPullIntervalInMs`,
-so a job's status can lag behind by up to this interval. The timestamps usually don't lag: the local
-and Kubernetes job executors report when each job actually started and finished, even for a job that
+so `getJob` and `listJobs` can lag behind by up to this interval. Cancelling a job and deleting a
+job template refresh the status of jobs owned by the handling server directly from the job executor
+instead of waiting for the next status pull. The timestamps usually don't lag: the local and
+Kubernetes job executors report when each job actually started and finished, even for a job that
 starts and finishes between two pulls. A job executor that doesn't report these times gets the time
 Gravitino first observes the job running or finished instead. In that case, a job that finishes
 between two pulls has no `startedAt`.

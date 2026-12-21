@@ -1052,4 +1052,118 @@ public class TestJobManagerMultiNode extends TestJDBCBackend {
       recovering.close();
     }
   }
+
+  @TestTemplate
+  public void testDeleteJobTemplateRefreshesFinishedOwnedJobWithoutStatusPull() throws IOException {
+    JobEntity job = nodeA.runJob(METALAKE, TEMPLATE, ImmutableMap.of("seconds", "0"));
+    Awaitility.await()
+        .atMost(1, TimeUnit.MINUTES)
+        .until(() -> executorA.getJobStatus(job.jobExecutionId()) == JobHandle.Status.SUCCEEDED);
+
+    // Neither getJob nor listJobs refreshes status from the executor.
+    Assertions.assertEquals(
+        JobHandle.Status.QUEUED, nodeA.getJob(METALAKE, job.name(), false).status());
+    Assertions.assertEquals(
+        JobHandle.Status.QUEUED, nodeA.listJobs(METALAKE, Optional.of(TEMPLATE)).get(0).status());
+
+    // Node B doesn't own the local job, so it cannot refresh it and template deletion still fails.
+    Assertions.assertThrows(
+        InUseException.class, () -> nodeB.deleteJobTemplate(METALAKE, TEMPLATE));
+
+    // Node A owns the job, refreshes it to SUCCEEDED without a status pull, and deletes the
+    // template along with its staging directory.
+    Assertions.assertTrue(nodeA.deleteJobTemplate(METALAKE, TEMPLATE));
+    Assertions.assertFalse(jobExists(job.name()));
+    assertNoStagingDirLeft(job);
+  }
+
+  @TestTemplate
+  public void testCancelAndDeleteTemplateRefreshOwnedJobWithoutStatusPull() throws IOException {
+    JobEntity job = nodeA.runJob(METALAKE, TEMPLATE, ImmutableMap.of("seconds", "600"));
+    Awaitility.await()
+        .atMost(1, TimeUnit.MINUTES)
+        .until(() -> executorA.getJobStatus(job.jobExecutionId()) == JobHandle.Status.STARTED);
+
+    JobEntity afterCancel = nodeA.cancelJob(METALAKE, job.name());
+    Assertions.assertTrue(
+        EnumSet.of(JobHandle.Status.CANCELLING, JobHandle.Status.CANCELLED)
+            .contains(afterCancel.status()));
+    Awaitility.await()
+        .atMost(1, TimeUnit.MINUTES)
+        .until(() -> executorA.getJobStatus(job.jobExecutionId()) == JobHandle.Status.CANCELLED);
+
+    // Repeating cancelJob on the owning node refreshes the status to CANCELLED right away.
+    JobEntity cancelled = nodeA.cancelJob(METALAKE, job.name());
+    Assertions.assertEquals(JobHandle.Status.CANCELLED, cancelled.status());
+    Assertions.assertTrue(cancelled.finishedAt() > 0);
+    Assertions.assertEquals(JobHandle.Status.CANCELLED, getJob(job.name()).status());
+
+    // Cancelling another running job and letting its process exit lets deleteJobTemplate on the
+    // owning node refresh CANCELLING -> CANCELLED and delete the template without a status pull.
+    JobEntity secondJob = nodeA.runJob(METALAKE, TEMPLATE, ImmutableMap.of("seconds", "600"));
+    Awaitility.await()
+        .atMost(1, TimeUnit.MINUTES)
+        .until(
+            () -> executorA.getJobStatus(secondJob.jobExecutionId()) == JobHandle.Status.STARTED);
+    nodeA.cancelJob(METALAKE, secondJob.name());
+    Awaitility.await()
+        .atMost(1, TimeUnit.MINUTES)
+        .until(
+            () -> executorA.getJobStatus(secondJob.jobExecutionId()) == JobHandle.Status.CANCELLED);
+
+    Assertions.assertTrue(nodeA.deleteJobTemplate(METALAKE, TEMPLATE));
+    Assertions.assertFalse(jobExists(job.name()));
+    Assertions.assertFalse(jobExists(secondJob.name()));
+    assertNoStagingDirLeft(job);
+    assertNoStagingDirLeft(secondJob);
+  }
+
+  @TestTemplate
+  public void testSharedExecutorCancelAndDeleteTemplateRefreshFromAnyNode() throws Exception {
+    AtomicReference<JobHandle.Status> firstStatus = new AtomicReference<>(JobHandle.Status.STARTED);
+    AtomicReference<JobHandle.Status> secondStatus =
+        new AtomicReference<>(JobHandle.Status.STARTED);
+    AtomicInteger submittedCount = new AtomicInteger();
+
+    JobExecutor shared = Mockito.mock(JobExecutor.class);
+    Mockito.when(shared.ownsJob(Mockito.any())).thenReturn(true);
+    Mockito.when(shared.submitJob(Mockito.any(), Mockito.any()))
+        .thenAnswer(invocation -> "shared-exec-" + submittedCount.incrementAndGet());
+    Mockito.doAnswer(
+            invocation -> {
+              if ("shared-exec-1".equals(invocation.getArgument(0))) {
+                firstStatus.set(JobHandle.Status.CANCELLED);
+              }
+              return null;
+            })
+        .when(shared)
+        .cancelJob(Mockito.any());
+    Mockito.when(shared.getJobExecutionInfo("shared-exec-1"))
+        .thenAnswer(invocation -> JobExecutionInfo.of(firstStatus.get()));
+    Mockito.when(shared.getJobExecutionInfo("shared-exec-2"))
+        .thenAnswer(invocation -> JobExecutionInfo.of(secondStatus.get()));
+
+    JobManager server1 = newJobManager(config, entityStore, shared);
+    JobManager server2 = newJobManager(config, entityStore, shared);
+    try {
+      JobEntity first = server1.runJob(METALAKE, TEMPLATE, ImmutableMap.of("seconds", "600"));
+      // Any server owns a shared-executor job, so server2 sees CANCELLED right on cancelJob().
+      JobEntity cancelled = server2.cancelJob(METALAKE, first.name());
+      Assertions.assertEquals(JobHandle.Status.CANCELLED, cancelled.status());
+      Assertions.assertTrue(cancelled.finishedAt() > 0);
+      Assertions.assertEquals(
+          JobHandle.Status.CANCELLED, server1.getJob(METALAKE, first.name(), false).status());
+
+      // A second job finishes on the runner without a status pull; server2 still deletes the
+      // template by refreshing the job directly from the shared executor.
+      JobEntity second = server1.runJob(METALAKE, TEMPLATE, ImmutableMap.of("seconds", "600"));
+      secondStatus.set(JobHandle.Status.SUCCEEDED);
+      Assertions.assertTrue(server2.deleteJobTemplate(METALAKE, TEMPLATE));
+      Assertions.assertFalse(jobExists(first.name()));
+      Assertions.assertFalse(jobExists(second.name()));
+    } finally {
+      server1.close();
+      server2.close();
+    }
+  }
 }

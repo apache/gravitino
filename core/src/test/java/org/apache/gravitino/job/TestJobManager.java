@@ -51,6 +51,8 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -91,6 +93,8 @@ import org.apache.gravitino.job.local.LocalJobExecutor;
 import org.apache.gravitino.job.local.LocalJobExecutorConfigs;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.lock.LockManager;
+import org.apache.gravitino.lock.LockType;
+import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.JobEntity;
@@ -886,7 +890,10 @@ public class TestJobManager {
             JobHandle.Status.QUEUED, JobHandle.Status.STARTED, JobHandle.Status.CANCELLING)
         .forEach(
             status -> {
-              doReturn(Lists.newArrayList(newJobEntity("shell_job", status)))
+              JobEntity activeJob = newJobEntity("shell_job", status);
+              when(jobExecutor.getJobExecutionInfo(activeJob.jobExecutionId()))
+                  .thenReturn(JobExecutionInfo.of(status));
+              doReturn(Lists.newArrayList(activeJob))
                   .when(jobManager)
                   .listJobs(metalake, Optional.of(shellJobTemplate.name()));
               Assertions.assertThrows(
@@ -1521,6 +1528,8 @@ public class TestJobManager {
     JobEntity job = newJobEntity("shell_job", JobHandle.Status.QUEUED);
     when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
+    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.CANCELLING));
     stubEntityStoreUpdateToApply(job);
 
     // Cancel an existing job
@@ -1616,6 +1625,7 @@ public class TestJobManager {
     Assertions.assertEquals(JobHandle.Status.SUCCEEDED, result.status());
     Assertions.assertEquals(12345L, result.startedAt());
     Assertions.assertEquals(67890L, result.finishedAt());
+    verify(jobExecutor, never()).getJobExecutionInfo(any());
   }
 
   @Test
@@ -1630,6 +1640,8 @@ public class TestJobManager {
     JobEntity queuedSnapshot = newJobEntity("shell_job", JobHandle.Status.QUEUED);
     when(jobManager.getJob(metalake, queuedSnapshot.name(), false)).thenReturn(queuedSnapshot);
     doNothing().when(jobExecutor).cancelJob(queuedSnapshot.jobExecutionId());
+    when(jobExecutor.getJobExecutionInfo(queuedSnapshot.jobExecutionId()))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.CANCELLING));
 
     JobEntity latestCancelling =
         JobEntity.builder()
@@ -1673,6 +1685,8 @@ public class TestJobManager {
             .build();
     when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
+    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.CANCELLING));
     stubEntityStoreUpdateToApply(job);
 
     // The runtime job template is fixed at job creation, so cancelling must carry it forward
@@ -2466,6 +2480,8 @@ public class TestJobManager {
     // The submission is recorded after the job is read, while it's still QUEUED, so the server
     // submitting it won't cancel it.
     JobEntity submitted = withExecutionId(job, "submitted_execution");
+    when(jobExecutor.getJobExecutionInfo("submitted_execution"))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.CANCELLING));
     stubEntityStoreUpdateToApply(submitted);
 
     JobEntity cancelling = jobManager.cancelJob(metalake, job.name());
@@ -2473,10 +2489,13 @@ public class TestJobManager {
     Assertions.assertEquals("submitted_execution", cancelling.jobExecutionId());
     verify(jobExecutor, times(1)).cancelJob("submitted_execution");
 
-    // An execution that is already gone is settled by the status pull.
+    // An execution that is already gone is settled as CANCELLED by the refresh after cancel.
     doThrow(new NoSuchJobException("gone")).when(jobExecutor).cancelJob("submitted_execution");
+    doThrow(new NoSuchJobException("gone"))
+        .when(jobExecutor)
+        .getJobExecutionInfo("submitted_execution");
     Assertions.assertEquals(
-        JobHandle.Status.CANCELLING, jobManager.cancelJob(metalake, job.name()).status());
+        JobHandle.Status.CANCELLED, jobManager.cancelJob(metalake, job.name()).status());
 
     // Nobody would cancel the execution again, so a failure to cancel it is reported.
     RuntimeException cancelFailure = new RuntimeException("executor unavailable");
@@ -2681,11 +2700,15 @@ public class TestJobManager {
     JobEntity job = newJobEntity("local-job-mine-1", JobHandle.Status.STARTED, Instant.now(), null);
     doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
     doThrow(new NoSuchJobException("lost")).when(jobExecutor).cancelJob(job.jobExecutionId());
+    doThrow(new NoSuchJobException("lost"))
+        .when(jobExecutor)
+        .getJobExecutionInfo(job.jobExecutionId());
     stubEntityStoreUpdateToApply(job);
 
-    // The status pull later settles a job lost by the executor as CANCELLED.
-    JobEntity cancellingJob = jobManager.cancelJob(metalake, job.name());
-    Assertions.assertEquals(JobHandle.Status.CANCELLING, cancellingJob.status());
+    // The refresh after cancel settles a job lost by the executor as CANCELLED right away.
+    JobEntity cancelledJob = jobManager.cancelJob(metalake, job.name());
+    Assertions.assertEquals(JobHandle.Status.CANCELLED, cancelledJob.status());
+    Assertions.assertTrue(cancelledJob.finishedAt() > 0);
   }
 
   @Test
@@ -4365,5 +4388,340 @@ public class TestJobManager {
     verify(entityStore, times(1))
         .update(any(), eq(JobEntity.class), eq(Entity.EntityType.JOB), any());
     verify(entityStore, never()).delete(any(), eq(Entity.EntityType.JOB));
+  }
+
+  @Test
+  public void testCancelJobRefreshesTerminalStatusAndTimestamps() throws Exception {
+    allowMetalakeCheck();
+
+    Instant queuedAt = Instant.now().minusSeconds(30);
+    Instant startedAt = queuedAt.plusSeconds(2);
+    Instant finishedAt = queuedAt.plusSeconds(10);
+
+    // Owned job whose executor reports CANCELLED immediately after cancelJob().
+    assertCancelRefreshesToTerminalStatus(
+        "exec-cancel-immediate", JobHandle.Status.CANCELLED, queuedAt, startedAt, finishedAt, true);
+
+    // Job that finished on its own right before cancelJob() landed keeps its finished status.
+    assertCancelRefreshesToTerminalStatus(
+        "exec-finished-first", JobHandle.Status.SUCCEEDED, queuedAt, startedAt, finishedAt, false);
+
+    // Repeated cancelJob() on an already-CANCELLING job skips writing while still CANCELLING,
+    // and persists CANCELLED once the executor reports it.
+    Mockito.clearInvocations(entityStore, jobExecutor);
+    JobEntity cancellingJob =
+        newJobEntity("exec-repeat-cancel", JobHandle.Status.CANCELLING, queuedAt, queuedAt);
+    AtomicReference<JobEntity> storedCancelling = stubStatefulEntityStoreUpdate(cancellingJob);
+    doReturn(cancellingJob).when(jobManager).getJob(metalake, cancellingJob.name(), false);
+    when(jobExecutor.getJobExecutionInfo(cancellingJob.jobExecutionId()))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.CANCELLING));
+
+    JobEntity stillCancelling = jobManager.cancelJob(metalake, cancellingJob.name());
+    Assertions.assertEquals(JobHandle.Status.CANCELLING, stillCancelling.status());
+    verify(entityStore, never())
+        .update(any(), eq(JobEntity.class), eq(Entity.EntityType.JOB), any());
+
+    when(jobExecutor.getJobExecutionInfo(cancellingJob.jobExecutionId()))
+        .thenReturn(
+            JobExecutionInfo.builder()
+                .withStatus(JobHandle.Status.CANCELLED)
+                .withFinishedAt(finishedAt)
+                .build());
+    JobEntity nowCancelled = jobManager.cancelJob(metalake, cancellingJob.name());
+    Assertions.assertEquals(JobHandle.Status.CANCELLED, nowCancelled.status());
+    Assertions.assertEquals(finishedAt.toEpochMilli(), nowCancelled.finishedAt());
+    Assertions.assertEquals(JobHandle.Status.CANCELLED, storedCancelling.get().status());
+  }
+
+  @Test
+  public void testCancelJobDoesNotRepeatCancelWhenExecutorStillReportsActive() throws IOException {
+    allowMetalakeCheck();
+
+    // An async executor may still report STARTED right after cancelJob() returns; the refresh
+    // must neither invoke jobExecutor.cancelJob() a second time nor rewrite the CANCELLING entity.
+    JobEntity job =
+        newJobEntity("exec-async-cancel", JobHandle.Status.STARTED, Instant.now(), null);
+    stubStatefulEntityStoreUpdate(job);
+    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.STARTED));
+
+    JobEntity result = jobManager.cancelJob(metalake, job.name());
+    Assertions.assertEquals(JobHandle.Status.CANCELLING, result.status());
+    verify(jobExecutor, times(1)).cancelJob(job.jobExecutionId());
+    verify(jobExecutor, times(1)).getJobExecutionInfo(job.jobExecutionId());
+    verify(entityStore, times(1))
+        .update(any(), eq(JobEntity.class), eq(Entity.EntityType.JOB), any());
+  }
+
+  @Test
+  public void testCancelJobKeepsCancellingWhenRefreshFails() throws IOException {
+    allowMetalakeCheck();
+
+    JobEntity job =
+        newJobEntity("exec-refresh-fail", JobHandle.Status.STARTED, Instant.now(), null);
+    stubStatefulEntityStoreUpdate(job);
+    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    RuntimeException queryFailure = new RuntimeException("executor unreachable");
+    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId())).thenThrow(queryFailure);
+
+    AtomicReference<JobEntity> result = new AtomicReference<>();
+    List<LogEvent> logs = captureLogs(() -> result.set(jobManager.cancelJob(metalake, job.name())));
+
+    Assertions.assertEquals(JobHandle.Status.CANCELLING, result.get().status());
+    assertRefreshFailureWarned(logs, job.name(), queryFailure);
+  }
+
+  @Test
+  public void testDeleteJobTemplateRefreshesActiveJobsAndDeletesWhenAllFinished() throws Exception {
+    allowMetalakeCheck();
+
+    Instant queuedAt = Instant.now().minusSeconds(30);
+    Instant startedAt = queuedAt.plusSeconds(1);
+    Instant finishedAt = queuedAt.plusSeconds(5);
+    JobEntity alreadyFinished =
+        newJobEntity("exec-done", JobHandle.Status.SUCCEEDED, queuedAt, null);
+    JobEntity startedJob = newJobEntity("exec-started", JobHandle.Status.STARTED, queuedAt, null);
+    JobEntity cancellingJob =
+        newJobEntity("exec-cancelling", JobHandle.Status.CANCELLING, queuedAt, null);
+
+    doReturn(ImmutableList.of(alreadyFinished, startedJob, cancellingJob))
+        .when(jobManager)
+        .listJobs(metalake, Optional.of("shell_job"));
+    AtomicReference<JobEntity> storedStarted = stubStatefulEntityStoreUpdate(startedJob);
+    AtomicReference<JobEntity> storedCancelling = stubStatefulEntityStoreUpdate(cancellingJob);
+    when(jobExecutor.getJobExecutionInfo(startedJob.jobExecutionId()))
+        .thenAnswer(
+            invocation -> {
+              assertTreeLockNotHeld();
+              return JobExecutionInfo.builder()
+                  .withStatus(JobHandle.Status.SUCCEEDED)
+                  .withStartedAt(startedAt)
+                  .withFinishedAt(finishedAt)
+                  .build();
+            });
+    when(jobExecutor.getJobExecutionInfo(cancellingJob.jobExecutionId()))
+        .thenReturn(
+            JobExecutionInfo.builder()
+                .withStatus(JobHandle.Status.CANCELLED)
+                .withFinishedAt(finishedAt)
+                .build());
+    doReturn(true)
+        .when(entityStore)
+        .delete(
+            NameIdentifierUtil.ofJobTemplate(metalake, "shell_job"),
+            Entity.EntityType.JOB_TEMPLATE);
+
+    Assertions.assertTrue(jobManager.deleteJobTemplate(metalake, "shell_job"));
+
+    verify(jobExecutor, never()).getJobExecutionInfo(alreadyFinished.jobExecutionId());
+    Assertions.assertEquals(JobHandle.Status.SUCCEEDED, storedStarted.get().status());
+    Assertions.assertEquals(startedAt.toEpochMilli(), storedStarted.get().startedAt());
+    Assertions.assertEquals(finishedAt.toEpochMilli(), storedStarted.get().finishedAt());
+    Assertions.assertEquals(JobHandle.Status.CANCELLED, storedCancelling.get().status());
+    Assertions.assertEquals(finishedAt.toEpochMilli(), storedCancelling.get().finishedAt());
+    verify(entityStore, times(1))
+        .delete(
+            NameIdentifierUtil.ofJobTemplate(metalake, "shell_job"),
+            Entity.EntityType.JOB_TEMPLATE);
+  }
+
+  @Test
+  public void testDeleteJobTemplateStopsAtFirstStillActiveJob() throws IOException {
+    allowMetalakeCheck();
+
+    Instant queuedAt = Instant.now().minusSeconds(30);
+    JobEntity firstFinished = newJobEntity("exec-1", JobHandle.Status.STARTED, queuedAt, null);
+    JobEntity stillRunning =
+        newStartedJobEntity("exec-2", queuedAt, queuedAt.plusSeconds(1).toEpochMilli());
+    JobEntity unvisited = newJobEntity("exec-3", JobHandle.Status.STARTED, queuedAt, null);
+
+    doReturn(ImmutableList.of(firstFinished, stillRunning, unvisited))
+        .when(jobManager)
+        .listJobs(metalake, Optional.of("shell_job"));
+    AtomicReference<JobEntity> storedFirst = stubStatefulEntityStoreUpdate(firstFinished);
+    when(jobExecutor.getJobExecutionInfo(firstFinished.jobExecutionId()))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.SUCCEEDED));
+    when(jobExecutor.getJobExecutionInfo(stillRunning.jobExecutionId()))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.STARTED));
+
+    Assertions.assertThrows(
+        InUseException.class, () -> jobManager.deleteJobTemplate(metalake, "shell_job"));
+
+    Assertions.assertEquals(JobHandle.Status.SUCCEEDED, storedFirst.get().status());
+    verify(jobExecutor, times(1)).getJobExecutionInfo(stillRunning.jobExecutionId());
+    verify(entityStore, never())
+        .update(
+            eq(NameIdentifierUtil.ofJob(metalake, stillRunning.name())),
+            eq(JobEntity.class),
+            eq(Entity.EntityType.JOB),
+            any());
+    verify(jobExecutor, never()).getJobExecutionInfo(unvisited.jobExecutionId());
+    verify(entityStore, never()).delete(any(), eq(Entity.EntityType.JOB_TEMPLATE));
+  }
+
+  @Test
+  public void testDeleteJobTemplateSkipsPendingAndUnownedJobsAndHandlesRefreshFailure()
+      throws IOException {
+    allowMetalakeCheck();
+
+    Instant queuedAt = Instant.now().minusSeconds(10);
+
+    // Pending submission is skipped without querying ownsJob() or getJobExecutionInfo().
+    JobEntity pendingJob =
+        newJobEntity(
+            1L,
+            JobManager.pendingSubmissionExecutionId(1L),
+            JobHandle.Status.QUEUED,
+            queuedAt,
+            null);
+    doReturn(ImmutableList.of(pendingJob))
+        .when(jobManager)
+        .listJobs(metalake, Optional.of("shell_job"));
+    Assertions.assertThrows(
+        InUseException.class, () -> jobManager.deleteJobTemplate(metalake, "shell_job"));
+    verify(jobExecutor, never()).ownsJob(any());
+    verify(jobExecutor, never()).getJobExecutionInfo(any());
+
+    // Job owned by another server is skipped without querying getJobExecutionInfo().
+    JobEntity unownedJob =
+        newJobEntity("local-job-other-1", JobHandle.Status.STARTED, queuedAt, null);
+    when(jobExecutor.ownsJob(unownedJob.jobExecutionId())).thenReturn(false);
+    doReturn(ImmutableList.of(unownedJob))
+        .when(jobManager)
+        .listJobs(metalake, Optional.of("shell_job"));
+    Assertions.assertThrows(
+        InUseException.class, () -> jobManager.deleteJobTemplate(metalake, "shell_job"));
+    verify(jobExecutor, never()).getJobExecutionInfo(unownedJob.jobExecutionId());
+
+    // Executor query failure is logged, keeps the stored active status, and fails with
+    // InUseException.
+    JobEntity failingJob = newJobEntity("exec-failing", JobHandle.Status.STARTED, queuedAt, null);
+    when(jobExecutor.ownsJob(failingJob.jobExecutionId())).thenReturn(true);
+    RuntimeException queryFailure = new RuntimeException("runner unavailable");
+    when(jobExecutor.getJobExecutionInfo(failingJob.jobExecutionId())).thenThrow(queryFailure);
+    doReturn(ImmutableList.of(failingJob))
+        .when(jobManager)
+        .listJobs(metalake, Optional.of("shell_job"));
+
+    List<LogEvent> logs =
+        captureLogs(
+            () ->
+                Assertions.assertThrows(
+                    InUseException.class,
+                    () -> jobManager.deleteJobTemplate(metalake, "shell_job")));
+    assertRefreshFailureWarned(logs, failingJob.name(), queryFailure);
+    verify(entityStore, never()).delete(any(), eq(Entity.EntityType.JOB_TEMPLATE));
+  }
+
+  @Test
+  public void testGetJobAndListJobsDoNotRefreshStatus() throws IOException {
+    allowMetalakeCheck();
+
+    JobEntity activeJob =
+        newJobEntity("exec-active", JobHandle.Status.STARTED, Instant.now(), null);
+    when(entityStore.get(
+            NameIdentifierUtil.ofJob(metalake, activeJob.name()),
+            Entity.EntityType.JOB,
+            JobEntity.class))
+        .thenReturn(activeJob);
+    when(entityStore.list(NamespaceUtil.ofJob(metalake), JobEntity.class, Entity.EntityType.JOB))
+        .thenReturn(ImmutableList.of(activeJob));
+    when(jobExecutor.getJobStdout(eq(activeJob.jobExecutionId()), anyInt(), anyInt()))
+        .thenReturn(Collections.emptyList());
+    when(jobExecutor.getJobStderr(eq(activeJob.jobExecutionId()), anyInt(), anyInt()))
+        .thenReturn(Collections.emptyList());
+
+    Assertions.assertEquals(
+        JobHandle.Status.STARTED, jobManager.getJob(metalake, activeJob.name(), false).status());
+    Assertions.assertEquals(
+        JobHandle.Status.STARTED, jobManager.getJob(metalake, activeJob.name(), true).status());
+    Assertions.assertEquals(
+        ImmutableList.of(activeJob), jobManager.listJobs(metalake, Optional.empty()));
+    verify(jobExecutor, never()).getJobExecutionInfo(any());
+    verify(entityStore, never())
+        .update(any(), eq(JobEntity.class), eq(Entity.EntityType.JOB), any());
+  }
+
+  private void allowMetalakeCheck() {
+    mockedMetalake
+        .when(() -> MetalakeManager.checkMetalake(metalakeIdent, entityStore))
+        .thenAnswer(a -> null);
+  }
+
+  private void assertCancelRefreshesToTerminalStatus(
+      String executionId,
+      JobHandle.Status observedStatus,
+      Instant queuedAt,
+      Instant startedAt,
+      Instant finishedAt,
+      boolean verifyNoTreeLock)
+      throws IOException {
+    JobEntity runningJob = newJobEntity(executionId, JobHandle.Status.STARTED, queuedAt, null);
+    AtomicReference<JobEntity> stored = stubStatefulEntityStoreUpdate(runningJob);
+    doReturn(runningJob).when(jobManager).getJob(metalake, runningJob.name(), false);
+    when(jobExecutor.getJobExecutionInfo(runningJob.jobExecutionId()))
+        .thenAnswer(
+            invocation -> {
+              if (verifyNoTreeLock) {
+                assertTreeLockNotHeld();
+              }
+              return JobExecutionInfo.builder()
+                  .withStatus(observedStatus)
+                  .withStartedAt(startedAt)
+                  .withFinishedAt(finishedAt)
+                  .build();
+            });
+
+    JobEntity refreshed = jobManager.cancelJob(metalake, runningJob.name());
+    Assertions.assertEquals(observedStatus, refreshed.status());
+    Assertions.assertEquals(startedAt.toEpochMilli(), refreshed.startedAt());
+    Assertions.assertEquals(finishedAt.toEpochMilli(), refreshed.finishedAt());
+    Assertions.assertEquals(observedStatus, stored.get().status());
+  }
+
+  private static void assertRefreshFailureWarned(
+      List<LogEvent> logs, String jobName, Throwable failure) {
+    Assertions.assertTrue(
+        logs.stream()
+            .anyMatch(
+                event ->
+                    Level.WARN.equals(event.getLevel())
+                        && event.getThrown() == failure
+                        && event.getMessage().getFormattedMessage().contains(jobName)),
+        "Expected a warning log for the failed refresh");
+  }
+
+  @SuppressWarnings("unchecked")
+  private AtomicReference<JobEntity> stubStatefulEntityStoreUpdate(JobEntity initialJob)
+      throws IOException {
+    AtomicReference<JobEntity> current = new AtomicReference<>(initialJob);
+    when(entityStore.update(
+            eq(NameIdentifierUtil.ofJob(metalake, initialJob.name())),
+            eq(JobEntity.class),
+            eq(Entity.EntityType.JOB),
+            any()))
+        .thenAnswer(
+            invocation -> {
+              Function<JobEntity, JobEntity> updater = invocation.getArgument(3);
+              JobEntity updated = updater.apply(current.get());
+              current.set(updated);
+              return updated;
+            });
+    return current;
+  }
+
+  // Any held tree lock holds at least a READ lock on the root, so acquiring the root WRITE lock
+  // from another thread only succeeds when the calling thread holds no tree lock at all.
+  private static void assertTreeLockNotHeld() throws Exception {
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Assertions.assertTrue(
+          executor
+              .submit(() -> TreeLockUtils.doWithRootTreeLock(LockType.WRITE, () -> true))
+              .get(5, TimeUnit.SECONDS));
+    } finally {
+      executor.shutdownNow();
+    }
   }
 }
