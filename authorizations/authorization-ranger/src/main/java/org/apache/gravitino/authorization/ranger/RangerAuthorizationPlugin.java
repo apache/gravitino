@@ -21,6 +21,7 @@ package org.apache.gravitino.authorization.ranger;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.sun.jersey.api.client.ClientResponse;
 import java.io.IOException;
 import java.time.Instant;
@@ -82,6 +83,25 @@ public abstract class RangerAuthorizationPlugin
   private static final Logger LOG = LoggerFactory.getLogger(RangerAuthorizationPlugin.class);
   protected static final String HDFS_SERVICE_TYPE = "hdfs";
   protected static final String HADOOP_SQL_SERVICE_TYPE = "hive";
+
+  private static final int CLEANUP_RETRIES = 5;
+  private static final long INITIAL_CLEANUP_DELAY_MS = 100;
+  // Ranger 2.8 builds one "all - ..." policy per resource hierarchy. Hive and HDFS also
+  // add service-specific policies in RangerServiceHive and RangerServiceHdfs.
+  private static final Map<String, Set<String>> DEFAULT_POLICY_NAMES =
+      ImmutableMap.of(
+          HADOOP_SQL_SERVICE_TYPE,
+              ImmutableSet.of(
+                  "all - database",
+                  "all - database, table",
+                  "all - database, table, column",
+                  "all - database, udf",
+                  "all - url",
+                  "all - hiveservice",
+                  "all - global",
+                  "default database tables columns",
+                  "Information_schema database tables columns"),
+          HDFS_SERVICE_TYPE, ImmutableSet.of("all - path", "kms-audit-path", "hbase-archive"));
 
   protected String metalake;
   protected final String rangerServiceName;
@@ -847,6 +867,7 @@ public abstract class RangerAuthorizationPlugin
           if (existing != null
               && serviceName.equals(existing.getName())
               && getServiceType().equals(existing.getType())) {
+            awaitDefaultPolicyCleanup(serviceName);
             return;
           }
         } catch (RangerServiceException lookupFailure) {
@@ -858,7 +879,7 @@ public abstract class RangerAuthorizationPlugin
     }
 
     try {
-      for (RangerPolicy policy : rangerClient.getPoliciesInService(serviceName)) {
+      for (RangerPolicy policy : pendingDefaultPolicies(serviceName)) {
         // Another initializer may have pushed grants since Ranger created the service.
         if (!RangerHelper.hasGravitinoManagedPolicyItem(policy)) {
           rangerClient.deletePolicy(policy.getId());
@@ -866,18 +887,51 @@ public abstract class RangerAuthorizationPlugin
         }
 
         // A grant can share a policy with Ranger's default allows, such as Hive's public CREATE.
-        List<RangerPolicy.RangerPolicyItem> managedAllows =
+        policy.setPolicyItems(
             policy.getPolicyItems().stream()
                 .filter(RangerHelper::isGravitinoManagedPolicyItemAccess)
-                .collect(Collectors.toList());
-        if (managedAllows.size() != policy.getPolicyItems().size()) {
-          policy.setPolicyItems(managedAllows);
-          rangerClient.updatePolicy(policy.getId(), policy);
-        }
+                .collect(Collectors.toList()));
+        rangerClient.updatePolicy(policy.getId(), policy);
       }
     } catch (RangerServiceException e) {
       throw new AuthorizationPluginException(
           e, "Failed to remove default policies for Ranger service %s", serviceName);
+    }
+  }
+
+  // A mixed policy keeps its default name after cleanup. Once it contains only Gravitino
+  // grants, the creator has no more changes to make and a recovering caller can use it.
+  private List<RangerPolicy> pendingDefaultPolicies(String serviceName)
+      throws RangerServiceException {
+    Set<String> names = DEFAULT_POLICY_NAMES.getOrDefault(getServiceType(), ImmutableSet.of());
+    return rangerClient.getPoliciesInService(serviceName).stream()
+        .filter(policy -> names.contains(policy.getName()))
+        .filter(
+            policy ->
+                !RangerHelper.hasGravitinoManagedPolicyItem(policy)
+                    || policy.getPolicyItems().stream()
+                        .anyMatch(item -> !RangerHelper.isGravitinoManagedPolicyItemAccess(item)))
+        .collect(Collectors.toList());
+  }
+
+  private void awaitDefaultPolicyCleanup(String serviceName) {
+    // The creator may already have listed the policies and be about to delete one by ID.
+    // Only the creator may clean up. A conflicting initializer must wait before writing.
+    try {
+      for (int retry = 0; !pendingDefaultPolicies(serviceName).isEmpty(); retry++) {
+        if (retry == CLEANUP_RETRIES) {
+          throw new AuthorizationPluginException(
+              "Timed out waiting for default policy cleanup for Ranger service %s", serviceName);
+        }
+        Thread.sleep(INITIAL_CLEANUP_DELAY_MS << retry);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AuthorizationPluginException(
+          e, "Interrupted waiting for default policy cleanup for Ranger service %s", serviceName);
+    } catch (RangerServiceException e) {
+      throw new AuthorizationPluginException(
+          e, "Failed to check default policies for Ranger service %s", serviceName);
     }
   }
 

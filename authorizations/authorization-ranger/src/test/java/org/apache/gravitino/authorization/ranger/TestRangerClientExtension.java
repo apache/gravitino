@@ -63,6 +63,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 /** Exercises {@link RangerClientExtension} over HTTP against a stub Ranger Admin. */
@@ -73,6 +74,9 @@ public class TestRangerClientExtension {
   private static final String LOOPBACK = "127.0.0.1";
   private static final String SERVICE_PATH = "/service/public/v2/api/service";
   private static final String SERVICE_LOOKUP = SERVICE_PATH + "/name/hive-service";
+  private static final String POLICY_LIST = SERVICE_PATH + "/hive-service/policy";
+  private static final String DEFAULT_DB_POLICY = "default database tables columns";
+  private static final String SERVICE = "{\"name\":\"hive-service\",\"type\":\"hive\"}";
   private static final String DUPLICATE = "Duplicate entry 'hive-service' for key 'X_service_name'";
 
   private final List<String> requests = new CopyOnWriteArrayList<>();
@@ -249,12 +253,65 @@ public class TestRangerClientExtension {
       })
   void testConcurrentServiceCreation(int status, String message) {
     stubServiceCreation(status, message, 200, "hive-service", "hive");
+    server.createContext(POLICY_LIST, exchange -> respond(exchange, 200, "[]"));
 
     initializeHivePlugin();
 
     Assertions.assertEquals(
-        List.of("GET " + SERVICE_LOOKUP, "POST " + SERVICE_PATH, "GET " + SERVICE_LOOKUP),
+        List.of(
+            "GET " + SERVICE_LOOKUP,
+            "POST " + SERVICE_PATH,
+            "GET " + SERVICE_LOOKUP,
+            "GET " + POLICY_LIST),
         requests);
+  }
+
+  @Test
+  void testRecoveryWaitsOnlyForUnmanagedGrantsInNamedDefaultPolicy() throws Exception {
+    stubServiceCreation(409, "Conflict", 200, "hive-service", "hive");
+    RangerPolicy policy = defaultHivePolicy();
+    RangerPolicy.RangerPolicyItem deny = new RangerPolicy.RangerPolicyItem();
+    deny.addRole("GRAVITINO_reader");
+    deny.addAccess(new RangerPolicy.RangerPolicyItemAccess("select"));
+    policy.addDenyPolicyItem(deny);
+    server.createContext(
+        POLICY_LIST,
+        exchange -> {
+          respond(exchange, 200, MAPPER.writeValueAsString(List.of(policy)));
+          // The creator removes public CREATE but keeps the name and managed DENY.
+          policy.setPolicyItems(List.of());
+        });
+
+    initializeHivePlugin();
+
+    Assertions.assertEquals(2, requests.stream().filter(("GET " + POLICY_LIST)::equals).count());
+  }
+
+  @Test
+  void testRecoveryFailsIfCleanupDoesNotFinish() throws Exception {
+    stubServiceCreation(409, "Conflict", 200, "hive-service", "hive");
+    String defaults = MAPPER.writeValueAsString(List.of(defaultHivePolicy()));
+    server.createContext(POLICY_LIST, exchange -> respond(exchange, 200, defaults));
+
+    AuthorizationPluginException error =
+        Assertions.assertThrows(AuthorizationPluginException.class, this::initializeHivePlugin);
+    Assertions.assertTrue(
+        error.getMessage().contains("Timed out waiting for default policy cleanup"));
+    Assertions.assertEquals(6, requests.stream().filter(("GET " + POLICY_LIST)::equals).count());
+  }
+
+  @Test
+  void testRecoveryFailsIfPolicyLookupFails() {
+    stubServiceCreation(409, "Conflict", 200, "hive-service", "hive");
+    server.createContext(
+        POLICY_LIST,
+        exchange -> respond(exchange, 403, "{\"statusCode\":1,\"msgDesc\":\"forbidden\"}"));
+
+    AuthorizationPluginException error =
+        Assertions.assertThrows(AuthorizationPluginException.class, this::initializeHivePlugin);
+    Assertions.assertTrue(error.getMessage().contains("Failed to check default policies"));
+    Assertions.assertInstanceOf(RangerServiceException.class, error.getCause());
+    Assertions.assertEquals(4, requests.size());
   }
 
   @ParameterizedTest
@@ -280,7 +337,6 @@ public class TestRangerClientExtension {
 
   @Test
   void testServiceCreatorRemovesDefaultPolicies() throws Exception {
-    String policyList = SERVICE_PATH + "/hive-service/policy";
     String policyPath = "/service/public/v2/api/policy/11";
     Map<Long, RangerPolicy> policies = new ConcurrentHashMap<>();
     server.createContext(
@@ -297,10 +353,36 @@ public class TestRangerClientExtension {
         List.of(
             "GET " + SERVICE_LOOKUP,
             "POST " + SERVICE_PATH,
-            "GET " + policyList,
+            "GET " + POLICY_LIST,
             "DELETE " + policyPath),
         requests);
     Assertions.assertTrue(client.getPoliciesInService("hive-service").isEmpty());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"HadoopSQL, all - database, all - path", "HDFS, all - path, all - database"})
+  void testCleanupMatchesExactNamesForServiceType(
+      String type, String defaultName, String otherTypeName) {
+    Map<Long, RangerPolicy> policies = new ConcurrentHashMap<>();
+    server.createContext(
+        SERVICE_PATH,
+        exchange -> {
+          for (String name : List.of(defaultName, defaultName + " custom", otherTypeName)) {
+            RangerPolicy policy = new RangerPolicy();
+            policy.setName(name);
+            policy.setId(11L + policies.size());
+            policies.put(policy.getId(), policy);
+          }
+          respond(exchange, 200, "{\"name\":\"hive-service\"}");
+        });
+    stubPolicies(policies);
+
+    if ("HDFS".equals(type)) {
+      new RangerAuthorizationHDFSPlugin("metalake", pluginConfig(type));
+    } else {
+      initializeHivePlugin();
+    }
+    Assertions.assertEquals(Set.of(12L, 13L), policies.keySet());
   }
 
   @ParameterizedTest
@@ -310,59 +392,127 @@ public class TestRangerClientExtension {
     "ALLOW, SCHEMA, default",
     "DENY, SCHEMA, default"
   })
-  void testServiceCreatorPreservesRecoveredGrants(
+  void testServiceCreatorPreservesGrantsBeforeListing(
       Privilege.Condition condition, MetadataObject.Type type, String resource) throws Exception {
     Map<Long, RangerPolicy> policies = new ConcurrentHashMap<>();
     CompletableFuture<HttpExchange> creatorPost = new CompletableFuture<>();
-    String service = "{\"name\":\"hive-service\",\"type\":\"hive\"}";
+    stubServiceLookup(policies);
+    server.createContext(
+        SERVICE_PATH,
+        exchange -> {
+          policies.put(11L, defaultHivePolicy());
+          creatorPost.complete(exchange);
+        });
+    stubPolicies(policies);
+
+    CompletableFuture<?> creator = CompletableFuture.supplyAsync(this::initializeHivePlugin);
+    HttpExchange pending = creatorPost.get(10, TimeUnit.SECONDS);
+    try {
+      // A normal lookup can already see the service before the creator receives its response.
+      grantSelect(condition, type, resource);
+    } finally {
+      respond(pending, 200, SERVICE);
+    }
+    creator.get(10, TimeUnit.SECONDS);
+
+    // The default schema grant shares Ranger's default policy, which keeps its original name.
+    String table = type == MetadataObject.Type.TABLE ? resource : resource + ".*";
+    assertSelectGrants(
+        policies,
+        condition,
+        table,
+        type == MetadataObject.Type.TABLE ? table + ".*" : DEFAULT_DB_POLICY);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Privilege.Condition.class)
+  void testRecoveryWaitsForCleanupAfterPolicyListing(Privilege.Condition condition)
+      throws Exception {
+    Map<Long, RangerPolicy> policies = new ConcurrentHashMap<>();
+    CompletableFuture<HttpExchange> creatorPost = new CompletableFuture<>();
+    CompletableFuture<HttpExchange> conflictingPost = new CompletableFuture<>();
+    CompletableFuture<HttpExchange> creatorList = new CompletableFuture<>();
+    CompletableFuture<Void> recoveryChecked = new CompletableFuture<>();
+    stubServiceLookup(policies);
+    server.createContext(
+        SERVICE_PATH,
+        exchange -> {
+          readBody(exchange);
+          if (!creatorPost.complete(exchange)) {
+            conflictingPost.complete(exchange);
+          }
+        });
+    stubPolicyWrites(policies);
+    server.createContext(
+        POLICY_LIST,
+        exchange -> {
+          if (!creatorList.complete(exchange)) {
+            respond(exchange, 200, MAPPER.writeValueAsString(policies.values()));
+            recoveryChecked.complete(null);
+          }
+        });
+
+    // Both plugins see 404. Hold the conflict until the creator has taken its snapshot.
+    CompletableFuture<?> creator = CompletableFuture.supplyAsync(this::initializeHivePlugin);
+    HttpExchange first = creatorPost.get(10, TimeUnit.SECONDS);
+    CompletableFuture<?> grant =
+        CompletableFuture.runAsync(
+            () -> grantSelect(condition, MetadataObject.Type.SCHEMA, "default"));
+    HttpExchange second = conflictingPost.get(10, TimeUnit.SECONDS);
+    policies.put(11L, defaultHivePolicy());
+    respond(first, 200, SERVICE);
+    HttpExchange listing = creatorList.get(10, TimeUnit.SECONDS);
+    String snapshot = MAPPER.writeValueAsString(policies.values());
+    respond(second, 400, MAPPER.writeValueAsString(Map.of("statusCode", 1, "msgDesc", DUPLICATE)));
+    // Without a cleanup check the grant finishes first and the stale DELETE loses default.*.*.
+    CompletableFuture.anyOf(recoveryChecked, grant).get(10, TimeUnit.SECONDS);
+    respond(listing, 200, snapshot);
+    CompletableFuture.allOf(creator, grant).get(10, TimeUnit.SECONDS);
+
+    assertSelectGrants(policies, condition, "default.*", "default.*.*");
+    Assertions.assertTrue(recoveryChecked.isDone());
+    Assertions.assertTrue(
+        requests.indexOf("DELETE /service/public/v2/api/policy/11")
+            < requests.indexOf("POST /service/public/v2/api/policy"));
+  }
+
+  private void stubServiceLookup(Map<Long, RangerPolicy> policies) {
     server.createContext(
         SERVICE_LOOKUP,
         exchange -> {
           if (policies.isEmpty()) {
             respond(exchange, 404, "{\"statusCode\":1,\"msgDesc\":\"not found\"}");
           } else {
-            respond(exchange, 200, service);
+            respond(exchange, 200, SERVICE);
           }
         });
-    server.createContext(
-        SERVICE_PATH,
-        exchange -> {
-          readBody(exchange);
-          // Both initial lookups miss. Commit the service before rejecting the second POST,
-          // but hold the creator's response until the other plugin has pushed its grant.
-          if (!creatorPost.complete(exchange)) {
-            policies.put(11L, defaultHivePolicy());
-            respond(
-                exchange,
-                400,
-                MAPPER.writeValueAsString(Map.of("statusCode", 1, "msgDesc", DUPLICATE)));
-          }
-        });
-    stubPolicies(policies);
+  }
 
-    CompletableFuture<?> creator = CompletableFuture.supplyAsync(this::initializeHivePlugin);
-    HttpExchange pending = creatorPost.get(10, TimeUnit.SECONDS);
+  private void grantSelect(
+      Privilege.Condition condition, MetadataObject.Type type, String resource) {
+    RangerAuthorizationHadoopSQLPlugin plugin = initializeHivePlugin();
+    Role role = Mockito.mock(Role.class);
+    Mockito.when(role.name()).thenReturn("reader");
+    SecurableObject target =
+        SecurableObjects.parse(
+            "catalog." + resource,
+            type,
+            List.of(
+                condition == Privilege.Condition.ALLOW
+                    ? Privileges.SelectTable.allow()
+                    : Privileges.SelectTable.deny()));
+    Assertions.assertTrue(
+        plugin.onRoleUpdated(role, RoleChange.addSecurableObject(role.name(), target)));
+  }
+
+  private static void assertSelectGrants(
+      Map<Long, RangerPolicy> policies,
+      Privilege.Condition condition,
+      String table,
+      String columns) {
     boolean allow = condition == Privilege.Condition.ALLOW;
-    try {
-      RangerAuthorizationHadoopSQLPlugin recovered = initializeHivePlugin();
-      Role role = Mockito.mock(Role.class);
-      Mockito.when(role.name()).thenReturn("reader");
-      SecurableObject target =
-          SecurableObjects.parse(
-              "catalog." + resource,
-              type,
-              List.of(allow ? Privileges.SelectTable.allow() : Privileges.SelectTable.deny()));
-      Assertions.assertTrue(
-          recovered.onRoleUpdated(role, RoleChange.addSecurableObject(role.name(), target)));
-    } finally {
-      respond(pending, 200, service);
-    }
-    creator.get(10, TimeUnit.SECONDS);
-
-    // A grant on the default schema shares default.*.* with Ranger's public CREATE grant.
-    String table = type == MetadataObject.Type.TABLE ? resource : resource + ".*";
     Assertions.assertEquals(
-        Set.of(table, table + ".*"),
+        Set.of(table, columns),
         policies.values().stream().map(RangerPolicy::getName).collect(Collectors.toSet()));
     for (RangerPolicy policy : policies.values()) {
       Assertions.assertTrue(
@@ -386,7 +536,7 @@ public class TestRangerClientExtension {
     grant.setGroups(List.of("public"));
     grant.setAccesses(List.of(new RangerPolicy.RangerPolicyItemAccess("create")));
     defaultPolicy.setPolicyItems(List.of(grant));
-    defaultPolicy.setName("default.*.*");
+    defaultPolicy.setName(DEFAULT_DB_POLICY);
     defaultPolicy.setResource("database", new RangerPolicy.RangerPolicyResource("default"));
     defaultPolicy.setResource("table", new RangerPolicy.RangerPolicyResource("*"));
     defaultPolicy.setResource("column", new RangerPolicy.RangerPolicyResource("*"));
@@ -395,8 +545,12 @@ public class TestRangerClientExtension {
 
   private void stubPolicies(Map<Long, RangerPolicy> policies) {
     server.createContext(
-        SERVICE_PATH + "/hive-service/policy",
+        POLICY_LIST,
         exchange -> respond(exchange, 200, MAPPER.writeValueAsString(policies.values())));
+    stubPolicyWrites(policies);
+  }
+
+  private void stubPolicyWrites(Map<Long, RangerPolicy> policies) {
     String path = "/service/public/v2/api/policy";
     server.removeContext(path);
     server.createContext(
@@ -405,13 +559,17 @@ public class TestRangerClientExtension {
           switch (exchange.getRequestMethod()) {
             case "GET":
               // Only the default policy can match an incoming grant on these two resources.
-              respond(exchange, 200, MAPPER.writeValueAsString(List.of(policies.get(11L))));
+              RangerPolicy defaultPolicy = policies.get(11L);
+              respond(
+                  exchange,
+                  200,
+                  defaultPolicy == null ? "[]" : MAPPER.writeValueAsString(List.of(defaultPolicy)));
               break;
             case "POST":
             case "PUT":
               RangerPolicy policy = MAPPER.readValue(readBody(exchange), RangerPolicy.class);
               if (policy.getId() == null) {
-                policy.setId(11L + policies.size());
+                policy.setId(12L + policies.size());
               }
               policies.put(policy.getId(), policy);
               respond(exchange, 200, MAPPER.writeValueAsString(policy));
@@ -451,19 +609,21 @@ public class TestRangerClientExtension {
   }
 
   private RangerAuthorizationHadoopSQLPlugin initializeHivePlugin() {
-    return new RangerAuthorizationHadoopSQLPlugin(
-        "metalake",
-        Map.of(
-            BaseAuthorization.METALAKE_ID, "1",
-            BaseAuthorization.CATALOG_ID, "2",
-            RangerAuthorizationProperties.RANGER_ADMIN_URL,
-                "http://" + LOOPBACK + ":" + server.getAddress().getPort(),
-            RangerAuthorizationProperties.RANGER_AUTH_TYPE, "simple",
-            RangerAuthorizationProperties.RANGER_USERNAME, "admin",
-            RangerAuthorizationProperties.RANGER_PASSWORD, "password",
-            RangerAuthorizationProperties.RANGER_SERVICE_NAME, "hive-service",
-            RangerAuthorizationProperties.RANGER_SERVICE_TYPE, "HadoopSQL",
-            RangerAuthorizationProperties.RANGER_SERVICE_CREATE_IF_ABSENT, "true"));
+    return new RangerAuthorizationHadoopSQLPlugin("metalake", pluginConfig("HadoopSQL"));
+  }
+
+  private Map<String, String> pluginConfig(String type) {
+    return Map.of(
+        BaseAuthorization.METALAKE_ID, "1",
+        BaseAuthorization.CATALOG_ID, "2",
+        RangerAuthorizationProperties.RANGER_ADMIN_URL,
+            "http://" + LOOPBACK + ":" + server.getAddress().getPort(),
+        RangerAuthorizationProperties.RANGER_AUTH_TYPE, "simple",
+        RangerAuthorizationProperties.RANGER_USERNAME, "admin",
+        RangerAuthorizationProperties.RANGER_PASSWORD, "password",
+        RangerAuthorizationProperties.RANGER_SERVICE_NAME, "hive-service",
+        RangerAuthorizationProperties.RANGER_SERVICE_TYPE, type,
+        RangerAuthorizationProperties.RANGER_SERVICE_CREATE_IF_ABSENT, "true");
   }
 
   private static String userJson(long id, String requestBody) throws IOException {
