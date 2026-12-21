@@ -521,10 +521,6 @@ public class JobManager implements JobOperationDispatcher {
               }
             });
 
-    // The status pull may not have recorded the current status of the job yet, e.g. a job that
-    // was cancelled or has finished since the last pull.
-    entity = refreshJobStatus(metalake, entity);
-
     // A job whose submission is not recorded yet has no execution, so no output either.
     if (!includeOutput || isPendingSubmission(entity)) {
       return entity;
@@ -1440,10 +1436,11 @@ public class JobManager implements JobOperationDispatcher {
     }
   }
 
-  // Refreshes the status of an active job from the job executor, for a request that needs its
-  // current status rather than the one recorded by the last status pull. Only a job this server
-  // owns is refreshed, the others keep their recorded status until the owner pulls it. A failure to
-  // refresh the job keeps its recorded status too, so it never fails the request.
+  // Refreshes the status of an active job from the job executor, for a request that acts on its
+  // current status rather than the one recorded by the last status pull: cancelling the job, or
+  // deleting its job template. Only a job this server owns is refreshed, the others keep their
+  // recorded status until the owner pulls it. A failure to refresh the job keeps its recorded
+  // status too, so it never fails the request.
   private JobEntity refreshJobStatus(String metalake, JobEntity job) {
     if (isFinishedStatus(job.status()) || isPendingSubmission(job)) {
       return job;
@@ -1455,17 +1452,16 @@ public class JobManager implements JobOperationDispatcher {
       }
       return pullAndUpdateOwnedJobStatus(metalake, job, false);
     } catch (RuntimeException e) {
-      // While the job executor fails, e.g. while its backend is unreachable, every request fails
-      // to refresh its job the same way, so the stack trace is only logged at debug level.
-      LOG.warn(
+      // The job is refreshed by the status pull anyway, which reports its failures, so a failure
+      // here is only logged at debug level rather than once per request.
+      LOG.debug(
           "Failed to refresh the status of job {} with execution id {} under metalake {}, "
-              + "keeping its recorded status {}: {}",
+              + "keeping its recorded status {}",
           job.name(),
           job.jobExecutionId(),
           metalake,
           job.status(),
-          e.toString());
-      LOG.debug("Failed to refresh the status of job {}", job.name(), e);
+          e);
       return job;
     }
   }

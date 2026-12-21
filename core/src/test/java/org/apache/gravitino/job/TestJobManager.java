@@ -1503,7 +1503,7 @@ public class TestJobManager {
   @Test
   public void testCancelJobDoesNotReplayExecutorOnOccConflict() throws IOException {
     JobEntity job = newJobEntity("shell_job", JobHandle.Status.QUEUED);
-    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
     when(entityStore.update(any(), eq(JobEntity.class), eq(Entity.EntityType.JOB), any()))
         .thenThrow(new OptimisticLockException("job changed"));
@@ -1519,7 +1519,7 @@ public class TestJobManager {
         .thenAnswer(a -> null);
 
     JobEntity job = newJobEntity("shell_job", JobHandle.Status.QUEUED);
-    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
     stubEntityStoreUpdateToApply(job);
 
@@ -1529,9 +1529,8 @@ public class TestJobManager {
     Assertions.assertEquals(JobHandle.Status.CANCELLING, cancelledJob.status());
 
     // Test cancel a nonexistent job
-    doThrow(new NoSuchJobException("Job does not exist"))
-        .when(jobManager)
-        .getJob(metalake, "non_existent", false);
+    when(jobManager.getJob(metalake, "non_existent", false))
+        .thenThrow(new NoSuchJobException("Job does not exist"));
 
     Exception e =
         Assertions.assertThrows(
@@ -1544,7 +1543,7 @@ public class TestJobManager {
         .forEach(
             status -> {
               JobEntity finishedJob = newJobEntity("shell_job", status);
-              doReturn(finishedJob).when(jobManager).getJob(metalake, finishedJob.name(), false);
+              when(jobManager.getJob(metalake, finishedJob.name(), false)).thenReturn(finishedJob);
 
               JobEntity cancelledFinishedJob = jobManager.cancelJob(metalake, finishedJob.name());
               Assertions.assertEquals(
@@ -1575,7 +1574,7 @@ public class TestJobManager {
         .thenAnswer(a -> null);
 
     JobEntity job = newJobEntity("shell_job", JobHandle.Status.QUEUED);
-    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
 
     // Simulate the job having been deleted concurrently (e.g. by legacy-timeline cleanup) in the
@@ -1597,7 +1596,7 @@ public class TestJobManager {
     // the time entityStore.update() re-fetches the entity, a concurrent status poll has already
     // persisted a terminal status - that must not be regressed back to CANCELLING.
     JobEntity queuedSnapshot = newJobEntity("shell_job", JobHandle.Status.QUEUED);
-    doReturn(queuedSnapshot).when(jobManager).getJob(metalake, queuedSnapshot.name(), false);
+    when(jobManager.getJob(metalake, queuedSnapshot.name(), false)).thenReturn(queuedSnapshot);
     doNothing().when(jobExecutor).cancelJob(queuedSnapshot.jobExecutionId());
 
     JobEntity latestSucceeded =
@@ -1629,7 +1628,7 @@ public class TestJobManager {
     // snapshot and this update; re-applying CANCELLING here must not stamp a fresh
     // lastModifiedTime over the entity the other writer already wrote.
     JobEntity queuedSnapshot = newJobEntity("shell_job", JobHandle.Status.QUEUED);
-    doReturn(queuedSnapshot).when(jobManager).getJob(metalake, queuedSnapshot.name(), false);
+    when(jobManager.getJob(metalake, queuedSnapshot.name(), false)).thenReturn(queuedSnapshot);
     doNothing().when(jobExecutor).cancelJob(queuedSnapshot.jobExecutionId());
 
     JobEntity latestCancelling =
@@ -1672,7 +1671,7 @@ public class TestJobManager {
             .withAuditInfo(
                 AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
             .build();
-    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
     stubEntityStoreUpdateToApply(job);
 
@@ -1683,92 +1682,32 @@ public class TestJobManager {
   }
 
   @Test
-  public void testGetJobRefreshesStatusOfActiveJob() throws IOException {
+  public void testGetJobDoesNotRefreshJob() throws IOException {
     JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
     when(entityStore.get(
             NameIdentifierUtil.ofJob(metalake, job.name()), Entity.EntityType.JOB, JobEntity.class))
         .thenReturn(job);
-    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
-        .thenReturn(JobExecutionInfo.of(JobHandle.Status.SUCCEEDED));
-    stubEntityStoreUpdateToApply(job);
 
-    // The job has finished since the last status pull, so it is reported as finished at once.
-    JobEntity retrievedJob = jobManager.getJob(metalake, job.name(), false);
-    Assertions.assertEquals(JobHandle.Status.SUCCEEDED, retrievedJob.status());
-    Assertions.assertEquals(JobHandle.Status.SUCCEEDED, captureUpdatedJobEntity(job).status());
-  }
-
-  @Test
-  public void testGetJobDoesNotWriteUnchangedJob() throws IOException {
-    JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
-    when(entityStore.get(
-            NameIdentifierUtil.ofJob(metalake, job.name()), Entity.EntityType.JOB, JobEntity.class))
-        .thenReturn(job);
-    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
-        .thenReturn(JobExecutionInfo.of(JobHandle.Status.STARTED));
-
-    Assertions.assertEquals(job, jobManager.getJob(metalake, job.name(), false));
-    verify(entityStore, never())
-        .update(any(), eq(JobEntity.class), eq(Entity.EntityType.JOB), any());
-  }
-
-  @Test
-  public void testGetJobDoesNotQueryFinishedJob() throws IOException {
-    JobEntity job = newJobEntity("shell_job", JobHandle.Status.SUCCEEDED);
-    when(entityStore.get(
-            NameIdentifierUtil.ofJob(metalake, job.name()), Entity.EntityType.JOB, JobEntity.class))
-        .thenReturn(job);
-
+    // Getting a job returns its recorded status, which the status pull keeps up to date.
     Assertions.assertEquals(job, jobManager.getJob(metalake, job.name(), false));
     verify(jobExecutor, never()).getJobExecutionInfo(any());
   }
 
   @Test
-  public void testGetJobKeepsStatusOfJobOwnedByAnotherExecutor() throws IOException {
+  public void testListJobsDoesNotRefreshJobs() throws IOException {
     JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
-    when(entityStore.get(
-            NameIdentifierUtil.ofJob(metalake, job.name()), Entity.EntityType.JOB, JobEntity.class))
-        .thenReturn(job);
-    when(jobExecutor.ownsJob(job.jobExecutionId())).thenReturn(false);
+    when(entityStore.list(NamespaceUtil.ofJob(metalake), JobEntity.class, Entity.EntityType.JOB))
+        .thenReturn(Lists.newArrayList(job));
 
-    // Only the owner can query the job, so the job keeps its status until the owner pulls it.
-    Assertions.assertEquals(job, jobManager.getJob(metalake, job.name(), false));
-    verify(jobExecutor, never()).getJobExecutionInfo(any());
-  }
-
-  @Test
-  public void testGetJobKeepsRecordedStatusWhenRefreshFails() throws IOException {
-    JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
-    when(entityStore.get(
-            NameIdentifierUtil.ofJob(metalake, job.name()), Entity.EntityType.JOB, JobEntity.class))
-        .thenReturn(job);
-    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
-        .thenThrow(new RuntimeException("Job executor is unreachable"));
-
-    Assertions.assertEquals(job, jobManager.getJob(metalake, job.name(), false));
-    verify(entityStore, never())
-        .update(any(), eq(JobEntity.class), eq(Entity.EntityType.JOB), any());
-  }
-
-  @Test
-  public void testGetJobDoesNotRetryCancellation() throws IOException {
-    JobEntity job = newJobEntity("shell_job", JobHandle.Status.CANCELLING);
-    when(entityStore.get(
-            NameIdentifierUtil.ofJob(metalake, job.name()), Entity.EntityType.JOB, JobEntity.class))
-        .thenReturn(job);
-    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
-        .thenReturn(JobExecutionInfo.of(JobHandle.Status.STARTED));
-
-    // Reading a job never cancels it, retrying the cancellation is left to the status pull.
     Assertions.assertEquals(
-        JobHandle.Status.CANCELLING, jobManager.getJob(metalake, job.name(), false).status());
-    verify(jobExecutor, never()).cancelJob(any());
+        Collections.singletonList(job), jobManager.listJobs(metalake, Optional.empty()));
+    verify(jobExecutor, never()).getJobExecutionInfo(any());
   }
 
   @Test
   public void testCancelJobReportsJobCancelledByExecutor() throws IOException {
     JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
-    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
     when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
         .thenReturn(JobExecutionInfo.of(JobHandle.Status.CANCELLED));
@@ -1782,7 +1721,7 @@ public class TestJobManager {
   @Test
   public void testCancelJobReportsJobStillBeingCancelled() throws IOException {
     JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
-    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
     when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
         .thenReturn(JobExecutionInfo.of(JobHandle.Status.CANCELLING));
@@ -1796,7 +1735,7 @@ public class TestJobManager {
   @Test
   public void testCancelJobRefreshesAlreadyCancellingJob() throws IOException {
     JobEntity job = newJobEntity("shell_job", JobHandle.Status.CANCELLING);
-    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
     when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
         .thenReturn(JobExecutionInfo.of(JobHandle.Status.CANCELLED));
@@ -1804,6 +1743,64 @@ public class TestJobManager {
 
     Assertions.assertEquals(
         JobHandle.Status.CANCELLED, jobManager.cancelJob(metalake, job.name()).status());
+  }
+
+  @Test
+  public void testCancelJobSettlesJobLostByExecutor() throws IOException {
+    JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
+    doThrow(new NoSuchJobException("Job is lost"))
+        .when(jobExecutor)
+        .cancelJob(job.jobExecutionId());
+    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
+        .thenThrow(new NoSuchJobException("Job is lost"));
+    stubEntityStoreUpdateToApply(job);
+
+    // A cancelled job the job executor no longer knows is cancelled, as the status pull settles it.
+    Assertions.assertEquals(
+        JobHandle.Status.CANCELLED, jobManager.cancelJob(metalake, job.name()).status());
+  }
+
+  @Test
+  public void testCancelJobKeepsStatusWhenRefreshFails() throws IOException {
+    JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
+    doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
+    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
+        .thenThrow(new RuntimeException("Job executor is unreachable"));
+    stubEntityStoreUpdateToApply(job);
+
+    Assertions.assertEquals(
+        JobHandle.Status.CANCELLING, jobManager.cancelJob(metalake, job.name()).status());
+  }
+
+  @Test
+  public void testCancelJobDoesNotRefreshJobOwnedByAnotherExecutor() throws IOException {
+    JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
+    when(jobExecutor.ownsJob(job.jobExecutionId())).thenReturn(false);
+    stubEntityStoreUpdateToApply(job);
+
+    // Only the owner can query the job, so it stays CANCELLING until the owner pulls it.
+    Assertions.assertEquals(
+        JobHandle.Status.CANCELLING, jobManager.cancelJob(metalake, job.name()).status());
+    verify(jobExecutor, never()).cancelJob(any());
+    verify(jobExecutor, never()).getJobExecutionInfo(any());
+  }
+
+  @Test
+  public void testCancelJobKeepsStatusOnConcurrentRefreshConflict() throws IOException {
+    JobEntity job = newJobEntity("shell_job", JobHandle.Status.CANCELLING);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
+    doNothing().when(jobExecutor).cancelJob(job.jobExecutionId());
+    when(jobExecutor.getJobExecutionInfo(job.jobExecutionId()))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.CANCELLED));
+    when(entityStore.update(any(), eq(JobEntity.class), eq(Entity.EntityType.JOB), any()))
+        .thenThrow(new OptimisticLockException("job changed"));
+
+    // A concurrent update wins, and the job is reported as it was read.
+    Assertions.assertEquals(
+        JobHandle.Status.CANCELLING, jobManager.cancelJob(metalake, job.name()).status());
   }
 
   @Test
@@ -1823,6 +1820,7 @@ public class TestJobManager {
 
     // The job was cancelled since the last status pull, so the job template is deleted at once.
     Assertions.assertTrue(jobManager.deleteJobTemplate(metalake, "shell_job"));
+    Assertions.assertEquals(JobHandle.Status.CANCELLED, captureUpdatedJobEntity(job).status());
   }
 
   @Test
@@ -1842,14 +1840,28 @@ public class TestJobManager {
   }
 
   @Test
-  public void testListJobsDoesNotRefreshJobs() throws IOException {
-    JobEntity job = newJobEntity("shell_job", JobHandle.Status.STARTED);
-    when(entityStore.list(NamespaceUtil.ofJob(metalake), JobEntity.class, Entity.EntityType.JOB))
-        .thenReturn(Lists.newArrayList(job));
+  public void testDeleteJobTemplateKeepsJobsThatCannotBeRefreshedInUse() throws IOException {
+    JobEntity notOwnedJob = newJobEntity("shell_job", JobHandle.Status.STARTED);
+    JobEntity unreachableJob = newJobEntity("shell_job", JobHandle.Status.STARTED);
+    JobEntity submittingJob =
+        copyOf(newJobEntity("shell_job", JobHandle.Status.QUEUED))
+            .withJobExecutionId("pending-submission:1")
+            .build();
+    when(jobExecutor.ownsJob(notOwnedJob.jobExecutionId())).thenReturn(false);
+    when(jobExecutor.getJobExecutionInfo(unreachableJob.jobExecutionId()))
+        .thenThrow(new RuntimeException("Job executor is unreachable"));
 
-    Assertions.assertEquals(
-        Collections.singletonList(job), jobManager.listJobs(metalake, Optional.empty()));
-    verify(jobExecutor, never()).getJobExecutionInfo(any());
+    // A job that can't be refreshed keeps its recorded status, so it keeps the template in use.
+    for (JobEntity job : Lists.newArrayList(notOwnedJob, unreachableJob, submittingJob)) {
+      doReturn(Collections.singletonList(job))
+          .when(jobManager)
+          .listJobs(metalake, Optional.of("shell_job"));
+      Assertions.assertThrows(
+          InUseException.class, () -> jobManager.deleteJobTemplate(metalake, "shell_job"));
+    }
+    verify(jobExecutor, never()).getJobExecutionInfo(notOwnedJob.jobExecutionId());
+    verify(jobExecutor, never()).getJobExecutionInfo(submittingJob.jobExecutionId());
+    verify(entityStore, never()).delete(any(), eq(Entity.EntityType.JOB_TEMPLATE));
   }
 
   @Test
@@ -2613,7 +2625,7 @@ public class TestJobManager {
             JobHandle.Status.QUEUED,
             Instant.now(),
             null);
-    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     stubEntityStoreUpdateToApply(job);
 
     // The job has no execution yet, so it's only marked as CANCELLING, and the server submitting it
@@ -2633,7 +2645,7 @@ public class TestJobManager {
             JobHandle.Status.QUEUED,
             Instant.now(),
             null);
-    doReturn(job).when(jobManager).getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false)).thenReturn(job);
     // The submission is recorded after the job is read, while it's still QUEUED, so the server
     // submitting it won't cancel it.
     JobEntity submitted = withExecutionId(job, "submitted_execution");
@@ -2661,9 +2673,8 @@ public class TestJobManager {
 
     // A repeated request retries the durable cancellation without resetting its metadata.
     Mockito.clearInvocations(jobExecutor);
-    doReturn(withStatus(submitted, JobHandle.Status.CANCELLING))
-        .when(jobManager)
-        .getJob(metalake, job.name(), false);
+    when(jobManager.getJob(metalake, job.name(), false))
+        .thenReturn(withStatus(submitted, JobHandle.Status.CANCELLING));
     Assertions.assertThrows(
         RuntimeException.class, () -> jobManager.cancelJob(metalake, job.name()));
     verify(jobExecutor, times(1)).cancelJob("submitted_execution");
