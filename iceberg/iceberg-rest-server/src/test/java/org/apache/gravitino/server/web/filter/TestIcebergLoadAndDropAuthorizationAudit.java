@@ -18,11 +18,17 @@
  */
 package org.apache.gravitino.server.web.filter;
 
+import static org.apache.gravitino.authorization.Privilege.Name.CREATE_TABLE;
+import static org.apache.gravitino.authorization.Privilege.Name.CREATE_VIEW;
+import static org.apache.gravitino.authorization.Privilege.Name.USE_CATALOG;
+import static org.apache.gravitino.authorization.Privilege.Name.USE_SCHEMA;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -31,14 +37,18 @@ import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
 import java.util.Map;
+import java.util.stream.Stream;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.UriInfo;
 import org.aopalliance.intercept.MethodInvocation;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.GravitinoEnv;
+import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
+import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
 import org.apache.gravitino.iceberg.service.IcebergCatalogWrapperManager;
@@ -53,6 +63,7 @@ import org.apache.gravitino.listener.api.event.server.AuthorizationDenialFailure
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.exceptions.ForbiddenException;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
@@ -60,14 +71,17 @@ import org.apache.iceberg.rest.responses.ErrorResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
-class TestIcebergLoadAuthorizationAudit {
+class TestIcebergLoadAndDropAuthorizationAudit {
   private GravitinoAuthorizer authorizer;
   private EventBus eventBus;
+  private CatalogWrapperForREST wrapper;
   private IcebergCatalogWrapperManager wrapperManager;
   private IcebergMetadataAuthorizationMethodInterceptor interceptor;
   private MockedStatic<PrincipalUtils> principals;
@@ -81,7 +95,8 @@ class TestIcebergLoadAuthorizationAudit {
     when(configProvider.getMetalakeName()).thenReturn("ml");
     when(configProvider.getDefaultCatalogName()).thenReturn("cat");
     wrapperManager = mock(IcebergCatalogWrapperManager.class);
-    when(wrapperManager.getCatalogWrapper("cat")).thenReturn(mock(CatalogWrapperForREST.class));
+    wrapper = mock(CatalogWrapperForREST.class);
+    when(wrapperManager.getCatalogWrapper("cat")).thenReturn(wrapper);
     IcebergRESTServerContext.create(configProvider, false, false, true, wrapperManager);
 
     authorizer = mock(GravitinoAuthorizer.class);
@@ -258,6 +273,114 @@ class TestIcebergLoadAuthorizationAudit {
     verify(wrapperManager, never()).getCatalogWrapper(any());
     verify(eventBus, never()).dispatchEvent(any());
     verify(invocation, never()).proceed();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "dropTable, CREATE_TABLE, false, 404, NoSuchTableException",
+    "dropView, CREATE_VIEW, false, 404, NoSuchViewException",
+    "dropTable, CREATE_TABLE, true, 403, ForbiddenException",
+    "dropView, CREATE_VIEW, true, 403, ForbiddenException"
+  })
+  void testCreatorCanOnlyCheckExistenceOnDrop(
+      String operation, Privilege.Name create, boolean exists, int status, String error)
+      throws Throwable {
+    grant(USE_CATALOG, USE_SCHEMA, create);
+    TableIdentifier target = TableIdentifier.of("s", "my object");
+    when(wrapper.tableExists(target)).thenReturn(exists);
+    when(wrapper.viewExists(target)).thenReturn(exists);
+    MethodInvocation invocation = dropInvocation(operation);
+    try (Response response = (Response) interceptor.invoke(invocation)) {
+      assertEquals(status, response.getStatus());
+      assertEquals(error, ((ErrorResponse) response.getEntity()).type());
+    }
+    if (operation.equals("dropTable")) {
+      verify(wrapper).tableExists(target);
+      verify(wrapper, never()).viewExists(any());
+    } else {
+      verify(wrapper).viewExists(target);
+      verify(wrapper, never()).tableExists(any());
+    }
+    verify(invocation, never()).proceed();
+    if (exists) {
+      verify(eventBus).dispatchEvent(any(AuthorizationDenialFailureEvent.class));
+    } else {
+      verify(eventBus, never()).dispatchEvent(any());
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("insufficientDropPrivileges")
+  void testDropWithoutRequiredPrivilegesDoesNotProbe(String operation, Privilege.Name[] privileges)
+      throws Throwable {
+    grant(privileges);
+    MethodInvocation invocation = dropInvocation(operation);
+    try (Response response = (Response) interceptor.invoke(invocation)) {
+      assertEquals(403, response.getStatus());
+    }
+    verify(wrapper, never()).tableExists(any());
+    verify(wrapper, never()).viewExists(any());
+    verify(invocation, never()).proceed();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"dropTable", "dropView"})
+  void testOwnerCanDropWithoutProbe(String operation) throws Throwable {
+    when(authorizer.isOwner(any(), any(), any(), any())).thenReturn(true);
+    MethodInvocation invocation = dropInvocation(operation);
+    when(invocation.proceed()).thenReturn("dropped");
+    assertEquals("dropped", interceptor.invoke(invocation));
+    verify(wrapper, never()).tableExists(any());
+    verify(wrapper, never()).viewExists(any());
+    verify(eventBus, never()).dispatchEvent(any());
+  }
+
+  private static Stream<Arguments> insufficientDropPrivileges() {
+    return Stream.of(
+        Arguments.of("dropTable", new Privilege.Name[] {USE_CATALOG, USE_SCHEMA}),
+        Arguments.of("dropView", new Privilege.Name[] {USE_CATALOG, USE_SCHEMA}),
+        Arguments.of("dropTable", new Privilege.Name[] {USE_CATALOG, USE_SCHEMA, CREATE_VIEW}),
+        Arguments.of("dropView", new Privilege.Name[] {USE_CATALOG, USE_SCHEMA, CREATE_TABLE}),
+        Arguments.of("dropTable", new Privilege.Name[] {USE_CATALOG, CREATE_TABLE}),
+        Arguments.of("dropView", new Privilege.Name[] {USE_SCHEMA, CREATE_VIEW}));
+  }
+
+  private void grant(Privilege.Name... privileges) {
+    for (Privilege.Name privilege : privileges) {
+      MetadataObject.Type scope =
+          privilege == USE_CATALOG ? MetadataObject.Type.CATALOG : MetadataObject.Type.SCHEMA;
+      when(authorizer.authorize(
+              any(),
+              eq("ml"),
+              argThat(object -> object != null && object.type() == scope),
+              eq(privilege),
+              any()))
+          .thenReturn(true);
+    }
+  }
+
+  private MethodInvocation dropInvocation(String operation) throws Exception {
+    boolean table = operation.equals("dropTable");
+    Method method =
+        table
+            ? IcebergTableOperations.class.getMethod(
+                operation,
+                String.class,
+                String.class,
+                String.class,
+                boolean.class,
+                String.class,
+                UriInfo.class)
+            : IcebergViewOperations.class.getMethod(
+                operation, String.class, String.class, String.class, String.class, UriInfo.class);
+    MethodInvocation invocation = mock(MethodInvocation.class);
+    when(invocation.getMethod()).thenReturn(method);
+    when(invocation.getArguments())
+        .thenReturn(
+            table
+                ? new Object[] {"cat/", "s", "my%20object", false, null, null}
+                : new Object[] {"cat/", "s", "my%20object", null, null});
+    return invocation;
   }
 
   private MethodInvocation loadInvocation(String operation, String prefix) throws Exception {

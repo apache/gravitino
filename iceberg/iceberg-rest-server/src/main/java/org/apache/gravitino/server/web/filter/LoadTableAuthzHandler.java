@@ -137,7 +137,7 @@ public class LoadTableAuthzHandler implements AuthorizationHandler {
       throw new NoSuchTableException("Table %s not found", tableIdentifier.name());
     }
 
-    IcebergLoadAuthzHandlerHelper.authorizeLoadEntity(
+    IcebergLoadAuthzHandlerHelper.authorizeEntity(
         nameIdentifierMap,
         IcebergLoadAuthzHandlerHelper.resolveExpression(
             authorizationExpression,
@@ -148,7 +148,7 @@ public class LoadTableAuthzHandler implements AuthorizationHandler {
                 .ICEBERG_TABLE_EXISTS_SECONDARY_AUTHORIZATION_EXPRESSION),
         () -> !isView && catalogWrapper.tableExists(tableIdentifier),
         () -> new NoSuchTableException("Table %s not found", tableIdentifier.name()),
-        "table",
+        "load table",
         tableId);
   }
 

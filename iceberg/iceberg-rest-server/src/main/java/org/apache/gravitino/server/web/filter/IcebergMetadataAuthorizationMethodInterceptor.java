@@ -183,6 +183,9 @@ public class IcebergMetadataAuthorizationMethodInterceptor
             return Optional.of(new LoadTableAuthzHandler(authExpr, parameters, args));
           case LOAD_VIEW:
             return Optional.of(new LoadViewAuthzHandler(authExpr, parameters, args));
+          case DROP_TABLE:
+          case DROP_VIEW:
+            return Optional.of(new DropEntityAuthzHandler(authExpr, parameters, args, type));
           case RENAME_TABLE:
             return Optional.of(new RenameTableAuthzHandler(parameters, args));
           case RENAME_VIEW:

@@ -45,7 +45,7 @@ import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
 import org.apache.iceberg.rest.RESTUtil;
 
-/** Shared helper for Iceberg load table/view authorization handlers. */
+/** Shared authorization and existence checks for Iceberg table and view requests. */
 final class IcebergLoadAuthzHandlerHelper {
 
   private IcebergLoadAuthzHandlerHelper() {}
@@ -142,13 +142,15 @@ final class IcebergLoadAuthzHandlerHelper {
         .evaluate(nameIdentifierMap, Collections.emptyMap(), requestContext, Optional.empty());
   }
 
-  static void authorizeLoadEntity(
+  // Only the primary expression can authorize the operation. An existence check may change
+  // a denial to a not-found response, but must never let the operation proceed.
+  static void authorizeEntity(
       Map<EntityType, NameIdentifier> nameIdentifierMap,
       String primaryExpression,
       String allowCheckExistenceExpression,
       BooleanSupplier exists,
       Supplier<RuntimeException> notFoundException,
-      String entityType,
+      String operation,
       NameIdentifier entityId) {
     AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
     if (isAllowed(nameIdentifierMap, primaryExpression, requestContext)) {
@@ -162,7 +164,7 @@ final class IcebergLoadAuthzHandlerHelper {
 
     String currentUser = PrincipalUtils.getCurrentUserName();
     throw new ForbiddenException(
-        "User '%s' is not authorized to load %s '%s'", currentUser, entityType, entityId);
+        "User '%s' is not authorized to %s '%s'", currentUser, operation, entityId);
   }
 
   static final class LoadTarget {
