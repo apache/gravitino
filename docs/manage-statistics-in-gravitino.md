@@ -158,7 +158,7 @@ Listing takes a partition range rather than a single name.
 
 ```shell
 curl -X GET -H "Accept: application/vnd.gravitino.v1+json" \
-  "http://localhost:8090/api/metalakes/example/objects/table/sales.public.orders/statistics/partitions?from=dt=2026-08-01&to=dt=2026-08-31"
+  "http://localhost:8090/api/metalakes/example/objects/table/sales.public.orders/statistics/partitions?from=dt=2026-08-01&to=dt=2026-08-31&toInclusive=true"
 ```
 
 </TabItem>
