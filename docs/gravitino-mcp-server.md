@@ -75,7 +75,7 @@ Every tool declares MCP tool annotations so that clients can decide which calls 
 - Tools that only add something, such as `create_*`, `register_model`, `link_model_version` and `associate_*`, set `readOnlyHint: false` and `destructiveHint: false`.
 - Tools that delete, replace, disable or undo something, such as `drop_*`, `delete_*`, `alter_*`, `disassociate_*`, `set_catalog_in_use` and `cancel_job`, set `readOnlyHint: false` and `destructiveHint: true`. So does `run_job`, because the job it starts can change data outside Gravitino.
 
-These annotations are hints for clients only. The Gravitino server still checks the caller's privileges for every call.
+These annotations are hints for MCP clients and do not enforce authorization. Requests to Gravitino remain subject to the server's configured authorization policies.
 
 | Tool name                           | Description                                                                    | Tag              |
 |-------------------------------------|--------------------------------------------------------------------------------|------------------|

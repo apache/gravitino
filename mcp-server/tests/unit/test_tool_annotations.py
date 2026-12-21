@@ -95,6 +95,15 @@ class TestToolAnnotations(unittest.TestCase):
                     self.assertFalse(tool.annotations.destructiveHint)
                     self.assertTrue(tool.annotations.idempotentHint)
 
+    def test_write_tools_are_not_idempotent(self):
+        # No write tool is safe to retry blindly: a repeated create fails, a
+        # repeated alter can apply a change twice, and a repeated run_job
+        # starts another job.
+        for tool in self.tools:
+            if not tool.annotations.readOnlyHint:
+                with self.subTest(tool=tool.name):
+                    self.assertFalse(tool.annotations.idempotentHint)
+
     def test_destructive_tools(self):
         destructive_tools = {
             tool.name
