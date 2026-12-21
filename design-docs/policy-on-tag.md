@@ -310,7 +310,7 @@ Constraints and indexes:
    comparison.
 6. The table follows the same soft-delete and version fields as existing relation tables.
 
-`selector` rules:
+Phase 1 `selector` rules:
 
 1. New associations require a non-null `selector`. Persisted null selector values are read as
    `ALL_VALUES` for storage compatibility.
@@ -329,9 +329,8 @@ Constraints and indexes:
 
 ### Selector Types and Evolution Examples
 
-Phase 1 uses `ALL_VALUES` for explicit tag-presence matching and `TAG_VALUE` for exact value
-matching. Future selector versions can use `EXPRESSION` for conditions that cannot be represented
-by one tag value.
+The proposed `EXPRESSION` selector is optional. New and existing associations can continue
+to use `ALL_VALUES`, `TAG_VALUE` and `TAG_VALUES` in their current JSON formats.
 
 ```json
 {
@@ -349,6 +348,15 @@ The basic exact-value form remains:
 {
   "type": "TAG_VALUE",
   "value": "pii"
+}
+```
+
+Use `TAG_VALUES` to match either `pii` or `financial` on the bound tag.
+
+```json
+{
+  "type": "TAG_VALUES",
+  "values": ["pii", "financial"]
 }
 ```
 

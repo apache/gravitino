@@ -19,11 +19,24 @@
 
 # Policy selector expressions
 
-This proposal adds an `EXPRESSION` selector to the existing
-[policy-to-tag association](policy-on-tag.md). It preserves the behavior of
-`ALL_VALUES`, `TAG_VALUE` and `TAG_VALUES`.
+This proposal adds `EXPRESSION` as an optional selector type for a
+[policy-to-tag association](policy-on-tag.md).
 
-## Example
+## Existing selectors
+
+You can keep using the same selector JSON for new associations. Existing associations
+require no migration. The following examples assume the policy is bound to `classification`.
+
+| Existing selector | Equivalent expression |
+| --- | --- |
+| `{"type": "ALL_VALUES"}` | `TAG('classification')` |
+| `{"type": "TAG_VALUE", "value": "pii"}` | `VALUE CONTAINS 'pii'` |
+| `{"type": "TAG_VALUES", "values": ["pii", "financial"]}` | `VALUE CONTAINS 'pii' OR VALUE CONTAINS 'financial'` |
+
+Only `EXPRESSION` uses the `expression` field. The existing selectors retain their
+[validation and matching rules](../docs/policies.md#policy-to-tag-associations).
+
+## Expression example
 
 A masking policy bound to `classification` applies to PII in either the finance or medical
 domain, unless the object carries the `exempt` tag.
