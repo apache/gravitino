@@ -173,7 +173,10 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         self.assertEqual(50, content.max_partition_num())
         self.assertEqual("binpack", content.rewrite_strategy())
         self.assertEqual("", content.sort_order())
-        self.assertEqual({}, content.rewrite_options())
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
+            content.rewrite_options(),
+        )
         self.assertEqual(PolicyExecutionSpec.empty(), content.execution_spec())
         content.validate()
 
@@ -196,12 +199,29 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         self.assertEqual("binpack", rules["rewriteStrategy"])
         self.assertEqual("123", rules["job.options.target-file-size-bytes"])
         self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+            rules["job.options.delete-file-threshold"],
+        )
+        self.assertEqual(
             {
                 MetadataObject.Type.CATALOG,
                 MetadataObject.Type.SCHEMA,
                 MetadataObject.Type.TABLE,
             },
             content.supported_object_types(),
+        )
+
+    def test_preserves_explicit_delete_file_threshold(self) -> None:
+        content = PolicyContents.iceberg_data_compaction(
+            rewrite_options={
+                IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION: "5"
+            }
+        )
+        self.assertEqual(
+            "5",
+            content.rewrite_options()[
+                IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
+            ],
         )
 
     def test_execution_peers_passed_through(self) -> None:

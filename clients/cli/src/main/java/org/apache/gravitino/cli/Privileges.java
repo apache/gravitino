@@ -30,41 +30,58 @@ import org.apache.gravitino.authorization.Privilege;
 public class Privileges {
   /** Represents the privilege to create a catalog. */
   public static final String CREATE_CATALOG = "create_catalog";
+
   /** Represents the privilege to use a catalog. */
   public static final String USE_CATALOG = "use_catalog";
+
   /** Represents the privilege to create a schema. */
   public static final String CREATE_SCHEMA = "create_schema";
+
   /** Represents the privilege to use a schema. */
   public static final String USE_SCHEMA = "use_schema";
+
   /** Represents the privilege to create a table. */
   public static final String CREATE_TABLE = "create_table";
+
   /** Represents the privilege to modify a table. */
   public static final String MODIFY_TABLE = "modify_table";
+
   /** Represents the privilege to select from a table. */
   public static final String SELECT_TABLE = "select_table";
+
   /** Represents the privilege to create a fileset. */
   public static final String CREATE_FILESET = "create_fileset";
+
   /** Represents the privilege to write to a fileset. */
   public static final String WRITE_FILESET = "write_fileset";
+
   /** Represents the privilege to read from a fileset. */
   public static final String READ_FILESET = "read_fileset";
+
   /** Represents the privilege to create a topic. */
   public static final String CREATE_TOPIC = "create_topic";
+
   /** Represents the privilege to produce to a topic. */
   public static final String PRODUCE_TOPIC = "produce_topic";
+
   /** Represents the privilege to consume from a topic. */
   public static final String CONSUME_TOPIC = "consume_topic";
+
   /** Represents the privilege to manage users. */
   public static final String MANAGE_USERS = "manage_users";
+
   /** Represents the privilege to create a role. */
   public static final String CREATE_ROLE = "create_role";
+
   /** Represents the privilege to manage grants. */
   public static final String MANAGE_GRANTS = "manage_grants";
 
   /** The privilege to view glossary definitions. */
   public static final String VIEW_DEFINITION = "view_definition";
+
   /** The privilege to create glossary definitions. */
   public static final String CREATE_DEFINITION = "create_definition";
+
   /** The privilege to manage glossary definitions. */
   public static final String MANAGE_DEFINITIONS = "manage_definitions";
 

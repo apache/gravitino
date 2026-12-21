@@ -154,6 +154,7 @@ class PolicyContents:
         older_than_days: int | None = None,
         location: str | None = None,
         dry_run: bool | None = None,
+        prefix_listing: bool | None = None,
         time_trigger: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
@@ -166,6 +167,7 @@ class PolicyContents:
             older_than_days,
             location,
             dry_run,
+            prefix_listing,
             PolicyExecutionSpec.of(
                 time_trigger,
                 commit_trigger,

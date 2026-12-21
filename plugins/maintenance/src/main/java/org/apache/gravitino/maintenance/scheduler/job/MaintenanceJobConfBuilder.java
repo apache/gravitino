@@ -78,7 +78,8 @@ public final class MaintenanceJobConfBuilder {
           "retain_last",
           "stream_results",
           "location",
-          "dry_run");
+          "dry_run",
+          "prefix_listing");
 
   private final Config gravitinoConfig;
 
@@ -361,6 +362,9 @@ public final class MaintenanceJobConfBuilder {
       parameters.put("dry_run", Boolean.toString(orphan.dryRun()));
       if (orphan.location() != null) {
         parameters.put("location", orphan.location());
+      }
+      if (orphan.prefixListing() != null) {
+        parameters.put("prefix_listing", Boolean.toString(orphan.prefixListing()));
       }
       return;
     }

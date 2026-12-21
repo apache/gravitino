@@ -24,6 +24,7 @@ import com.google.auth.oauth2.CredentialAccessBoundary;
 import com.google.auth.oauth2.CredentialAccessBoundary.AccessBoundaryRule;
 import com.google.auth.oauth2.DownscopedCredentials;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.auth.oauth2.ImpersonatedCredentials;
 import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.io.InputStream;
@@ -34,6 +35,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -51,14 +53,15 @@ import org.apache.gravitino.credential.config.GCSCredentialConfig;
 public class GCSTokenGenerator implements CredentialGenerator<GCSTokenCredential> {
 
   private static final String INITIAL_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+  // The downscoped token inherits the remaining lifetime of this service account token.
+  private static final int IMPERSONATED_TOKEN_LIFETIME_SECONDS = 3600;
   private GoogleCredentials sourceCredentials;
 
   @Override
   public void initialize(Map<String, String> properties) {
     GCSCredentialConfig gcsCredentialConfig = new GCSCredentialConfig(properties);
     try {
-      this.sourceCredentials =
-          getSourceCredentials(gcsCredentialConfig).createScoped(INITIAL_SCOPE);
+      this.sourceCredentials = getSourceCredentials(gcsCredentialConfig);
     } catch (IOException e) {
       throw new RuntimeException(e);
     }
@@ -238,7 +241,21 @@ public class GCSTokenGenerator implements CredentialGenerator<GCSTokenCredential
     return uri.getHost();
   }
 
-  private GoogleCredentials getSourceCredentials(GCSCredentialConfig gcsCredentialConfig)
+  static GoogleCredentials getSourceCredentials(GCSCredentialConfig config) throws IOException {
+    GoogleCredentials base = getBaseCredentials(config).createScoped(INITIAL_SCOPE);
+    String target = config.get(GCSCredentialConfig.GCS_IMPERSONATE_SERVICE_ACCOUNT);
+    if (target == null) {
+      return base;
+    }
+    return ImpersonatedCredentials.create(
+        base,
+        target,
+        Collections.emptyList(),
+        Collections.singletonList(INITIAL_SCOPE),
+        IMPERSONATED_TOKEN_LIFETIME_SECONDS);
+  }
+
+  private static GoogleCredentials getBaseCredentials(GCSCredentialConfig gcsCredentialConfig)
       throws IOException {
     String gcsCredentialFilePath = gcsCredentialConfig.gcsCredentialFilePath();
     if (StringUtils.isBlank(gcsCredentialFilePath)) {

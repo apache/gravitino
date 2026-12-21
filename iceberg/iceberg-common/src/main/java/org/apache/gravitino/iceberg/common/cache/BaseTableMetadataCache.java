@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 public abstract class BaseTableMetadataCache implements TableMetadataCache {
 
   public static final Logger LOG = LoggerFactory.getLogger(BaseTableMetadataCache.class);
+
   /** Component to retrieve the latest metadata location for a table, used for validation. */
   private SupportsMetadataLocation supportsMetadataLocation;
 

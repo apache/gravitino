@@ -367,6 +367,9 @@ class IcebergOrphanFileRemovalContentDTO(
     )
     _location: str | None = field(default=None, metadata=config(field_name="location"))
     _dry_run: bool | None = field(default=None, metadata=config(field_name="dryRun"))
+    _prefix_listing: bool | None = field(
+        default=None, metadata=config(field_name="prefixListing")
+    )
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
@@ -400,6 +403,9 @@ class IcebergOrphanFileRemovalContentDTO(
             else IcebergOrphanFileRemovalContent.DEFAULT_DRY_RUN
         )
 
+    def prefix_listing(self) -> bool | None:
+        return self._prefix_listing
+
     def supported_object_types(self) -> set:
         return {
             MetadataObject.Type.CATALOG,
@@ -428,6 +434,7 @@ class IcebergOrphanFileRemovalContentDTO(
             self.older_than_days(),
             self.location(),
             self.dry_run(),
+            self.prefix_listing(),
             self.execution_spec(),
         )
 
