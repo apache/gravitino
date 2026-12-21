@@ -74,7 +74,7 @@ Builds with Apache Paimon `1.2`.
   }
 }
 ```
-connect to Aliyun DLF, more information can be found in the [Paimon REST Catalog](https://paimon.apache.org/docs/master/concepts/rest/overview/).
+connect to Aliyun DLF, more information can be found in the [Paimon REST Catalog](https://paimon.apache.org/docs/master/concepts/rest/).
 - The hive backend does not support the kerberos authentication now.
 :::
 
