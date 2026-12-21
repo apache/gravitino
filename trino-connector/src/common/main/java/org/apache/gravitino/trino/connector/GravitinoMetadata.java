@@ -89,6 +89,7 @@ import org.apache.gravitino.function.FunctionImpl;
 import org.apache.gravitino.function.FunctionParam;
 import org.apache.gravitino.function.FunctionType;
 import org.apache.gravitino.function.SQLImpl;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorMetadata;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorMetadataAdapter;
 import org.apache.gravitino.trino.connector.metadata.GravitinoColumn;
@@ -195,9 +196,45 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
     GravitinoTable table =
         catalogConnectorMetadata.getTable(
             gravitinoTableHandle.getSchemaName(), gravitinoTableHandle.getTableName());
-    return metadataAdapter.getTableMetadata(table);
-    // TODO Add support for retrieving hidden columns from the table; they are used for query
-    // optimization.
+    ConnectorTableMetadata metadata = metadataAdapter.getTableMetadata(table);
+    if (!catalogConnectorMetadata.isJdbcCatalog()) {
+      return metadata;
+    }
+
+    // JDBC may skip an unsupported column or map it to a native type. Advertising a
+    // placeholder varchar without a matching handle breaks even unrelated projections.
+    Set<String> external =
+        table.getColumns().stream()
+            .filter(column -> column.getType() instanceof Types.ExternalType)
+            .map(column -> column.getName().toLowerCase(Locale.ENGLISH))
+            .collect(Collectors.toSet());
+    if (external.isEmpty()) {
+      return metadata;
+    }
+
+    ConnectorTableHandle reader = GravitinoHandle.unWrap(tableHandle);
+    Map<String, ColumnHandle> handles = internalMetadata.getColumnHandles(session, reader);
+    List<ColumnMetadata> columns = new ArrayList<>();
+    for (ColumnMetadata column : metadata.getColumns()) {
+      if (!external.contains(column.getName())) {
+        columns.add(column);
+        continue;
+      }
+      ColumnHandle handle = handles.get(column.getName());
+      if (handle != null) {
+        ColumnMetadata nativeColumn = internalMetadata.getColumnMetadata(session, reader, handle);
+        columns.add(ColumnMetadata.builderFrom(column).setType(nativeColumn.getType()).build());
+      }
+    }
+    if (columns.isEmpty()) {
+      throw new TrinoException(NOT_SUPPORTED, "No readable JDBC columns in " + metadata.getTable());
+    }
+    return new ConnectorTableMetadata(
+        metadata.getTable(),
+        columns,
+        metadata.getProperties(),
+        metadata.getComment(),
+        metadata.getCheckConstraints());
   }
 
   @Override

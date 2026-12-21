@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.trino.connector;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -35,6 +36,7 @@ import io.trino.spi.connector.ConnectorSession;
 import io.trino.spi.connector.ConnectorTableHandle;
 import io.trino.spi.type.BigintType;
 import io.trino.spi.type.TimestampType;
+import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
@@ -45,6 +47,7 @@ import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorMetadata;
 import org.apache.gravitino.trino.connector.catalog.glue.GlueMetadataAdapter;
+import org.apache.gravitino.trino.connector.catalog.jdbc.postgresql.PostgreSQLMetadataAdapter;
 import org.apache.gravitino.trino.connector.metadata.GravitinoTable;
 import org.junit.jupiter.api.Test;
 
@@ -95,6 +98,35 @@ public class TestGravitinoMetadataColumnCheck {
     metadata.createColumn(
         tableHandle, ColumnMetadata.builder().setName("id").setType(BigintType.BIGINT).build());
     verify(catalogMetadata, never()).getTable(any(), any());
+  }
+
+  @Test
+  void testJdbcExternalColumnsFollowReaderHandles() {
+    ConnectorMetadata reader = mock(ConnectorMetadata.class);
+    GravitinoMetadata jdbc =
+        new GravitinoMetadata(
+            catalogMetadata,
+            new PostgreSQLMetadataAdapter(List.of(), List.of(), List.of()),
+            reader) {};
+    when(catalogMetadata.isJdbcCatalog()).thenReturn(true);
+    Column[] columns = {
+      Column.of("id", Types.IntegerType.get()),
+      Column.of("missing", Types.ExternalType.of("xml")),
+      Column.of("amount", Types.ExternalType.of("numeric"))
+    };
+    when(catalogMetadata.getTable("db", "tbl"))
+        .thenReturn(new GravitinoTable("db", "tbl", columns, "comment", Map.of()));
+    ConnectorTableHandle internal = GravitinoHandle.unWrap(tableHandle);
+    ColumnHandle amount = mock(ColumnHandle.class);
+    when(reader.getColumnHandles(session, internal)).thenReturn(Map.of("amount", amount));
+    when(reader.getColumnMetadata(session, internal, amount))
+        .thenReturn(ColumnMetadata.builder().setName("amount").setType(BigintType.BIGINT).build());
+    List<ColumnMetadata> visible = jdbc.getTableMetadata(session, tableHandle).getColumns();
+    assertEquals(List.of("id", "amount"), visible.stream().map(ColumnMetadata::getName).toList());
+    assertEquals(BigintType.BIGINT, visible.get(1).getType());
+    when(catalogMetadata.getTable("db", "tbl"))
+        .thenReturn(new GravitinoTable("db", "tbl", new Column[] {columns[1]}, null, Map.of()));
+    assertThrows(TrinoException.class, () -> jdbc.getTableMetadata(session, tableHandle));
   }
 
   private void mockTableType(String tableType) {
