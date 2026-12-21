@@ -61,6 +61,14 @@ public class TestSparkJdbcTypeConverter {
   }
 
   @Test
+  void testConvertVariantTypeToSparkString() {
+    // JDBC JSON columns map to VariantType (#9892); this Spark version reads it as a string so the
+    // table stays loadable. #15741 upgrades 4.0+ to Spark's native VariantType.
+    Assertions.assertEquals(
+        DataTypes.StringType, sparkJdbcTypeConverter.toSparkType(Types.VariantType.get()));
+  }
+
+  @Test
   void testConvertExternalTypeToSparkString() {
     for (String declaration : new String[] {"numeric(39,0)", "numeric(2,-3)", "numeric(3,5)"}) {
       Assertions.assertEquals(

@@ -44,6 +44,7 @@ public class MysqlTypeConverter extends JdbcTypeConverter {
   static final String CHAR = "char";
   static final String BINARY = "binary";
   static final String DATETIME = "datetime";
+  static final String JSON = "json";
 
   @Override
   public Type toGravitino(JdbcTypeBean typeBean) {
@@ -102,6 +103,10 @@ public class MysqlTypeConverter extends JdbcTypeConverter {
         return Types.StringType.get();
       case BINARY:
         return Types.BinaryType.get();
+      case JSON:
+        // MySQL has a native JSON type; map it to Gravitino's semi-structured VariantType so the
+        // type carries cross-engine meaning instead of an opaque ExternalType("json").
+        return Types.VariantType.get();
       default:
         return Types.ExternalType.of(typeBean.getTypeName());
     }
@@ -162,6 +167,8 @@ public class MysqlTypeConverter extends JdbcTypeConverter {
       return type.simpleString();
     } else if (type instanceof Types.BooleanType) {
       return BIT;
+    } else if (type instanceof Types.VariantType) {
+      return JSON;
     } else if (type instanceof Types.ExternalType) {
       return ((Types.ExternalType) type).catalogString();
     }

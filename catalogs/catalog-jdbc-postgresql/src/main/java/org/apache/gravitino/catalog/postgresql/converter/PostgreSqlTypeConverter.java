@@ -42,6 +42,8 @@ public class PostgreSqlTypeConverter extends JdbcTypeConverter {
   static final String BPCHAR = "bpchar";
   static final String BYTEA = "bytea";
   static final String UUID = "uuid";
+  static final String JSON = "json";
+  static final String JSONB = "jsonb";
   static final String SERIAL = "serial";
   static final String SMALLSERIAL = "smallserial";
   static final String BIGSERIAL = "bigserial";
@@ -155,6 +157,12 @@ public class PostgreSqlTypeConverter extends JdbcTypeConverter {
         return Types.BinaryType.get();
       case UUID:
         return Types.UUIDType.get();
+      case JSON:
+      case JSONB:
+        // PostgreSQL has native json and jsonb types; map both to Gravitino's semi-structured
+        // VariantType so the type carries cross-engine meaning instead of an opaque
+        // ExternalType("json"/"jsonb"). Both read back as VariantType; fromGravitino writes jsonb.
+        return Types.VariantType.get();
       default:
         return Types.ExternalType.of(typeBean.getTypeName());
     }
@@ -201,6 +209,9 @@ public class PostgreSqlTypeConverter extends JdbcTypeConverter {
       return BYTEA;
     } else if (type instanceof Types.UUIDType) {
       return UUID;
+    } else if (type instanceof Types.VariantType) {
+      // jsonb is the indexable, stored form; use it as the canonical write target for variant.
+      return JSONB;
     } else if (type instanceof Types.ListType) {
       return fromGravitinoArrayType((ListType) type);
     } else if (type instanceof Types.ExternalType) {

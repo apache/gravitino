@@ -1145,7 +1145,11 @@ public class CatalogPostgreSqlIT extends BaseIT {
           Assertions.assertEquals(Column.DEFAULT_VALUE_NOT_SET, column.defaultValue());
           break;
         case "character_col_1":
+          Assertions.assertEquals(Column.DEFAULT_VALUE_NOT_SET, column.defaultValue());
+          break;
         case "jsonb":
+          // jsonb maps to the semi-structured VariantType, not an opaque ExternalType. See #9892.
+          Assertions.assertEquals(Types.VariantType.get(), column.dataType());
           Assertions.assertEquals(Column.DEFAULT_VALUE_NOT_SET, column.defaultValue());
           break;
         case "character_col_3":
