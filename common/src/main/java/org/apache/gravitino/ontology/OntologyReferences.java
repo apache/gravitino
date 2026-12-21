@@ -47,7 +47,7 @@ public final class OntologyReferences {
 
   private final Map<String, Concept> concepts = new LinkedHashMap<>();
 
-  private OntologyReferences(OntologyDefinition definition, boolean checkSupertypes) {
+  private OntologyReferences(OntologyDefinition definition, boolean strict) {
     JsonNode root = MAPPER.valueToTree(definition.fields());
     visit(
         root.path("ontology"),
@@ -60,7 +60,7 @@ public final class OntologyReferences {
                 "%s.concept: duplicate or built-in concept '%s'", path, name);
           }
         });
-    concepts.values().forEach(concept -> validateDeclaration(concept, checkSupertypes));
+    concepts.values().forEach(concept -> validateDeclaration(concept, strict));
     validateInheritance();
     concepts.forEach(
         (name, concept) ->
@@ -94,7 +94,7 @@ public final class OntologyReferences {
 
   /**
    * Validates a replacement mapping against the stored ontology. An older ontology may have
-   * incompatible supertypes. Its mappings must be repairable before those edges can be removed.
+   * declarations that fail newer checks. Allow its mappings to be repaired before the ontology.
    *
    * @param stored The ontology currently referenced by the mapping.
    * @param replacement The structurally validated replacement mapping.
@@ -128,12 +128,16 @@ public final class OntologyReferences {
         });
   }
 
-  private void validateDeclaration(Concept concept, boolean checkSupertypes) {
+  private void validateDeclaration(Concept concept, boolean strict) {
     String conceptName = concept.node.path("concept").asText();
     boolean valueType = isValueType(conceptName);
-    if (checkSupertypes && valueType && concept.node.path("extends").isEmpty()) {
+    if (strict && valueType && concept.node.path("extends").isEmpty()) {
       throw new IllegalOntologyException(
           "%s.extends: value type '%s' must extend a value type", concept.path, conceptName);
+    }
+    if (strict && valueType && concept.node.has("identifyBy")) {
+      throw new IllegalOntologyException(
+          "%s.identifyBy: value type '%s' cannot declare an identifier", concept.path, conceptName);
     }
     visit(
         concept.node.path("extends"),
@@ -141,7 +145,7 @@ public final class OntologyReferences {
         (item, path) -> {
           String parent = item.asText();
           requireOntologyConcept(parent, path);
-          if (checkSupertypes && isValueType(parent) != valueType) {
+          if (strict && isValueType(parent) != valueType) {
             throw new IllegalOntologyException(
                 "%s: '%s' and its parent '%s' must both be entity types or both be value types",
                 path, conceptName, parent);
@@ -268,6 +272,11 @@ public final class OntologyReferences {
 
   private void checkObjectReference(JsonNode node, @Nullable String concept, String path) {
     JsonNode referents = node.path("referentMappings");
+    // A stored value type may still have an identifier while its mappings are being repaired.
+    if (!referents.isEmpty() && concept != null && isValueType(concept)) {
+      throw new IllegalOntologyMappingException(
+          "%s.referentMappings: value type '%s' must be mapped by expression", path, concept);
+    }
     if (node.has("expression")
         && referents.isEmpty()
         && concept != null

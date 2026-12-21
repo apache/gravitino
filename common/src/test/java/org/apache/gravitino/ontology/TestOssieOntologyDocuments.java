@@ -135,6 +135,54 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testValueTypesUseExpressionsInsteadOfIdentifiers() {
+    String ontology =
+        """
+        version: dev
+        name: Sales
+        ontology:
+          - concept: Code
+            type: ValueType
+            extends: [String]
+            %s
+            relationships:
+              - {name: id, roles: [{concept: Integer}], verbalizes: [id]}
+          - concept: Order
+            type: EntityType
+            identify_by: [code]
+            relationships:
+              - {name: code, roles: [{concept: Code}], verbalizes: [code]}
+        """;
+    OntologyMappingDefinition direct = mappingFor("Code", Map.of("expression", "orders.code"));
+    OntologyReferences.of(
+            OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology.formatted("")))
+                .definition())
+        .validateMapping(direct);
+    for (String ids : List.of("[]", "[id]")) {
+      OntologyDefinition legacy =
+          OssieOntologyDocuments.importOntology(
+                  OssieDocument.yaml(ontology.formatted("identify_by: " + ids)))
+              .definition();
+      IllegalOntologyException error =
+          Assertions.assertThrows(
+              IllegalOntologyException.class, () -> OntologyReferences.of(legacy));
+      Assertions.assertTrue(error.getMessage().contains("$.ontology[0].identifyBy"));
+      OntologyReferences.validateMappingReplacement(legacy, direct);
+      List<Map<String, String>> identifier =
+          List.of(Map.of("relationship", "id", "expression", "orders.id"));
+      Map<String, Object> nested = Map.of("relationship", "code", "referentMappings", identifier);
+      for (OntologyMappingDefinition invalid :
+          List.of(
+              mappingFor("Code", Map.of("referentMappings", identifier)),
+              mappingFor("Order", Map.of("referentMappings", List.of(nested))))) {
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> OntologyReferences.validateMappingReplacement(legacy, invalid));
+      }
+    }
+  }
+
+  @Test
   void testInvalidDocumentShape() {
     IllegalOntologyException badRole =
         Assertions.assertThrows(
