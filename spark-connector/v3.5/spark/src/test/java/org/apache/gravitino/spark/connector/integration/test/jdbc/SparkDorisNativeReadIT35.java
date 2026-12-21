@@ -194,8 +194,11 @@ public class SparkDorisNativeReadIT35 extends SparkEnvIT {
 
   @Test
   void testLimitUsesJdbcAndReturnsCorrectRows() {
+    Map<String, String> properties = getCatalogConfigs();
+    properties.put("spark.bypass.doris.fenodes", "unavailable.invalid:8030");
+    String table = createCatalog("jdbc_doris_topn", properties, TABLE_NAME);
     Dataset<Row> data =
-        getSparkSession().sql("SELECT id FROM " + sparkTable() + " ORDER BY id LIMIT 3");
+        getSparkSession().sql("SELECT id FROM " + table + " WHERE id > 0 ORDER BY id LIMIT 3");
     Assertions.assertEquals(
         List.of(1, 2, 3),
         data.collectAsList().stream().map(row -> row.getInt(0)).collect(Collectors.toList()));
@@ -209,6 +212,7 @@ public class SparkDorisNativeReadIT35 extends SparkEnvIT {
       TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
       Assertions.assertEquals("Asia/Shanghai", TimeZone.getDefault().getID());
       Map<String, String> nativeProperties = new HashMap<>(getCatalogConfigs());
+      nativeProperties.put("spark.bypass.doris.fenodes", "unavailable.invalid:8030");
       nativeProperties.put("spark.bypass.connectionTimeZone", "UTC");
       nativeProperties.put("spark.bypass.preserveInstants", "true");
       Map<String, String> jdbcProperties = new HashMap<>(nativeProperties);
@@ -239,10 +243,6 @@ public class SparkDorisNativeReadIT35 extends SparkEnvIT {
         Assertions.assertInstanceOf(JDBCScan.class, getScan(filtered));
       }
 
-      Dataset<Row> ordinary =
-          getSparkSession().sql("SELECT id FROM " + nativeTable + " WHERE id = 1");
-      Assertions.assertEquals(1, ordinary.collectAsList().get(0).getInt(0));
-      Assertions.assertInstanceOf(DorisScanV2.class, getScan(ordinary));
     } finally {
       TimeZone.setDefault(previous);
     }

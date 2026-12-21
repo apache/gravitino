@@ -19,10 +19,10 @@
 
 package org.apache.gravitino.spark.connector.jdbc.doris;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import javax.annotation.Nullable;
 import org.apache.doris.spark.catalog.DorisTable;
 import org.apache.doris.spark.client.DorisFrontendClient;
 import org.apache.doris.spark.config.DorisConfig;
@@ -31,18 +31,19 @@ import org.apache.doris.spark.rest.models.Field;
 import org.apache.doris.spark.util.SchemaConvertors;
 import org.apache.gravitino.credential.JdbcCredential;
 import org.apache.spark.sql.connector.catalog.Identifier;
-import org.apache.spark.sql.connector.catalog.Table;
+import org.apache.spark.sql.connector.read.ScanBuilder;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
+import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import scala.Option;
 
-/** Creates the official Doris table without exposing its write capabilities. */
+/** Creates a hybrid scan using the official Doris reader. */
 final class DorisNativeTableFactory35 {
   private DorisNativeTableFactory35() {}
 
-  @Nullable
-  static Table create(
+  static ScanBuilder create(
+      ScanBuilder jdbcBuilder,
       Identifier identifier,
       StructType schema,
       Map<String, String> nativeOptions,
@@ -53,6 +54,27 @@ final class DorisNativeTableFactory35 {
     options.put("doris.password", credential.jdbcPassword());
     try {
       DorisConfig config = DorisConfig.fromMap(options, false);
+      Identifier readerIdentifier =
+          "thrift".equalsIgnoreCase(nativeOptions.get("doris.read.mode"))
+              ? identifier
+              : quotedIdentifier(identifier);
+      DorisTable table = new DorisTable(readerIdentifier, config, Option.apply(schema));
+      ScanBuilder nativeBuilder =
+          table.newScanBuilder(new CaseInsensitiveStringMap(Collections.emptyMap()));
+      // Spark negotiates filters before it decides whether to push global operations to JDBC.
+      return new DorisHybridScanBuilder35(
+          nativeBuilder,
+          jdbcBuilder,
+          schema,
+          () -> matchesPhysicalSchema(identifier, schema, config));
+    } catch (Exception e) {
+      throw new IllegalArgumentException("Unable to initialize the Doris native reader");
+    }
+  }
+
+  static boolean matchesPhysicalSchema(
+      Identifier identifier, StructType schema, DorisConfig config) {
+    try {
       // The native reader matches projected names exactly. The JDBC baseline permits certain
       // aliases and case differences, so compare the connector's physical schema first.
       DorisFrontendClient frontend = new DorisFrontendClient(config);
@@ -75,17 +97,10 @@ final class DorisNativeTableFactory35 {
       } finally {
         frontend.close();
       }
-      if (!schemasCompatible(schema, physical)) {
-        return null;
-      }
-      Identifier readerIdentifier =
-          "thrift".equalsIgnoreCase(nativeOptions.get("doris.read.mode"))
-              ? identifier
-              : quotedIdentifier(identifier);
-      return new DorisTable(readerIdentifier, config, Option.apply(schema));
+      return schemasCompatible(schema, physical);
     } catch (Exception e) {
       // Third-party exception messages can contain catalog options or vended credentials.
-      throw new IllegalArgumentException("Unable to initialize the Doris native reader");
+      throw new IllegalArgumentException("Unable to validate the Doris native schema");
     }
   }
 

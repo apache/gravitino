@@ -68,6 +68,11 @@ final class DorisPropertiesConverter35 implements PropertiesConverter {
   @Override
   public Map<String, String> toSparkCatalogProperties(
       CaseInsensitiveStringMap options, Map<String, String> properties) {
+    return toSparkCatalogProperties(options, properties, !nativeOptions(properties).isEmpty());
+  }
+
+  Map<String, String> toSparkCatalogProperties(
+      CaseInsensitiveStringMap options, Map<String, String> properties, boolean nativeEnabled) {
     validateReadOptions(options);
     if (properties != null) {
       for (String key : properties.keySet()) {
@@ -79,7 +84,7 @@ final class DorisPropertiesConverter35 implements PropertiesConverter {
     Map<String, String> converted =
         new HashMap<>(
             JdbcPropertiesConverter.getInstance().toSparkCatalogProperties(null, properties));
-    if (!nativeOptions(properties).isEmpty()) {
+    if (nativeEnabled) {
       // Native reader options are never passed to Spark's JDBC catalog or its driver.
       converted.keySet().removeIf(key -> key.toLowerCase(Locale.ROOT).startsWith(NATIVE_PREFIX));
     }

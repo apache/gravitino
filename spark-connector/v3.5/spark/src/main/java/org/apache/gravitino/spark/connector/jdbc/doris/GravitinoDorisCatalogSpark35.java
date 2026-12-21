@@ -22,10 +22,8 @@ package org.apache.gravitino.spark.connector.jdbc.doris;
 import com.google.common.annotations.VisibleForTesting;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
-import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.JdbcCredential;
@@ -37,11 +35,11 @@ import org.apache.gravitino.spark.connector.jdbc.SparkJdbcTable;
 import org.apache.spark.sql.catalyst.analysis.NoSuchTableException;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.NamespaceChange;
-import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.connector.catalog.TableChange;
 import org.apache.spark.sql.connector.catalog.TableWritePrivilege;
 import org.apache.spark.sql.connector.expressions.Transform;
+import org.apache.spark.sql.connector.read.ScanBuilder;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTable;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
@@ -58,14 +56,28 @@ public class GravitinoDorisCatalogSpark35 extends GravitinoJdbcCatalogSpark35 {
       DorisPropertiesConverter35.validateNativeReadOptions(options);
     }
     return initializeJdbcTableCatalog(
-        name, options, jdbcOptions(gravitinoCatalog(), options, properties));
+        name, options, connectionOptions(gravitinoCatalog(), options, properties, nativeOptions));
   }
 
   @Override
   protected Map<String, String> jdbcOptions(
       Catalog catalog, CaseInsensitiveStringMap options, Map<String, String> properties) {
+    Map<String, String> current = DorisPropertiesConverter35.nativeOptions(properties);
+    if (!nativeOptions.isEmpty() && !nativeOptions.equals(current)) {
+      throw new IllegalStateException(
+          "Doris native catalog settings changed. Restart the Spark session before reading");
+    }
+    return connectionOptions(catalog, options, properties, current);
+  }
+
+  private static Map<String, String> connectionOptions(
+      Catalog catalog,
+      CaseInsensitiveStringMap options,
+      Map<String, String> properties,
+      Map<String, String> nativeSettings) {
     Map<String, String> all =
-        DorisPropertiesConverter35.getInstance().toSparkCatalogProperties(options, properties);
+        DorisPropertiesConverter35.getInstance()
+            .toSparkCatalogProperties(options, properties, !nativeSettings.isEmpty());
     JdbcCredential credential = requiredJdbcCredential(catalog);
     requireProperty(all, "url");
     requireProperty(all, "driver");
@@ -110,12 +122,12 @@ public class GravitinoDorisCatalogSpark35 extends GravitinoJdbcCatalogSpark35 {
             .anyMatch(column -> DorisPhysicalSchemaValidator35.isJson(column.dataType()))) {
       return new DorisReadOnlyTable35(jdbcTable);
     }
-    Map<String, String> options = new HashMap<>(nativeOptions);
+    Map<String, String> options = nativeOptions;
     JdbcCredential credential = requiredJdbcCredential(gravitinoCatalog());
     return new DorisReadOnlyTable35(
         jdbcTable,
-        () -> createNativeTable(identifier, jdbcTable.schema(), options, credential),
-        () -> validateNativeOptionsUnchanged(options));
+        jdbcBuilder ->
+            createNativeScan(jdbcBuilder, identifier, jdbcTable.schema(), options, credential));
   }
 
   private static boolean supportsNativeIdentifier(Identifier identifier) {
@@ -126,8 +138,8 @@ public class GravitinoDorisCatalogSpark35 extends GravitinoJdbcCatalogSpark35 {
         && !identifier.name().contains("`");
   }
 
-  @Nullable
-  private static Table createNativeTable(
+  private static ScanBuilder createNativeScan(
+      ScanBuilder jdbcBuilder,
       Identifier identifier,
       StructType schema,
       Map<String, String> options,
@@ -136,19 +148,10 @@ public class GravitinoDorisCatalogSpark35 extends GravitinoJdbcCatalogSpark35 {
       throw new IllegalStateException("Doris native reads require Scala 2.12");
     }
     try {
-      return DorisNativeTableFactory35.create(identifier, schema, options, credential);
+      return DorisNativeTableFactory35.create(jdbcBuilder, identifier, schema, options, credential);
     } catch (LinkageError e) {
       throw new IllegalStateException(
           "Doris native reads require the Spark 3.5 Doris connector on the classpath");
-    }
-  }
-
-  private void validateNativeOptionsUnchanged(Map<String, String> options) {
-    Map<String, String> current =
-        DorisPropertiesConverter35.nativeOptions(propertiesWithSecrets(refreshGravitinoCatalog()));
-    if (!options.equals(current)) {
-      throw new IllegalStateException(
-          "Doris native catalog settings changed; restart the Spark session before reading");
     }
   }
 

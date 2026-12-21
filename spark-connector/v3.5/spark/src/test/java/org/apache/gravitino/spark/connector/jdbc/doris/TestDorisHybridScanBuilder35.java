@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 import java.sql.Timestamp;
+import java.util.function.BooleanSupplier;
 import org.apache.spark.sql.connector.expressions.Expression;
 import org.apache.spark.sql.connector.expressions.Expressions;
 import org.apache.spark.sql.connector.expressions.filter.Predicate;
@@ -59,6 +60,7 @@ public class TestDorisHybridScanBuilder35 {
       (SupportsPushDownRequiredColumns) nativeBuilder;
   private final SupportsPushDownV2Filters nativeFilters = (SupportsPushDownV2Filters) nativeBuilder;
   private final JDBCScanBuilder jdbcBuilder = mock(JDBCScanBuilder.class);
+  private final BooleanSupplier schemaMatches = mock(BooleanSupplier.class);
   private final JDBCScan jdbcScan = mock(JDBCScan.class);
 
   @Test
@@ -68,6 +70,7 @@ public class TestDorisHybridScanBuilder35 {
       StructType required = new StructType().add("event_time", type);
       builder.pruneColumns(required);
       assertSame(jdbcScan, builder.build());
+      verify(schemaMatches, never()).getAsBoolean();
       verify(jdbcBuilder).pruneColumns(required);
       verify(nativeColumns, never()).pruneColumns(any());
     }
@@ -98,8 +101,19 @@ public class TestDorisHybridScanBuilder35 {
     verify(nativeColumns).pruneColumns(required);
     verify(jdbcBuilder).pruneColumns(required);
     Scan scan = mock(Scan.class);
+    when(schemaMatches.getAsBoolean()).thenReturn(true);
     when(nativeBuilder.build()).thenReturn(scan);
     assertSame(scan, builder.build());
+  }
+
+  @Test
+  void testIncompatibleSchemaKeepsJdbcProjection() {
+    StructType required = new StructType().add("id", DataTypes.IntegerType);
+    DorisHybridScanBuilder35 builder = builder(required);
+    builder.pruneColumns(required);
+    assertSame(jdbcScan, builder.build());
+    verify(schemaMatches).getAsBoolean();
+    verify(jdbcBuilder).pruneColumns(required);
   }
 
   @Test
@@ -109,6 +123,7 @@ public class TestDorisHybridScanBuilder35 {
     assertTrue(builder.pushLimit(10));
     assertFalse(builder.pushOffset(10));
     assertSame(jdbcScan, builder.build());
+    verify(schemaMatches, never()).getAsBoolean();
   }
 
   @Test
@@ -117,6 +132,7 @@ public class TestDorisHybridScanBuilder35 {
     when(jdbcBuilder.pushAggregation(null)).thenReturn(true);
     assertTrue(builder.pushAggregation(null));
     assertSame(jdbcScan, builder.build());
+    verify(schemaMatches, never()).getAsBoolean();
   }
 
   @Test
@@ -125,6 +141,7 @@ public class TestDorisHybridScanBuilder35 {
     StructType output = new StructType();
     builder.pruneColumns(output);
     assertSame(jdbcScan, builder.build());
+    verify(schemaMatches, never()).getAsBoolean();
     verify(jdbcBuilder).pruneColumns(output);
     verify(nativeColumns, never()).pruneColumns(any());
   }
@@ -156,7 +173,7 @@ public class TestDorisHybridScanBuilder35 {
     when(jdbcBuilder.build()).thenReturn(jdbcScan);
     when(nativeFilters.pushPredicates(any(Predicate[].class))).thenReturn(new Predicate[0]);
     when(jdbcBuilder.pushPredicates(any(Predicate[].class))).thenReturn(new Predicate[0]);
-    return new DorisHybridScanBuilder35(nativeBuilder, jdbcBuilder, schema);
+    return new DorisHybridScanBuilder35(nativeBuilder, jdbcBuilder, schema, schemaMatches);
   }
 
   private static Predicate predicate(String column, Object value) {

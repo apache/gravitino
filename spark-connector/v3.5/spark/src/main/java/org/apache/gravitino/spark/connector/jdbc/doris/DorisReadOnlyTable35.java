@@ -22,7 +22,7 @@ package org.apache.gravitino.spark.connector.jdbc.doris;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Supplier;
+import java.util.function.Function;
 import javax.annotation.Nullable;
 import org.apache.gravitino.spark.connector.jdbc.SparkJdbcTable;
 import org.apache.spark.sql.connector.catalog.SupportsRead;
@@ -36,20 +36,16 @@ import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 final class DorisReadOnlyTable35 implements Table, SupportsRead {
 
   private final SparkJdbcTable jdbcTable;
-  @Nullable private final Supplier<Table> nativeTable;
-  private final Runnable validateNativeOptions;
+  @Nullable private final Function<ScanBuilder, ScanBuilder> nativeScan;
 
   DorisReadOnlyTable35(SparkJdbcTable jdbcTable) {
-    this(jdbcTable, null, () -> {});
+    this(jdbcTable, null);
   }
 
   DorisReadOnlyTable35(
-      SparkJdbcTable jdbcTable,
-      @Nullable Supplier<Table> nativeTable,
-      Runnable validateNativeOptions) {
+      SparkJdbcTable jdbcTable, @Nullable Function<ScanBuilder, ScanBuilder> nativeScan) {
     this.jdbcTable = jdbcTable;
-    this.nativeTable = nativeTable;
-    this.validateNativeOptions = validateNativeOptions;
+    this.nativeScan = nativeScan;
   }
 
   @Override
@@ -75,22 +71,11 @@ final class DorisReadOnlyTable35 implements Table, SupportsRead {
 
   @Override
   public ScanBuilder newScanBuilder(CaseInsensitiveStringMap options) {
-    if (nativeTable == null) {
+    if (nativeScan == null) {
       DorisPropertiesConverter35.validateReadOptions(options);
       return jdbcTable.newScanBuilder(options);
     }
     DorisPropertiesConverter35.validateNativeReadOptions(options);
-    // Creating the JDBC builder also checks the vended credential and JDBC connection snapshot.
-    ScanBuilder jdbcBuilder = jdbcTable.newScanBuilder(options);
-    validateNativeOptions.run();
-    Table delegate = nativeTable.get();
-    if (delegate == null) {
-      return jdbcBuilder;
-    }
-    return new DorisHybridScanBuilder35(
-        ((SupportsRead) delegate)
-            .newScanBuilder(new CaseInsensitiveStringMap(Collections.emptyMap())),
-        jdbcBuilder,
-        jdbcTable.schema());
+    return nativeScan.apply(jdbcTable.newScanBuilder(options));
   }
 }

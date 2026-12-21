@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import org.apache.spark.sql.connector.expressions.NamedReference;
 import org.apache.spark.sql.connector.expressions.SortOrder;
 import org.apache.spark.sql.connector.expressions.aggregate.Aggregation;
@@ -53,12 +54,17 @@ final class DorisHybridScanBuilder35
 
   private final ScanBuilder nativeBuilder;
   private final ScanBuilder jdbcBuilder;
+  private final BooleanSupplier schemaMatches;
   private final Set<String> timestampColumns = new HashSet<>();
   private boolean useJdbc;
   private Integer pushedUpperBound;
   private Predicate[] pushedPredicates = new Predicate[0];
 
-  DorisHybridScanBuilder35(ScanBuilder nativeBuilder, ScanBuilder jdbcBuilder, StructType schema) {
+  DorisHybridScanBuilder35(
+      ScanBuilder nativeBuilder,
+      ScanBuilder jdbcBuilder,
+      StructType schema,
+      BooleanSupplier schemaMatches) {
     if (!(nativeBuilder instanceof SupportsPushDownRequiredColumns)
         || !(nativeBuilder instanceof SupportsPushDownV2Filters)
         || !(jdbcBuilder instanceof SupportsPushDownRequiredColumns)
@@ -71,6 +77,7 @@ final class DorisHybridScanBuilder35
     }
     this.nativeBuilder = nativeBuilder;
     this.jdbcBuilder = jdbcBuilder;
+    this.schemaMatches = schemaMatches;
     for (StructField field : schema.fields()) {
       if (DataTypes.TimestampType.equals(field.dataType())
           || DataTypes.TimestampNTZType.equals(field.dataType())) {
@@ -81,7 +88,7 @@ final class DorisHybridScanBuilder35
 
   @Override
   public Scan build() {
-    return (useJdbc ? jdbcBuilder : nativeBuilder).build();
+    return (useJdbc || !schemaMatches.getAsBoolean() ? jdbcBuilder : nativeBuilder).build();
   }
 
   @Override
