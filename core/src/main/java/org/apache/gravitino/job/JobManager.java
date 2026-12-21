@@ -1469,8 +1469,8 @@ public class JobManager implements JobOperationDispatcher {
   // Updates a job this server owns with the execution info reported by the job executor, and
   // returns the job as recorded afterward. A job that can't be updated, e.g. because of a
   // concurrent update, is returned as given. A CANCELLING job that the job executor still runs is
-  // cancelled again if retryCancellation is set, which only the status pull does, so that reading a
-  // job never cancels it.
+  // cancelled again if retryCancellation is set, which only the status pull does: a refresh never
+  // repeats a cancellation, e.g. when deleting a job template.
   private JobEntity pullAndUpdateOwnedJobStatus(
       String metalake, JobEntity job, boolean retryCancellation) {
     JobExecutionInfo observed;
