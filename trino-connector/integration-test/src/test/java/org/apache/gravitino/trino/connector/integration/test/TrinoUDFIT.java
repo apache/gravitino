@@ -192,6 +192,19 @@ public class TrinoUDFIT extends TrinoQueryITBase {
   }
 
   @Test
+  public void testFunctionPathSkipsMissingSchema() {
+    NameIdentifier name = NameIdentifier.of(SCHEMA_NAME, "PathFunction");
+    registerUnaryFunction(name, Types.IntegerType.get(), true, "RETURN x");
+    try {
+      String path = CATALOG_NAME + ".missing_schema, " + CATALOG_NAME + "." + SCHEMA_NAME;
+      Assertions.assertEquals(
+          "\"3\"", trinoQueryRunner.runQueryWithPath("SELECT pathfunction(3)", path).trim());
+    } finally {
+      catalog.asFunctionCatalog().dropFunction(name);
+    }
+  }
+
+  @Test
   public void testNonDeterministicSqlBody() {
     NameIdentifier pure = NameIdentifier.of(SCHEMA_NAME, "nondet_pure");
     NameIdentifier random = NameIdentifier.of(SCHEMA_NAME, "nondet_random");

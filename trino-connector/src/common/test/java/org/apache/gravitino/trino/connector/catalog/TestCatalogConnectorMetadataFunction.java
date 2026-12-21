@@ -40,6 +40,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.SupportsSchemas;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.exceptions.NoSuchFunctionException;
+import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.function.Function;
 import org.apache.gravitino.function.FunctionCatalog;
 import org.apache.gravitino.function.FunctionDefinition;
@@ -136,6 +137,17 @@ public class TestCatalogConnectorMetadataFunction {
     CatalogConnectorMetadata metadata = createMetadataWithMockFunctionCatalog(functionCatalog);
     assertThrows(
         NoSuchFunctionException.class, () -> metadata.getFunction("test_schema", "no_such_func"));
+  }
+
+  @Test
+  public void testMissingSchemaIsTreatedAsMissingFunction() {
+    FunctionCatalog functions = mock(FunctionCatalog.class);
+    when(functions.listFunctions(Namespace.of("missing")))
+        .thenThrow(new NoSuchSchemaException("Schema not found"));
+    CatalogConnectorMetadata metadata = createMetadataWithMockFunctionCatalog(functions);
+
+    assertThrows(NoSuchFunctionException.class, () -> metadata.getFunction("missing", "my_func"));
+    verify(functions, never()).getFunction(any(NameIdentifier.class));
   }
 
   @Test

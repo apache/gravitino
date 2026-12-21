@@ -564,6 +564,10 @@ public class CatalogConnectorMetadata {
             "Function %s.%s does not exist", schemaName, functionName);
       }
       return functionCatalog.getFunction(match);
+    } catch (NoSuchSchemaException e) {
+      // A missing schema in the SQL path must not prevent lookup in later schemas.
+      throw new NoSuchFunctionException(
+          e, "Function %s.%s does not exist", schemaName, functionName);
     } catch (NoSuchFunctionException e) {
       // Callers treat a missing function as an empty result.
       throw e;
