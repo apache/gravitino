@@ -62,7 +62,7 @@ public class StarRocksTypeConverter extends JdbcTypeConverter {
       case BOOLEAN:
         return Types.BooleanType.get();
       case DECIMAL:
-        return Types.DecimalType.of(typeBean.getColumnSize(), typeBean.getScale());
+        return decimalOrExternal(DECIMAL, typeBean.getColumnSize(), typeBean.getScale());
       case DOUBLE:
         return Types.DoubleType.get();
       case FLOAT:

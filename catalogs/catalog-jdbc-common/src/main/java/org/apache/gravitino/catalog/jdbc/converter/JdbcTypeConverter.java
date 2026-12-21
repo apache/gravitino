@@ -19,7 +19,10 @@
 package org.apache.gravitino.catalog.jdbc.converter;
 
 import java.util.Objects;
+import javax.annotation.Nullable;
 import org.apache.gravitino.connector.DataTypeConverter;
+import org.apache.gravitino.rel.types.Type;
+import org.apache.gravitino.rel.types.Types;
 
 public abstract class JdbcTypeConverter
     implements DataTypeConverter<String, JdbcTypeConverter.JdbcTypeBean> {
@@ -29,6 +32,26 @@ public abstract class JdbcTypeConverter
   public static final String TIMESTAMP = "timestamp";
   public static final String VARCHAR = "varchar";
   public static final String TEXT = "text";
+
+  /**
+   * Preserves native decimals that Gravitino cannot represent without losing precision.
+   *
+   * @param name native decimal type name
+   * @param precision JDBC column size, or zero or null for unconstrained values
+   * @param scale JDBC decimal digits, defaulting to zero if absent
+   * @return the decimal type or its native external representation
+   */
+  protected static Type decimalOrExternal(
+      String name, @Nullable Integer precision, @Nullable Integer scale) {
+    if (precision == null || precision <= 0) {
+      return Types.ExternalType.of(name);
+    }
+    int digits = scale == null ? 0 : scale;
+    if (precision > 38 || digits < 0 || digits > precision) {
+      return Types.ExternalType.of(name + "(" + precision + "," + digits + ")");
+    }
+    return Types.DecimalType.of(precision, digits);
+  }
 
   public static class JdbcTypeBean {
     /** Data type name. */

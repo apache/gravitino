@@ -85,7 +85,7 @@ public class OceanBaseTypeConverter extends JdbcTypeConverter {
       case NUMBER:
       case NUMERIC:
       case DECIMAL:
-        return Types.DecimalType.of(typeBean.getColumnSize(), typeBean.getScale());
+        return decimalOrExternal(DECIMAL, typeBean.getColumnSize(), typeBean.getScale());
       // Existing zero-length columns must survive ALTER even though new definitions reject zero.
       case VARCHAR:
         return typeBean.getColumnSize() == 0
