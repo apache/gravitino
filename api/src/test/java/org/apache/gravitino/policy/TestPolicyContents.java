@@ -104,11 +104,10 @@ public class TestPolicyContents {
     Assertions.assertEquals(100L, content.rules().get("deleteFileNumberWeight"));
     Assertions.assertEquals(50L, content.rules().get("max-partition-num"));
     Assertions.assertEquals(
-        "custom-data-file-mse >= minDataFileMse || custom-delete-file-number >= minDeleteFileNumber",
+        "data-file-mse >= minDataFileMse || delete-file-number >= minDeleteFileNumber",
         content.rules().get("trigger-expr"));
     Assertions.assertEquals(
-        "custom-data-file-mse * dataFileMseWeight"
-            + " + custom-delete-file-number * deleteFileNumberWeight",
+        "data-file-mse * dataFileMseWeight" + " + delete-file-number * deleteFileNumberWeight",
         content.rules().get("score-expr"));
     Assertions.assertEquals("1048576", content.rules().get("job.options.target-file-size-bytes"));
     Assertions.assertEquals("1", content.rules().get("job.options.min-input-files"));

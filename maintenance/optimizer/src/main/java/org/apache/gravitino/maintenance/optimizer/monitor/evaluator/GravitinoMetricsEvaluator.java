@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.maintenance.optimizer.monitor.evaluator;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
@@ -91,6 +92,8 @@ public class GravitinoMetricsEvaluator implements MetricsEvaluator {
       OptimizerConfig.MONITOR_PREFIX + CONFIG_NAME + ".rules";
 
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoMetricsEvaluator.class);
+
+  private static final String LEGACY_CUSTOM_PREFIX = "custom-";
 
   private Map<RuleScope, Map<String, RuleConfig>> metricRulesByScope = Map.of();
 
@@ -313,7 +316,25 @@ public class GravitinoMetricsEvaluator implements MetricsEvaluator {
     if (metrics.isEmpty()) {
       return List.of();
     }
-    return metrics.getOrDefault(normalizeMetricName(metricName), List.of());
+    String normalized = normalizeMetricName(metricName);
+    // Built-in metrics dropped the custom- prefix; samples recorded under either form are the
+    // same metric, so legacy rules keep evaluating and mixed historical/new samples aggregate
+    // together.
+    String alias =
+        normalized.startsWith(LEGACY_CUSTOM_PREFIX)
+            ? normalized.substring(LEGACY_CUSTOM_PREFIX.length())
+            : LEGACY_CUSTOM_PREFIX + normalized;
+    List<MetricSample> exact = metrics.getOrDefault(normalized, List.of());
+    List<MetricSample> aliased = metrics.getOrDefault(alias, List.of());
+    if (aliased.isEmpty()) {
+      return exact;
+    }
+    if (exact.isEmpty()) {
+      return aliased;
+    }
+    List<MetricSample> combined = new ArrayList<>(exact);
+    combined.addAll(aliased);
+    return combined;
   }
 
   private static OptionalDouble aggregate(List<MetricSample> metrics, AggregationOp operation) {

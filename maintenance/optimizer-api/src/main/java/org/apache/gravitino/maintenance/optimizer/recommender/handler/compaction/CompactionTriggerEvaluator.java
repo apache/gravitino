@@ -35,7 +35,7 @@ public final class CompactionTriggerEvaluator {
 
   /**
    * @param content compaction policy content (provides numeric rules + trigger-expr)
-   * @param metricValues sampled metric name → value (e.g. {@code custom-data-file-mse})
+   * @param metricValues sampled metric name → value (e.g. {@code data-file-mse})
    * @return whether compaction should run
    */
   public static boolean shouldMaintain(

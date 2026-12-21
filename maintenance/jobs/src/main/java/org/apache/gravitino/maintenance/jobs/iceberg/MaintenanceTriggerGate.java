@@ -140,6 +140,7 @@ final class MaintenanceTriggerGate {
     } catch (IOException | RuntimeException e) {
       LOG.warn("Failed to parse metrics JSON: {}", e.toString());
     }
+    TriggerExprEvaluator.addLegacyCustomPrefixAliases(metrics);
     return metrics;
   }
 }

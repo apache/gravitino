@@ -169,19 +169,19 @@ metrics.
 #### Compaction (`system_iceberg_compaction`)
 
 Before and after inventory comes from Spark SQL on the Iceberg `files` metadata table.
-`custom-data-mse-ratio` is computed in the job as
-`custom-data-file-mse / minDataFileMse` (policy field). It is stored as a JSON number
+`data-mse-ratio` is computed in the job as
+`data-file-mse / minDataFileMse` (policy field). It is stored as a JSON number
 (`double`) for display; `minDataFileMse` itself is not stored as a metric.
 
 | Phase            | Key                         | Source                                      |
 | ---------------- | --------------------------- | ------------------------------------------- |
-| Before and After | `custom-data-file-mse`      | File inventory (also drives `trigger-expr`) |
-| Before and After | `custom-delete-file-number` | File inventory                              |
-| Before and After | `custom-avg-file-size`      | File inventory                              |
-| Before and After | `custom-total-file-size`    | File inventory                              |
-| Before and After | `custom-file-number`        | File inventory                              |
-| Before and After | `custom-small-file-number`  | File inventory (files smaller than 32 MiB)  |
-| Before and After | `custom-data-mse-ratio`     | `custom-data-file-mse / minDataFileMse`     |
+| Before and After | `data-file-mse`      | File inventory (also drives `trigger-expr`) |
+| Before and After | `delete-file-number` | File inventory                              |
+| Before and After | `avg-file-size`      | File inventory                              |
+| Before and After | `total-file-size`    | File inventory                              |
+| Before and After | `file-number`        | File inventory                              |
+| Before and After | `small-file-number`  | File inventory (files smaller than 32 MiB)  |
+| Before and After | `data-mse-ratio`     | `data-file-mse / minDataFileMse`     |
 
 #### Manifest rewrite (`system_iceberg_rewrite_manifests`)
 
@@ -190,32 +190,32 @@ resolved partition spec, not from Spark SQL.
 
 | Phase  | Key                                | Source                                                                          |
 | ------ | ---------------------------------- | ------------------------------------------------------------------------------- |
-| Before | `custom-manifest-number`           | Manifest inventory for the resolved partition spec (also drives `trigger-expr`) |
-| Before | `custom-avg-manifest-size`         | Manifest inventory for the resolved partition spec                              |
-| Before | `custom-manifest-spec-id`          | Spec id when the table is partitioned (diagnostic only)                         |
-| Before | `custom-manifest-partition-spec`   | Partition fields when the table is partitioned (diagnostic)                     |
-| After  | `custom-manifest-number`           | Manifest inventory re-collected after rewrite                                   |
-| After  | `custom-avg-manifest-size`         | Manifest inventory re-collected after rewrite                                   |
-| After  | `custom-rewritten-manifest-number` | Count returned by the Iceberg `rewrite_manifests` procedure                     |
-| After  | `custom-manifest-spec-id`          | Spec id when the table is partitioned (diagnostic only)                         |
-| After  | `custom-manifest-partition-spec`   | Partition fields when the table is partitioned (diagnostic)                     |
+| Before | `manifest-number`           | Manifest inventory for the resolved partition spec (also drives `trigger-expr`) |
+| Before | `avg-manifest-size`         | Manifest inventory for the resolved partition spec                              |
+| Before | `manifest-spec-id`          | Spec id when the table is partitioned (diagnostic only)                         |
+| Before | `manifest-partition-spec`   | Partition fields when the table is partitioned (diagnostic)                     |
+| After  | `manifest-number`           | Manifest inventory re-collected after rewrite                                   |
+| After  | `avg-manifest-size`         | Manifest inventory re-collected after rewrite                                   |
+| After  | `rewritten-manifest-number` | Count returned by the Iceberg `rewrite_manifests` procedure                     |
+| After  | `manifest-spec-id`          | Spec id when the table is partitioned (diagnostic only)                         |
+| After  | `manifest-partition-spec`   | Partition fields when the table is partitioned (diagnostic)                     |
 
 #### Snapshot expiration (`system_iceberg_snapshot_expiration`)
 
 | Phase  | Key                              | Source                                                                   |
 | ------ | -------------------------------- | ------------------------------------------------------------------------ |
-| Before | `custom-snapshot-number`         | Snapshot count before expire                                             |
-| After  | `custom-snapshot-number`         | Snapshot count after expire (re-counted, not before minus expired)       |
-| After  | `custom-expired-snapshot-number` | Snapshots that existed before expire and are gone afterward              |
-| After  | `custom-expired-file-size`       | Bytes of content files that existed before expire and are gone afterward |
+| Before | `snapshot-number`         | Snapshot count before expire                                             |
+| After  | `snapshot-number`         | Snapshot count after expire (re-counted, not before minus expired)       |
+| After  | `expired-snapshot-number` | Snapshots that existed before expire and are gone afterward              |
+| After  | `expired-file-size`       | Bytes of content files that existed before expire and are gone afterward |
 
 #### Orphan file removal (`system_iceberg_orphan_file_removal`)
 
 | Phase  | Key                          | Source                                       |
 | ------ | ---------------------------- | -------------------------------------------- |
 | Before | —                            | Not collected                                |
-| After  | `custom-removed-file-number` | Removed-file count from the procedure result |
-| After  | `custom-removed-file-size`   | Removed-file bytes measured with FileIO      |
+| After  | `removed-file-number` | Removed-file count from the procedure result |
+| After  | `removed-file-size`   | Removed-file bytes measured with FileIO      |
 
 ## Commit Trigger
 

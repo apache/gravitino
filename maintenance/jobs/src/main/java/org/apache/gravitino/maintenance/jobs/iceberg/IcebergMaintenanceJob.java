@@ -450,9 +450,8 @@ public class IcebergMaintenanceJob implements BuiltInJob {
   }
 
   /**
-   * Adds compaction Fragmentation display metric {@code custom-data-mse-ratio} from measured MSE
-   * and policy {@code minDataFileMse}. No-op for other types. Does not persist the threshold
-   * itself.
+   * Adds compaction Fragmentation display metric {@code data-mse-ratio} from measured MSE and
+   * policy {@code minDataFileMse}. No-op for other types. Does not persist the threshold itself.
    */
   static TableSnapshotMetrics withCompactionDataMseRatio(
       TableSnapshotMetrics sample,

@@ -437,6 +437,40 @@ public class TestGravitinoMetricsEvaluator {
         () -> evaluator.initialize(optimizerEnv("table:row_count:avg:decrease")));
   }
 
+  @Test
+  public void testLegacyCustomPrefixedRuleAgainstUnprefixedSamples() {
+    GravitinoMetricsEvaluator evaluator = createEvaluator("table:custom-data-file-mse:avg:le");
+    DataScope scope = DataScope.forTable(NameIdentifier.parse("catalog.db.table"));
+
+    boolean result =
+        evaluateMetrics(
+            evaluator,
+            scope,
+            Map.of("data-file-mse", List.of(metric(100L, "data-file-mse", 10L))),
+            Map.of("data-file-mse", List.of(metric(110L, "data-file-mse", 20L))));
+
+    Assertions.assertFalse(result);
+  }
+
+  @Test
+  public void testUnprefixedRuleAgainstMixedLegacyAndNewSamples() {
+    GravitinoMetricsEvaluator evaluator = createEvaluator("table:data-file-mse:avg:le");
+    DataScope scope = DataScope.forTable(NameIdentifier.parse("catalog.db.table"));
+
+    boolean result =
+        evaluateMetrics(
+            evaluator,
+            scope,
+            Map.of(
+                "custom-data-file-mse",
+                List.of(metric(100L, "custom-data-file-mse", 10L)),
+                "data-file-mse",
+                List.of(metric(101L, "data-file-mse", 20L))),
+            Map.of("data-file-mse", List.of(metric(110L, "data-file-mse", 15L))));
+
+    Assertions.assertTrue(result);
+  }
+
   private static GravitinoMetricsEvaluator createEvaluator(String rules) {
     GravitinoMetricsEvaluator evaluator = new GravitinoMetricsEvaluator();
     evaluator.initialize(optimizerEnv(rules));

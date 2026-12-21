@@ -53,7 +53,7 @@ Derived properties:
 
 Derived rules:
 
-- `trigger-expr=custom-manifest-number >= manifest_count_threshold`
+- `trigger-expr=manifest-number >= manifest_count_threshold`
 - optional `spec_id` and `use_caching` job options when set
 
 ## Collect, evaluate, and submit
