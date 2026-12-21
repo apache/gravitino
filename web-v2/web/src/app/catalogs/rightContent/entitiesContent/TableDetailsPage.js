@@ -106,10 +106,13 @@ export default function TableDetailsPage({ ...props }) {
   const store = useAppSelector(state => state.metalakes)
 
   // Bulk lookups match stored names exactly, so prefer the loaded schema name over the URL spelling.
+  // Only trust schemas loaded for this catalog, and only an unambiguous case-insensitive match.
+  const catalogSchemas = store.schemas.filter(item =>
+    item.key?.startsWith(`{{${currentMetalake}}}{{${catalog}}}{{${catalogType}}}{{`)
+  )
+  const caseMatches = catalogSchemas.filter(item => item.name.toLowerCase() === schema?.toLowerCase())
   const loadedSchemaName =
-    store.schemas.find(item => item.name === schema)?.name ||
-    store.schemas.find(item => item.name.toLowerCase() === schema?.toLowerCase())?.name ||
-    schema
+    catalogSchemas.find(item => item.name === schema)?.name || (caseMatches.length === 1 ? caseMatches[0].name : schema)
   const dispatch = useAppDispatch()
   const [catalogData, setCatalogData] = useState(null)
   const [ownerData, setOwnerData] = useState(null)

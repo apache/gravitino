@@ -128,11 +128,39 @@ it('shows the same tag in the count and popover for a mixed-case table link', as
   expect(container.querySelector('[data-test="column-tag-target"]').textContent).toBe('sales.mart.orders.id')
 })
 
-it('uses the loaded schema name for column tags on a mixed-case schema link', async () => {
-  store.dispatch({ type: fetchSchemas.fulfilled.type, payload: { schemas: [{ name: 'mart' }] } })
-  await renderTable([{ name: 'id', type: 'long' }], { ...namespaces, schema: 'Mart' })
+function loadSchemas(catalog, names) {
+  const schemas = names.map(name => ({ name, key: `{{demo}}{{${catalog}}}{{relational}}{{${name}}}` }))
+  store.dispatch({ type: fetchSchemas.fulfilled.type, payload: { schemas } })
+}
 
-  expect(container.querySelector('[data-test="column-tag-target"]').textContent).toBe('sales.mart.orders.id')
+async function columnTagTarget(schema) {
+  await renderTable([{ name: 'id', type: 'long' }], { ...namespaces, schema })
+
+  return container.querySelector('[data-test="column-tag-target"]').textContent
+}
+
+it('uses the loaded schema name for column tags on a mixed-case schema link', async () => {
+  loadSchemas('sales', ['mart'])
+
+  expect(await columnTagTarget('Mart')).toBe('sales.mart.orders.id')
+})
+
+it('ignores a stale schema list from another catalog for column tags', async () => {
+  loadSchemas('other', ['mart'])
+
+  expect(await columnTagTarget('Mart')).toBe('sales.Mart.orders.id')
+})
+
+it('keeps the exact schema for column tags when names differ only by case', async () => {
+  loadSchemas('sales', ['mart', 'Mart'])
+
+  expect(await columnTagTarget('Mart')).toBe('sales.Mart.orders.id')
+})
+
+it('does not guess the schema for column tags when the case-insensitive match is ambiguous', async () => {
+  loadSchemas('sales', ['mart', 'MART'])
+
+  expect(await columnTagTarget('Mart')).toBe('sales.Mart.orders.id')
 })
 
 function columnHeaders() {
