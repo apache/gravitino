@@ -21,6 +21,10 @@ package org.apache.gravitino.utils;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import java.io.Closeable;
+import java.security.AccessControlContext;
+import java.security.AccessController;
+import java.security.PrivilegedAction;
+import java.security.ProtectionDomain;
 import java.util.concurrent.Executor;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -35,14 +39,21 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Lives in {@code common} so catalog reloads share a single JVM-wide thread cap instead of
  * accumulating one closer pool per reloaded catalog instance. Worker threads clear their context
- * class loader so catalog class loaders are not retained or delayed during release.
+ * class loader and do not inherit the access control context of the thread that creates them, so
+ * catalog class loaders are not retained or delayed during release.
  */
+@SuppressWarnings("removal") // Before JDK 24, a new thread keeps its creator's context.
 public final class SharedCloseExecutor {
 
   private static final Logger LOG = LoggerFactory.getLogger(SharedCloseExecutor.class);
 
   private static final int MAX_THREADS =
       Math.max(2, Math.min(Runtime.getRuntime().availableProcessors(), 4));
+
+  // A thread created in it holds no protection domain of a catalog class loader, nor the Subject
+  // of a request.
+  private static final AccessControlContext THREAD_CONTEXT =
+      new AccessControlContext(new ProtectionDomain[0]);
 
   private static final ThreadPoolExecutor EXECUTOR = newExecutor();
 
@@ -105,7 +116,8 @@ public final class SharedCloseExecutor {
     }
   }
 
-  private static ThreadPoolExecutor newExecutor() {
+  @VisibleForTesting
+  static ThreadPoolExecutor newExecutor() {
     ThreadPoolExecutor closer =
         new ThreadPoolExecutor(
             MAX_THREADS,
@@ -117,13 +129,17 @@ public final class SharedCloseExecutor {
                 .setDaemon(true)
                 .setNameFormat("gravitino-late-result-closer-%d")
                 .setThreadFactory(
-                    task -> {
-                      Thread thread = new Thread(task);
-                      // Clear the context class loader so releasing a catalog class loader neither
-                      // retains it nor waits on shared closer threads.
-                      thread.setContextClassLoader(null);
-                      return thread;
-                    })
+                    task ->
+                        AccessController.doPrivileged(
+                            (PrivilegedAction<Thread>)
+                                () -> {
+                                  Thread thread = new Thread(task);
+                                  // Clear the context class loader so releasing a catalog class
+                                  // loader neither retains it nor waits on shared closer threads.
+                                  thread.setContextClassLoader(null);
+                                  return thread;
+                                },
+                            THREAD_CONTEXT))
                 .build(),
             (task, executor) -> task.run());
     closer.allowCoreThreadTimeOut(true);

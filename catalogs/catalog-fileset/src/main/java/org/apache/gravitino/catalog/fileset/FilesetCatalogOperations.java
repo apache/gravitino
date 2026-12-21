@@ -472,10 +472,21 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
    */
   static class TimedTask<T> extends CompletableFuture<T> {
     private final long deadlineNanos;
-    @Nullable private volatile Throwable failure;
+    // Set once, by whichever of the task and close() fails the task first.
+    private final AtomicReference<Throwable> failure = new AtomicReference<>();
 
     private TimedTask(long deadlineNanos) {
       this.deadlineNanos = deadlineNanos;
+    }
+
+    // Fails the task because the catalog closed, without a log from Caffeine.
+    void failClosed() {
+      fail(new CatalogClosedException());
+    }
+
+    private void fail(Throwable t) {
+      failure.compareAndSet(null, t);
+      complete(null);
     }
 
     static <T> TimedTask<T> start(
@@ -503,7 +514,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         activeTasks.add(timed);
         if (isClosed.getAsBoolean()) {
           activeTasks.remove(timed);
-          throw new RejectedExecutionException("The fileset catalog is closed");
+          throw new CatalogClosedException();
         }
       }
       long timeoutNanos = deadlineNanos - System.nanoTime();
@@ -542,16 +553,19 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                   try {
                     result = task.call();
                   } catch (Throwable t) {
-                    timed.failure = t;
-                    timed.complete(null);
+                    // close() interrupts running tasks, so a failure after it reports the close.
+                    if (isClosed.getAsBoolean()) {
+                      timed.failClosed();
+                    } else {
+                      timed.fail(t);
+                    }
                     return;
                   }
                   // close() may have interrupted this thread, and completing runs stages that
                   // close the result after close().
                   Thread.interrupted();
                   if (isClosed.getAsBoolean()) {
-                    timed.completeExceptionally(
-                        new RejectedExecutionException("The fileset catalog is closed"));
+                    timed.failClosed();
                     SharedCloseExecutor.closeLater(closer, result);
                   } else if (!timed.complete(result)) {
                     SharedCloseExecutor.closeLater(closer, result);
@@ -583,7 +597,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
             }
             // A task that has not started leaves the queue, so that it takes no room from others.
             if (executor instanceof ThreadPoolExecutor
-                && ((ThreadPoolExecutor) executor).getQueue().remove(running)) {
+                && ((ThreadPoolExecutor) executor).remove((Runnable) running)) {
               return;
             }
             // Interrupting a thread reading through an interruptible channel waits until the read
@@ -648,7 +662,15 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           throw e;
         }
       }
-      Throwable failure = future instanceof TimedTask ? ((TimedTask<?>) future).failure : null;
+      // Only a task completed with null failed: close() may set a failure on a task that a worker
+      // completes with its result first.
+      Throwable failure =
+          result == null && future instanceof TimedTask
+              ? ((TimedTask<?>) future).failure.get()
+              : null;
+      if (failure instanceof CatalogClosedException) {
+        throw (CatalogClosedException) failure;
+      }
       if (failure != null) {
         throw new ExecutionException(failure);
       }
@@ -666,7 +688,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     }
 
     // Gets the entry, loading it on a miss, and waits until the caller's deadline. Retries when a
-    // shared load fails at an earlier caller's deadline or fails for another caller's config.
+    // shared load fails at an earlier caller's deadline, fails for another caller's config, or
+    // returns null for another caller's config.
     @Nullable
     static <K, V> V awaitEntry(
         AsyncCache<K, V> cache,
@@ -688,7 +711,12 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                   });
         }
         try {
-          return await(entry, deadlineNanos);
+          V value = await(entry, deadlineNanos);
+          if (value != null
+              || started.get()
+              || deadlineNanos.getAsLong() - System.nanoTime() <= 0) {
+            return value;
+          }
         } catch (TimeoutException e) {
           if (!entry.isCompletedExceptionally()
               || deadlineNanos.getAsLong() - System.nanoTime() <= 0) {
@@ -702,6 +730,15 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         // Caffeine removes a failed entry once it completes, maybe after this caller wakes up.
         cache.asMap().remove(key, entry);
       }
+    }
+  }
+
+  /** Fails a task or a lookup because the fileset catalog is closed. */
+  static final class CatalogClosedException extends RejectedExecutionException {
+    private static final long serialVersionUID = 1L;
+
+    CatalogClosedException() {
+      super("The fileset catalog is closed");
     }
   }
 
@@ -1519,7 +1556,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     fileSystemExecutor.shutdown();
     loginSettingsExecutor.shutdown();
     for (TimedTask<?> task : activeTasks) {
-      task.completeExceptionally(new RejectedExecutionException("The fileset catalog is closed"));
+      task.failClosed();
     }
     fileSystemExecutor.getQueue().clear();
     loginSettingsExecutor.getQueue().clear();
@@ -1528,44 +1565,59 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       TimedTask.startInterrupter("gravitino-fileset-close-interrupter", worker::interrupt);
     }
 
-    if (fileSystemCache != null && closedFileSystems.compareAndSet(false, true)) {
-      // Also closes file systems still being created if any completed right before close().
-      fileSystemCache
-          .asMap()
-          .values()
-          .forEach(
-              entry -> {
-                if (entry.isDone()) {
-                  if (!entry.isCompletedExceptionally()) {
-                    FileSystem fs = entry.getNow(null);
-                    if (fs != null) {
-                      try {
-                        fs.close();
-                      } catch (IOException | RuntimeException e) {
-                        // Goes on with the others, which would otherwise keep their logins open.
-                        LOG.warn("Failed to close FileSystem instance in cache", e);
-                      }
-                    }
-                  }
-                } else {
-                  entry.thenAccept(
-                      fs -> {
-                        if (fs != null) {
-                          SharedCloseExecutor.closeLater(resultCloser, fs);
-                        }
-                      });
-                }
-              });
-      fileSystemCache.synchronous().cleanUp();
-    }
-    // The keys hold merged configurations, which may carry resolved secrets.
-    sharedHdfsLoginSettingsCache.synchronous().invalidateAll();
-    hdfsLoginSettingsCache.synchronous().invalidateAll();
+    try {
+      closeCachedFileSystems();
+    } finally {
+      // The keys hold merged configurations, which may carry resolved secrets. Cleared even when
+      // closing a file system throws an Error, as a second close() closes no file system.
+      sharedHdfsLoginSettingsCache.synchronous().invalidateAll();
+      hdfsLoginSettingsCache.synchronous().invalidateAll();
 
-    // Metrics System could be null in UT.
-    MetricsSystem metricsSystem = GravitinoEnv.getInstance().metricsSystem();
-    if (metricsSystem != null) {
-      metricsSystem.unregister(catalogMetricsSource);
+      // Metrics System could be null in UT.
+      MetricsSystem metricsSystem = GravitinoEnv.getInstance().metricsSystem();
+      if (metricsSystem != null) {
+        metricsSystem.unregister(catalogMetricsSource);
+      }
+    }
+  }
+
+  private void closeCachedFileSystems() {
+    if (fileSystemCache == null || !closedFileSystems.compareAndSet(false, true)) {
+      return;
+    }
+    // Goes on with the others after any failure, as they would otherwise keep their logins open,
+    // and a second close() closes none of them.
+    Error error = null;
+    for (CompletableFuture<FileSystem> entry : fileSystemCache.asMap().values()) {
+      if (!entry.isDone()) {
+        // Also closes file systems still being created if any completed right before close().
+        entry.thenAccept(
+            fs -> {
+              if (fs != null) {
+                SharedCloseExecutor.closeLater(resultCloser, fs);
+              }
+            });
+        continue;
+      }
+      FileSystem fs = entry.isCompletedExceptionally() ? null : entry.getNow(null);
+      if (fs == null) {
+        continue;
+      }
+      try {
+        fs.close();
+      } catch (IOException | RuntimeException e) {
+        LOG.warn("Failed to close FileSystem instance in cache", e);
+      } catch (Error e) {
+        if (error == null) {
+          error = e;
+        } else if (error != e) {
+          error.addSuppressed(e);
+        }
+      }
+    }
+    fileSystemCache.synchronous().cleanUp();
+    if (error != null) {
+      throw error;
     }
   }
 
@@ -2124,34 +2176,33 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       LongSupplier deadlineNanos) {
     if (closed.get()) {
       throw new GravitinoRuntimeException(
-          fileSystemFailure(
-              path, conf, new RejectedExecutionException("The fileset catalog is closed")),
+          fileSystemFailure(path, conf, new CatalogClosedException()),
           "Failed to get FileSystem for fileset: path: %s",
           path);
     }
     try {
-      return TimedTask.awaitEntry(
-          fileSystemCache,
-          key,
-          (cacheKey, executor) -> {
-            fileSystemProvider(path);
-            // The creation may outlive this caller, whose configuration is not copied on a hit.
-            Map<String, String> keptConf = new HashMap<>(conf);
-            // Create the file system for the user it is cached under.
-            return startTimedTask(
-                fileSystemExecutor,
-                () -> {
-                  FileSystem fs =
-                      createFileSystemIfLoginMatches(path, keptConf, cacheKey.currentUser, login);
-                  if (fs != null && closed.get()) {
-                    SharedCloseExecutor.closeLater(resultCloser, fs);
-                    throw new IOException("The fileset catalog is closed");
-                  }
-                  return fs;
-                },
-                deadlineNanos.getAsLong());
-          },
-          deadlineNanos);
+      FileSystem fs =
+          TimedTask.awaitEntry(
+              fileSystemCache,
+              key,
+              (cacheKey, executor) -> {
+                fileSystemProvider(path);
+                // The creation may outlive this caller, whose configuration is not copied on a hit.
+                Map<String, String> keptConf = new HashMap<>(conf);
+                // Create the file system for the user it is cached under.
+                return startTimedTask(
+                    fileSystemExecutor,
+                    () ->
+                        createFileSystemIfLoginMatches(path, keptConf, cacheKey.currentUser, login),
+                    deadlineNanos.getAsLong());
+              },
+              deadlineNanos);
+      if (fs != null && closed.get()) {
+        // close() may have closed the cache before the entry was added. Removing it closes it.
+        fileSystemCache.synchronous().invalidate(key);
+        throw new CatalogClosedException();
+      }
+      return fs;
     } catch (TimeoutException
         | InterruptedException
         | RejectedExecutionException
@@ -2212,21 +2263,27 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       Function<Map<String, String>, T> resolve,
       LongSupplier deadlineNanos) {
     if (closed.get()) {
-      throw loginSettingsRejected(
-          path, new RejectedExecutionException("The fileset catalog is closed"));
+      throw loginSettingsRejected(path, new CatalogClosedException());
     }
     try {
       // The load resolves a copy of the configuration, never the caller's map.
-      return TimedTask.awaitEntry(
-          cache,
-          key,
-          key::copy,
-          (keptKey, executor) ->
-              startTimedTask(
-                  loginSettingsExecutor,
-                  () -> resolve.apply(keptKey.conf),
-                  deadlineNanos.getAsLong()),
-          deadlineNanos);
+      T settings =
+          TimedTask.awaitEntry(
+              cache,
+              key,
+              key::copy,
+              (keptKey, executor) ->
+                  startTimedTask(
+                      loginSettingsExecutor,
+                      () -> resolve.apply(keptKey.conf),
+                      deadlineNanos.getAsLong()),
+              deadlineNanos);
+      if (closed.get()) {
+        // close() may have cleared the cache before the entry was added.
+        cache.synchronous().invalidate(key);
+        throw new CatalogClosedException();
+      }
+      return settings;
     } catch (RejectedExecutionException e) {
       throw loginSettingsRejected(path, e);
     } catch (TimeoutException e) {
@@ -2236,9 +2293,6 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           "Interrupted when resolving the login settings for path: " + path, e);
     } catch (ExecutionException e) {
       Throwable cause = e.getCause();
-      if (cause instanceof RejectedExecutionException) {
-        throw loginSettingsRejected(path, (RejectedExecutionException) cause);
-      }
       // Other filesets may share the settings, so each caller reports its own path.
       throw new GravitinoRuntimeException(
           cause, "Failed to resolve the login settings for path: %s", path);
@@ -2306,20 +2360,12 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     String user = PrincipalUtils.getCurrentUserName();
     fileSystemProvider(path);
     if (closed.get()) {
-      throw fileSystemFailure(
-          path, config, new RejectedExecutionException("The fileset catalog is closed"));
+      throw fileSystemFailure(path, config, new CatalogClosedException());
     }
     try {
       return executeFileSystemTask(
           fileSystemExecutor,
-          () -> {
-            FileSystem fs = createFileSystemIfLoginMatches(path, config, user, null);
-            if (fs != null && closed.get()) {
-              SharedCloseExecutor.closeLater(resultCloser, fs);
-              throw new IOException("The fileset catalog is closed");
-            }
-            return fs;
-          },
+          () -> createFileSystemIfLoginMatches(path, config, user, null),
           connectionTimeoutSeconds(config));
     } catch (TimeoutException
         | InterruptedException

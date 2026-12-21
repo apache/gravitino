@@ -192,6 +192,8 @@ public class TestIsolatedClassLoader {
       Assertions.assertSame(
           KeytabNames.class,
           loader.withClassLoader(cl -> cl.loadClass(KeytabNames.class.getName())));
+      // The shared closer pool must come from the server loader so reloaded catalogs share one
+      // thread cap.
       Assertions.assertSame(
           SharedCloseExecutor.class,
           loader.withClassLoader(cl -> cl.loadClass(SharedCloseExecutor.class.getName())));

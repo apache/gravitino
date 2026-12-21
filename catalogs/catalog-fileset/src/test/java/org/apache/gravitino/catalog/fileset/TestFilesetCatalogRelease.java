@@ -110,7 +110,8 @@ public class TestFilesetCatalogRelease {
           new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
       ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1);
       try {
-        // Holds the task until start returns: orTimeout arms no timer for a future already done.
+        // Holds the task until start returns, so the catalog timer is armed before the task
+        // completes.
         CountDownLatch started = new CountDownLatch(1);
         CompletableFuture<String> timed =
             FilesetCatalogOperations.TimedTask.start(
