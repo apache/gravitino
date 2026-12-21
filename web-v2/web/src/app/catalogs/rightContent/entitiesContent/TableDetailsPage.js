@@ -111,6 +111,7 @@ export default function TableDetailsPage({ ...props }) {
     item.key?.startsWith(`{{${currentMetalake}}}{{${catalog}}}{{${catalogType}}}{{`)
   )
   const caseMatches = catalogSchemas.filter(item => item.name.toLowerCase() === schema?.toLowerCase())
+
   const loadedSchemaName =
     catalogSchemas.find(item => item.name === schema)?.name || (caseMatches.length === 1 ? caseMatches[0].name : schema)
   const dispatch = useAppDispatch()
