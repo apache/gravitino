@@ -25,7 +25,7 @@ generic JDBC behavior. Other JDBC providers require a separate Spark connector e
 
 Set `spark.sql.gravitino.enableDorisSupport=true` to select the specialized Spark 3.5 / Scala 2.12 Doris read path for a `jdbc-doris` catalog. The specialized path requires a catalog-managed `jdbc-url` and `jdbc-driver`, plus a vended JDBC credential. The generic JDBC credential behavior remains unchanged for other providers and when specialized Doris support is disabled.
 
-The specialized path validates the Gravitino logical schema against Doris FE and JDBC metadata, rejects schema drift and unsupported Doris types, and checks Gravitino authorization before physical access. By default, queries use the existing Spark JDBC V2 delegate. To enable native tablet reads for eligible scans, set the Gravitino catalog property `spark.bypass.doris.fenodes` to the Doris FE HTTP endpoints, for example `fe1:8030,fe2:8030`. These endpoints must belong to the same Doris cluster as the catalog's JDBC URL; the adapter does not verify cluster identity. The Spark Doris Connector plans tablet partitions and Spark executors read the corresponding Doris backends. The adapter delegates supported projection and predicates and retains predicates that either reader cannot safely push. Global operations accepted by JDBC use the JDBC reader.
+The specialized path validates the Gravitino logical schema against Doris FE and JDBC metadata, rejects schema drift and unsupported Doris types, and checks Gravitino authorization before physical access. By default, queries use the existing Spark JDBC V2 delegate for supported pushdowns and partitioned reads. See [JDBC query consistency](spark-connector.md#jdbc-query-consistency) for pushdown behavior and source-dependent semantics. To enable native tablet reads for eligible scans, set the Gravitino catalog property `spark.bypass.doris.fenodes` to the Doris FE HTTP endpoints, for example `fe1:8030,fe2:8030`. These endpoints must belong to the same Doris cluster as the catalog's JDBC URL; the adapter does not verify cluster identity. The Spark Doris Connector plans tablet partitions and Spark executors read the corresponding Doris backends. The adapter delegates supported projection and predicates and retains predicates that either reader cannot safely push. Global operations accepted by JDBC use the JDBC reader.
 
 Ordinary scalar reads require agreement among the FE, JDBC, Gravitino, and Spark schemas. Supported type families are `BIGINT`, `BOOLEAN`, `DATE`/`DATEV2`, `DATETIME`/`DATETIMEV2`, `DECIMAL`/`DECIMALV3`, `DOUBLE`, `INT`/`INTEGER`, `SMALLINT`, `STRING`/`TEXT`, `TINYINT`, and `VARCHAR`. Precision, scale, length, and nullability must match the available metadata. `CHAR` and `FLOAT` are rejected because their Gravitino logical types differ from the types exposed by Spark JDBC. `DATETIME` uses Spark `TimestampType`, so string rendering follows `spark.sql.session.timeZone`.
 
@@ -44,6 +44,19 @@ If the official native reader's physical column names or types do not match the 
 Scans that require no data columns use JDBC to avoid reading all columns from Doris. Scans that need to read a timestamp column, including for a Spark residual predicate, use JDBC so timestamp values retain the configured JDBC time-zone semantics. Queries that do not need a timestamp column can still use native reads even when the table contains one. For native scans, string comparisons remain Spark residuals; null checks can still be pushed when supported.
 
 Except for the native reader properties described above, catalog properties prefixed with `spark.bypass.` supply JDBC defaults. Application catalog options take precedence when keys match ignoring case. Spark read-option names are case-insensitive, but native Connector/J property names must use the driver's exact spelling, such as `connectTimeout` and `sslMode`; their spelling is preserved when forwarded. For example, application option `spark.sql.catalog.<catalog>.connectTimeout=20000` overrides catalog property `spark.bypass.connectTimeout=10000`.
+
+For an individual table read, Spark JDBC partition options can be provided through `DataFrameReader`. For example, to partition an integer column:
+
+```scala
+val rows = spark.read
+  .option("partitionColumn", "partition_key")
+  .option("lowerBound", "0")
+  .option("upperBound", "100")
+  .option("numPartitions", "3")
+  .table("jdbc_doris.example_db.example_table")
+```
+
+Specify all four partition options together. The bounds determine the partition stride; they do not filter rows. Spark includes null partition-column values and may choose fewer partitions than requested. These options apply to the individual read. The number of partitions can affect the number of concurrent JDBC connections.
 
 Application catalog/scan options and catalog bypass properties cannot override the connection URL, driver, credentials, or table/query target, or supply Spark's `prepareQuery`/`sessionInitStatement` or the driver's `dbname`/`createDatabaseIfNotExist`. Read-only support rejects Spark writes and catalog DDL. Use vended database credentials with only the required read and metadata permissions; this API boundary does not make arbitrary JDBC driver configuration free of connection or session side effects.
 

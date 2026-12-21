@@ -18,7 +18,7 @@ Apache Gravitino provides the ability to manage Apache Iceberg metadata.
 ### Requirements and Limitations
 
 :::info
-Builds with Apache Iceberg `1.11.0`. The Apache Iceberg table format version is `2` by default.
+Builds with Apache Iceberg `1.12.0`. The Apache Iceberg table format version is `2` by default.
 :::
 
 Flink and Spark clients may use a different Iceberg version than the server.
