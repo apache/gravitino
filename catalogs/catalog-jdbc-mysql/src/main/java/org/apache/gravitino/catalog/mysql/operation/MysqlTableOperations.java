@@ -73,8 +73,7 @@ public class MysqlTableOperations extends JdbcTableOperations {
       "Mysql does not support nested column names.";
 
   // MySQL's JDBC driver reduces these types to a bare name and/or an unusable COLUMN_SIZE via
-  // DatabaseMetaData.getColumns, so the JdbcTypeConverter maps them to Types.BinaryType or a
-  // bare Types.ExternalType, losing the length/enumerated values. See correctLossyTypeColumns.
+  // DatabaseMetaData.getColumns. See correctLossyTypeColumns.
   private static final String VARBINARY = "varbinary";
   private static final String ENUM = "enum";
   private static final String SET = "set";
@@ -212,12 +211,8 @@ public class MysqlTableOperations extends JdbcTableOperations {
   }
 
   /**
-   * VARBINARY/ENUM/SET fall back to a bare Types.ExternalType, multi-bit BIT and LONGBLOB both map
-   * to Types.BinaryType, and the fractional seconds precision of TIME/DATETIME/ TIMESTAMP is
-   * unknown when the driver predates 8.0.16, because JdbcTypeConverter only sees
-   * TYPE_NAME/COLUMN_SIZE. If any column needs it, this queries information_schema.columns once for
-   * the whole table to recover the full declaration (e.g. "enum('a','b','c')", "bit(8)",
-   * "datetime(6)") and fixes those columns.
+   * Recover VARBINARY lengths, ENUM/SET values and temporal precision missing from older drivers.
+   * Query information_schema.columns once per table only if a column needs correction.
    */
   private static void correctLossyTypeColumns(
       Connection connection, String databaseName, String tableName, JdbcTable.Builder tableBuilder)
@@ -243,7 +238,7 @@ public class MysqlTableOperations extends JdbcTableOperations {
 
   private static boolean isLossyTypeCandidate(Column column) {
     Type type = column.dataType();
-    if (type instanceof Types.BinaryType || hasUnknownDatetimePrecision(type)) {
+    if (hasUnknownDatetimePrecision(type)) {
       return true;
     }
     if (type instanceof Types.ExternalType) {
@@ -263,10 +258,6 @@ public class MysqlTableOperations extends JdbcTableOperations {
     if (hasUnknownDatetimePrecision(type)) {
       // MySQL leaves the precision out of the declaration when it is 0, e.g. "datetime".
       return copyWithType(column, withDatetimePrecision(type, parseLength(fullType, 0)));
-    }
-    // Keep LONGBLOB as Binary while preserving the native width of multi-bit BIT columns.
-    if (type instanceof Types.BinaryType && parseLength(fullType, 1) <= 1) {
-      return column;
     }
     return copyWithType(column, Types.ExternalType.of(fullType));
   }
@@ -290,7 +281,7 @@ public class MysqlTableOperations extends JdbcTableOperations {
         : Types.TimestampType.withoutTimeZone(precision);
   }
 
-  /** Parses the "(n)" of a column declaration such as "binary(16)" or "datetime(6)". */
+  /** Parses the "(n)" of a column declaration such as "datetime(6)". */
   private static int parseLength(String fullType, int defaultLength) {
     Matcher matcher = LENGTH_PATTERN.matcher(fullType);
     return matcher.find() ? Integer.parseInt(matcher.group(1)) : defaultLength;

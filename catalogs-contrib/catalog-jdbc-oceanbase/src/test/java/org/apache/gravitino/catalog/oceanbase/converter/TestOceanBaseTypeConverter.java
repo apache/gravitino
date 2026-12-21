@@ -74,6 +74,9 @@ public class TestOceanBaseTypeConverter {
     checkJdbcTypeToGravitinoType(Types.StringType.get(), TEXT, null, null, 0);
     checkJdbcTypeToGravitinoType(Types.BinaryType.get(), "LONGBLOB", null, null, 0);
     checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary"), BINARY, null, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary(0)"), BINARY, 0, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("char(0)"), CHAR, 0, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("varchar(0)"), VARCHAR, 0, null, 0);
     checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary(1)"), BINARY, 1, null, 0);
     checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary(16)"), BINARY, 16, null, 0);
     checkJdbcTypeToGravitinoType(

@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.catalog.oceanbase.converter;
 
+import java.util.Locale;
 import java.util.Optional;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
 import org.apache.gravitino.rel.types.Type;
@@ -46,7 +47,7 @@ public class OceanBaseTypeConverter extends JdbcTypeConverter {
 
   @Override
   public Type toGravitino(JdbcTypeBean typeBean) {
-    switch (typeBean.getTypeName().toLowerCase()) {
+    switch (typeBean.getTypeName().toLowerCase(Locale.ROOT)) {
       case TINYINT:
         return Types.ByteType.get();
       case TINYINT_UNSIGNED:
@@ -85,16 +86,21 @@ public class OceanBaseTypeConverter extends JdbcTypeConverter {
       case NUMERIC:
       case DECIMAL:
         return Types.DecimalType.of(typeBean.getColumnSize(), typeBean.getScale());
+      // Existing zero-length columns must survive ALTER even though new definitions reject zero.
       case VARCHAR:
-        return Types.VarCharType.of(typeBean.getColumnSize());
+        return typeBean.getColumnSize() == 0
+            ? Types.ExternalType.of("varchar(0)")
+            : Types.VarCharType.of(typeBean.getColumnSize());
       case CHAR:
-        return Types.FixedCharType.of(typeBean.getColumnSize());
+        return typeBean.getColumnSize() == 0
+            ? Types.ExternalType.of("char(0)")
+            : Types.FixedCharType.of(typeBean.getColumnSize());
       case TEXT:
         return Types.StringType.get();
       case BINARY:
         // ALTER statements rebuild column definitions. Keep native fixed widths intact.
         Integer width = typeBean.getColumnSize();
-        return Types.ExternalType.of(width == null || width < 1 ? BINARY : "binary(" + width + ")");
+        return Types.ExternalType.of(width == null || width < 0 ? BINARY : "binary(" + width + ")");
       case LONGBLOB:
         return Types.BinaryType.get();
       default:

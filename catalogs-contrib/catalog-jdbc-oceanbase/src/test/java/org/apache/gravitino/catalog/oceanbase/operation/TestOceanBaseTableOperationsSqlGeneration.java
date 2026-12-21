@@ -66,6 +66,24 @@ public class TestOceanBaseTableOperationsSqlGeneration {
   }
 
   @Test
+  void testInvalidTypeInLaterChangeDoesNotExecuteEarlierStatements() {
+    for (TableChange invalid :
+        List.of(
+            TableChange.addColumn(new String[] {"flag"}, Types.BooleanType.get()),
+            TableChange.updateColumnType(new String[] {"col1"}, Types.VarCharType.of(0)))) {
+      ConnectionCountingDataSource connections = new ConnectionCountingDataSource();
+      TestableOceanBaseTableOperations ops = operationsWithTable(connections);
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              ops.alterTable(
+                  "database", "test_table", TableChange.updateComment("changed"), invalid));
+      Assertions.assertTrue(
+          connections.executedSql().isEmpty(), connections.executedSql().toString());
+    }
+  }
+
+  @Test
   void testBinaryColumnDeclarations() {
     TestableOceanBaseTableOperations ops = operationsWithTable();
     JdbcColumn column =
@@ -219,13 +237,18 @@ public class TestOceanBaseTableOperationsSqlGeneration {
   }
 
   private static TestableOceanBaseTableOperations operationsWithTable() {
+    return operationsWithTable(new ConnectionCountingDataSource());
+  }
+
+  private static TestableOceanBaseTableOperations operationsWithTable(
+      ConnectionCountingDataSource connections) {
     JdbcTable table =
         JdbcTable.builder()
             .withName("test_table")
             .withComment("old comment")
             .withColumns(new JdbcColumn[] {column("old comment")})
             .build();
-    return new TestableOceanBaseTableOperations() {
+    return new TestableOceanBaseTableOperations(connections) {
       /** Returns the table fixture without accessing a database. */
       @Override
       public JdbcTable load(String databaseName, String tableName) {

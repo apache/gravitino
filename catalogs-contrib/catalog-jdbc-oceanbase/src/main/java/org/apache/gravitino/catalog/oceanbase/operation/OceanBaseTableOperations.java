@@ -212,6 +212,17 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
   public void alterTable(String databaseName, String tableName, TableChange... changes)
       throws NoSuchTableException {
     LOG.info("Attempting to alter table {} from database {}", tableName, databaseName);
+    // Each statement commits independently. Reject unsupported types before the first DDL,
+    // but still generate each statement against the schema left by the preceding changes.
+    if (changes.length > 1) {
+      for (TableChange change : changes) {
+        if (change instanceof TableChange.AddColumn) {
+          typeConverter.fromGravitino(((TableChange.AddColumn) change).getDataType());
+        } else if (change instanceof TableChange.UpdateColumnType) {
+          typeConverter.fromGravitino(((TableChange.UpdateColumnType) change).getNewDataType());
+        }
+      }
+    }
     for (TableChange change : changes) {
       // Generate each statement before borrowing the connection that executes it, as the
       // generator may load the table through another connection. Each change is generated after
