@@ -457,7 +457,8 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
 
   @Test
   void testNativeDetailRead() throws Exception {
-    Dataset<Row> data = getSparkSession().sql("SELECT id FROM " + nativeTable() + " WHERE id = 1");
+    Dataset<Row> data =
+        getSparkSession().sql("SELECT id FROM " + nativeTable(false) + " WHERE id = 1");
     Assertions.assertInstanceOf(DorisScanV2.class, getScan(data));
     Assertions.assertEquals(List.of(RowFactory.create(1)), data.collectAsList());
   }
@@ -527,7 +528,7 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
         .until(
             () -> getSparkSession().sparkContext().statusTracker().getExecutorInfos().length >= 3);
     String query = "SELECT id, name FROM %s WHERE id >= 3 AND id <= 8";
-    Dataset<Row> nativeRows = getSparkSession().sql(String.format(query, nativeTable()));
+    Dataset<Row> nativeRows = getSparkSession().sql(String.format(query, nativeTable(true)));
     Dataset<Row> jdbcRows = getSparkSession().sql(String.format(query, sparkTable(NATIVE_TABLE)));
     Scan scan = getScan(nativeRows);
     Assertions.assertInstanceOf(DorisScanV2.class, scan);
@@ -590,17 +591,19 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
     return name + ".";
   }
 
-  private String nativeTable() throws SQLException {
+  private String nativeTable(boolean explicitMode) throws SQLException {
     Map<String, String> options = new HashMap<>();
-    options.put("spark.bypass.pushDownPredicate", "true");
-    options.put("spark.bypass.doris.read.mode", READ_MODE);
-    options.put("spark.bypass.doris.request.tablet.size", "1");
+    if (explicitMode) {
+      options.put("spark.bypass.pushDownPredicate", "true");
+      options.put("spark.bypass.doris.read.mode", READ_MODE);
+      options.put("spark.bypass.doris.request.tablet.size", "1");
+    }
     try (Connection connection = DriverManager.getConnection(jdbcUrl, jdbcUser, jdbcPassword);
         Statement statement = connection.createStatement();
         ResultSet fe = statement.executeQuery("SHOW FRONTENDS")) {
       Assertions.assertTrue(fe.next());
       options.put(FE_NODES, fe.getString("Host") + ":" + fe.getInt("HttpPort"));
-      if ("arrow".equalsIgnoreCase(READ_MODE)) {
+      if (explicitMode && "arrow".equalsIgnoreCase(READ_MODE)) {
         Assertions.assertTrue(fe.getInt("ArrowFlightSqlPort") > 0);
         options.put(
             "spark.bypass.doris.read.arrow-flight-sql.port", fe.getString("ArrowFlightSqlPort"));
