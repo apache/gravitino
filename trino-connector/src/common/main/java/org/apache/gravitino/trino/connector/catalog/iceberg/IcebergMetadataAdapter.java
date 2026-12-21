@@ -18,22 +18,28 @@
  */
 package org.apache.gravitino.trino.connector.catalog.iceberg;
 
+import static io.trino.spi.StandardErrorCode.INVALID_TABLE_PROPERTY;
+import static io.trino.spi.StandardErrorCode.NOT_SUPPORTED;
 import static org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants.FORMAT;
 import static org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants.FORMAT_VERSION;
 import static org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants.PROVIDER;
+import static org.apache.gravitino.trino.connector.catalog.iceberg.IcebergPropertyMeta.DEFAULT_ICEBERG_FORMAT;
 import static org.apache.gravitino.trino.connector.catalog.iceberg.IcebergPropertyMeta.DEFAULT_ICEBERG_FORMAT_VERSION;
 import static org.apache.gravitino.trino.connector.catalog.iceberg.IcebergPropertyMeta.ICEBERG_FORMAT_PROPERTY;
 import static org.apache.gravitino.trino.connector.catalog.iceberg.IcebergPropertyMeta.ICEBERG_FORMAT_VERSION_PROPERTY;
 import static org.apache.gravitino.trino.connector.catalog.iceberg.IcebergTablePropertyConverter.convertTableFormatToTrino;
 
 import com.google.common.collect.ImmutableSet;
+import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ColumnMetadata;
 import io.trino.spi.connector.ConnectorTableMetadata;
 import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.session.PropertyMetadata;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -90,6 +96,30 @@ public class IcebergMetadataAdapter extends CatalogConnectorMetadataAdapter {
   public Map<String, String> toGravitinoTableProperties(Map<String, Object> properties) {
     Map<String, Object> stringMap = tableConverter.engineToGravitinoProperties(properties);
     return super.toGravitinoTableProperties(stringMap);
+  }
+
+  @Override
+  public Map<String, String> toGravitinoTablePropertyUpdates(
+      Map<String, Optional<Object>> properties) {
+    Map<String, Optional<Object>> remaining = new HashMap<>(properties);
+    Optional<Object> fileFormat = remaining.remove(ICEBERG_FORMAT_PROPERTY);
+    for (String property : remaining.keySet()) {
+      if (!tableConverter.engineToGravitinoMapping().containsKey(property)) {
+        throw new TrinoException(
+            NOT_SUPPORTED,
+            "Cannot alter Iceberg table property '" + property + "' through Gravitino");
+      }
+    }
+    Map<String, String> updates = super.toGravitinoTablePropertyUpdates(remaining);
+    if (fileFormat != null) {
+      String format = ((String) fileFormat.orElse(DEFAULT_ICEBERG_FORMAT)).toLowerCase(Locale.ROOT);
+      if (!Set.of("orc", "parquet", "avro").contains(format)) {
+        throw new TrinoException(
+            INVALID_TABLE_PROPERTY, "Unsupported Iceberg file format: " + format);
+      }
+      updates.put("write.format.default", format);
+    }
+    return updates;
   }
 
   @Override
