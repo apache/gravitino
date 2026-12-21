@@ -181,6 +181,36 @@ public class TestClickHouseTableOperationsUnit {
   }
 
   @Test
+  void testCreateTablePlacesNullableInsideLowCardinality() {
+    // A nullable LowCardinality fallback type must render as LowCardinality(Nullable(X)).
+    // ClickHouse rejects Nullable(LowCardinality(X)). See the #15734 review.
+    JdbcColumn[] nullableCol =
+        new JdbcColumn[] {
+          JdbcColumn.builder()
+              .withName("id")
+              .withType(Types.ExternalType.of("LowCardinality(DateTime64(6, 'UTC'))"))
+              .withNullable(true)
+              .build()
+        };
+    String nullableSql = newOps().callGenerateCreateTableSql(nullableCol, Map.of());
+    Assertions.assertTrue(
+        nullableSql.contains("LowCardinality(Nullable(DateTime64(6, 'UTC')))"), nullableSql);
+    Assertions.assertFalse(nullableSql.contains("Nullable(LowCardinality("), nullableSql);
+
+    JdbcColumn[] notNullCol =
+        new JdbcColumn[] {
+          JdbcColumn.builder()
+              .withName("id")
+              .withType(Types.ExternalType.of("LowCardinality(DateTime64(6, 'UTC'))"))
+              .withNullable(false)
+              .build()
+        };
+    String notNullSql = newOps().callGenerateCreateTableSql(notNullCol, Map.of());
+    Assertions.assertTrue(notNullSql.contains("LowCardinality(DateTime64(6, 'UTC'))"), notNullSql);
+    Assertions.assertFalse(notNullSql.contains("Nullable("), notNullSql);
+  }
+
+  @Test
   void testCreateTableRejectsVarchar() {
     JdbcColumn[] columns =
         new JdbcColumn[] {

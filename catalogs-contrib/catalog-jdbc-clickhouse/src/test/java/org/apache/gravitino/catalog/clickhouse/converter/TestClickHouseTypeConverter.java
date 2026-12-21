@@ -223,6 +223,34 @@ public class TestClickHouseTypeConverter {
     Assertions.assertTrue(exception.getMessage().contains("char(n)"));
   }
 
+  @Test
+  public void testLowCardinalityFallbackPreservesWrapper() {
+    // A LowCardinality type that falls back to ExternalType must keep its LowCardinality wrapper,
+    // otherwise restating the column (e.g. a comment update) drops it and changes the type.
+    // Nullability is tracked by the column, so Nullable is stripped and restored separately on the
+    // write side. See the #15734 review.
+    Assertions.assertEquals(
+        Types.ExternalType.of("LowCardinality(DateTime64(6, 'UTC'))"),
+        CLICKHOUSE_TYPE_CONVERTER.toGravitino(
+            createTypeBean("LowCardinality(DateTime64(6, 'UTC'))", null, null)));
+
+    Assertions.assertEquals(
+        Types.ExternalType.of("LowCardinality(DateTime64(6, 'UTC'))"),
+        CLICKHOUSE_TYPE_CONVERTER.toGravitino(
+            createTypeBean("LowCardinality(Nullable(DateTime64(6, 'UTC')))", null, null)));
+
+    Assertions.assertEquals(
+        Types.ExternalType.of("LowCardinality(" + DATE32 + ")"),
+        CLICKHOUSE_TYPE_CONVERTER.toGravitino(
+            createTypeBean("LowCardinality(" + DATE32 + ")", null, null)));
+
+    // A LowCardinality type that maps to a Gravitino built-in still resolves to that built-in; the
+    // LowCardinality hint is intentionally dropped there.
+    Assertions.assertEquals(
+        Types.StringType.get(),
+        CLICKHOUSE_TYPE_CONVERTER.toGravitino(createTypeBean("LowCardinality(String)", 20, null)));
+  }
+
   protected void checkGravitinoTypeToJdbcType(String jdbcTypeName, Type gravitinoType) {
     Assertions.assertEquals(jdbcTypeName, CLICKHOUSE_TYPE_CONVERTER.fromGravitino(gravitinoType));
   }

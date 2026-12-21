@@ -78,8 +78,13 @@ public class ClickHouseTypeConverter extends JdbcTypeConverter {
   public Type toGravitino(JdbcTypeBean typeBean) {
     // ClickHouse allows LowCardinality wrapping Nullable: LowCardinality(Nullable(String)).
     // Nullable(LowCardinality(X)) is invalid in ClickHouse and not handled here.
-    String typeName = TypeUtils.stripLowCardinality(typeBean.getTypeName());
-    typeName = TypeUtils.stripNullable(typeName);
+    String afterLowCardinality = TypeUtils.stripLowCardinality(typeBean.getTypeName());
+    // Track LowCardinality separately. Types that map to a Gravitino built-in drop it (it is a
+    // storage hint on a logical type), but types that fall back to ExternalType must restore it
+    // on write; otherwise restating the column (e.g. a comment update) drops the wrapper and
+    // changes the type. Nullability is tracked by the column, so Nullable is always stripped.
+    boolean lowCardinality = !afterLowCardinality.equals(typeBean.getTypeName());
+    String typeName = TypeUtils.stripNullable(afterLowCardinality);
 
     Integer dateTimePrecision = TypeUtils.extractDateTimePrecision(typeName);
     if (dateTimePrecision != null) {
@@ -101,7 +106,7 @@ public class ClickHouseTypeConverter extends JdbcTypeConverter {
     // wrappers that were already stripped above. Consistent with wide integer ExternalType
     // handling.
     if (typeName.startsWith(ENUM)) {
-      return Types.ExternalType.of(typeName);
+      return externalType(lowCardinality, typeName);
     }
 
     switch (typeName) {
@@ -126,7 +131,7 @@ public class ClickHouseTypeConverter extends JdbcTypeConverter {
       case UINT128:
       case UINT256:
         // ClickHouse native wide integer types with no corresponding Gravitino built-in type.
-        return Types.ExternalType.of(typeName);
+        return externalType(lowCardinality, typeName);
       case FLOAT32:
         return Types.FloatType.get();
       case FLOAT64:
@@ -134,7 +139,7 @@ public class ClickHouseTypeConverter extends JdbcTypeConverter {
       case BFLOAT16:
         // Lossy: Gravitino has no half-precision float type. Use ExternalType to preserve
         // round-trip (BFloat16 → ExternalType("BFloat16") → BFloat16).
-        return Types.ExternalType.of(BFLOAT16);
+        return externalType(lowCardinality, BFLOAT16);
       case DECIMAL:
         int precision = typeBean.getColumnSize();
         int scale = typeBean.getScale();
@@ -163,7 +168,7 @@ public class ClickHouseTypeConverter extends JdbcTypeConverter {
         return Types.DateType.get();
       case DATE32:
         // Date32 has a wider range than Date; preserve its catalog type for round-trip.
-        return Types.ExternalType.of(DATE32);
+        return externalType(lowCardinality, DATE32);
       case DATETIME:
         // Default is 0 precision
         return Types.TimestampType.withoutTimeZone(0);
@@ -177,12 +182,21 @@ public class ClickHouseTypeConverter extends JdbcTypeConverter {
         return Types.ExternalType.of(IPV6);
       default:
         // Use the stripped typeName, not typeBean.getTypeName(): the raw name may still carry a
-        // Nullable(...)/LowCardinality(...) wrapper (nullability is tracked separately by the
-        // column), and keeping it here makes a later MODIFY COLUMN re-wrap the type as
-        // Nullable(Nullable(...)), which ClickHouse rejects. Consistent with the Enum and wide
-        // integer branches above.
-        return Types.ExternalType.of(typeName);
+        // Nullable(...) wrapper (nullability is tracked separately by the column), and keeping it
+        // here makes a later MODIFY COLUMN re-wrap the type as Nullable(Nullable(...)), which
+        // ClickHouse rejects. A LowCardinality wrapper is restored by externalType so restating
+        // the column keeps the type. Consistent with the Enum and wide integer branches above.
+        return externalType(lowCardinality, typeName);
     }
+  }
+
+  /**
+   * Builds an {@link Types.ExternalType} for a ClickHouse type that has no Gravitino built-in,
+   * restoring the {@code LowCardinality} wrapper when the source carried one. Nullability is added
+   * separately on the write side, which places {@code Nullable} inside {@code LowCardinality}.
+   */
+  private static Type externalType(boolean lowCardinality, String name) {
+    return Types.ExternalType.of(lowCardinality ? LOWCARDINALITY + "(" + name + ")" : name);
   }
 
   @Override
