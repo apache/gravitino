@@ -27,6 +27,7 @@ import lombok.Getter;
 import lombok.ToString;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.rest.RESTRequest;
+import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.tag.TagValueConstraint;
 
 /** Represents a request to create a tag. */
@@ -118,6 +119,7 @@ public class TagCreateRequest implements RESTRequest {
             value.length() <= MAX_ALLOWED_VALUE_LENGTH,
             "Each allowed value must not exceed %s characters",
             MAX_ALLOWED_VALUE_LENGTH);
+        TagValue.validateValue(value);
       }
     }
   }

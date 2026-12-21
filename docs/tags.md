@@ -106,8 +106,10 @@ tagged object.
 
 Assignment values describe one tag on one object. For example, the same `data_domain` tag can have
 the value `finance` on one table and `risk` on another. An assignment can have no value, one value,
-or several values. Adding a value is incremental, so adding `risk` to an assignment that already has
-`finance` leaves both values in place.
+or several values. Tags use single-value mode by default: adding a new `risk` value replaces
+`finance`. Set the permanent tag property `multiValue=true` to preserve both values through
+incremental additions, with a maximum of 10 distinct values per object. Replaying an existing value
+is a no-op. See [assignment modes and upgrade guidance](./manage-tags-in-gravitino.md#single-value-and-multi-value-assignments).
 
 When you create a tag, you can choose one of three value constraints:
 

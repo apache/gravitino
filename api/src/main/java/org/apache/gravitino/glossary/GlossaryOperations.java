@@ -59,6 +59,43 @@ import org.apache.gravitino.exceptions.TermVersionConflictException;
 @Evolving
 public interface GlossaryOperations {
 
+  /** Direction in which to read the direct relationships of a term. */
+  enum RelationDirection {
+    /** Immediate broader terms. */
+    BROADER,
+    /** Immediate narrower terms. */
+    NARROWER,
+    /** Peers linked in either direction. */
+    RELATED,
+    /** Terms contained by the requested term. */
+    CONTAINS,
+    /** Terms containing the requested term. */
+    CONTAINED_BY,
+    /** The designated successor. */
+    REPLACED_BY,
+    /** Predecessors naming the requested term as their successor. */
+    REPLACES
+  }
+
+  /**
+   * Lists the visible direct neighbors of a term in the requested direction.
+   *
+   * <p>The default implementation throws {@link UnsupportedOperationException}. Until the Java
+   * client implements this method, use {@code GET /metalakes/{metalake}/terms/{term}/relations}
+   * with the {@code direction} query parameter and optional {@code status}.
+   *
+   * @param name The root term name.
+   * @param direction The direction relative to the root.
+   * @param status Optional filter for both the root and its neighbors.
+   * @return Visible direct neighbors.
+   * @throws NoSuchTermException If the root is missing or excluded by visibility or status.
+   * @throws UnsupportedOperationException If direct relationship reads are not supported.
+   */
+  default GlossaryTerm[] listTermRelations(
+      String name, RelationDirection direction, @Nullable GlossaryTerm.Status status) {
+    throw new UnsupportedOperationException("Reading direct term relations is not supported");
+  }
+
   /**
    * Lists the names of the terms in the metalake that are visible to the caller.
    *
@@ -92,19 +129,19 @@ public interface GlossaryOperations {
    * With approval enabled, DRAFT saves without submitting and explicit APPROVED is rejected.
    *
    * <p>The caller needs effective {@code VIEW_DEFINITION} and {@code CREATE_DEFINITION} on the
-   * governing domain, which defaults to {@code General}. Referenced broader or related terms must
-   * be readable. Selecting a domain other than {@code General} also requires domain read access
-   * ({@code USE_DOMAIN} for published domains or {@code MANAGE_DOMAIN} for drafts). Explicitly
-   * setting {@code APPROVED} or {@code DEPRECATED} requires effective {@code MANAGE_DEFINITIONS}
-   * under immediate publication. Returned domains and relations follow the same visibility rules as
-   * reads.
+   * governing domain, which defaults to {@code General}. Referenced broader, related and contained
+   * terms must be readable. Selecting a domain other than {@code General} also requires domain read
+   * access ({@code USE_DOMAIN} for published domains or {@code MANAGE_DOMAIN} for drafts).
+   * Explicitly setting {@code APPROVED} or {@code DEPRECATED} requires effective {@code
+   * MANAGE_DEFINITIONS} under immediate publication. Returned domains and relations follow the same
+   * visibility rules as reads.
    *
    * @param spec The content of the term.
    * @return The published term or candidate with its actual publication outcome.
    * @throws TermAlreadyExistsException If a term with the same name or the same source reference
    *     already exists.
-   * @throws NoSuchTermException If a broader or related term does not exist or is not visible to
-   *     the caller.
+   * @throws NoSuchTermException If a referenced term does not exist or is not visible to the
+   *     caller.
    * @throws NotFoundException If a requested domain is missing or is a draft hidden from the
    *     caller.
    * @throws ForbiddenException If the caller lacks the required creation or domain privilege.
@@ -112,17 +149,21 @@ public interface GlossaryOperations {
    *     allowed.
    */
   GlossaryTerm createTerm(TermSpec spec)
-      throws TermAlreadyExistsException, NoSuchTermException, NotFoundException, ForbiddenException,
+      throws TermAlreadyExistsException,
+          NoSuchTermException,
+          NotFoundException,
+          ForbiddenException,
           IllegalArgumentException;
 
   /**
    * Alters a term atomically. Under an approval policy, effective edits propose a candidate and
    * ordinary reads keep returning the published term. The revision increases once only when the
-   * final effective state changes; a no-op preserves both the revision and {@link
+   * final effective state changes. An accepted no-op preserves both the revision and {@link
    * GlossaryTerm#revisionToken()}. This overload is unconditional and applies changes to the
    * current term, even if its name has been reused since the caller read it. Use {@link
    * #alterTerm(String, String, TermChange...)} to guard against stale edits. Setting APPROVED
-   * explicitly is rejected when the policy requires approval.
+   * explicitly is rejected when the policy requires approval. For a term awaiting its first
+   * publication, a reviewer must return a submitted candidate to draft before it can be edited.
    *
    * <p>The caller needs effective {@code VIEW_DEFINITION}, plus effective {@code
    * MANAGE_DEFINITIONS} or current ownership with effective {@code CREATE_DEFINITION}. Read access
@@ -137,20 +178,23 @@ public interface GlossaryOperations {
    * @param name The name of the term.
    * @param changes The changes to apply.
    * @return The published term or candidate resulting from the request.
-   * @throws NoSuchTermException If the term, or a broader or related term in the changes, does not
-   *     exist or is not visible to the caller.
+   * @throws NoSuchTermException If the term or a referenced term is missing or hidden.
    * @throws TermAlreadyExistsException If the term is renamed to the name of another term, or its
    *     source reference is set to the one of another term.
    * @throws NotFoundException If a domain selected by name cannot be found or is a hidden draft. An
    *     editor may remove a known source membership even when that domain is hidden.
    * @throws ForbiddenException If the caller can see the term but lacks the required edit or domain
    *     privilege.
+   * @throws TermVersionConflictException If the unpublished candidate is already submitted.
    * @throws IllegalArgumentException If a change is not valid, for example a synonym that is the
    *     name of another term, or a broader term that would create a cycle or a chain longer than
    *     the depth limit.
    */
   GlossaryTerm alterTerm(String name, TermChange... changes)
-      throws NoSuchTermException, TermAlreadyExistsException, NotFoundException, ForbiddenException,
+      throws NoSuchTermException,
+          TermAlreadyExistsException,
+          NotFoundException,
+          ForbiddenException,
           IllegalArgumentException;
 
   /**
@@ -163,12 +207,13 @@ public interface GlossaryOperations {
    * TermVersionConflictException} without changing data, the revision or successful-change events.
    * A same-name replacement must conflict even if its numeric revision equals the old term's
    * revision. A hidden or missing root throws {@link NoSuchTermException} before comparing the
-   * token. A matching no-op preserves the revision and token.
+   * token. An accepted no-op preserves the revision and token.
    *
-   * <p>Under an approval policy, a current candidate token continues editing that candidate and
-   * preserves its pending content. A live token starts a proposal from the published definition.
-   * Address an already-published term by its live name until a proposed rename is published. For a
-   * term awaiting first publication use the current candidate name.
+   * <p>Under an approval policy, a current draft token continues editing the pending content. A
+   * submitted candidate is frozen, including for no-op edits. A reviewer can return it to draft and
+   * the new draft has its own token. A live token starts a separate proposal from the published
+   * definition. Address an already-published term by its live name until a proposed rename is
+   * published. For a term awaiting first publication use the current candidate name.
    *
    * <p>The authorization and change-validation rules of {@link #alterTerm(String, TermChange...)}
    * also apply. After a conflict, reload and reconcile the changes before explicitly resubmitting;
@@ -188,19 +233,24 @@ public interface GlossaryOperations {
    * @throws ForbiddenException If the caller lacks edit or required domain access.
    * @throws IllegalArgumentException If a supported implementation receives a missing/malformed
    *     token or an invalid change.
-   * @throws TermVersionConflictException If the expected identity or revision no longer matches.
+   * @throws TermVersionConflictException If the expected identity or revision is stale, the
+   *     candidate is submitted, or the published base of the draft has changed.
    * @throws UnsupportedOperationException If conditional editing is not supported.
    */
   default GlossaryTerm alterTerm(String name, String expectedRevision, TermChange... changes)
-      throws NoSuchTermException, TermAlreadyExistsException, NotFoundException, ForbiddenException,
-          IllegalArgumentException, TermVersionConflictException {
+      throws NoSuchTermException,
+          TermAlreadyExistsException,
+          NotFoundException,
+          ForbiddenException,
+          IllegalArgumentException,
+          TermVersionConflictException {
     throw new UnsupportedOperationException("Conditional term editing is not supported.");
   }
 
   /**
-   * Drops a term in any status, with its synonyms, relations, domain links and bindings. The caller
-   * needs effective {@code VIEW_DEFINITION} and {@code MANAGE_DEFINITIONS}, regardless of ownership
-   * or status. An approved term need not be deprecated first.
+   * Drops a term, with its synonyms, relations, domain links and bindings. The caller needs
+   * effective {@code VIEW_DEFINITION} and {@code MANAGE_DEFINITIONS}, regardless of ownership or
+   * status. Under deferred publication, an approved live term must first be deprecated.
    *
    * <p>The checks run in this order:
    *
@@ -208,17 +258,17 @@ public interface GlossaryOperations {
    *   <li>If the term does not exist, or the caller cannot see it, nothing is dropped and the
    *       result is false. Both cases give the same result, so a hidden term stays hidden.
    *   <li>If the caller can see the term but lacks the required management privilege, or if the
-   *       server publication policy requires approval, a {@link ForbiddenException} is thrown.
+   *       term is approved under deferred publication, a {@link ForbiddenException} is thrown.
    *       Owning the term with create access does not permit its deletion, even after changing its
    *       status.
-   *   <li>Otherwise the term is dropped, whether draft, approved or deprecated.
+   *   <li>Otherwise the term is dropped, including a private candidate awaiting first publication.
    * </ol>
    *
    * @param name The name of the term.
    * @return True if the term was dropped, false if it does not exist or is not visible to the
    *     caller.
    * @throws ForbiddenException If the caller can see the term but may not drop it, or if deletion
-   *     is disabled while the publication policy requires approval.
+   *     requires deprecating the live definition first.
    */
   boolean dropTerm(String name) throws ForbiddenException;
 
@@ -286,5 +336,33 @@ public interface GlossaryOperations {
       return matchTerms(words, domain);
     }
     throw new UnsupportedOperationException("Definition-only term lookup is not supported.");
+  }
+
+  /**
+   * Lists up to {@code limit} visible business revision IDs in descending order. Use the current
+   * term name, or its reserved candidate name before first publication. Pass null for the first
+   * page and the last returned ID as the exclusive cursor for the next page.
+   *
+   * @param name the current term name
+   * @param beforeRevisionId an optional positive exclusive upper bound
+   * @param limit the page size, from 1 to 100
+   * @return the visible revision IDs
+   * @throws NoSuchTermException if the term is missing or hidden
+   */
+  default long[] listTermRevisions(String name, @Nullable Long beforeRevisionId, int limit) {
+    throw new UnsupportedOperationException("Listing term revisions is not supported");
+  }
+
+  /**
+   * Reads an exact business revision, including its publication state and visible saved definition.
+   * Owner, bindings and derived narrower terms are outside the revision snapshot.
+   *
+   * @param name the current term name, including the reserved name before first publication
+   * @param revisionId the positive business revision ID
+   * @return the visible snapshot
+   * @throws NoSuchTermException if the term or revision is missing or hidden
+   */
+  default GlossaryTerm getTermRevision(String name, long revisionId) {
+    throw new UnsupportedOperationException("Reading term revisions is not supported");
   }
 }

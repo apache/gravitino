@@ -42,6 +42,7 @@ public final class TermSpec {
   private final String[] domains;
   private final String[] broader;
   private final String[] related;
+  private final String[] contains;
   private final TermLink[] links;
   @Nullable private final String sourceRef;
   private final Map<String, String> properties;
@@ -54,6 +55,7 @@ public final class TermSpec {
     this.domains = builder.domains;
     this.broader = builder.broader;
     this.related = builder.related;
+    this.contains = builder.contains;
     this.links = builder.links;
     this.sourceRef = builder.sourceRef;
     this.properties = builder.properties;
@@ -139,6 +141,15 @@ public final class TermSpec {
   }
 
   /**
+   * Returns the names of the terms directly contained by the new term.
+   *
+   * @return The contained term names, or an empty array.
+   */
+  public String[] contains() {
+    return contains.clone();
+  }
+
+  /**
    * Returns the documentation links of the term.
    *
    * @return The links, or an empty array.
@@ -181,6 +192,7 @@ public final class TermSpec {
         && Arrays.equals(domains, that.domains)
         && Arrays.equals(broader, that.broader)
         && Arrays.equals(related, that.related)
+        && Arrays.equals(contains, that.contains)
         && Arrays.equals(links, that.links)
         && Objects.equals(sourceRef, that.sourceRef)
         && Objects.equals(properties, that.properties);
@@ -193,6 +205,7 @@ public final class TermSpec {
     result = 31 * result + Arrays.hashCode(domains);
     result = 31 * result + Arrays.hashCode(broader);
     result = 31 * result + Arrays.hashCode(related);
+    result = 31 * result + Arrays.hashCode(contains);
     result = 31 * result + Arrays.hashCode(links);
     return result;
   }
@@ -211,6 +224,8 @@ public final class TermSpec {
         + Arrays.toString(broader)
         + ", related="
         + Arrays.toString(related)
+        + ", contains="
+        + Arrays.toString(contains)
         + ", sourceRef="
         + sourceRef
         + "}";
@@ -225,6 +240,7 @@ public final class TermSpec {
     private String[] domains = new String[0];
     private String[] broader = new String[0];
     private String[] related = new String[0];
+    private String[] contains = new String[0];
     private TermLink[] links = new TermLink[0];
     @Nullable private String sourceRef;
     private Map<String, String> properties = ImmutableMap.of();
@@ -301,6 +317,17 @@ public final class TermSpec {
      */
     public Builder withRelated(String... related) {
       this.related = copyNames(related, "Related term name");
+      return this;
+    }
+
+    /**
+     * Sets the terms directly contained by the new term. Each target must exist and be readable.
+     *
+     * @param contains The names of the contained terms.
+     * @return This builder.
+     */
+    public Builder withContains(String... contains) {
+      this.contains = copyNames(contains, "Contained term name");
       return this;
     }
 

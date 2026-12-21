@@ -119,8 +119,19 @@ public abstract class IcebergRESTServiceIT extends IcebergRESTServiceBaseIT {
     }
   }
 
-  private void purgeTable(String namespace, String table) {
-    sql(String.format("DROP TABLE %s.%s PURGE", namespace, table));
+  /**
+   * Returns whether cleanup deletes the data files of the dropped tables.
+   *
+   * @return true to drop tables with PURGE
+   */
+  protected boolean purgeTablesOnCleanup() {
+    return true;
+  }
+
+  private void dropTableForCleanup(String namespace, String table) {
+    sql(
+        String.format(
+            "DROP TABLE %s.%s%s", namespace, table, purgeTablesOnCleanup() ? " PURGE" : ""));
   }
 
   private void purgeView(String namespace, String view) {
@@ -149,7 +160,7 @@ public abstract class IcebergRESTServiceIT extends IcebergRESTServiceBaseIT {
     }
 
     Set<String> tables = convertToStringSet(sql("SHOW TABLES IN " + namespace), 1);
-    tables.forEach(table -> purgeTable(namespace, table));
+    tables.forEach(table -> dropTableForCleanup(namespace, table));
     sql("DROP database " + namespace);
   }
 

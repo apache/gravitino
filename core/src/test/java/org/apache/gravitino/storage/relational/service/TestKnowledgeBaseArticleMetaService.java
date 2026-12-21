@@ -52,6 +52,7 @@ import java.util.function.UnaryOperator;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityAlreadyExistsException;
+import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.UserPrincipal;
@@ -985,6 +986,26 @@ public class TestKnowledgeBaseArticleMetaService extends TestJDBCBackend {
                       (before, after) -> fail("stale edit invoked hook")));
           assertEquals("Peer", STORE.get(ident).title());
         });
+  }
+
+  @TestTemplate
+  void testDeleteReportsOnlyBindingsRemainingAfterConcurrentCleanup() throws IOException {
+    createAndInsertMakeLake("lake");
+    var initial = article(71, "guide");
+    STORE.insert(initial, false);
+    var cleanup = OrphanedMetadataObjectRelationService.getInstance();
+    try (MockedStatic<SessionUtils> timing =
+        interleaveArticleReads(
+            () -> {},
+            () ->
+                assertEquals(
+                    1, cleanup.softDeleteOrphanedRelations(MetadataObject.Type.TABLE, 10)))) {
+      var deleted =
+          STORE.deleteAndGet(
+              initial.nameIdentifier(),
+              (before, after) -> assertEquals(Set.of(TERM), before.bindings()));
+      assertEquals(Set.of(TERM), deleted.orElseThrow().bindings());
+    }
   }
 
   @TestTemplate

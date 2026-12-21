@@ -111,7 +111,7 @@ gravitino.authorization.serviceAdmins = anonymous
 gravitino.auxService.names = iceberg-rest,lance-rest
 # Iceberg REST service classpath
 gravitino.iceberg-rest.classpath = iceberg-rest-server/libs, iceberg-rest-server/conf
-# To use the experimental Iceberg dependencies, replace the classpath above with:
+# Build with -PincludeExperimentalIceberg=true before selecting this classpath:
 # gravitino.iceberg-rest.classpath = iceberg-rest-server-experiment/libs, iceberg-rest-server-experiment/conf
 # Iceberg REST service host
 gravitino.iceberg-rest.host = 0.0.0.0
@@ -155,7 +155,7 @@ gravitino.lance-rest.namespace-backend = gravitino
 
 # Base URI Spark jobs use for maintenance sample/finish callbacks (updater_options.gravitino_uri).
 # Required for cron Spark submit when the policy does not set updaterOptions.gravitino_uri.
-# gravitino.maintenance.gravitinoUri = http://localhost:8090
+# gravitino.maintenance.gravitinoAuth.uri = http://localhost:8090
 
 # The user TMS uses to submit jobs when gravitino.authorization.enable is true.
 # Create the user in each metalake that runs maintenance jobs, and grant RUN_JOB plus

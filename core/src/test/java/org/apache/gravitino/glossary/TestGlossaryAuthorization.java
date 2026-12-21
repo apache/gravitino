@@ -164,6 +164,7 @@ class TestGlossaryAuthorization extends TestJDBCBackend {
 
   // Expected capabilities are independent of the production grant expansion.
   record Actor(String name, boolean published, boolean ownEdits, boolean manage, boolean create) {}
+
   /** Covers T6.1–T6.3 and T6.8–T6.11, including the precedence of visibility over edit errors. */
   @TestTemplate
   void testOperationMatrix() throws Exception {
@@ -258,6 +259,61 @@ class TestGlossaryAuthorization extends TestJDBCBackend {
         }
       }
     }
+  }
+
+  @TestTemplate
+  void testCreateWithContainsChecksEveryTargetBeforePublishing() throws Exception {
+    as("admin", () -> manager.createTerm(LAKE, TermSpec.builder("Visible").build()));
+    as(
+        "writer",
+        () ->
+            manager.createTerm(
+                LAKE, TermSpec.builder("Hidden").withStatus(GlossaryTerm.Status.DRAFT).build()));
+
+    for (String invalid : List.of("Missing", "Hidden")) {
+      assertThrows(
+          NoSuchTermException.class,
+          () ->
+              as(
+                  "writer2",
+                  () ->
+                      manager.createTerm(
+                          LAKE,
+                          TermSpec.builder("Whole").withContains("Visible", invalid).build())));
+      assertThrows(
+          NoSuchTermException.class, () -> as("admin", () -> manager.getTerm(LAKE, "Whole")));
+      assertTrue(
+          as(
+                  "admin",
+                  () ->
+                      manager.listRelations(
+                          LAKE, "Visible", GlossaryManager.Direction.CONTAINED_BY, false, null))
+              .isEmpty());
+    }
+
+    as(
+        "writer2",
+        () -> manager.createTerm(LAKE, TermSpec.builder("Whole").withContains("Visible").build()));
+    assertEquals(
+        List.of("Visible"),
+        as(
+                "writer2",
+                () ->
+                    manager.listRelations(
+                        LAKE, "Whole", GlossaryManager.Direction.CONTAINS, false, null))
+            .stream()
+            .map(GlossaryTermEntity::name)
+            .toList());
+    assertEquals(
+        List.of("Whole"),
+        as(
+                "writer2",
+                () ->
+                    manager.listRelations(
+                        LAKE, "Visible", GlossaryManager.Direction.CONTAINED_BY, false, null))
+            .stream()
+            .map(GlossaryTermEntity::name)
+            .toList());
   }
 
   /** Covers T6.6 and T6.7. */

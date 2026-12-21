@@ -44,31 +44,41 @@ import org.apache.gravitino.glossary.TermPublication;
 public final class GlossaryTermEntity implements Entity, HasIdentifier, Auditable {
   /** The id field. */
   public static final Field ID = Field.required("id", Long.class, "The glossary id.");
+
   /** The name field. */
   public static final Field NAME = Field.required("name", String.class, "The glossary name.");
+
   /** The definition field. */
   public static final Field DEFINITION =
       Field.optional("definition", String.class, "The glossary definition.");
+
   /** The synonyms field. */
   public static final Field SYNONYMS =
       Field.required("synonyms", String[].class, "The glossary synonyms.");
+
   /** The status field. */
   public static final Field STATUS = Field.required("status", Status.class, "The glossary status.");
+
   /** The links field. */
   public static final Field LINKS =
       Field.required("links", TermLink[].class, "The glossary links.");
+
   /** The sourceRef field. */
   public static final Field SOURCE_REF =
       Field.optional("sourceRef", String.class, "The glossary sourceRef.");
+
   /** The properties field. */
   public static final Field PROPERTIES =
       Field.required("properties", Map.class, "The glossary properties.");
+
   /** The version field. */
   public static final Field VERSION =
       Field.required("version", Long.class, "The glossary version.");
+
   /** The domains field, with the names of all stored domains, including hidden ones. */
   public static final Field DOMAINS =
       Field.required("domains", String[].class, "The glossary domains.");
+
   /** The auditInfo field. */
   public static final Field AUDIT_INFO =
       Field.required("auditInfo", Audit.class, "The glossary auditInfo.");
@@ -88,67 +98,81 @@ public final class GlossaryTermEntity implements Entity, HasIdentifier, Auditabl
   private String[] domains;
 
   private GlossaryTermEntity() {}
+
   /** Returns the id. */
   public Long id() {
     return id;
   }
+
   /** Returns the name. */
   public String name() {
     return name;
   }
+
   /** Returns the namespace. */
   public Namespace namespace() {
     return namespace;
   }
+
   /** Returns the definition. */
   @Nullable
   public String definition() {
     return definition;
   }
+
   /** Returns the synonyms. */
   public String[] synonyms() {
     return synonyms.clone();
   }
+
   /** Returns the status. */
   public Status status() {
     return status;
   }
+
   /** Returns the links. */
   public TermLink[] links() {
     return links.clone();
   }
+
   /** Returns the sourceRef. */
   @Nullable
   public String sourceRef() {
     return sourceRef;
   }
+
   /** Returns the properties. */
   public Map<String, String> properties() {
     return properties;
   }
+
   /** Business version and decision state for a mutation or history result. */
   @Nullable
   public TermPublication publication() {
     return publication;
   }
+
   /** Returns the version. */
   public long version() {
     return version;
   }
+
   /**
    * Returns an opaque conditional-write token scoped to the metalake, term identity and revision.
    */
   public String revisionToken() {
     String identity = namespace.level(0) + ":" + id + ":" + version;
     if (publication != null && publication.state() != TermPublication.State.PUBLISHED) {
-      identity += ":candidate:" + publication.versionId();
+      identity += ":candidate:" + publication.revisionId();
     }
     return UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString();
   }
+
   /** Returns the auditInfo. */
   public Audit auditInfo() {
     return auditInfo;
   }
+
   /**
    * Returns the names of the term's domains in ascending order. Storage reads return every stored
    * domain. Callers must filter hidden domains before returning a term to a user. Definition writes
@@ -179,6 +203,7 @@ public final class GlossaryTermEntity implements Entity, HasIdentifier, Auditabl
     values.put(DOMAINS, domains.clone());
     return Collections.unmodifiableMap(values);
   }
+
   /** Checks the UTF-8 storage bound for a proposed definition. */
   public static void validateDefinition(@Nullable String definition) {
     Preconditions.checkArgument(
@@ -190,6 +215,7 @@ public final class GlossaryTermEntity implements Entity, HasIdentifier, Auditabl
   public static Builder builder() {
     return new Builder();
   }
+
   /** Builds a persisted definition without relation projections. */
   public static final class Builder {
     private final GlossaryTermEntity value = new GlossaryTermEntity();
@@ -202,37 +228,44 @@ public final class GlossaryTermEntity implements Entity, HasIdentifier, Auditabl
       value.version = 1;
       value.domains = new String[0];
     }
+
     /** Sets the id. */
     public Builder withId(Long v) {
       value.id = v;
       return this;
     }
+
     /** Sets the name. */
     public Builder withName(String v) {
       value.name = v;
       return this;
     }
+
     /** Sets the namespace. */
     public Builder withNamespace(Namespace v) {
       value.namespace = v;
       return this;
     }
+
     /** Sets the definition. */
     public Builder withDefinition(@Nullable String v) {
       value.definition = v;
       return this;
     }
+
     /** Sets the synonyms. */
     public Builder withSynonyms(String[] v) {
       Preconditions.checkArgument(v != null, "synonyms cannot be null");
       value.synonyms = v.clone();
       return this;
     }
+
     /** Sets the status. */
     public Builder withStatus(Status v) {
       value.status = v;
       return this;
     }
+
     /**
      * Sets the links.
      *
@@ -247,27 +280,32 @@ public final class GlossaryTermEntity implements Entity, HasIdentifier, Auditabl
       value.links = links;
       return this;
     }
+
     /** Sets the sourceRef. */
     public Builder withSourceRef(@Nullable String v) {
       value.sourceRef = v;
       return this;
     }
+
     /** Sets the properties. */
     public Builder withProperties(Map<String, String> v) {
       Preconditions.checkArgument(v != null, "properties cannot be null");
       value.properties = Collections.unmodifiableMap(new LinkedHashMap<>(v));
       return this;
     }
+
     /** Attaches the business version returned by the publication policy. */
     public Builder withPublication(@Nullable TermPublication publication) {
       value.publication = publication;
       return this;
     }
+
     /** Sets the version. */
     public Builder withVersion(long v) {
       value.version = v;
       return this;
     }
+
     /**
      * Sets the domain names, which are stored in ascending order.
      *
@@ -280,11 +318,13 @@ public final class GlossaryTermEntity implements Entity, HasIdentifier, Auditabl
       value.domains = domains;
       return this;
     }
+
     /** Sets the auditInfo. */
     public Builder withAuditInfo(Audit v) {
       value.auditInfo = v;
       return this;
     }
+
     /** Returns the validated definition. */
     public GlossaryTermEntity build() {
       Preconditions.checkArgument(value.id != null, "id cannot be null");

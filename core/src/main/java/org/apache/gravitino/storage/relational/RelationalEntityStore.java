@@ -53,6 +53,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationQuery;
 import org.apache.gravitino.RelationUpdate;
+import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsDomainOperations;
 import org.apache.gravitino.SupportsOntologyIdLookup;
@@ -1003,6 +1004,25 @@ public class RelationalEntityStore
     invalidateRelationTargetCache(targetEntityType, targetsToAdd);
     invalidateRelationTargetCache(targetEntityType, targetsToRemove);
 
+    return result;
+  }
+
+  @Override
+  public <E extends Entity & HasIdentifier> RelationUpdateResult<E> updateEntityRelationsWithResult(
+      RelationUpdate update)
+      throws IOException, NoSuchEntityException, EntityAlreadyExistsException {
+    validateRelationTargetTypes(update);
+    RelationUpdateResult<E> result;
+    try {
+      result = backend.updateEntityRelationsWithResult(update);
+    } catch (RuntimeException e) {
+      throw ExceptionUtils.lockWaitTimeoutAsConflict(
+          e, update.sourceEntityType(), update.sourceIdentifier());
+    }
+    Entity.EntityType targetType = relationUpdateTargetType(update.relationType());
+    invalidateCache(update.sourceIdentifier(), update.sourceEntityType());
+    invalidateRelationTargetCache(targetType, update.targetsToAdd());
+    invalidateRelationTargetCache(targetType, update.targetsToRemove());
     return result;
   }
 

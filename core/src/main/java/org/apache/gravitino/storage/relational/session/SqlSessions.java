@@ -49,7 +49,8 @@ public final class SqlSessions {
   private static final ThreadLocal<AtomicInteger> sessionCount =
       ThreadLocal.withInitial(() -> new AtomicInteger(0));
   private static final ThreadLocal<Throwable> rollbackCause = new ThreadLocal<>();
-  private static final ThreadLocal<List<Runnable>> afterCommitCallbacks = new ThreadLocal<>();
+  private static final ThreadLocal<List<Consumer<Boolean>>> completionCallbacks =
+      new ThreadLocal<>();
 
   // Run after the session is actually closed. An inner close only decrements the count.
   private static final CopyOnWriteArrayList<Runnable> CLOSED_LISTENERS =
@@ -264,14 +265,30 @@ public final class SqlSessions {
    */
   public static void afterCommit(Runnable callback) {
     Preconditions.checkArgument(callback != null, "callback cannot be null");
+    afterCompletion(
+        committed -> {
+          if (committed) {
+            callback.run();
+          }
+        });
+  }
+
+  /**
+   * Runs a callback when the transaction ends, or when its enclosing savepoint is rolled back.
+   * Without an active session, the work is already complete.
+   *
+   * @param callback receives true on commit and false when the work did not commit
+   */
+  public static void afterCompletion(Consumer<Boolean> callback) {
+    Preconditions.checkNotNull(callback, "callback cannot be null");
     if (sessions.get() == null) {
-      callback.run();
+      callback.accept(true);
       return;
     }
-    List<Runnable> callbacks = afterCommitCallbacks.get();
+    List<Consumer<Boolean>> callbacks = completionCallbacks.get();
     if (callbacks == null) {
       callbacks = new ArrayList<>();
-      afterCommitCallbacks.set(callbacks);
+      completionCallbacks.set(callbacks);
     }
     callbacks.add(callback);
   }
@@ -289,7 +306,7 @@ public final class SqlSessions {
     try {
       Connection connection = currentConnection();
       Savepoint savepoint = connection.setSavepoint();
-      List<Runnable> callbacks = afterCommitCallbacks.get();
+      List<Consumer<Boolean>> callbacks = completionCallbacks.get();
       int callbackCount = callbacks == null ? 0 : callbacks.size();
       try {
         T result = operation.get();
@@ -304,11 +321,14 @@ public final class SqlSessions {
           markRollbackOnly(failure);
         } finally {
           // The first callback may have been registered after the savepoint was created.
-          callbacks = afterCommitCallbacks.get();
-          if (callbacks != null) {
-            callbacks.subList(callbackCount, callbacks.size()).clear();
-          }
+          callbacks = completionCallbacks.get();
           sessions.get().clearCache();
+          if (callbacks != null) {
+            var pending = callbacks.subList(callbackCount, callbacks.size());
+            var discarded = List.copyOf(pending);
+            pending.clear();
+            notifyCompletion(discarded, false);
+          }
         }
         throw failure;
       }
@@ -326,7 +346,6 @@ public final class SqlSessions {
 
     int count = sessionCount.get().decrementAndGet();
     if (count == 0) {
-      List<Runnable> callbacks = afterCommitCallbacks.get();
       boolean committed = false;
       try {
         Throwable cause = rollbackCause.get();
@@ -350,20 +369,7 @@ public final class SqlSessions {
           sqlSession.close();
         } finally {
           // Ensure ThreadLocal is always cleaned up
-          sessions.remove();
-          sessionCount.remove();
-          rollbackCause.remove();
-          afterCommitCallbacks.remove();
-          notifyClosed();
-        }
-      }
-      if (committed && callbacks != null) {
-        for (Runnable callback : callbacks) {
-          try {
-            callback.run();
-          } catch (RuntimeException e) {
-            LOG.warn("After-commit callback failed", e);
-          }
+          finishSession(committed);
         }
       }
     } else if (count < 0) {
@@ -378,12 +384,30 @@ public final class SqlSessions {
         try {
           sqlSession.close();
         } finally {
-          sessions.remove();
-          sessionCount.remove();
-          rollbackCause.remove();
-          afterCommitCallbacks.remove();
-          notifyClosed();
+          finishSession(false);
         }
+      }
+    }
+  }
+
+  private static void finishSession(boolean committed) {
+    var callbacks = completionCallbacks.get();
+    sessions.remove();
+    sessionCount.remove();
+    rollbackCause.remove();
+    completionCallbacks.remove();
+    notifyClosed();
+    if (callbacks != null) {
+      notifyCompletion(callbacks, committed);
+    }
+  }
+
+  private static void notifyCompletion(List<Consumer<Boolean>> callbacks, boolean committed) {
+    for (var callback : callbacks) {
+      try {
+        callback.accept(committed);
+      } catch (RuntimeException e) {
+        LOG.warn("Transaction completion callback failed", e);
       }
     }
   }

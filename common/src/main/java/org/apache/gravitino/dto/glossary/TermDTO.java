@@ -48,6 +48,13 @@ public class TermDTO {
   private final String[] broader;
   private final String[] narrower;
   private final String[] related;
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private final @Nullable String[] contains;
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private final @Nullable String replacedBy;
+
   private final TermLinkDTO[] links;
   private final @Nullable OwnerDTO owner;
   private final @Nullable String sourceRef;
@@ -212,6 +219,78 @@ public class TermDTO {
    *     omitted.
    * @param publication The exact business version on a write, or null on an ordinary read.
    */
+  public TermDTO(
+      String name,
+      @Nullable String definition,
+      String[] synonyms,
+      GlossaryTerm.Status status,
+      String[] domains,
+      String[] broader,
+      String[] narrower,
+      String[] related,
+      TermLinkDTO[] links,
+      @Nullable OwnerDTO owner,
+      @Nullable String sourceRef,
+      Map<String, String> properties,
+      long version,
+      String revisionToken,
+      AuditDTO audit,
+      @Nullable List<TermMatchDTO> matchedBy,
+      @Nullable List<TermBindingDTO> bindings,
+      @Nullable Boolean bindingsTruncated,
+      @Nullable TermPublicationDTO publication) {
+    this(
+        name,
+        definition,
+        synonyms,
+        status,
+        domains,
+        broader,
+        narrower,
+        related,
+        links,
+        owner,
+        sourceRef,
+        properties,
+        version,
+        revisionToken,
+        audit,
+        matchedBy,
+        bindings,
+        bindingsTruncated,
+        publication,
+        null,
+        null);
+  }
+
+  /**
+   * Creates a term projection including any directional relationships captured by a historical
+   * version.
+   *
+   * @param name The term name.
+   * @param definition The optional definition.
+   * @param synonyms The term synonyms.
+   * @param status The term status.
+   * @param domains The visible domain memberships.
+   * @param broader The visible direct broader term names.
+   * @param narrower The visible direct narrower term names.
+   * @param related The visible direct related term names.
+   * @param links The documentation links.
+   * @param owner The optional owner.
+   * @param sourceRef The optional source reference.
+   * @param properties The term properties.
+   * @param version The numeric revision version.
+   * @param revisionToken The opaque identity and revision token.
+   * @param audit The audit metadata.
+   * @param matchedBy The matched words, or null outside a lookup.
+   * @param bindings The visible binding preview, or null when omitted.
+   * @param bindingsTruncated Whether the preview omits further visible bindings, or null when
+   *     omitted.
+   * @param publication The publication metadata for the returned business version, or null when
+   *     omitted.
+   * @param contains The names of visible terms contained by this term, or null when omitted.
+   * @param replacedBy The name of the visible successor, or null if none is included.
+   */
   @JsonCreator
   public TermDTO(
       @JsonProperty("name") String name,
@@ -232,7 +311,11 @@ public class TermDTO {
       @JsonProperty("matchedBy") @Nullable List<TermMatchDTO> matchedBy,
       @JsonProperty("bindings") @Nullable List<TermBindingDTO> bindings,
       @JsonProperty("bindingsTruncated") @Nullable Boolean bindingsTruncated,
-      @JsonProperty("publication") @Nullable TermPublicationDTO publication) {
+      @JsonProperty("publication") @Nullable TermPublicationDTO publication,
+      @JsonProperty("contains") @Nullable String[] contains,
+      @JsonProperty("replacedBy") @Nullable String replacedBy) {
+    this.contains = cloneArray(contains);
+    this.replacedBy = replacedBy;
     this.name = name;
     this.definition = definition;
     this.synonyms = cloneArray(synonyms);
@@ -295,6 +378,13 @@ public class TermDTO {
    */
   public TermLinkDTO[] getLinks() {
     return cloneArray(links);
+  }
+
+  /**
+   * @return A defensive copy of the contained term names, or null when omitted.
+   */
+  public @Nullable String[] getContains() {
+    return cloneArray(contains);
   }
 
   private static <T> T[] cloneArray(@Nullable T[] values) {

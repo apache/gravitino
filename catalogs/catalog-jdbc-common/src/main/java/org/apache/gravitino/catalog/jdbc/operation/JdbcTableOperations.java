@@ -66,6 +66,7 @@ import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Type;
+import org.apache.gravitino.rel.types.Types;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -112,6 +113,21 @@ public abstract class JdbcTableOperations implements TableOperation {
     this.exceptionMapper = exceptionMapper;
     this.typeConverter = jdbcTypeConverter;
     this.columnDefaultValueConverter = jdbcColumnDefaultValueConverter;
+  }
+
+  /**
+   * Returns the native decimal definition when restating a loaded external column in DDL.
+   *
+   * @param type the loaded column type
+   * @return a sized decimal definition or null for any other type
+   */
+  @Nullable
+  protected static String sizedExternalDecimal(Type type) {
+    String nativeType =
+        type instanceof Types.ExternalType external ? external.catalogString() : null;
+    return nativeType != null && nativeType.matches("decimal\\([1-9][0-9]*,[0-9]+\\)")
+        ? nativeType
+        : null;
   }
 
   protected void appendDefaultValue(JdbcColumn column, StringBuilder sqlBuilder) {

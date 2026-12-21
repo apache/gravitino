@@ -133,7 +133,8 @@ public class SemanticModelNormalizeDispatcher implements SemanticModelDispatcher
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     return dispatcher.createSemanticModel(
         normalizeForCreate(ident), comment, definition, properties, sourceUpdate);
@@ -166,14 +167,18 @@ public class SemanticModelNormalizeDispatcher implements SemanticModelDispatcher
       @Nullable Integer expectedRevision,
       SemanticModelSourceUpdate sourceUpdate,
       SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     Preconditions.checkArgument(
         changes != null && changes.length > 0, "At least one change is required");
+    NameIdentifier normalizedIdent = normalizeForLookup(ident);
     SemanticModelChange[] normalizedChanges =
-        Arrays.stream(changes).map(this::normalizeChange).toArray(SemanticModelChange[]::new);
+        Arrays.stream(changes)
+            .map(change -> normalizeChange(normalizedIdent.namespace(), change))
+            .toArray(SemanticModelChange[]::new);
     return dispatcher.alterSemanticModel(
-        normalizeForLookup(ident), expectedRevision, sourceUpdate, normalizedChanges);
+        normalizedIdent, expectedRevision, sourceUpdate, normalizedChanges);
   }
 
   @Override
@@ -202,11 +207,23 @@ public class SemanticModelNormalizeDispatcher implements SemanticModelDispatcher
     return NameIdentifier.of(namespace, normalizeSemanticModelName(ident.name()));
   }
 
-  private SemanticModelChange normalizeChange(SemanticModelChange change) {
+  private SemanticModelChange normalizeChange(Namespace namespace, SemanticModelChange change) {
     if (change instanceof SemanticModelChange.RenameSemanticModel) {
-      return SemanticModelChange.rename(
-          normalizeSemanticModelName(
-              ((SemanticModelChange.RenameSemanticModel) change).getNewName()));
+      SemanticModelChange.RenameSemanticModel rename =
+          (SemanticModelChange.RenameSemanticModel) change;
+      String newName = normalizeSemanticModelName(rename.getNewName());
+      // A target equal to the current schema is a plain rename after case normalization.
+      String newSchemaName =
+          rename
+              .getNewSchemaName()
+              .map(
+                  schema ->
+                      normalizeParentForLookup(
+                              Namespace.of(namespace.level(0), namespace.level(1), schema))
+                          .level(2))
+              .filter(schema -> !schema.equals(namespace.level(2)))
+              .orElse(null);
+      return SemanticModelChange.rename(newName, newSchemaName);
     }
     return change;
   }

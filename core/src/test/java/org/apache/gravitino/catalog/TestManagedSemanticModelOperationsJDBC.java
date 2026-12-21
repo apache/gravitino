@@ -213,6 +213,53 @@ public class TestManagedSemanticModelOperationsJDBC extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testRenameMovesModelToAnotherSchema() throws Exception {
+    SemanticModel created =
+        operations.createSemanticModel(
+            modelIdent,
+            "Original",
+            definition("orders"),
+            Map.of("domain", "sales"),
+            sources(definition("orders")));
+    long modelId = ((SemanticModelEntity) created).id();
+    List<Association> associations = liveAssociations(modelId);
+    String targetSchema = "managed_semantic_model_target";
+    createAndInsertSchema(
+        modelIdent.namespace().level(0), modelIdent.namespace().level(1), targetSchema);
+    Namespace targetNamespace =
+        Namespace.of(
+            modelIdent.namespace().level(0), modelIdent.namespace().level(1), targetSchema);
+    NameIdentifier movedIdent = NameIdentifier.of(targetNamespace, "moved_sales_model");
+
+    SemanticModel moved =
+        operations.alterSemanticModel(
+            modelIdent,
+            SemanticModelSourceUpdate.preserve(),
+            SemanticModelChange.rename(movedIdent.name(), targetSchema));
+
+    assertEquals(movedIdent.name(), moved.name());
+    assertEquals(targetNamespace, ((SemanticModelEntity) moved).namespace());
+    assertEquals(created.revision(), moved.revision());
+    assertEquals(created.status(), moved.status());
+    assertEquals(created.definition(), moved.definition());
+    assertEquals(1, writeValidationCount.get());
+    assertFalse(backend.exists(modelIdent, Entity.EntityType.SEMANTIC_MODEL));
+    assertArrayEquals(new NameIdentifier[0], operations.listSemanticModels(modelIdent.namespace()));
+    assertArrayEquals(
+        new NameIdentifier[] {movedIdent}, operations.listSemanticModels(targetNamespace));
+    assertEquals(moved, operations.loadSemanticModel(movedIdent));
+    assertEquals(associations, liveAssociations(modelId));
+
+    // A move back to the original schema restores the original identifier.
+    operations.alterSemanticModel(
+        movedIdent,
+        SemanticModelSourceUpdate.preserve(),
+        SemanticModelChange.rename(modelIdent.name(), modelIdent.namespace().level(2)));
+    assertEquals(created.definition(), operations.loadSemanticModel(modelIdent).definition());
+    assertFalse(backend.exists(movedIdent, Entity.EntityType.SEMANTIC_MODEL));
+  }
+
+  @TestTemplate
   public void testRejectedAlterIsAtomicAndRenameConflictIsTyped() throws Exception {
     SemanticModel original =
         operations.createSemanticModel(
@@ -493,6 +540,75 @@ public class TestManagedSemanticModelOperationsJDBC extends TestJDBCBackend {
     } finally {
       caffeine.clear();
     }
+  }
+
+  @TestTemplate
+  void testRenameAndMoveKeepRevisionsAndPublicationState() throws Exception {
+    AtomicInteger policyCalls = new AtomicInteger();
+    ManagedSemanticModelOperations deferred =
+        new ManagedSemanticModelOperations(
+            store,
+            RandomIdGenerator.INSTANCE,
+            (ident, definition) -> {},
+            ident -> {
+              policyCalls.incrementAndGet();
+              return false;
+            });
+    TableEntity sourceA = createAndInsertTableEntity(modelIdent.namespace(), "orders");
+    TableEntity sourceB = createAndInsertTableEntity(modelIdent.namespace(), "invoices");
+    deferred.createSemanticModel(
+        modelIdent,
+        "Draft one",
+        definitionWithMetric(sourceA, "order_count"),
+        Map.of(),
+        associations(sourceA));
+    SemanticModel r1 = deferred.publishSemanticModelRevision(modelIdent, 1, "reviewer");
+    // Revision 2 stays a draft above the published revision 1.
+    SemanticModel r2 =
+        deferred.alterSemanticModel(
+            modelIdent,
+            associations(sourceB),
+            1,
+            SemanticModelChange.replaceDefinition(definitionWithMetric(sourceB, "invoice_count")));
+    assertEquals(SemanticModel.Status.DRAFT, r2.status());
+    policyCalls.set(0);
+
+    String targetSchema = "managed_semantic_model_target";
+    createAndInsertSchema(
+        modelIdent.namespace().level(0), modelIdent.namespace().level(1), targetSchema);
+    Namespace targetNamespace =
+        Namespace.of(
+            modelIdent.namespace().level(0), modelIdent.namespace().level(1), targetSchema);
+    NameIdentifier renamedIdent = NameIdentifier.of(modelIdent.namespace(), "renamed_model");
+    NameIdentifier movedIdent = NameIdentifier.of(targetNamespace, "moved_model");
+
+    SemanticModel renamed =
+        deferred.alterSemanticModel(
+            modelIdent,
+            SemanticModelSourceUpdate.preserve(),
+            SemanticModelChange.rename(renamedIdent.name()));
+    SemanticModel moved =
+        deferred.alterSemanticModel(
+            renamedIdent,
+            SemanticModelSourceUpdate.preserve(),
+            SemanticModelChange.rename(movedIdent.name(), targetSchema));
+
+    for (SemanticModel result : List.of(renamed, moved)) {
+      assertEquals(r2.revision(), result.revision());
+      assertEquals(SemanticModel.Status.DRAFT, result.status());
+    }
+    // The renames neither save a revision nor consult the publication policy.
+    assertEquals(0, policyCalls.get());
+    assertArrayEquals(new int[] {2, 1}, revisionNumbers(deferred, movedIdent));
+    // The active revision is still the published revision 1; the draft is still the latest.
+    SemanticModel active = deferred.loadSemanticModel(movedIdent);
+    assertEquals(r1.revision(), active.revision());
+    assertEquals(SemanticModel.Status.PUBLISHED, active.status());
+    assertEquals(r1.definition(), active.definition());
+    SemanticModel latest =
+        deferred.loadSemanticModelRevision(movedIdent, SemanticModelRevisionSelector.LATEST);
+    assertEquals(r2.revision(), latest.revision());
+    assertEquals(r2.definition(), latest.definition());
   }
 
   @TestTemplate

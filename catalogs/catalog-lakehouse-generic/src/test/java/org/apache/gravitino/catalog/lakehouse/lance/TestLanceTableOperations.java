@@ -335,6 +335,82 @@ public class TestLanceTableOperations {
   }
 
   @Test
+  void testCreatePreservesExistingDatasetOnNativeConflict() throws IOException {
+    String location = tempDir.resolve("occupied").toString();
+    Column[] columns = {Column.of("id", Types.IntegerType.get())};
+    try (Dataset ignored = lanceTableOps.createDataset(location, columns, Map.of())) {
+      // The dataset already exists independently of the catalog.
+    }
+
+    Assertions.assertThrows(
+        TableAlreadyExistsException.class, () -> createManagedTable(location, columns));
+
+    verify(store, never()).put(any(), anyBoolean());
+    try (Dataset dataset = Dataset.open().uri(location).build()) {
+      Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
+    }
+  }
+
+  @Test
+  void testCreateDoesNotTreatNestedFieldNameAsDatasetConflict() {
+    String location = tempDir.resolve("unused").toString();
+    Column column =
+        Column.of(
+            "payload",
+            Types.StructType.of(
+                Types.StructType.Field.nullableField(
+                    "Dataset already exists", Types.IntervalYearType.get())));
+
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class, () -> createManagedTable(location, column));
+
+    Assertions.assertTrue(error.getMessage().contains("interval_year"));
+    Assertions.assertFalse(Files.exists(Paths.get(location)));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"CREATE", "OVERWRITE"})
+  void testInvalidSchemaRejectedBeforeDatasetMutation(String mode) throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "orders");
+    String location = tempDir.resolve("orders").toString();
+    Column[] original = {Column.of("id", Types.IntegerType.get())};
+    Map<String, String> properties =
+        Map.of(Table.PROPERTY_TABLE_FORMAT, "lance", Table.PROPERTY_LOCATION, location);
+    try (Dataset ignored = lanceTableOps.createDataset(location, original, Map.of())) {
+      // The existing managed data must survive a rejected replacement.
+    }
+    when(store.get(ident, Entity.EntityType.TABLE, TableEntity.class))
+        .thenReturn(tableEntity(ident, List.of(), properties));
+    Map<String, String> replacement = Maps.newHashMap(properties);
+    replacement.put(LANCE_CREATION_MODE, mode);
+    for (Column invalid :
+        List.of(
+            Column.of("c", Types.VarCharType.of(64)),
+            Column.of("c", Types.IntervalYearType.get()),
+            Column.of("c", Types.ListType.of(Types.IntervalYearType.get(), false)),
+            Column.of("c", Types.TimestampType.withoutTimeZone(2)))) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              lanceTableOps.createTable(
+                  ident,
+                  new Column[] {invalid},
+                  null,
+                  replacement,
+                  new Transform[0],
+                  null,
+                  new SortOrder[0],
+                  new Index[0]));
+    }
+    verify(lanceTableOps, never()).purgeTable(ident);
+    verify(store, never()).delete(any(), any());
+    try (Dataset dataset = Dataset.open().uri(location).build()) {
+      Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
+    }
+  }
+
+  @Test
   void testOverwriteCannotPurgeExternalDataWithoutCatalogPermission() throws Exception {
     NameIdentifier ident = NameIdentifier.of("schema", "protected_table");
     String location = tempDir.resolve("protected_table").toString();
@@ -531,7 +607,7 @@ public class TestLanceTableOperations {
         Map.of(Table.PROPERTY_LOCATION, location, Table.PROPERTY_TABLE_FORMAT, "lance");
     Dataset dataset = mock(Dataset.class);
     when(dataset.version()).thenReturn(1L);
-    Mockito.doReturn(dataset).when(lanceTableOps).createDataset(eq(location), eq(columns), any());
+    Mockito.doReturn(dataset).when(lanceTableOps).writeDataset(eq(location), any());
     when(idGenerator.nextId()).thenReturn(2L);
     RuntimeException failure =
         conflict
@@ -1336,24 +1412,27 @@ public class TestLanceTableOperations {
     TableChange rename = TableChange.renameColumn(new String[] {"id"}, "name");
     TableChange[] changes =
         switch (path) {
-          case "addThenRename" -> new TableChange[] {
-            TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()), rename
-          };
-          case "renameThenRename" -> new TableChange[] {
-            TableChange.renameColumn(new String[] {"id"}, "extra"),
-            TableChange.renameColumn(new String[] {"extra"}, "name")
-          };
-          case "addThenDeleteMissing" -> new TableChange[] {
-            TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
-            TableChange.deleteColumn(new String[] {"missing"}, false)
-          };
-          case "deleteTwice" -> new TableChange[] {
-            TableChange.deleteColumn(new String[] {"id"}, false),
-            TableChange.deleteColumn(new String[] {"id"}, false)
-          };
-          case "deleteMissingDefault" -> new TableChange[] {
-            TableChange.deleteColumn(new String[] {"missing"}, null)
-          };
+          case "addThenRename" ->
+              new TableChange[] {
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()), rename
+              };
+          case "renameThenRename" ->
+              new TableChange[] {
+                TableChange.renameColumn(new String[] {"id"}, "extra"),
+                TableChange.renameColumn(new String[] {"extra"}, "name")
+              };
+          case "addThenDeleteMissing" ->
+              new TableChange[] {
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
+                TableChange.deleteColumn(new String[] {"missing"}, false)
+              };
+          case "deleteTwice" ->
+              new TableChange[] {
+                TableChange.deleteColumn(new String[] {"id"}, false),
+                TableChange.deleteColumn(new String[] {"id"}, false)
+              };
+          case "deleteMissingDefault" ->
+              new TableChange[] {TableChange.deleteColumn(new String[] {"missing"}, null)};
           default -> new TableChange[] {rename};
         };
     IllegalArgumentException error =
@@ -1425,18 +1504,21 @@ public class TestLanceTableOperations {
     when(table.properties()).thenReturn(Map.of(Table.PROPERTY_LOCATION, location));
     TableChange[] changes =
         switch (path) {
-          case "twice" -> new TableChange[] {
-            TableChange.deleteColumn(new String[] {"name"}, false),
-            TableChange.deleteColumn(new String[] {"name"}, true)
-          };
-          case "thenAdd" -> new TableChange[] {
-            TableChange.deleteColumn(new String[] {"extra"}, true),
-            TableChange.addColumn(new String[] {"extra"}, Types.StringType.get())
-          };
-          case "addThenDrop" -> new TableChange[] {
-            TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
-            TableChange.deleteColumn(new String[] {"extra"}, true)
-          };
+          case "twice" ->
+              new TableChange[] {
+                TableChange.deleteColumn(new String[] {"name"}, false),
+                TableChange.deleteColumn(new String[] {"name"}, true)
+              };
+          case "thenAdd" ->
+              new TableChange[] {
+                TableChange.deleteColumn(new String[] {"extra"}, true),
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get())
+              };
+          case "addThenDrop" ->
+              new TableChange[] {
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
+                TableChange.deleteColumn(new String[] {"extra"}, true)
+              };
           default -> new TableChange[] {TableChange.deleteColumn(new String[] {"missing"}, true)};
         };
     long result = lanceTableOps.handleLanceTableChange(table, changes);
@@ -2439,6 +2521,18 @@ public class TestLanceTableOperations {
     Assertions.assertTrue(failure.getMessage().contains(ident.toString()));
     verify(lanceTableOps, never()).openDataset(anyString(), anyMap());
     verify(store, never()).put(any(), anyBoolean());
+  }
+
+  private void createManagedTable(String location, Column... columns) {
+    lanceTableOps.createTable(
+        NameIdentifier.of("schema", "orders"),
+        columns,
+        null,
+        Map.of(Table.PROPERTY_TABLE_FORMAT, "lance", Table.PROPERTY_LOCATION, location),
+        new Transform[0],
+        null,
+        new SortOrder[0],
+        new Index[0]);
   }
 
   private Table register(NameIdentifier ident, String mode) throws Exception {

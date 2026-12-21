@@ -61,7 +61,8 @@ public interface TermChange {
   /**
    * Requests a term status change. The default policy applies it immediately. Under an approval
    * policy DRAFT saves a private draft and preserves the status that would take effect on
-   * publication. DEPRECATED proposes deprecation and APPROVED is rejected.
+   * publication. DEPRECATED proposes deprecation and APPROVED is rejected. A published transition
+   * out of DEPRECATED clears the outgoing replacement in the same revision.
    *
    * @param newStatus The new status.
    * @return The term change.
@@ -227,6 +228,55 @@ public interface TermChange {
   static TermChange removeProperty(String property) {
     Preconditions.checkArgument(StringUtils.isNotBlank(property), "Property name cannot be blank");
     return new RemoveProperty(property);
+  }
+
+  /**
+   * Adds a directly contained term.
+   *
+   * @param contained The target term name.
+   * @return The term change.
+   */
+  static TermChange addContains(String contained) {
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(contained), "Target term name cannot be blank");
+    return new AddContains(contained);
+  }
+
+  /**
+   * Removes a directly contained term.
+   *
+   * @param contained The target term name.
+   * @return The term change.
+   */
+  static TermChange removeContains(String contained) {
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(contained), "Target term name cannot be blank");
+    return new RemoveContains(contained);
+  }
+
+  /**
+   * Designates the approved successor of this deprecated term. Existing bindings stay on the
+   * original term.
+   *
+   * @param replacement The target term name.
+   * @return The term change.
+   */
+  static TermChange setReplacement(String replacement) {
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(replacement), "Target term name cannot be blank");
+    return new SetReplacement(replacement);
+  }
+
+  /**
+   * Clears the named replacement if it is currently assigned.
+   *
+   * @param replacement The target term name.
+   * @return The term change.
+   */
+  static TermChange clearReplacement(String replacement) {
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(replacement), "Target term name cannot be blank");
+    return new ClearReplacement(replacement);
   }
 
   /** A term change created by {@link #rename}. */
@@ -547,6 +597,166 @@ public interface TermChange {
     @Override
     public String toString() {
       return "ADDBROADER " + broader;
+    }
+  }
+
+  /** A term change created by {@link #addContains}. */
+  final class AddContains implements TermChange {
+    private final String contained;
+
+    private AddContains(String contained) {
+      this.contained = contained;
+    }
+
+    /**
+     * Returns the name of the contained term.
+     *
+     * @return The name of the contained term.
+     */
+    public String getContained() {
+      return contained;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (o == null || getClass() != o.getClass()) {
+        return false;
+      }
+      AddContains that = (AddContains) o;
+      return Objects.equals(contained, that.contained);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hashCode(contained);
+    }
+
+    @Override
+    public String toString() {
+      return "ADDCONTAINS " + contained;
+    }
+  }
+
+  /** A term change created by {@link #removeContains}. */
+  final class RemoveContains implements TermChange {
+    private final String contained;
+
+    private RemoveContains(String contained) {
+      this.contained = contained;
+    }
+
+    /**
+     * Returns the name of the contained term.
+     *
+     * @return The name of the contained term.
+     */
+    public String getContained() {
+      return contained;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (o == null || getClass() != o.getClass()) {
+        return false;
+      }
+      RemoveContains that = (RemoveContains) o;
+      return Objects.equals(contained, that.contained);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hashCode(contained);
+    }
+
+    @Override
+    public String toString() {
+      return "REMOVECONTAINS " + contained;
+    }
+  }
+
+  /** A term change created by {@link #setReplacement}. */
+  final class SetReplacement implements TermChange {
+    private final String replacement;
+
+    private SetReplacement(String replacement) {
+      this.replacement = replacement;
+    }
+
+    /**
+     * Returns the name of the replacement term.
+     *
+     * @return The name of the replacement term.
+     */
+    public String getReplacement() {
+      return replacement;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (o == null || getClass() != o.getClass()) {
+        return false;
+      }
+      SetReplacement that = (SetReplacement) o;
+      return Objects.equals(replacement, that.replacement);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hashCode(replacement);
+    }
+
+    @Override
+    public String toString() {
+      return "SETREPLACEMENT " + replacement;
+    }
+  }
+
+  /** A term change created by {@link #clearReplacement}. */
+  final class ClearReplacement implements TermChange {
+    private final String replacement;
+
+    private ClearReplacement(String replacement) {
+      this.replacement = replacement;
+    }
+
+    /**
+     * Returns the name of the replacement term.
+     *
+     * @return The name of the replacement term.
+     */
+    public String getReplacement() {
+      return replacement;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (o == null || getClass() != o.getClass()) {
+        return false;
+      }
+      ClearReplacement that = (ClearReplacement) o;
+      return Objects.equals(replacement, that.replacement);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hashCode(replacement);
+    }
+
+    @Override
+    public String toString() {
+      return "CLEARREPLACEMENT " + replacement;
     }
   }
 

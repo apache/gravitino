@@ -140,6 +140,7 @@ import org.apache.gravitino.job.JobHandle;
 import org.apache.gravitino.job.JobTemplate;
 import org.apache.gravitino.job.JobTemplateChange;
 import org.apache.gravitino.job.SupportsJobs;
+import org.apache.gravitino.kb.KnowledgeBaseArticleOperations;
 import org.apache.gravitino.ontology.Ontology;
 import org.apache.gravitino.ontology.OntologyChange;
 import org.apache.gravitino.ontology.OntologyDefinition;
@@ -190,6 +191,7 @@ public class GravitinoMetalake extends MetalakeDTO
 
   private final RESTClient restClient;
   private final SupportsOntologies ontologyOperations;
+  private final KnowledgeBaseArticleOperations articleOperations;
   private final MetadataObjectRoleOperations metadataObjectRoleOperations;
   private final MetadataObjectSecretOperations metadataObjectSecretOperations;
 
@@ -203,6 +205,7 @@ public class GravitinoMetalake extends MetalakeDTO
     super(name, comment, properties, auditDTO, owner);
     this.restClient = restClient;
     this.ontologyOperations = new OntologyClientOperations(restClient, name);
+    this.articleOperations = new ArticleOperations(name, restClient);
     MetadataObject metalakeObject = MetadataObjects.of(null, name, MetadataObject.Type.METALAKE);
     this.metadataObjectRoleOperations =
         new MetadataObjectRoleOperations(name, metalakeObject, restClient);
@@ -260,6 +263,12 @@ public class GravitinoMetalake extends MetalakeDTO
   @Override
   public NameIdentifier[] listOntologyMappings(String name) {
     return ontologyOperations.listOntologyMappings(name);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public KnowledgeBaseArticleOperations articleOperations() {
+    return articleOperations;
   }
 
   /**
@@ -1731,7 +1740,9 @@ public class GravitinoMetalake extends MetalakeDTO
    * @throws RuntimeException If granting privileges to a role encounters storage issues.
    */
   public Role grantPrivilegesToRole(String role, MetadataObject object, List<Privilege> privileges)
-      throws NoSuchRoleException, NoSuchMetadataObjectException, NoSuchMetalakeException,
+      throws NoSuchRoleException,
+          NoSuchMetadataObjectException,
+          NoSuchMetalakeException,
           IllegalPrivilegeException {
     Set<Privilege> privilegeSet = Sets.newHashSet(privileges);
     return grantPrivilegesToRole(role, object, privilegeSet);
@@ -1752,7 +1763,9 @@ public class GravitinoMetalake extends MetalakeDTO
    * @throws RuntimeException If granting privileges to a role encounters storage issues.
    */
   public Role grantPrivilegesToRole(String role, MetadataObject object, Set<Privilege> privileges)
-      throws NoSuchRoleException, NoSuchMetadataObjectException, NoSuchMetalakeException,
+      throws NoSuchRoleException,
+          NoSuchMetadataObjectException,
+          NoSuchMetalakeException,
           IllegalPrivilegeException {
     PrivilegeGrantRequest request =
         new PrivilegeGrantRequest(DTOConverters.toPrivileges(privileges));
@@ -1796,7 +1809,9 @@ public class GravitinoMetalake extends MetalakeDTO
   @Deprecated
   public Role revokePrivilegesFromRole(
       String role, MetadataObject object, List<Privilege> privileges)
-      throws NoSuchRoleException, NoSuchMetadataObjectException, NoSuchMetalakeException,
+      throws NoSuchRoleException,
+          NoSuchMetadataObjectException,
+          NoSuchMetalakeException,
           IllegalPrivilegeException {
     Set<Privilege> privilegeSet = Sets.newHashSet(privileges);
     return revokePrivilegesFromRole(role, object, privilegeSet);
@@ -1818,7 +1833,9 @@ public class GravitinoMetalake extends MetalakeDTO
    */
   public Role revokePrivilegesFromRole(
       String role, MetadataObject object, Set<Privilege> privileges)
-      throws NoSuchRoleException, NoSuchMetadataObjectException, NoSuchMetalakeException,
+      throws NoSuchRoleException,
+          NoSuchMetadataObjectException,
+          NoSuchMetalakeException,
           IllegalPrivilegeException {
     PrivilegeRevokeRequest request =
         new PrivilegeRevokeRequest(DTOConverters.toPrivileges(privileges));

@@ -25,14 +25,18 @@ import org.apache.gravitino.exceptions.NoSuchTermException;
 
 /**
  * Interface for listing and binding the glossary terms of the metrics of a semantic model. A metric
- * uses the bound terms ({@link TermBinding.Kind#USED_BY}). A semantic model itself has no terms;
- * only its metrics do.
+ * uses the bound terms ({@link TermBinding.Kind#USED_BY}). Direct model bindings use {@link
+ * SupportsTerms}.
  *
  * <p>API inputs identify metrics by their exact name within this semantic model. The server
  * resolves them to existing live metric IDs for storage; model/name is not the physical binding
  * key. Content edits and semantic-model renames preserve metric IDs and bindings. A metric rename
  * currently retires the old identity and creates a new one, so it loses its bindings. Removing and
  * later reintroducing the same name must not revive the retired identity's bindings.
+ *
+ * <p>These operations act on live bindings. They leave saved model revisions unchanged. Publishing
+ * a revision with an explicit metric glossary term list replaces the live bindings for that metric.
+ * Omitting the list preserves bindings for a retained metric.
  *
  * <p>Reads authorize semantic-model read access before checking metrics or listing their terms.
  * Glossary view or management privileges grant no semantic-model access. Returned terms, including
@@ -91,6 +95,8 @@ public interface SupportsMetricTerms {
    * @throws ForbiddenException If the caller may not bind or unbind one of the terms.
    */
   String[] associateMetricTerms(String metric, String[] termsToAdd, String[] termsToRemove)
-      throws NoSuchMetadataObjectException, NoSuchTermException, IllegalArgumentException,
+      throws NoSuchMetadataObjectException,
+          NoSuchTermException,
+          IllegalArgumentException,
           ForbiddenException;
 }

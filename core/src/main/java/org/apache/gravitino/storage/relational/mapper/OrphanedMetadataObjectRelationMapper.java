@@ -53,6 +53,14 @@ public interface OrphanedMetadataObjectRelationMapper {
       @Param("last") long last,
       @Param("limit") int limit);
 
+  /** Locks the still-active candidate rows before collecting this sweep's diagnostics. */
+  @Select({
+    "<script>SELECT id FROM kb_article_relation_meta WHERE deleted_at=0 AND id IN",
+    "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+    "ORDER BY id FOR UPDATE</script>"
+  })
+  List<Long> lockLiveArticleBindingIds(@Param("ids") List<Long> ids);
+
   /** Rechecks each candidate row and its target before retiring the binding. */
   @UpdateProvider(
       type = OrphanedMetadataObjectRelationSQLProvider.class,
@@ -63,6 +71,24 @@ public interface OrphanedMetadataObjectRelationMapper {
       @Param("metadataObjectType") String metadataObjectType,
       @Param("ids") List<Long> ids,
       @Param("deletedAt") long deletedAt);
+
+  /** One retired target and the number of bindings removed in the current batch. */
+  record RetiredTarget(long metalakeId, long targetId, int removedRows) {}
+
+  /** Summarizes the locked rows retired by this sweep, excluding candidates that became live. */
+  @Select({
+    "<script>SELECT metalake_id, target_id, COUNT(*) AS removed_rows FROM kb_article_relation_meta",
+    "WHERE deleted_at=#{deletedAt} AND id IN",
+    "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+    "GROUP BY metalake_id, target_id ORDER BY metalake_id, target_id</script>"
+  })
+  @ConstructorArgs({
+    @Arg(column = "metalake_id", javaType = long.class),
+    @Arg(column = "target_id", javaType = long.class),
+    @Arg(column = "removed_rows", javaType = int.class)
+  })
+  List<RetiredTarget> listRetiredArticleTargets(
+      @Param("ids") List<Long> ids, @Param("deletedAt") long deletedAt);
 
   /** Soft-deletes orphaned owner relations and returns the affected row count. */
   @UpdateProvider(

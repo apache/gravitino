@@ -69,6 +69,11 @@ public class TermCreateRequest implements RESTRequest {
   @JsonDeserialize(contentUsing = StrictStringDeserializer.class)
   private String[] related = new String[0];
 
+  @JsonProperty("contains")
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  @JsonDeserialize(contentUsing = StrictStringDeserializer.class)
+  private String[] contains = new String[0];
+
   @JsonProperty("links")
   private TermLinkDTO[] links = new TermLinkDTO[0];
 
@@ -96,6 +101,7 @@ public class TermCreateRequest implements RESTRequest {
     domains = spec.domains();
     broader = spec.broader();
     related = spec.related();
+    contains = spec.contains();
     links =
         Arrays.stream(spec.links())
             .map(link -> new TermLinkDTO(link.label(), link.url()))
@@ -117,6 +123,7 @@ public class TermCreateRequest implements RESTRequest {
         .withDomains(domains)
         .withBroader(broader)
         .withRelated(related)
+        .withContains(contains)
         .withStatus(status == null ? null : GlossaryTerm.Status.fromString(status))
         .withSourceRef(sourceRef)
         .withProperties(properties)

@@ -44,6 +44,8 @@ public @interface AuthorizationRequest {
     CREATE_SCHEMA,
     TEST_CATALOG_CONNECTION,
     /** Retrieves credentials with provider-specific authorization. */
-    GET_CREDENTIALS
+    GET_CREDENTIALS,
+    /** Alters a Semantic Model, also authorizing the target schema of a cross-schema move. */
+    ALTER_SEMANTIC_MODEL
   }
 }

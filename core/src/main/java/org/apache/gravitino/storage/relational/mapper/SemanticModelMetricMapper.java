@@ -30,6 +30,7 @@ import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Options.FlushCachePolicy;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.SelectProvider;
+import org.apache.ibatis.annotations.Update;
 import org.apache.ibatis.annotations.UpdateProvider;
 
 /** A MyBatis mapper for identities of metrics contained in Semantic Models. */
@@ -115,4 +116,12 @@ public interface SemanticModelMetricMapper {
       method = "deleteSemanticModelMetricsByLegacyTimeline")
   Integer deleteSemanticModelMetricsByLegacyTimeline(
       @Param("legacyTimeline") Long legacyTimeline, @Param("limit") int limit);
+
+  /** Moves a model's live metric identities to the schema the model was moved to. */
+  @Update(
+      "UPDATE "
+          + TABLE_NAME
+          + " SET schema_id = #{schemaId} WHERE semantic_model_id = #{modelId} AND deleted_at = 0")
+  int moveSemanticModelMetricsToSchema(
+      @Param("modelId") long modelId, @Param("schemaId") long schemaId);
 }

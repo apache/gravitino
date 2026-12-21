@@ -30,6 +30,7 @@ from gravitino.exceptions.base import (
     NoSuchSchemaException,
     NoSuchSemanticModelException,
     NoSuchSemanticModelRevisionException,
+    NoSuchTermException,
     NotFoundException,
     NotInUseException,
     SemanticModelAlreadyExistsException,
@@ -82,6 +83,9 @@ class SemanticModelErrorHandler(RestErrorHandler):
             raise NoSuchCatalogException(error_message)
         if exception_type == NoSuchSchemaException.__name__:
             raise NoSuchSchemaException(error_message)
+        if exception_type == NoSuchTermException.__name__:
+            raise NoSuchTermException(error_message)
+
         if exception_type == NoSuchSemanticModelException.__name__:
             raise NoSuchSemanticModelException(error_message)
 

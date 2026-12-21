@@ -116,8 +116,21 @@ The server-level `gravitino.fetchFile.blockUnsafeRemoteUri` configuration contro
 These settings apply only to `gravitino.conf`.
 Do not add them to the standalone server configuration.
 
-The auxiliary service name and all Iceberg REST configuration keys remain the same when using the
-experimental dependencies. Only select the experimental classpath:
+Binary packages omit the experimental Iceberg service by default. To use it, build Gravitino
+from source with `-PincludeExperimentalIceberg=true`. See [Build Gravitino](./how-to-build.md)
+for prerequisites and build instructions:
+
+```shell
+./gradlew compileDistribution -PincludeExperimentalIceberg=true -x test
+```
+
+The resulting `distribution/package/iceberg-rest-server-experiment` directory contains the
+experimental service and its matching runtime dependencies.
+
+The Gravitino Docker image enables `includeExperimentalIceberg` automatically. Packages built
+with this flag include the experimental runtime and its licensing and attribution in LICENSE and
+NOTICE. Select the experimental classpath; the auxiliary service name and all Iceberg REST
+configuration keys remain the same:
 
 ```properties
 gravitino.auxService.names = iceberg-rest
@@ -128,8 +141,9 @@ The selected directory is prepended to the Iceberg REST auxiliary service classp
 the regular and experimental directories can be active at a time. The selection takes effect when
 Iceberg classes are absent from the Gravitino server's base classpath; the binary distribution is
 packaged this way. The service logs the loaded Iceberg version and code source during startup so
-the effective runtime can be verified. The experimental directory uses the Datastrato Iceberg
-distribution published under the `com.datastrato` Maven group. Its version is pinned by
+the effective runtime can be verified. The optional Datastrato Experimental Iceberg runtime is a
+fork of Apache Iceberg with read restrictions, published under the `com.datastrato` Maven group.
+It is not an official Apache Iceberg release. Its version is pinned by
 `datastrato-iceberg` in `gradle/libs.versions.toml`, independently of the regular Iceberg version.
 
 #### HTTP Server
@@ -784,14 +798,15 @@ Please set the `gravitino.iceberg-rest.warehouse` parameter to `oss://{bucket_na
 
 Supports using static GCS credential file or generating GCS token to access GCS data.
 
-| Configuration item                                | Description                                                                                                                  | Default value                           | Required |
-|---------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|----------|
-| `gravitino.iceberg-rest.io-impl`                  | The IO implementation for `FileIO` in Iceberg. Set it to `org.apache.iceberg.gcp.gcs.GCSFileIO` to explicitly use GCSFileIO. | `org.apache.iceberg.io.ResolvingFileIO` | No       |
-| `gravitino.iceberg-rest.gcs-service-account-file` | Path of the GCS service account JSON file. Used for server-side FileIO and for `gcs-token` credential vending.               | GCS Application default credential.     | No       |
+| Configuration item                                       | Description                                                                                                                  | Default value                           | Required |
+|----------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|----------|
+| `gravitino.iceberg-rest.io-impl`                         | The IO implementation for `FileIO` in Iceberg. Set it to `org.apache.iceberg.gcp.gcs.GCSFileIO` to explicitly use GCSFileIO. | `org.apache.iceberg.io.ResolvingFileIO` | No       |
+| `gravitino.iceberg-rest.gcs-service-account-file`        | Path of the GCS service account JSON file. Used for server-side FileIO and for `gcs-token` credential vending.               | GCS Application default credential.     | No       |
+| `gravitino.iceberg-rest.gcs-impersonate-service-account` | Target service account email for `gcs-token` vending. Only supported with the static configuration provider.                 | (none)                                  | No       |
 
 For other Iceberg GCS properties not managed by Gravitino like `gcs.project-id`, you could config it directly by `gravitino.iceberg-rest.gcs.project-id`.
 
-Refer to [GCS credentials](./security/credential-vending.md#gcs-credentials) for credential related configurations.
+For the IAM setup, see [GCS credential vending](./security/credential-vending.md#gcs-token).
 
 :::note
 When `gcs-service-account-file` is set, Gravitino loads it at catalog initialization and injects Iceberg `gcs.oauth2.token` for FileIO. The IRC catalog cache evicts that catalog before the token expires so the next request recreates the catalog and mints a fresh token. If unset, use Application Default Credentials (for example GCE metadata or `GOOGLE_APPLICATION_CREDENTIALS`).
@@ -1054,6 +1069,7 @@ For cloud or remote storage, configure the corresponding [storage](#storage) set
 | `GRAVITINO_ICEBERG_REST_REST_CLIENT_SOCKET_TIMEOUT_MS`     | `gravitino.iceberg-rest.rest-client-socket-timeout-ms`     |
 | `GRAVITINO_ICEBERG_REST_CREDENTIAL_PROVIDERS`              | `gravitino.iceberg-rest.credential-providers`              |
 | `GRAVITINO_ICEBERG_REST_GCS_SERVICE_ACCOUNT_FILE`          | `gravitino.iceberg-rest.gcs-service-account-file`          |
+| `GRAVITINO_ICEBERG_REST_GCS_IMPERSONATE_SERVICE_ACCOUNT`   | `gravitino.iceberg-rest.gcs-impersonate-service-account`   |
 | `GRAVITINO_ICEBERG_REST_S3_ACCESS_KEY`                     | `gravitino.iceberg-rest.s3-access-key-id`                  |
 | `GRAVITINO_ICEBERG_REST_S3_SECRET_KEY`                     | `gravitino.iceberg-rest.s3-secret-access-key`              |
 | `GRAVITINO_ICEBERG_REST_S3_ENDPOINT`                       | `gravitino.iceberg-rest.s3-endpoint`                       |

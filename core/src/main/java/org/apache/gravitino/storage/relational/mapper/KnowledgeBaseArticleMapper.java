@@ -49,6 +49,7 @@ public interface KnowledgeBaseArticleMapper {
           articleComment, synonyms, source_reference AS sourceReference, properties, revision,
           audit_info AS auditInfo
       """;
+
   /** Predicate for live rows in the selected metalake. */
   String LIVE = " FROM kb_article_meta WHERE metalake_id=#{metalakeId} AND deleted_at=0";
 
@@ -114,14 +115,15 @@ public interface KnowledgeBaseArticleMapper {
       WHERE r.metalake_id=#{lake} AND r.article_id=#{article} AND r.target_type='GLOSSARY_TERM'
         AND r.deleted_at=0
       <if test='after != null'>AND r.target_id &gt; #{after}</if>
-      ORDER BY r.target_id LIMIT #{limit}
+      ORDER BY r.target_id LIMIT #{limit} OFFSET #{offset}
       </script>
       """)
   List<GlossaryTermPO> boundTerms(
       @Param("lake") long lake,
       @Param("article") long article,
       @Param("after") @Nullable Long after,
-      @Param("limit") int limit);
+      @Param("limit") int limit,
+      @Param("offset") int offset);
 
   /** Selects the readable summary window after applying all resolved filters. */
   @SelectProvider(type = ArticleSearchSQLProvider.class, method = "search")
@@ -234,6 +236,18 @@ public interface KnowledgeBaseArticleMapper {
     @Arg(column = "target_id", javaType = long.class)
   })
   List<Binding> bindings(@Param("id") long id);
+
+  /** Locks the live bindings in cleanup order until the Article deletion commits. */
+  @Select(
+      """
+      SELECT target_type, target_id FROM kb_article_relation_meta
+      WHERE article_id=#{id} AND deleted_at=0 ORDER BY id FOR UPDATE
+      """)
+  @ConstructorArgs({
+    @Arg(column = "target_type", javaType = String.class),
+    @Arg(column = "target_id", javaType = long.class)
+  })
+  Set<Binding> lockBindings(@Param("id") long id);
 
   /** Loads stable binding identities for a full-metalake snapshot without joining large bodies. */
   @Select(

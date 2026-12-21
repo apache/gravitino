@@ -205,57 +205,44 @@
    Apache Software License 2.0 from:
 
    Airlift
-   Apache Ant
-   Apache Directory API ASN.1 API
-   Apache Directory LDAP API Utilities
-   ApacheDS I18n
-   ApacheDS Protocol Kerberos Codec
    Aviator
-   AWS Java SDK annotations
-   AWS SDK for Java 2.0
    RoaringBitmap
    BoneCP
    Caffeine
    cglib
-   Apache Commons Beanutils
    Apache Commons CLI
+   Apache Avro
    Apache Commons Codec
    Apache Commons Collections
+   Apache Commons Compress
    Apache Commons Configuration
    Apache Commons CSV
-   Apache Commons Daemon
    Apache Commons DBCP
-   Apache Jakarta Commons Digester
    Apache Commons IO
    Apache Commons Lang
    Apache Commons Logging
    Apache Commons Math
    Apache Commons Net
    Apache Commons Pool
+   Apache Commons Text
    Apache Curator Client
    Apache Curator Framework
    Apache Curator Recipes
-   DataNucleus
-   Apache Derby
-   Dropwizard Hadoop Metrics
    Dropwizard Metrics Annotation
    Dropwizard Metrics Core
    Dropwizard Metrics Healthchecks
    Dropwizard Metrics JMX
    Dropwizard Metrics JSON
    Dropwizard Metrics JVM
+   Dropwizard Metrics Jersey2
    Dropwizard Metrics Servlets
    Error Prone Annotations
-   AWS EventStream for Java
    Guava Failure Access
    Apache Gravitino
    GSON
    Guava
-   Google Guice
-   Google Guice Servlet
    Apache Hadoop
    Apache Hive
-   Apache HTrace
    Google HTTP Client
    Google HTTP Client GSON
    gRPC API
@@ -270,46 +257,32 @@
    J2ObjC Annotations
    Jackson Annotations
    Jackson Core
-   Jackson Data Mapper
+   Jackson Databind
+   Jackson Datatype JDK8
    Jackson Datatype JSR310
    Jackson JAXRS
    Jackson Module JAXB Annotations
-   Jackson Xml Compatibility Extensions 
-   Jackson Parameter Names
-   Jackson Xml Compatibility Extensions
-   Jakarta Annotations
-   Apache Tomcat
-   Java XMLBuilder
-   Javax Inject
    Javax JDO API
    JBoss Logging
    JBoss Threads
+   JCIP Annotations Under Apache License (shaded in Hadoop client runtime and Nimbus JOSE + JWT)
    JCasbin
    Apache Java Data Objects (JDO)
-   JetS3t
    JJWT
    JSpecify
    Joda Time
+   Jakarta Bean Validation API
    Apache Kerby
    Apache Thrift
    Apache Log4j
    MyBatis
-   The Netty Project
    Nimbus JOSE + JWT
    OGNL
-   OkHttp
-   Okio
    OpenCSV
-   ORC Core
    Profiler
-   reload4j
    Prometheus instrumentation library
-   Jackson JSON processor
    Woodstox Core
-   Apache Xerces Java
-   Apache XML Commons XML APIs
    XNIO API
-   Apache Zookeeper
    Google AutoValue Annotations
    Failsafe
    npgall concurrent-trees
@@ -319,29 +292,25 @@
    WildFly
    
    This product bundles various third-party components also under the
-   Apache Software Foundation License 1.1
-
-   Apache Commons EL
-
-   This product bundles various third-party components also under the
    BSD license
 
    ANTLR4
    ANTLR 3 Runtime
-   Apache Avro
-   Apache Yetus - Audience Annotations
    ASM
    OGNL (shaded in MyBatis 3.5.6)
    bigint
-   Google auth Credentials
-   Google auth HTTP
+   Google auth Credentials, see licenses/google-auth.txt
+   Google auth HTTP, see licenses/google-auth.txt
    Javolution
    JLine
-   JSR305
-   LevelDB JNI
+   JSR305 (its javax.annotation.concurrent annotations are under CC-BY 2.5,
+     see licenses/CC-BY-2.5.txt and NOTICE)
    Protobuf
    Stax2 API
-   XMLenc
+   dnsjava, see licenses/dnsjava.txt
+   RE2/J
+   Jakarta Activation API (Eclipse Distribution License 1.0)
+   Jakarta XML Binding API (Eclipse Distribution License 1.0)
    Snappy native library (bundled in Snappy Java, see licenses/snappy.txt)
 
    This product bundles various third-party components also under the
@@ -350,50 +319,47 @@
    Checker Framework
    FastDoubleParser
    fast_float
-   Reactive Streams
    Schubfach
    SLF4J
    Bitshuffle (bundled in Snappy Java, see licenses/bitshuffle.txt)
 
    This product bundles various third-party components also under the
-   Boost Software License 1.0
+   Boost Software License 1.0 (see licenses/FastDoubleParser-thirdparty.txt)
 
    fast_double_parser
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.0
+   Common Development and Distribution License 1.0 (see licenses/CDDL1.0.txt)
 
-   Javax Activation
+   JTA 1.1
+   JSR311 API (shaded in Hadoop client runtime)
+   JavaServer Pages API and Expression Language API (shaded in Hadoop client runtime)
    Java Servlet API
-   JAXB API
 
    This product bundles various third-party components also under the
-   Common Development and Distribution License 1.1
+   Common Development and Distribution License 1.1 (see licenses/CDDL1.1.txt)
 
-   Eclipse Jersey
+   Jersey 1.x (Jersey Core, Client and Servlet, shaded in Hadoop client runtime)
+   JAXB API (javax.xml.bind)
 
    This product bundles various third-party components also under the
-   Eclipse Public License 1.0
+   Eclipse Public License 1.0 (see licenses/EPL1.0.txt)
 
-   H2 Database Engine
    Eclipse Jetty
-   Eclipse Jersey
-   JTA
-   OSGi Resource Locator
 
    This product bundles various third-party components also under the
-   Eclipse Public License 2.0
+   Eclipse Public License 2.0 (see licenses/EPL2.0.txt)
 
    Eclipse GlassFish
+   OSGi Resource Locator
+   AOP Alliance Repackaged
    HK2 API Module
    HK2 Service Locator
    HK2 Utils
    Jakarta Annotations API
    Jakarta Inject
    Jakarta Transaction API
-   Jakarta Validation API
    Jakarta RESTful WS API
-   Jakarta XML Binding API
    Eclipse Jetty
    Eclipse Jetty Continuation
    Eclipse Jetty Security
@@ -405,11 +371,21 @@
    Eclipse Jetty Webapp
    Eclipse Jetty XML
    Eclipse Jersey
-   JavaServer Pages(TM) API
 
    This product bundles various third-party components also under the
    Mozilla Public License
 
+   Public Suffix List (data file bundled in Apache HttpClient, Apache HttpClient 5,
+     and Hadoop client runtime; see licenses/MPL.txt).
+     Guava embeds a table generated from the list
+     (com.google.thirdparty.publicsuffix.PublicSuffixPatterns); its source for each
+     bundled Guava version is
+     https://github.com/google/guava/tree/v<VERSION>/guava/src/com/google/thirdparty/publicsuffix
+     with <VERSION>:
+     33.8.0 (Guava)
+     33.4.8 (shaded in Hadoop client runtime)
+     32.0.1 (shaded in Hadoop client runtime under org.apache.hadoop.shaded)
+     27.0.1 (shaded in the Apache Curator copy inside Hadoop client runtime)
    Javassist
 
    This product bundles various third-party components also placed in
@@ -427,6 +403,9 @@
 For the BSD license of OGNL shaded in MyBatis, see licenses/mybatis-ognl.txt.
 
 For the BSD license of the ANTLR 3 runtime, see licenses/antlr3.txt.
+
+For the license texts of code included in Apache Commons Math 3.6.1 (shaded in Hadoop
+   client runtime), see licenses/commons-math3.txt.
 
 For the BSD license of the native Snappy code and the MIT license of the Bitshuffle code bundled
    in Snappy Java, see licenses/snappy.txt and licenses/bitshuffle.txt.

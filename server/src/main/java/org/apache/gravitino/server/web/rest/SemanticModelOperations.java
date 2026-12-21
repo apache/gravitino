@@ -70,6 +70,7 @@ import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
+import org.apache.gravitino.server.authorization.annotations.AuthorizationRequest;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.web.Utils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -339,7 +340,8 @@ public class SemanticModelOperations {
       @PathParam("schema") @AuthorizationMetadata(type = Entity.EntityType.SCHEMA) String schema,
       @PathParam("semanticModel") @AuthorizationMetadata(type = Entity.EntityType.SEMANTIC_MODEL)
           String semanticModel,
-      SemanticModelUpdatesRequest request) {
+      @AuthorizationRequest(type = AuthorizationRequest.RequestType.ALTER_SEMANTIC_MODEL)
+          SemanticModelUpdatesRequest request) {
     LOG.info(
         "Received alter Semantic Model request: {}.{}.{}.{}",
         metalake,
