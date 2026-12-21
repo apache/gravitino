@@ -29,9 +29,9 @@ require no migration. The following examples assume the policy is bound to `clas
 
 | Existing selector | Equivalent expression |
 | --- | --- |
-| `{"type": "ALL_VALUES"}` | `TAG('classification')` |
-| `{"type": "TAG_VALUE", "value": "pii"}` | `VALUE CONTAINS 'pii'` |
-| `{"type": "TAG_VALUES", "values": ["pii", "financial"]}` | `VALUE CONTAINS 'pii' OR VALUE CONTAINS 'financial'` |
+| `{"type": "ALL_VALUES"}` | `has_tag('classification')` |
+| `{"type": "TAG_VALUE", "value": "pii"}` | `has_tag_value('classification', 'pii')` |
+| `{"type": "TAG_VALUES", "values": ["pii", "financial"]}` | `has_tag_value('classification', 'pii') OR has_tag_value('classification', 'financial')` |
 
 Only `EXPRESSION` uses the `expression` field. The existing selectors retain their
 [validation and matching rules](../docs/policies.md#policy-to-tag-associations).
@@ -44,54 +44,63 @@ domain, unless the object carries the `exempt` tag.
 ```json
 {
   "type": "EXPRESSION",
-  "expression": "VALUE CONTAINS 'pii' AND (TAG('domain') CONTAINS 'finance' OR TAG('domain') CONTAINS 'medical') AND NOT TAG('exempt')"
+  "expression": "has_tag_value('classification', 'pii') AND (has_tag_value('domain', 'finance') OR has_tag_value('domain', 'medical')) AND NOT has_tag('exempt')"
 }
 ```
 
-**The bound tag must be present.** Even a selector consisting only of `NOT TAG('exempt')`
+**The bound tag must be present.** Even a selector consisting only of `NOT has_tag('exempt')`
 can match through this association only if the object has `classification`. If a policy has
 several associations, any matching association selects it.
 
 ## Syntax
 
-The `expression` field must contain one complete expression in the following EBNF grammar.
+Use double quotes for JSON keys and string values, including the entire `expression` value.
+Inside the expression, enclose tag names and values in single quotes. For example, the JSON
+string `"has_tag_value('owner', 'O''Brien')"` tests for the value `O'Brien`. Two consecutive
+single quotes represent one literal single quote.
+
+After JSON decoding, the expression must match the following EBNF grammar. Double quotes in
+the grammar delimit literal tokens and are not part of those tokens.
 
 ```ebnf
 expression  ::= conjunction ("OR" conjunction)*
 conjunction ::= unary ("AND" unary)*
 unary       ::= "NOT" unary | "(" expression ")" | predicate
-predicate   ::= "VALUE" "CONTAINS" string
-              | "TAG" "(" string ")" ("CONTAINS" string)?
+predicate   ::= "has_tag" "(" string ")"
+              | "has_tag_value" "(" string "," string ")"
 string      ::= "'" ([^'] | "''")+ "'"
 ```
 
-Keywords are case-insensitive. Whitespace separates adjacent keywords and is optional
-between other tokens. Tag names and values must be nonblank. Inside a string, two single
-quotes represent one single quote, as in `'O''Brien'`.
+Function names and logical operators are case-insensitive. Whitespace separates adjacent
+words and is optional between other tokens. Tag names and values must be nonblank.
 
 `NOT` binds more tightly than `AND`, which binds more tightly than `OR`. Parentheses override
-this order. For example, `NOT TAG('A') OR TAG('B')` means `(NOT TAG('A')) OR TAG('B')`,
-whereas `NOT (TAG('A') OR TAG('B'))` requires both tags to be absent.
+this order. For example, `NOT has_tag('A') OR has_tag('B')` means
+`(NOT has_tag('A')) OR has_tag('B')`, whereas `NOT (has_tag('A') OR has_tag('B'))` requires both
+tags to be absent.
 
 Reject invalid expressions when creating or updating the association.
 
 ## Predicate semantics
 
+Both functions take the tag name as their first argument, even when testing the bound tag.
+
 | Predicate | True when |
 | --- | --- |
-| `VALUE CONTAINS 'pii'` | The bound tag's effective values include `pii`. |
-| `TAG('domain')` | The object has an effective `domain` assignment, even with no values. |
-| `TAG('domain') CONTAINS 'finance'` | The effective `domain` values include `finance`. |
+| `has_tag_value('classification', 'pii')` | The effective `classification` values include `pii`. |
+| `has_tag('domain')` | The object has an effective `domain` assignment, even with no values. |
+| `has_tag_value('domain', 'finance')` | The effective `domain` values include `finance`. |
 
 Values match exactly and are case-sensitive. To require two values on the bound tag, use
-`VALUE CONTAINS 'pii' AND VALUE CONTAINS 'financial'`.
+`has_tag_value('classification', 'pii') AND has_tag_value('classification', 'financial')`.
 
 ## Missing and empty assignments
 
-Assume the bound tag is present. A missing tag and a tag with no values both fail
-`CONTAINS`. Use a presence check to distinguish them.
+Assume the bound tag is present. `has_tag_value` returns false for both a missing tag and
+a tag with no values. Use `has_tag` to distinguish them. The first column shows the effective
+values as JSON arrays, so their strings use double quotes.
 
-| Effective `domain` | `TAG('domain')` | `NOT (TAG('domain') CONTAINS 'finance')` |
+| Effective `domain` | `has_tag('domain')` | `NOT has_tag_value('domain', 'finance')` |
 | --- | --- | --- |
 | Absent | false | true |
 | `[]` | true | true |

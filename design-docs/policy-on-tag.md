@@ -366,7 +366,7 @@ For a policy bound to `classification`, the proposed
 ```json
 {
   "type": "EXPRESSION",
-  "expression": "VALUE CONTAINS 'pii' AND TAG('data_domain') CONTAINS 'finance'"
+  "expression": "has_tag_value('classification', 'pii') AND has_tag_value('data_domain', 'finance')"
 }
 ```
 
@@ -382,7 +382,7 @@ example:
 policy mask_finance_pii
   policyType: column_mask
   associated tag: classification
-  selector: classification contains "pii" AND data_domain contains "finance"
+  selector: has_tag_value('classification', 'pii') AND has_tag_value('data_domain', 'finance')
   mask behavior: FULL_REDACT
 
 column iceberg.sales.customers.email
