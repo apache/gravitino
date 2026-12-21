@@ -89,6 +89,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
           .put("stream_results", "stream-results")
           .put("location", "location")
           .put("dry_run", "dry-run")
+          .put("prefix_listing", "prefix-listing")
           .build();
 
   @Override

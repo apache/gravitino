@@ -712,9 +712,8 @@ public class TestCatalogWrapperForREST {
                 "client.refresh-credentials-endpoint",
                     "v1/upstream/namespaces/db/tables/tbl/credentials"));
     PlanTableScanResponse upstreamResponse =
-        PlanTableScanResponse.builder()
+        PlanTableScanResponse.builder(ImmutableMap.of(0, PartitionSpec.unpartitioned()))
             .withPlanStatus(PlanStatus.COMPLETED)
-            .withSpecsById(ImmutableMap.of(0, PartitionSpec.unpartitioned()))
             .withCredentials(Collections.singletonList(cred))
             .build();
     String upstreamJson = PlanTableScanResponseParser.toJson(upstreamResponse);
@@ -788,9 +787,8 @@ public class TestCatalogWrapperForREST {
   void testFederatedPlanTableScanNoCredentials() throws Exception {
     TableIdentifier table = TableIdentifier.of(Namespace.of("db"), "tbl");
     PlanTableScanResponse upstreamResponse =
-        PlanTableScanResponse.builder()
+        PlanTableScanResponse.builder(ImmutableMap.of(0, PartitionSpec.unpartitioned()))
             .withPlanStatus(PlanStatus.COMPLETED)
-            .withSpecsById(ImmutableMap.of(0, PartitionSpec.unpartitioned()))
             .build();
     String upstreamJson = PlanTableScanResponseParser.toJson(upstreamResponse);
 

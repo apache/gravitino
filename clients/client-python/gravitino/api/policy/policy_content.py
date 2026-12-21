@@ -831,6 +831,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
     OLDER_THAN_DAYS_KEY: ClassVar[str] = "olderThanDays"
     LOCATION_KEY: ClassVar[str] = "location"
     DRY_RUN_KEY: ClassVar[str] = "dryRun"
+    PREFIX_LISTING_KEY: ClassVar[str] = "prefixListing"
 
     DEFAULT_OLDER_THAN_DAYS: ClassVar[int] = 3
     DEFAULT_DRY_RUN: ClassVar[bool] = False
@@ -850,6 +851,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         older_than_days: int | None = None,
         location: str | None = None,
         dry_run: bool | None = None,
+        prefix_listing: bool | None = None,
         execution_spec: PolicyExecutionSpec | None = None,
     ):
         super().__init__(execution_spec)
@@ -860,6 +862,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         )
         self._location = location
         self._dry_run = dry_run if dry_run is not None else self.DEFAULT_DRY_RUN
+        self._prefix_listing = prefix_listing
 
     def older_than_days(self) -> int:
         return self._older_than_days
@@ -869,6 +872,9 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
 
     def dry_run(self) -> bool:
         return self._dry_run
+
+    def prefix_listing(self) -> bool | None:
+        return self._prefix_listing
 
     def supported_object_types(self) -> set[MetadataObject.Type]:
         return set(self._SUPPORTED_OBJECT_TYPES)
@@ -888,6 +894,8 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         }
         if self._location is not None:
             rules[self.JOB_OPTIONS_PREFIX + self.LOCATION_KEY] = self._location
+        if self._prefix_listing is not None:
+            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = self._prefix_listing
         return rules
 
     @staticmethod
@@ -937,6 +945,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
             and self._older_than_days == other._older_than_days
             and self._location == other._location
             and self._dry_run == other._dry_run
+            and self._prefix_listing == other._prefix_listing
         )
 
     def __hash__(self) -> int:
@@ -946,6 +955,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
                 self._older_than_days,
                 self._location,
                 self._dry_run,
+                self._prefix_listing,
             )
         )
 
