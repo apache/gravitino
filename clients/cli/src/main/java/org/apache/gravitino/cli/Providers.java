@@ -29,24 +29,34 @@ import org.apache.gravitino.Catalog;
 public class Providers {
   /** Represents the Hive provider. */
   public static final String HIVE = "hive";
+
   /** Represents the Hadoop provider. */
   public static final String HADOOP = "hadoop";
+
   /** Represents the Iceberg provider. */
   public static final String ICEBERG = "iceberg";
+
   /** Represents the MySQL provider. */
   public static final String MYSQL = "mysql";
+
   /** Represents the Postgres provider. */
   public static final String POSTGRES = "postgres";
+
   /** Represents the Kafka provider. */
   public static final String KAFKA = "kafka";
+
   /** Represents the Doris provider. */
   public static final String DORIS = "doris";
+
   /** Represents the paimon provider. */
   public static final String PAIMON = "paimon";
+
   /** Represents the Hudi provider. */
   public static final String HUDI = "hudi";
+
   /** Represents the OceanBase provider. */
   public static final String OCEANBASE = "oceanbase";
+
   /** Represents the Model provider. */
   public static final String MODEL = "model";
 

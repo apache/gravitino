@@ -22,12 +22,10 @@ import static org.apache.gravitino.server.web.filter.ParameterUtil.extractMetada
 import static org.apache.gravitino.server.web.filter.ParameterUtil.extractNameIdentifierFromParameters;
 
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableSet;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -54,7 +52,6 @@ import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.NoSuchViewException;
-import org.apache.gravitino.lineage.source.rest.LineageOperations;
 import org.apache.gravitino.listener.api.event.server.AuthorizationDenialFailureEvent;
 import org.apache.gravitino.server.authorization.AuthorizationRequestScope;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
@@ -64,49 +61,11 @@ import org.apache.gravitino.server.authorization.annotations.ExpressionCondition
 import org.apache.gravitino.server.web.Utils;
 import org.apache.gravitino.server.web.filter.authorization.AuthorizationExecutor;
 import org.apache.gravitino.server.web.filter.authorization.AuthorizeExecutorFactory;
-import org.apache.gravitino.server.web.rest.ArticleOperations;
-import org.apache.gravitino.server.web.rest.BulkMetadataObjectTagOperations;
-import org.apache.gravitino.server.web.rest.BulkOperations;
-import org.apache.gravitino.server.web.rest.CatalogOperations;
-import org.apache.gravitino.server.web.rest.DomainMembershipOperations;
-import org.apache.gravitino.server.web.rest.DomainOperations;
 import org.apache.gravitino.server.web.rest.ExceptionHandlers;
-import org.apache.gravitino.server.web.rest.FilesetOperations;
-import org.apache.gravitino.server.web.rest.FunctionOperations;
-import org.apache.gravitino.server.web.rest.GroupOperations;
-import org.apache.gravitino.server.web.rest.JobOperations;
-import org.apache.gravitino.server.web.rest.MetadataObjectCredentialOperations;
-import org.apache.gravitino.server.web.rest.MetadataObjectDomainOperations;
-import org.apache.gravitino.server.web.rest.MetadataObjectPolicyOperations;
-import org.apache.gravitino.server.web.rest.MetadataObjectSecretOperations;
-import org.apache.gravitino.server.web.rest.MetadataObjectSemanticModelOperations;
-import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
-import org.apache.gravitino.server.web.rest.MetadataObjectTermOperations;
-import org.apache.gravitino.server.web.rest.MetalakeOperations;
-import org.apache.gravitino.server.web.rest.ModelOperations;
-import org.apache.gravitino.server.web.rest.OntologyMappingOperations;
-import org.apache.gravitino.server.web.rest.OntologyOperations;
 import org.apache.gravitino.server.web.rest.OperationType;
-import org.apache.gravitino.server.web.rest.OwnerOperations;
-import org.apache.gravitino.server.web.rest.PartitionOperations;
-import org.apache.gravitino.server.web.rest.PermissionOperations;
-import org.apache.gravitino.server.web.rest.PolicyOperations;
-import org.apache.gravitino.server.web.rest.RoleOperations;
-import org.apache.gravitino.server.web.rest.SchemaOperations;
-import org.apache.gravitino.server.web.rest.SecretsProviderOperations;
-import org.apache.gravitino.server.web.rest.SemanticModelMetricOperations;
-import org.apache.gravitino.server.web.rest.SemanticModelOperations;
-import org.apache.gravitino.server.web.rest.StatisticOperations;
-import org.apache.gravitino.server.web.rest.TableOperations;
-import org.apache.gravitino.server.web.rest.TagOperations;
-import org.apache.gravitino.server.web.rest.TermOperations;
-import org.apache.gravitino.server.web.rest.TopicOperations;
-import org.apache.gravitino.server.web.rest.UserOperations;
-import org.apache.gravitino.server.web.rest.ViewOperations;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NameValidationUtils;
 import org.apache.gravitino.utils.PrincipalUtils;
-import org.glassfish.hk2.api.Descriptor;
 import org.glassfish.hk2.api.Filter;
 import org.glassfish.hk2.api.InterceptionService;
 import org.slf4j.Logger;
@@ -121,51 +80,15 @@ public class GravitinoInterceptionService implements InterceptionService {
 
   @Override
   public Filter getDescriptorFilter() {
-    return new ClassListFilter(
-        ImmutableSet.of(
-            MetalakeOperations.class.getName(),
-            CatalogOperations.class.getName(),
-            SchemaOperations.class.getName(),
-            TableOperations.class.getName(),
-            ViewOperations.class.getName(),
-            ModelOperations.class.getName(),
-            FunctionOperations.class.getName(),
-            SemanticModelOperations.class.getName(),
-            OntologyOperations.class.getName(),
-            OntologyMappingOperations.class.getName(),
-            SemanticModelMetricOperations.class.getName(),
-            MetadataObjectSemanticModelOperations.class.getName(),
-            TopicOperations.class.getName(),
-            FilesetOperations.class.getName(),
-            BulkOperations.class.getName(),
-            UserOperations.class.getName(),
-            GroupOperations.class.getName(),
-            PermissionOperations.class.getName(),
-            RoleOperations.class.getName(),
-            OwnerOperations.class.getName(),
-            StatisticOperations.class.getName(),
-            PartitionOperations.class.getName(),
-            MetadataObjectTagOperations.class.getName(),
-            BulkMetadataObjectTagOperations.class.getName(),
-            TagOperations.class.getName(),
-            DomainOperations.class.getName(),
-            TermOperations.class.getName(),
-            MetadataObjectTermOperations.class.getName(),
-            ArticleOperations.class.getName(),
-            DomainMembershipOperations.class.getName(),
-            MetadataObjectDomainOperations.class.getName(),
-            PolicyOperations.class.getName(),
-            MetadataObjectPolicyOperations.class.getName(),
-            JobOperations.class.getName(),
-            MetadataObjectCredentialOperations.class.getName(),
-            MetadataObjectSecretOperations.class.getName(),
-            SecretsProviderOperations.class.getName(),
-            LineageOperations.class.getName()));
+    // HK2 supplies descriptors for plugin resources as well as built-in resources.
+    return descriptor -> StringUtils.endsWith(descriptor.getImplementation(), "Operations");
   }
 
   @Override
   public List<MethodInterceptor> getMethodInterceptors(Method method) {
-    return ImmutableList.of(new MetadataAuthorizationMethodInterceptor());
+    return method.isAnnotationPresent(AuthorizationExpression.class)
+        ? ImmutableList.of(new MetadataAuthorizationMethodInterceptor())
+        : ImmutableList.of();
   }
 
   @Override
@@ -488,18 +411,6 @@ public class GravitinoInterceptionService implements InterceptionService {
                 currentUser, methodName, accessMetadataMessage);
       }
       return Utils.forbidden(contextualMessage, null);
-    }
-  }
-
-  private record ClassListFilter(Set<String> targetClasses) implements Filter {
-    private ClassListFilter(Set<String> targetClasses) {
-      this.targetClasses = new HashSet<>(targetClasses);
-    }
-
-    @Override
-    public boolean matches(Descriptor descriptor) {
-      String implementation = descriptor.getImplementation();
-      return targetClasses.contains(implementation);
     }
   }
 }

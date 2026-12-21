@@ -132,6 +132,10 @@ class StatisticValues:
         """A statistic value that holds a Boolean value."""
 
         def __init__(self, value: bool) -> None:
+            Precondition.check_argument(
+                isinstance(value, bool),
+                "Boolean statistic value must be a boolean",
+            )
             self._value = value
 
         def value(self) -> bool:
@@ -152,6 +156,14 @@ class StatisticValues:
         """A statistic value that holds a Long value."""
 
         def __init__(self, value: int) -> None:
+            Precondition.check_argument(
+                isinstance(value, int) and not isinstance(value, bool),
+                "Long statistic value must be an integer",
+            )
+            Precondition.check_argument(
+                -(2**63) <= value <= 2**63 - 1,
+                "Long statistic value must be within the signed 64-bit range",
+            )
             self._value = value
 
         def value(self) -> int:
@@ -205,6 +217,10 @@ class StatisticValues:
         """A statistic value that holds a String value."""
 
         def __init__(self, value: str) -> None:
+            Precondition.check_argument(
+                isinstance(value, str),
+                "String statistic value must be a string",
+            )
             self._value = value
 
         def value(self) -> str:

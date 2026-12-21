@@ -137,6 +137,7 @@ public class GroupMetaSQLProviderFactory {
       @Param("metalakeName") String metalakeName, @Param("groupName") String groupName) {
     return getProvider().getGroupUpdatedAt(metalakeName, groupName);
   }
+
   /**
    * Returns SQL for a principal and membership snapshot.
    *

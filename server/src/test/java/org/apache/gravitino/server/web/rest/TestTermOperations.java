@@ -683,7 +683,8 @@ public class TestTermOperations extends BaseOperationsTest {
                 .readValue(
                     """
         {"name":"Old","status":"DEPRECATED"}
-        """, TermDTO.class));
+        """,
+                    TermDTO.class));
     try (Response response = target(BASE + "/Old").request().get()) {
       assertEquals(200, response.getStatus());
       assertFalse(
