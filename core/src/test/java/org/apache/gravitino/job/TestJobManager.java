@@ -1840,6 +1840,23 @@ public class TestJobManager {
   }
 
   @Test
+  public void testDeleteJobTemplateDoesNotRetryCancellation() throws IOException {
+    JobEntity cancellingJob = newJobEntity("shell_job", JobHandle.Status.CANCELLING);
+    doReturn(Collections.singletonList(cancellingJob))
+        .when(jobManager)
+        .listJobs(metalake, Optional.of("shell_job"));
+    when(jobExecutor.getJobExecutionInfo(cancellingJob.jobExecutionId()))
+        .thenReturn(JobExecutionInfo.of(JobHandle.Status.STARTED));
+
+    // Only the status pull retries a cancellation, a refresh leaves the job as recorded.
+    Assertions.assertThrows(
+        InUseException.class, () -> jobManager.deleteJobTemplate(metalake, "shell_job"));
+    verify(jobExecutor, never()).cancelJob(any());
+    verify(entityStore, never()).update(any(), any(), any(), any());
+    verify(entityStore, never()).delete(any(), eq(Entity.EntityType.JOB_TEMPLATE));
+  }
+
+  @Test
   public void testDeleteJobTemplateKeepsJobsThatCannotBeRefreshedInUse() throws IOException {
     JobEntity notOwnedJob = newJobEntity("shell_job", JobHandle.Status.STARTED);
     JobEntity unreachableJob = newJobEntity("shell_job", JobHandle.Status.STARTED);
