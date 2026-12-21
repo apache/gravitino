@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.catalog.oceanbase.converter;
 
+import java.util.Locale;
 import java.util.Optional;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
 import org.apache.gravitino.rel.types.Type;
@@ -41,11 +42,12 @@ public class OceanBaseTypeConverter extends JdbcTypeConverter {
   static final String NUMERIC = "numeric";
   static final String CHAR = "char";
   static final String BINARY = "binary";
+  private static final String LONGBLOB = "longblob";
   static final String DATETIME = "datetime";
 
   @Override
   public Type toGravitino(JdbcTypeBean typeBean) {
-    switch (typeBean.getTypeName().toLowerCase()) {
+    switch (typeBean.getTypeName().toLowerCase(Locale.ROOT)) {
       case TINYINT:
         return Types.ByteType.get();
       case TINYINT_UNSIGNED:
@@ -84,13 +86,22 @@ public class OceanBaseTypeConverter extends JdbcTypeConverter {
       case NUMERIC:
       case DECIMAL:
         return decimalOrExternal(DECIMAL, typeBean.getColumnSize(), typeBean.getScale());
+      // Existing zero-length columns must survive ALTER even though new definitions reject zero.
       case VARCHAR:
-        return Types.VarCharType.of(typeBean.getColumnSize());
+        return typeBean.getColumnSize() == 0
+            ? Types.ExternalType.of("varchar(0)")
+            : Types.VarCharType.of(typeBean.getColumnSize());
       case CHAR:
-        return Types.FixedCharType.of(typeBean.getColumnSize());
+        return typeBean.getColumnSize() == 0
+            ? Types.ExternalType.of("char(0)")
+            : Types.FixedCharType.of(typeBean.getColumnSize());
       case TEXT:
         return Types.StringType.get();
       case BINARY:
+        // ALTER statements rebuild column definitions. Keep native fixed widths intact.
+        Integer width = typeBean.getColumnSize();
+        return Types.ExternalType.of(width == null || width < 0 ? BINARY : "binary(" + width + ")");
+      case LONGBLOB:
         return Types.BinaryType.get();
       default:
         return Types.ExternalType.of(typeBean.getTypeName());
@@ -127,8 +138,6 @@ public class OceanBaseTypeConverter extends JdbcTypeConverter {
       return type.simpleString();
     } else if (type instanceof Types.DoubleType) {
       return type.simpleString();
-    } else if (type instanceof Types.BooleanType) {
-      return type.simpleString();
     } else if (type instanceof Types.StringType) {
       return TEXT;
     } else if (type instanceof Types.DateType) {
@@ -144,11 +153,11 @@ public class OceanBaseTypeConverter extends JdbcTypeConverter {
     } else if (type instanceof Types.DecimalType) {
       return type.simpleString();
     } else if (type instanceof Types.VarCharType) {
-      return type.simpleString();
+      return characterType(VARCHAR, ((Types.VarCharType) type).length(), 65535);
     } else if (type instanceof Types.FixedCharType) {
-      return type.simpleString();
+      return characterType(CHAR, ((Types.FixedCharType) type).length(), 255);
     } else if (type instanceof Types.BinaryType) {
-      return type.simpleString();
+      return LONGBLOB;
     } else if (type instanceof Types.ExternalType) {
       return ((Types.ExternalType) type).catalogString();
     }

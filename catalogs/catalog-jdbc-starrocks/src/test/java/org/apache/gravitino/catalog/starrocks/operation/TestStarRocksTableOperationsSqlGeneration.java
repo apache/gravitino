@@ -354,6 +354,36 @@ public class TestStarRocksTableOperationsSqlGeneration {
   }
 
   @Test
+  void testTimestampDeclarations() {
+    TestableStarRocksTableOperations ops = new TestableStarRocksTableOperations();
+    for (Types.TimestampType type :
+        List.of(
+            Types.TimestampType.withTimeZone(),
+            Types.TimestampType.withTimeZone(3),
+            Types.TimestampType.withoutTimeZone(3),
+            Types.TimestampType.withoutTimeZone(6))) {
+      JdbcColumn column = JdbcColumn.builder().withName("ts").withType(type).build();
+      IllegalArgumentException failure =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  ops.createTableSql(
+                      "test_table",
+                      new JdbcColumn[] {column},
+                      Distributions.hash(1, NamedReference.field("ts"))));
+      Assertions.assertTrue(failure.getMessage().contains(type.simpleString()));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> ops.alterTableSql("test_table", TableChange.addColumn(new String[] {"ts"}, type)));
+    }
+    String sql =
+        ops.alterTableSql(
+            "test_table",
+            TableChange.addColumn(new String[] {"ts"}, Types.TimestampType.withoutTimeZone(0)));
+    Assertions.assertTrue(sql.contains("ADD COLUMN `ts` datetime "), sql);
+  }
+
+  @Test
   public void testAddColumnWithNotNullAndDefaultValue() {
     TestableStarRocksTableOperations ops = new TestableStarRocksTableOperations();
 
