@@ -35,6 +35,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -48,6 +49,7 @@ import org.apache.gravitino.Audit;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.Version;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.client.GravitinoClient;
 import org.apache.gravitino.connector.BaseCatalog;
@@ -56,9 +58,11 @@ import org.apache.gravitino.credential.CredentialOperationDispatcher;
 import org.apache.gravitino.credential.DlfSecretKeyCredential;
 import org.apache.gravitino.credential.S3TokenCredential;
 import org.apache.gravitino.credential.SupportsCredentials;
+import org.apache.gravitino.dto.responses.VersionResponse;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.RESTException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.paimon.service.provider.PaimonConfigProvider.CatalogConfig;
 import org.apache.gravitino.secret.SupportsSecrets;
 import org.apache.gravitino.utils.ThrowableFunction;
@@ -79,13 +83,13 @@ public class TestDynamicPaimonConfigProvider {
         "/",
         exchange -> {
           boolean version = exchange.getRequestURI().getPath().equals("/api/version");
-          String body =
+          byte[] bytes =
               version
-                  ? "{\"code\":0,\"version\":{\"version\":\"2.0.0-SNAPSHOT\",\"compileDate\":\"test\",\"gitCommit\":\"test\"}}"
-                  : "{\"code\":"
-                      + (status == 503 ? 1013 : 1002)
-                      + ",\"type\":\"RuntimeException\",\"message\":\"private-upstream-detail\"}";
-          byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                  ? versionResponse()
+                  : ("{\"code\":"
+                          + (status == 503 ? 1013 : 1002)
+                          + ",\"type\":\"RuntimeException\",\"message\":\"private-upstream-detail\"}")
+                      .getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().set("Content-Type", "application/json");
           exchange.sendResponseHeaders(version ? 200 : status, bytes.length);
           try (OutputStream output = exchange.getResponseBody()) {
@@ -311,9 +315,7 @@ public class TestDynamicPaimonConfigProvider {
             exchange.sendResponseHeaders(200, body.length);
           } else if (exchange.getRequestURI().getPath().equals("/api/version")) {
             authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
-            body =
-                "{\"code\":0,\"version\":{\"version\":\"2.0.0-SNAPSHOT\",\"compileDate\":\"test\",\"gitCommit\":\"test\"}}"
-                    .getBytes(StandardCharsets.UTF_8);
+            body = versionResponse();
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
           } else {
@@ -365,7 +367,7 @@ public class TestDynamicPaimonConfigProvider {
                   "gravitino-oauth2.scope",
                   "catalog"),
               "ml")) {
-        client.serverVersion();
+        assertEquals(Version.getCurrentVersion().version, client.serverVersion().version());
       }
       assertNotNull(authorization.get());
       String expected =
@@ -387,5 +389,10 @@ public class TestDynamicPaimonConfigProvider {
     provider.close();
     assertThrows(IllegalStateException.class, () -> provider.getCatalogConfig("sales"));
     assertThrows(IllegalStateException.class, () -> provider.catalogNames());
+  }
+
+  private static byte[] versionResponse() throws IOException {
+    return JsonUtils.objectMapper()
+        .writeValueAsBytes(new VersionResponse(Version.getCurrentVersionDTO()));
   }
 }
