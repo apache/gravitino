@@ -176,6 +176,24 @@ public class TestPaimonCatalogOps {
   }
 
   @Test
+  void testFilesystemViewFailureNamesBackend() {
+    ViewImpl view =
+        new ViewImpl(
+            Identifier.create(DATABASE, VIEW),
+            List.of(new DataField(0, "col_1", DataTypes.INT())),
+            "SELECT col_1 FROM " + TABLE,
+            ImmutableMap.of(),
+            "comment",
+            Maps.newHashMap());
+    UnsupportedOperationException error =
+        Assertions.assertThrows(
+            UnsupportedOperationException.class,
+            () -> paimonCatalogOps.createView(VIEW_IDENTIFIER.toString(), view));
+    Assertions.assertTrue(error.getMessage().contains("filesystem"));
+    Assertions.assertTrue(error.getMessage().contains(VIEW));
+  }
+
+  @Test
   void testCreateLoadAlterRenameAndDropViewOperations() throws Exception {
     paimonCatalogOps.setCatalog(
         PaimonViewTestCatalogHelper.createViewSupportedCatalog(paimonCatalogOps.catalog()));

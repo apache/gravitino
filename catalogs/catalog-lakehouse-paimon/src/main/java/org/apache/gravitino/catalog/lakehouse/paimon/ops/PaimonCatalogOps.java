@@ -24,6 +24,7 @@ import static org.apache.gravitino.catalog.lakehouse.paimon.utils.TableOpsUtils.
 import com.google.common.base.Preconditions;
 import java.util.List;
 import java.util.Map;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonConfig;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.paimon.catalog.Catalog;
@@ -48,9 +49,11 @@ import org.apache.paimon.view.ViewChange;
 public class PaimonCatalogOps implements AutoCloseable {
 
   private final PaimonBackendCatalogWrapper paimonBackendCatalogWrapper;
+  private final String backend;
   protected Catalog catalog;
 
   public PaimonCatalogOps(PaimonConfig paimonConfig) {
+    backend = paimonConfig.get(PaimonConfig.CATALOG_BACKEND);
     paimonBackendCatalogWrapper = loadCatalogBackend(paimonConfig);
     Preconditions.checkArgument(
         paimonBackendCatalogWrapper.getCatalog() != null,
@@ -120,7 +123,16 @@ public class PaimonCatalogOps implements AutoCloseable {
 
   public void createView(String viewName, View view)
       throws ViewAlreadyExistException, DatabaseNotExistException {
-    catalog.createView(viewIdentifier(viewName), view, false);
+    try {
+      catalog.createView(viewIdentifier(viewName), view, false);
+    } catch (UnsupportedOperationException e) {
+      if (StringUtils.isNotBlank(e.getMessage())) {
+        throw e;
+      }
+      throw new UnsupportedOperationException(
+          String.format("Paimon backend '%s' does not support creating view %s", backend, viewName),
+          e);
+    }
   }
 
   public void alterView(String viewName, List<ViewChange> changes) throws ViewNotExistException {
