@@ -422,7 +422,11 @@ public class TestIcebergTableOperations extends IcebergNamespaceTestBase {
     dummyEventListener.clearEvent();
 
     String tablePath =
-        IcebergRestTestUtil.NAMESPACE_PATH + "/" + RESTUtil.encodeNamespace(namespace) + "/tables";
+        IcebergRestTestUtil.NAMESPACE_PATH
+            + "/"
+            + RESTUtil.encodeNamespace(
+                namespace, IcebergRESTUtils.NAMESPACE_SEPARATOR_URLENCODED_UTF_8)
+            + "/tables";
     // pageSize alone must not truncate the list.
     try (Response response =
         getIcebergClientBuilder(tablePath, Optional.of(ImmutableMap.of("pageSize", "2"))).get()) {
