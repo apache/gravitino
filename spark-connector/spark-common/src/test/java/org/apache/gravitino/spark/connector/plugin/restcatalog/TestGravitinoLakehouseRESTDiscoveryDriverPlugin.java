@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -44,11 +45,17 @@ import org.apache.gravitino.spark.connector.plugin.GravitinoSparkPlugin;
 import org.apache.gravitino.spark.connector.plugin.restcatalog.lance.LanceRESTCatalogProvider;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.spark.SparkConf;
 import org.apache.spark.SparkContext;
 import org.apache.spark.sql.internal.StaticSQLConf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import scala.Tuple2;
 
 public class TestGravitinoLakehouseRESTDiscoveryDriverPlugin {
 
@@ -83,6 +90,177 @@ public class TestGravitinoLakehouseRESTDiscoveryDriverPlugin {
     driver().initialize(sparkConf, providerClasses("fake", FailingProvider.class));
 
     assertFalse(sparkConf.contains(StaticSQLConf.SPARK_SESSION_EXTENSIONS().key()));
+  }
+
+  @Test
+  void testExplicitAuthenticationWithoutDiscoveryOrGravitinoPlugin() {
+    for (String impl : Arrays.asList("impl", "IMPL", "ImPl")) {
+      SparkConf conf = explicitConf("lance", impl);
+      conf.set(CATALOG_PREFIX + "lance.extra", "unchanged");
+      SparkContext sc = mock(SparkContext.class);
+      when(sc.conf()).thenReturn(conf);
+      when(sc.sparkUser()).thenReturn("alice");
+      driver().init(sc, null);
+      assertEquals(
+          "Basic YWxpY2U6dW51c2Vk", conf.get(CATALOG_PREFIX + "lance.headers.Authorization"));
+      assertEquals("unchanged", conf.get(CATALOG_PREFIX + "lance.extra"));
+      assertEquals("rest", conf.get(CATALOG_PREFIX + "lance." + impl));
+      assertFalse(conf.contains(StaticSQLConf.SPARK_SESSION_EXTENSIONS().key()));
+    }
+  }
+
+  @Test
+  void testExplicitAuthenticationIsOptInAndPreservesOtherAuthenticationModes() {
+    SparkConf conf = explicitConf("lance", "impl");
+    String key = CATALOG_PREFIX + "lance";
+    conf.remove(key + ".gravitino.lance.useSparkUser");
+    driver().initialize(conf, providerClasses("lance", FailingProvider.class), "alice");
+    assertFalse(conf.contains(key + ".headers.Authorization"));
+    conf.set(key + ".gravitino.lance.useSparkUser", "false");
+    driver().initialize(conf, providerClasses("lance", FailingProvider.class), "alice");
+    assertFalse(conf.contains(key + ".headers.Authorization"));
+    conf.set(key + ".gravitino.lance.useSparkUser", "true");
+    conf.set(GravitinoSparkConfig.GRAVITINO_AUTH_TYPE, "kerberos");
+    driver().initialize(conf, providerClasses("lance", FailingProvider.class), "alice");
+    assertFalse(conf.contains(key + ".headers.Authorization"));
+  }
+
+  @Test
+  void testExplicitHeaderPrecedenceAndCatalogMatching() {
+    String key = CATALOG_PREFIX + "lance";
+    SparkConf conf = explicitConf("lance", "impl");
+    conf.set(key + ".headers.authorization", "Bearer explicit");
+    conf.set(key + ".HEADERS.X-Region", "west");
+    driver().initialize(conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "a:b");
+    assertEquals("Bearer explicit", conf.get(key + ".headers.authorization"));
+    assertEquals("west", conf.get(key + ".HEADERS.X-Region"));
+    assertFalse(conf.contains(key + ".headers.Authorization"));
+    assertFalse(conf.contains(key + ".headers.x-region"));
+    for (String impl : Arrays.asList("dir", "rest")) {
+      SparkConf unmatched = explicitConf("lance", "impl").set(key + ".impl", impl);
+      if ("rest".equals(impl)) {
+        unmatched.set(key, "example.OtherCatalog");
+      }
+      driver()
+          .initialize(
+              unmatched, providerClasses("lance", ExplicitOnlyLanceProvider.class), "alice");
+      assertFalse(unmatched.contains(key + ".headers.Authorization"));
+    }
+  }
+
+  @Test
+  void testExplicitCatalogOptionsAreGroupedWithoutMixingCatalogNames() {
+    SparkConf conf = new SparkConf(false).set("spark.plugins", DISCOVERY_PLUGIN);
+    List<String> names = Arrays.asList("sales", "sales.eu", "sales_eu", "other");
+    for (String name : names) {
+      SparkConf catalog = explicitConf(name, "impl");
+      for (Tuple2<String, String> option : catalog.getAllWithPrefix(CATALOG_PREFIX)) {
+        conf.set(CATALOG_PREFIX + option._1(), option._2());
+      }
+      if ("sales_eu".equals(name)) {
+        conf.set(CATALOG_PREFIX + name + ".headers.Authorization", "Bearer explicit");
+      }
+    }
+    driver().initialize(conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "alice");
+    for (String name : names) {
+      assertEquals(
+          "sales_eu".equals(name) ? "Bearer explicit" : "Basic YWxpY2U6dW51c2Vk",
+          conf.get(CATALOG_PREFIX + name + ".headers.Authorization"));
+    }
+  }
+
+  @Test
+  void testExplicitAuthenticationFailuresAreIsolatedPerCatalog() {
+    for (String failure : Arrays.asList("headers", "boolean", "user")) {
+      for (boolean failFast : Arrays.asList(false, true)) {
+        SparkConf conf = explicitConf("bad", "impl");
+        String bad = CATALOG_PREFIX + "bad";
+        if ("headers".equals(failure)) {
+          conf.set(bad + ".headers.X-Region", "east");
+          conf.set(bad + ".headers.x-region", "west");
+        } else if ("boolean".equals(failure)) {
+          conf.set(bad + ".gravitino.lance.useSparkUser", "invalid");
+        }
+        conf.set(GravitinoSparkConfig.GRAVITINO_FAIL_FAST, String.valueOf(failFast));
+        SparkConf good = explicitConf("good", "impl");
+        for (Tuple2<String, String> entry : good.getAllWithPrefix(CATALOG_PREFIX)) {
+          conf.set(CATALOG_PREFIX + entry._1(), entry._2());
+        }
+        // An explicit header lets this catalog succeed even when Spark's user is invalid.
+        conf.set(CATALOG_PREFIX + "good.headers.authorization", "Bearer good");
+        String user = "user".equals(failure) ? "a:b" : "alice";
+        if (failFast) {
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  driver()
+                      .initialize(
+                          conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), user));
+        } else {
+          // Discovery of another provider must continue after the bad explicit catalog.
+          conf.set(URI_CONFIG, "http://localhost:1");
+          Map<String, String> providers =
+              ImmutableMap.of(
+                  "lance",
+                  ExplicitOnlyLanceProvider.class.getName(),
+                  "fake",
+                  FakeProvider.class.getName());
+          driver().initialize(conf, providers, user);
+          assertEquals("Bearer good", conf.get(CATALOG_PREFIX + "good.headers.authorization"));
+          assertFalse(conf.contains(CATALOG_PREFIX + "good.headers.Authorization"));
+          assertEquals(String.class.getName(), conf.get(CATALOG_PREFIX + "catalog_a"));
+        }
+        assertFalse(conf.contains(bad + ".headers.Authorization"));
+        if ("headers".equals(failure)) {
+          assertEquals("east", conf.get(bad + ".headers.X-Region"));
+          assertEquals("west", conf.get(bad + ".headers.x-region"));
+        }
+      }
+    }
+  }
+
+  @Test
+  void testExplicitAuthenticationDoesNotWarnAboutOmittedDiscoveryUri() {
+    SparkConf conf = explicitConf("lance", "impl");
+    List<String> warnings =
+        warningsDuring(
+            () ->
+                driver()
+                    .initialize(
+                        conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "alice"));
+    assertTrue(warnings.isEmpty(), warnings.toString());
+    assertEquals(
+        "Basic YWxpY2U6dW51c2Vk", conf.get(CATALOG_PREFIX + "lance.headers.Authorization"));
+  }
+
+  @Test
+  void testExplicitAuthenticationStillWarnsAboutMisspelledDiscoveryUri() {
+    SparkConf conf =
+        explicitConf("lance", "impl")
+            .set("spark.sql.gravitino.lanceRest.uri", "http://localhost:1/lance");
+    List<String> warnings =
+        warningsDuring(
+            () ->
+                driver()
+                    .initialize(
+                        conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "alice"));
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).contains("spark.sql.gravitino.lanceRest.uri"));
+    assertEquals(
+        "Basic YWxpY2U6dW51c2Vk", conf.get(CATALOG_PREFIX + "lance.headers.Authorization"));
+  }
+
+  @Test
+  void testUnmatchedExplicitCatalogStillWarnsAboutMissingDiscoveryUri() {
+    SparkConf conf = explicitConf("lance", "impl").set(CATALOG_PREFIX + "lance.impl", "dir");
+    List<String> warnings =
+        warningsDuring(
+            () ->
+                driver()
+                    .initialize(
+                        conf, providerClasses("lance", ExplicitOnlyLanceProvider.class), "alice"));
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).contains("no lakehouse REST catalog is discovered"));
   }
 
   @Test
@@ -689,6 +867,54 @@ public class TestGravitinoLakehouseRESTDiscoveryDriverPlugin {
     return new GravitinoLakehouseRESTDiscoveryDriverPlugin();
   }
 
+  private static List<String> warningsDuring(Runnable action) {
+    LoggerContext context =
+        (LoggerContext)
+            LogManager.getContext(
+                GravitinoLakehouseRESTDiscoveryDriverPlugin.class.getClassLoader(), false);
+    CapturingAppender appender = new CapturingAppender();
+    appender.start();
+    context
+        .getLogger(GravitinoLakehouseRESTDiscoveryDriverPlugin.class.getName())
+        .addAppender(appender);
+    try {
+      action.run();
+    } finally {
+      context
+          .getLogger(GravitinoLakehouseRESTDiscoveryDriverPlugin.class.getName())
+          .removeAppender(appender);
+      appender.stop();
+    }
+    return new ArrayList<>(appender.warnings);
+  }
+
+  private static final class CapturingAppender extends AbstractAppender {
+
+    private final List<String> warnings = Collections.synchronizedList(new ArrayList<>());
+
+    private CapturingAppender() {
+      super("discovery-warnings", null, null, true, null);
+    }
+
+    @Override
+    public void append(LogEvent event) {
+      if (Level.WARN.equals(event.getLevel())) {
+        warnings.add(event.getMessage().getFormattedMessage());
+      }
+    }
+  }
+
+  private static SparkConf explicitConf(String name, String implKey) {
+    String key = CATALOG_PREFIX + name;
+    return new SparkConf(false)
+        .set("spark.plugins", DISCOVERY_PLUGIN)
+        .set(key, "org.lance.spark.LanceNamespaceSparkCatalog")
+        .set(key + "." + implKey, "rest")
+        .set(key + ".uri", "http://127.0.0.1:1/lance")
+        .set(key + ".parent", "sales")
+        .set(key + ".gravitino.lance.useSparkUser", "true");
+  }
+
   private static void initialize(SparkConf sparkConf) {
     driver().initialize(sparkConf, providerClasses("fake", FakeProvider.class));
   }
@@ -735,6 +961,22 @@ public class TestGravitinoLakehouseRESTDiscoveryDriverPlugin {
     @Override
     public String[] sparkExtensions() {
       return new String[] {Runnable.class.getName()};
+    }
+  }
+
+  static class ExplicitOnlyLanceProvider extends LanceRESTCatalogProvider {
+
+    /** Creates a provider that must never perform discovery or inspect the Lance runtime. */
+    public ExplicitOnlyLanceProvider() {}
+
+    @Override
+    public List<String> listCatalogs(String uri, Map<String, String> properties) {
+      throw new AssertionError("Explicit authentication must not perform discovery");
+    }
+
+    @Override
+    public String[] sparkExtensions() {
+      throw new AssertionError("Explicit authentication must not inspect runtime extensions");
     }
   }
 

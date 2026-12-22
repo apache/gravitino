@@ -75,6 +75,7 @@ import org.apache.gravitino.glossary.GlossaryOperations.RelationDirection;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.GlossaryTermViews;
 import org.apache.gravitino.glossary.TermBinding;
+import org.apache.gravitino.glossary.TermChange;
 import org.apache.gravitino.glossary.TermPublication;
 import org.apache.gravitino.glossary.TermSpec;
 import org.apache.gravitino.json.JsonUtils;
@@ -98,6 +99,8 @@ public class TestTermOperations extends BaseOperationsTest {
 
   private static final String BASE = "/metalakes/test/terms";
   private static final String TABLE_TERMS = "/metalakes/test/objects/table/dw.sales.table/terms";
+  private static final String MODEL_TERMS =
+      "/metalakes/test/objects/semantic_model/dw.sales.model/terms";
   private static final String METRIC_TERMS =
       "/metalakes/test/objects/semantic_model/dw.sales.model/metrics/revenue%20net/terms";
   private static final String ACCEPT_V1 = "application/vnd.gravitino.v1+json";
@@ -357,13 +360,15 @@ public class TestTermOperations extends BaseOperationsTest {
   @Test
   void testCreateAndFilter() throws Exception {
     TermDTO term = JsonUtils.objectMapper().readValue("{\"name\":\"Term\"}", TermDTO.class);
-    when(dispatcher.createTerm("test", TermSpec.builder("Term").build())).thenReturn(term);
+    when(dispatcher.createTerm("test", TermSpec.builder("Term").withContains("Part").build()))
+        .thenReturn(term);
     when(dispatcher.listTerms(
             "test", "Sales", "erm", GlossaryTerm.Status.APPROVED, List.of(), false))
         .thenReturn(new TermDTO[] {term});
     when(dispatcher.listTermNames("test", "Sales", "erm", GlossaryTerm.Status.APPROVED, List.of()))
         .thenReturn(new String[] {"Term"});
-    try (Response r = target(BASE).request().post(Entity.json("{\"name\":\"Term\"}"))) {
+    try (Response r =
+        target(BASE).request().post(Entity.json("{\"name\":\"Term\",\"contains\":[\"Part\"]}"))) {
       assertEquals(200, r.getStatus());
       assertTrue(MediaType.APPLICATION_JSON_TYPE.isCompatible(r.getMediaType()));
       assertEquals("Term", r.readEntity(TermResponse.class).getTerm().getName());
@@ -642,6 +647,55 @@ public class TestTermOperations extends BaseOperationsTest {
   }
 
   @Test
+  void testDeprecateWithReplacementOverHttp() throws Exception {
+    TermDTO term =
+        JsonUtils.objectMapper()
+            .readValue(
+                """
+        {"name":"Old","status":"DEPRECATED","replacedBy":"Next"}
+        """,
+                TermDTO.class);
+    when(dispatcher.alterTerm(
+            "test",
+            "Old",
+            "token",
+            new TermChange[] {
+              TermChange.setStatus(GlossaryTerm.Status.DEPRECATED),
+              TermChange.setReplacement("Next")
+            }))
+        .thenReturn(term);
+    try (Response response =
+        target(BASE + "/Old")
+            .request()
+            .put(
+                Entity.json(
+                    """
+        {"expectedRevision":"token","updates":[{"@type":"setStatus","status":"DEPRECATED"},
+        {"@type":"setReplacement","replacement":"Next"}]}
+        """))) {
+      assertEquals(200, response.getStatus());
+      assertEquals("Next", response.readEntity(TermResponse.class).getTerm().getReplacedBy());
+    }
+
+    when(dispatcher.getTerm("test", "Old", null))
+        .thenReturn(
+            JsonUtils.objectMapper()
+                .readValue(
+                    """
+        {"name":"Old","status":"DEPRECATED"}
+        """,
+                    TermDTO.class));
+    try (Response response = target(BASE + "/Old").request().get()) {
+      assertEquals(200, response.getStatus());
+      assertFalse(
+          JsonUtils.objectMapper()
+              .readTree(response.readEntity(String.class))
+              .get("term")
+              .has("replacedBy"));
+    }
+  }
+
+  @Test
   void testDirectTermRelationsOverHttp() throws Exception {
     TermDTO term =
         JsonUtils.objectMapper()
@@ -749,8 +803,21 @@ public class TestTermOperations extends BaseOperationsTest {
     ObjectTermsResponse detail =
         new ObjectTermsResponse(
             new TermDTO[] {term}, List.of(new ObjectTermsResponse.Child("amount", List.of(term))));
+    when(dispatcher.listTargetTermNames("test", model, null, null)).thenReturn(names);
+    when(dispatcher.associateTerms("test", model, null, names, null)).thenReturn(names);
     when(dispatcher.listTargetTermNames("test", table, null, null)).thenReturn(names);
     when(dispatcher.listTargetTermNames("test", model, "revenue net", null)).thenReturn(names);
+    MetadataObject view = MetadataObjects.parse("dw.sales.v", MetadataObject.Type.VIEW);
+    when(dispatcher.listTargetTermsWithChildren("test", view, null)).thenReturn(detail);
+    try (Response r =
+        target("/metalakes/test/objects/view/dw.sales.v/terms")
+            .queryParam("children", true)
+            .request()
+            .get()) {
+      assertEquals(200, r.getStatus());
+      assertEquals(
+          "amount", r.readEntity(ObjectTermsResponse.class).getChildren().get(0).getName());
+    }
     when(dispatcher.listTargetTermsWithChildren("test", table, GlossaryTerm.Status.APPROVED))
         .thenReturn(detail);
     when(dispatcher.listDirectTargetTerms("test", model, "revenue net", null))
@@ -772,7 +839,7 @@ public class TestTermOperations extends BaseOperationsTest {
       assertEquals("Revenue", direct.getTerms()[0].getName());
       assertTrue(direct.getChildren().isEmpty());
     }
-    for (String path : List.of(TABLE_TERMS, METRIC_TERMS)) {
+    for (String path : List.of(TABLE_TERMS, MODEL_TERMS, METRIC_TERMS)) {
       for (String accept : List.of(MediaType.APPLICATION_JSON, ACCEPT_V1, NORMALIZED_JSON_ACCEPT)) {
         MediaType expected =
             accept.equals(ACCEPT_V1)
@@ -807,6 +874,108 @@ public class TestTermOperations extends BaseOperationsTest {
       assertEquals(200, r.getStatus());
       assertEquals("Revenue", r.readEntity(TermListResponse.class).getTerms()[0].getName());
     }
+  }
+
+  @Test
+  void testMissingTableColumnWriteReturnsNotFound() {
+    MetadataObject column = MetadataObjects.parse("dw.sales.v.label", MetadataObject.Type.COLUMN);
+    when(dispatcher.associateTerms(
+            "test", column, null, new String[] {"Added"}, new String[] {"Removed"}))
+        .thenThrow(new NoSuchMetadataObjectException("missing table column"));
+    try (Response response =
+        target("/metalakes/test/objects/column/dw.sales.v.label/terms")
+            .request()
+            .post(Entity.json("{\"termsToAdd\":[\"Added\"],\"termsToRemove\":[\"Removed\"]}"))) {
+      assertError(response, 404, "NoSuchMetadataObjectException");
+    }
+  }
+
+  @Test
+  void testDottedViewColumnTerms() throws Exception {
+    MetadataObject view = MetadataObjects.parse("dw.sales.v", MetadataObject.Type.VIEW);
+    String path = "/metalakes/test/objects/view/dw.sales.v/column-terms";
+    String[] terms = {"Revenue"};
+    when(dispatcher.associateTerms("test", view, "net.usd", terms, null)).thenReturn(terms);
+    when(dispatcher.listTargetTermNames("test", view, "net.usd", null)).thenReturn(terms);
+    when(dispatcher.associateTerms("test", view, "net.usd", null, terms)).thenReturn(new String[0]);
+    try (Response added =
+        target(path)
+            .queryParam("viewColumn", "net.usd")
+            .request()
+            .post(Entity.json("{\"termsToAdd\":[\"Revenue\"]}"))) {
+      assertEquals(200, added.getStatus());
+      assertArrayEquals(terms, added.readEntity(NameListResponse.class).getNames());
+    }
+    try (Response read = target(path).queryParam("viewColumn", "net.usd").request().get()) {
+      assertEquals(200, read.getStatus());
+      assertArrayEquals(terms, read.readEntity(NameListResponse.class).getNames());
+    }
+    when(dispatcher.listTermBindings("test", "Revenue", null, Set.of(), null))
+        .thenReturn(List.of(TermBinding.implementedByViewColumn(view, "net.usd")));
+    try (Response lookup = target(BASE + "/Revenue/objects").request().get()) {
+      assertEquals(200, lookup.getStatus());
+      JsonNode binding =
+          JsonUtils.objectMapper().readTree(lookup.readEntity(String.class)).at("/bindings/0");
+      assertEquals("view", binding.at("/object/type").textValue());
+      assertEquals("dw.sales.v", binding.at("/object/fullName").textValue());
+      assertEquals("net.usd", binding.get("viewColumn").textValue());
+    }
+    try (Response removed =
+        target(path)
+            .queryParam("viewColumn", "net.usd")
+            .request()
+            .post(Entity.json("{\"termsToRemove\":[\"Revenue\"]}"))) {
+      assertEquals(200, removed.getStatus());
+      assertArrayEquals(new String[0], removed.readEntity(NameListResponse.class).getNames());
+    }
+  }
+
+  @Test
+  void testViewOutputPreservesPathCharacters() {
+    MetadataObject view = MetadataObjects.parse("dw.sales.v", MetadataObject.Type.VIEW);
+    for (String name : List.of("..", "net/usd", "net.usd ")) {
+      when(dispatcher.listTargetTermNames("test", view, name, null))
+          .thenReturn(new String[] {name});
+      try (Response r =
+          target("/metalakes/test/objects/view/dw.sales.v/column-terms")
+              .queryParam("viewColumn", name)
+              .request()
+              .get()) {
+        assertEquals(200, r.getStatus());
+        assertArrayEquals(new String[] {name}, r.readEntity(NameListResponse.class).getNames());
+      }
+    }
+  }
+
+  @Test
+  void testViewOutputRequiresViewParentAndNoExpansion() {
+    String path = "/metalakes/test/objects/view/dw.sales.v/column-terms";
+    for (String invalid :
+        List.of(
+            path.replace("/view/", "/table/"),
+            path.replace("column-terms", "metrics/net.usd/terms"))) {
+      try (Response r = target(invalid).queryParam("viewColumn", "net.usd").request().get()) {
+        assertEquals(400, r.getStatus());
+      }
+    }
+    try (Response r =
+        target(path)
+            .queryParam("viewColumn", "net.usd")
+            .queryParam("children", true)
+            .request()
+            .get()) {
+      assertEquals(400, r.getStatus());
+    }
+    for (var request :
+        List.of(
+            target(path),
+            target(path).queryParam("viewColumn", " "),
+            target(path).queryParam("viewColumn", "label", "id"))) {
+      try (Response r = request.request().post(Entity.json("{\"termsToAdd\":[\"Revenue\"]}"))) {
+        assertEquals(400, r.getStatus());
+      }
+    }
+    verifyNoInteractions(dispatcher);
   }
 
   @Test
@@ -920,7 +1089,7 @@ public class TestTermOperations extends BaseOperationsTest {
     for (Response r :
         List.of(
             target(BASE + "/T/objects").queryParam("types", "unknown").request().get(),
-            target("/metalakes/test/objects/view/dw.sales.v/terms")
+            target("/metalakes/test/objects/topic/dw.sales.v/terms")
                 .queryParam("children", true)
                 .request()
                 .get(),

@@ -203,9 +203,10 @@ public class LanceDataTypeConverter implements DataTypeConverter<ArrowType, Fiel
                 case 3 -> TimeUnit.MILLISECOND;
                 case 6 -> TimeUnit.MICROSECOND;
                 case 9 -> TimeUnit.NANOSECOND;
-                default -> throw new UnsupportedOperationException(
-                    "Expected precision to be one of 0, 3, 6, 9 but got: "
-                        + timestampType.precision());
+                default ->
+                    throw new UnsupportedOperationException(
+                        "Expected precision to be one of 0, 3, 6, 9 but got: "
+                            + timestampType.precision());
               };
         }
         if (timestampType.hasTimeZone()) {

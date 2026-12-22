@@ -27,6 +27,8 @@ public enum OperationType {
   LOAD_TABLE,
   LOAD_TABLE_CREDENTIAL,
   PLAN_TABLE_SCAN,
+  FETCH_PLANNING_RESULT,
+  CANCEL_PLANNING,
   FETCH_SCAN_TASKS,
   LIST_TABLE,
   ALTER_TABLE,
@@ -41,6 +43,10 @@ public enum OperationType {
   LOAD_ARTICLE,
   /** Reads Article content. */
   LOAD_ARTICLE_CONTENT,
+  /** Lists the visible revisions of an Article. */
+  LIST_ARTICLE_REVISIONS,
+  /** Loads a numbered Article revision. */
+  LOAD_ARTICLE_REVISION,
   /** Lists the Terms bound to an Article. */
   LIST_ARTICLE_TERMS,
   /** Lists the assets bound to an Article. */

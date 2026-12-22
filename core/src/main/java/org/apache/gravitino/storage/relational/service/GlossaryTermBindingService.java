@@ -66,12 +66,16 @@ public final class GlossaryTermBindingService {
     VIEW,
     /** A table column implementing a term. */
     COLUMN,
+    /** A view output identified by its parent view ID and output name. */
+    VIEW_COLUMN,
     /** A fileset implementing a term. */
     FILESET,
     /** A topic implementing a term. */
     TOPIC,
     /** A model implementing a term. */
     MODEL,
+    /** A semantic model implementing a term. */
+    SEMANTIC_MODEL,
     /** A semantic-model metric using a term. */
     METRIC;
 
@@ -87,15 +91,17 @@ public final class GlossaryTermBindingService {
         case FILESET -> FILESET;
         case TOPIC -> TOPIC;
         case MODEL -> MODEL;
-        default -> throw new IllegalArgumentException(
-            "Glossary terms cannot be bound to metadata object type: " + type);
+        case SEMANTIC_MODEL -> SEMANTIC_MODEL;
+        default ->
+            throw new IllegalArgumentException(
+                "Glossary terms cannot be bound to metadata object type: " + type);
       };
     }
 
     /** Returns the corresponding {@link MetadataObject.Type} for Implemented-by target types. */
     public MetadataObject.Type toMetadataObjectType() {
       Preconditions.checkState(this != METRIC, "METRIC is not a MetadataObject.Type");
-      return MetadataObject.Type.valueOf(name());
+      return this == VIEW_COLUMN ? MetadataObject.Type.COLUMN : MetadataObject.Type.valueOf(name());
     }
   }
 
@@ -145,12 +151,18 @@ public final class GlossaryTermBindingService {
 
   /** Inserts a live binding row. The caller holds the endpoint and term locks. */
   public void add(long metalakeId, long termId, TargetType targetType, long targetId) {
-    Preconditions.checkArgument(targetType != null, "targetType cannot be null");
+    add(metalakeId, termId, targetType, targetId, "");
+  }
+
+  /** Inserts a live binding with an output name for view columns. */
+  public void add(
+      long metalakeId, long termId, TargetType targetType, long targetId, String viewColumnName) {
+    validateTarget(targetType, viewColumnName);
     SessionUtils.doWithoutCommit(
         GlossaryTermBindingMapper.class,
         mapper ->
             Preconditions.checkState(
-                mapper.insert(metalakeId, termId, targetType.name(), targetId) == 1,
+                mapper.insert(metalakeId, termId, targetType.name(), targetId, viewColumnName) == 1,
                 "Failed to add binding for term %s to %s:%s",
                 termId,
                 targetType,
@@ -159,7 +171,12 @@ public final class GlossaryTermBindingService {
 
   /** Retires one live binding row if present. The caller holds the endpoint and term locks. */
   public boolean remove(long termId, TargetType targetType, long targetId) {
-    Preconditions.checkArgument(targetType != null, "targetType cannot be null");
+    return remove(termId, targetType, targetId, "");
+  }
+
+  /** Retires the binding for the specified target and view output, if present. */
+  public boolean remove(long termId, TargetType targetType, long targetId, String viewColumnName) {
+    validateTarget(targetType, viewColumnName);
     return SessionUtils.getWithoutCommit(
         GlossaryTermBindingMapper.class,
         mapper ->
@@ -167,17 +184,24 @@ public final class GlossaryTermBindingService {
                     termId,
                     targetType.name(),
                     targetId,
+                    viewColumnName,
                     nextDeletedAt(mapper.lastDeletedAt(termId)))
                 == 1);
   }
 
   /** Lists live term IDs bound to a single target. */
   public Set<Long> listTermIds(long metalakeId, TargetType targetType, long targetId) {
-    Preconditions.checkArgument(targetType != null, "targetType cannot be null");
+    return listTermIds(metalakeId, targetType, targetId, "");
+  }
+
+  /** Lists live term IDs for a target, including its output name for view columns. */
+  public Set<Long> listTermIds(
+      long metalakeId, TargetType targetType, long targetId, String viewColumnName) {
+    validateTarget(targetType, viewColumnName);
     return new LinkedHashSet<>(
         SessionUtils.getWithoutCommit(
             GlossaryTermBindingMapper.class,
-            mapper -> mapper.listTermIds(metalakeId, targetType.name(), targetId)));
+            mapper -> mapper.listTermIds(metalakeId, targetType.name(), targetId, viewColumnName)));
   }
 
   /** Lists live bindings for a collection of target IDs of one type, in bounded batches. */
@@ -239,6 +263,9 @@ public final class GlossaryTermBindingService {
       String triggeringOperation) {
     try {
       List<GlossaryTermBindingPO> live = listByTargets(metalakeId, targetType, List.of(targetId));
+      if (targetType == TargetType.VIEW) {
+        live.addAll(listByTargets(metalakeId, TargetType.VIEW_COLUMN, List.of(targetId)));
+      }
       if (live.isEmpty()) {
         return;
       }
@@ -394,8 +421,8 @@ public final class GlossaryTermBindingService {
   }
 
   /**
-   * Collects live bindings for all live metrics of a semantic model without acquiring glossary term
-   * locks, so callers can soft-delete metric and source rows before acquiring term locks.
+   * Collects live bindings for a semantic model and its live metrics without acquiring glossary
+   * term locks, so callers can soft-delete metric and source rows before acquiring term locks.
    */
   public List<GlossaryTermBindingPO> collectSemanticModelBindings(
       long metalakeId, long semanticModelId, String triggeringOperation) {
@@ -409,7 +436,10 @@ public final class GlossaryTermBindingService {
     }
   }
 
-  /** Builds {@link LostBinding} metadata keyed by target type and ID for semantic-model metrics. */
+  /**
+   * Builds {@link LostBinding} metadata keyed by target type and ID for a semantic model and its
+   * metrics.
+   */
   public Map<String, LostBinding> semanticModelBindingMetadata(
       long semanticModelId,
       @Nullable String semanticModelName,
@@ -418,8 +448,11 @@ public final class GlossaryTermBindingService {
     for (GlossaryTermBindingPO row : bindings) {
       metadata.putIfAbsent(
           bindingKey(row.getTargetType(), row.getTargetId()),
-          new LostBinding(
-              TargetType.METRIC, row.getTargetId(), null, semanticModelId, semanticModelName));
+          TargetType.SEMANTIC_MODEL.name().equals(row.getTargetType())
+              ? new LostBinding(
+                  TargetType.SEMANTIC_MODEL, semanticModelId, semanticModelName, null, null)
+              : new LostBinding(
+                  TargetType.METRIC, row.getTargetId(), null, semanticModelId, semanticModelName));
     }
     return metadata;
   }
@@ -475,9 +508,9 @@ public final class GlossaryTermBindingService {
   }
 
   /**
-   * Retires bindings previously collected during a cascading drop after all child endpoint locks
-   * have been acquired. Cascade callers do not resolve display names for every deleted descendant,
-   * so {@link LostBinding} entries record target type and target ID with null names.
+   * Retires collected bindings after the caller acquires the endpoint locks. Audit entries include
+   * the target type and ID. View outputs also retain their exact names from the binding key. Other
+   * display names are unavailable without additional target metadata.
    */
   public void retireCollectedBindings(
       long metalakeId, List<GlossaryTermBindingPO> bindings, String triggeringOperation) {
@@ -529,6 +562,13 @@ public final class GlossaryTermBindingService {
         });
   }
 
+  private static void validateTarget(TargetType type, String output) {
+    Preconditions.checkArgument(type != null, "targetType cannot be null");
+    Preconditions.checkArgument(
+        output != null && (type == TargetType.VIEW_COLUMN ? !output.isBlank() : output.isEmpty()),
+        "Only view columns require an output name");
+  }
+
   private void cleanupBindings(
       long metalakeId,
       List<GlossaryTermBindingPO> bindings,
@@ -565,7 +605,12 @@ public final class GlossaryTermBindingService {
             long termId = entry.getKey();
             for (GlossaryTermBindingPO row : entry.getValue()) {
               int removed =
-                  bindingMapper.remove(termId, row.getTargetType(), row.getTargetId(), deletedAt);
+                  bindingMapper.remove(
+                      termId,
+                      row.getTargetType(),
+                      row.getTargetId(),
+                      row.getViewColumnName(),
+                      deletedAt);
               if (removed == 1 && lockedTerms.containsKey(termId)) {
                 actuallyRemovedByTerm
                     .computeIfAbsent(termId, ignored -> new ArrayList<>())
@@ -592,7 +637,15 @@ public final class GlossaryTermBindingService {
       for (GlossaryTermBindingPO row : entry.getValue()) {
         String key = bindingKey(row.getTargetType(), row.getTargetId());
         LostBinding detail = metadataByKey.get(key);
-        if (detail == null) {
+        if (TargetType.VIEW_COLUMN.name().equals(row.getTargetType())) {
+          detail =
+              new LostBinding(
+                  TargetType.VIEW_COLUMN,
+                  row.getTargetId(),
+                  row.getViewColumnName(),
+                  row.getTargetId(),
+                  null);
+        } else if (detail == null) {
           detail =
               new LostBinding(
                   TargetType.valueOf(row.getTargetType()), row.getTargetId(), null, null, null);

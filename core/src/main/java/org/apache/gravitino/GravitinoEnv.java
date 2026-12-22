@@ -116,6 +116,7 @@ import org.apache.gravitino.metrics.MetricsSystem;
 import org.apache.gravitino.metrics.source.JVMMetricsSource;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.PolicyManager;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SecretPropertyOperationDispatcher;
 import org.apache.gravitino.secret.SecretPropertyUtils;
@@ -199,6 +200,7 @@ public class GravitinoEnv {
 
   private PolicyDispatcher policyDispatcher;
   private PolicyDispatcher internalPolicyDispatcher;
+  private PolicyAttributeAllowlists policyAttributeAllowlists = PolicyAttributeAllowlists.EMPTY;
 
   private DomainDispatcher domainDispatcher;
   private DomainDispatcher internalDomainDispatcher;
@@ -729,6 +731,11 @@ public class GravitinoEnv {
     return internalPolicyDispatcher;
   }
 
+  /** Returns the attribute allowlists shared by policy writes and read restriction binding. */
+  public PolicyAttributeAllowlists policyAttributeAllowlists() {
+    return policyAttributeAllowlists;
+  }
+
   /**
    * Get the DomainDispatcher associated with the Gravitino environment.
    *
@@ -981,7 +988,9 @@ public class GravitinoEnv {
     initInternalAuthorizationComponents();
 
     this.internalTagDispatcher = new TagManager(idGenerator, entityStore);
-    this.internalPolicyDispatcher = new PolicyManager(idGenerator, entityStore);
+    this.policyAttributeAllowlists = new PolicyAttributeAllowlists(config);
+    this.internalPolicyDispatcher =
+        new PolicyManager(idGenerator, entityStore, policyAttributeAllowlists);
     this.glossaryManager =
         new GlossaryManager(
             idGenerator, config.get(Configs.ENABLE_AUTHORIZATION), TermPublicationPolicy.load());

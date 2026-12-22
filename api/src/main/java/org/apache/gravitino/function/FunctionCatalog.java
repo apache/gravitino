@@ -24,6 +24,7 @@ import org.apache.gravitino.annotation.Evolving;
 import org.apache.gravitino.exceptions.FunctionAlreadyExistsException;
 import org.apache.gravitino.exceptions.NoSuchFunctionException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 
 /** The FunctionCatalog interface defines the public API for managing functions in a schema. */
 @Evolving
@@ -86,6 +87,7 @@ public interface FunctionCatalog {
    * @return The registered function.
    * @throws NoSuchSchemaException If the schema does not exist.
    * @throws FunctionAlreadyExistsException If the function already exists.
+   * @throws OptimisticLockException If the parent schema disappears during registration.
    */
   Function registerFunction(
       NameIdentifier ident,
@@ -106,6 +108,7 @@ public interface FunctionCatalog {
    * @return the updated {@link Function} instance.
    * @throws NoSuchFunctionException If the function does not exist.
    * @throws IllegalArgumentException If the change is rejected by the implementation.
+   * @throws OptimisticLockException If another writer changes or replaces the function.
    */
   Function alterFunction(NameIdentifier ident, FunctionChange... changes)
       throws NoSuchFunctionException, IllegalArgumentException;
@@ -115,6 +118,7 @@ public interface FunctionCatalog {
    *
    * @param ident The name identifier of the function.
    * @return True if the function is deleted, false if the function does not exist.
+   * @throws OptimisticLockException If another writer changes or replaces the observed function.
    */
   boolean dropFunction(NameIdentifier ident);
 }

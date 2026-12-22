@@ -30,6 +30,7 @@ class TestIcebergOrphanFileRemovalContent {
     Assertions.assertEquals(3, content.olderThanDays());
     Assertions.assertFalse(content.dryRun());
     Assertions.assertNull(content.location());
+    Assertions.assertNull(content.prefixListing());
     Assertions.assertEquals(content, PolicyContents.icebergOrphanFileRemoval(3, null, false));
     Assertions.assertEquals(
         content.hashCode(), PolicyContents.icebergOrphanFileRemoval().hashCode());
@@ -59,6 +60,19 @@ class TestIcebergOrphanFileRemovalContent {
         PolicyContents.icebergOrphanFileRemoval(1, "s3://bucket/table/data", true);
     content.validate();
     Assertions.assertEquals("s3://bucket/table/data", content.rules().get("job.options.location"));
+  }
+
+  @Test
+  void prefixListingRuleOnlyWhenSet() {
+    IcebergOrphanFileRemovalContent unset =
+        (IcebergOrphanFileRemovalContent) PolicyContents.icebergOrphanFileRemoval();
+    Assertions.assertFalse(unset.rules().containsKey("job.options.prefixListing"));
+    IcebergOrphanFileRemovalContent forced =
+        (IcebergOrphanFileRemovalContent)
+            PolicyContents.icebergOrphanFileRemoval(
+                3, null, false, true, null, null, null, null, null);
+    Assertions.assertEquals(Boolean.TRUE, forced.prefixListing());
+    Assertions.assertEquals(Boolean.TRUE, forced.rules().get("job.options.prefixListing"));
   }
 
   @Test

@@ -44,6 +44,7 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.util.Locale
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
@@ -52,7 +53,19 @@ Locale.setDefault(Locale.US)
 
 abstract class SharedTestEnvironmentLock : BuildService<BuildServiceParameters.None>
 
+abstract class TestTaskSlots : BuildService<BuildServiceParameters.None>
+
 plugins {
+  // Add a JDK here only together with a CI job that runs the build on it (see build-jvm in
+  // .github/workflows/build.yml). The JDKs that compile and test the code are set separately, by the
+  // Java toolchains below.
+  if (JavaVersion.current() !in listOf(JavaVersion.VERSION_17, JavaVersion.VERSION_21)) {
+    throw GradleException(
+      "Gravitino must be built with Gradle running on JDK 17 or 21, " +
+        "but Gradle is running on Java version ${JavaVersion.current()}."
+    )
+  }
+
   `maven-publish`
   id("java")
   id("idea")
@@ -61,16 +74,7 @@ plugins {
   alias(libs.plugins.node) apply false
   alias(libs.plugins.shadow) apply false
 
-  // Spotless version < 6.19.0 (https://github.com/diffplug/spotless/issues/1819) has an issue running against JDK21.
-  if (JavaVersion.current() == JavaVersion.VERSION_17) {
-    alias(libs.plugins.spotless)
-  } else {
-    throw GradleException(
-      "The Gravitino Gradle toolchain currently does not support " +
-        "Java version ${JavaVersion.current()}. Please use JDK version 17."
-    )
-  }
-
+  alias(libs.plugins.spotless)
   alias(libs.plugins.publish)
   // Apply one top level rat plugin to perform any required license enforcement analysis
   alias(libs.plugins.rat)
@@ -85,6 +89,17 @@ val sharedTestEnvironmentLock = gradle.sharedServices.registerIfAbsent(
   SharedTestEnvironmentLock::class
 ) {
   maxParallelUsages.set(1)
+}
+
+// -PmaxParallelTestTasks=N caps how many test tasks run at once, each in its own test JVM, while
+// compile, jar, Javadoc and publish tasks still use every Gradle worker. Unlike --max-workers, it
+// does not slow down the rest of the build to keep the test JVMs from competing for CPU and memory.
+val testTaskSlots = (findProperty("maxParallelTestTasks") as String?)?.let { value ->
+  val slots = value.trim().toIntOrNull()?.takeIf { it >= 1 }
+    ?: throw GradleException("maxParallelTestTasks must be a positive integer, but was '$value'")
+  gradle.sharedServices.registerIfAbsent("testTaskSlots", TestTaskSlots::class) {
+    maxParallelUsages.set(slots)
+  }
 }
 
 /** Packages the legal documents for one Maven artifact, retaining dependency provenance. */
@@ -375,8 +390,8 @@ allprojects {
   plugins.withType<com.diffplug.gradle.spotless.SpotlessPlugin>().configureEach {
     configure<com.diffplug.gradle.spotless.SpotlessExtension> {
       java {
-        // 1.15.0 supports both JDK8 and JDK17.
-        googleJavaFormat("1.15.0")
+        // 1.28.0 is the last release that runs on JDK 17. Later releases need JDK 21 to run.
+        googleJavaFormat("1.28.0")
         removeUnusedImports()
         trimTrailingWhitespace()
         replaceRegex(
@@ -435,7 +450,15 @@ allprojects {
 
       kotlinGradle {
         target("*.gradle.kts")
-        ktlint().editorConfigOverride(mapOf("indent_size" to 2))
+        // ktlint 0.48 is the oldest line Spotless 8.0 supports. It enforces trailing commas by
+        // default, so those rules are turned off to keep the existing formatting.
+        ktlint("0.48.2").editorConfigOverride(
+          mapOf(
+            "indent_size" to 2,
+            "ktlint_standard_trailing-comma-on-call-site" to "disabled",
+            "ktlint_standard_trailing-comma-on-declaration-site" to "disabled"
+          )
+        )
       }
     }
   }
@@ -604,14 +627,22 @@ subprojects {
     return@subprojects
   }
 
-  val isHiveMetastoreLib = project.path in setOf(
+  // Modules that only assemble third-party jars for the binary package and are never published.
+  val isPackagingOnlyLib = project.path in setOf(
+    ":catalogs:hadoop3-client-libs",
     ":catalogs:hive-metastore2-libs",
     ":catalogs:hive-metastore3-libs"
   )
 
   apply(plugin = "jacoco")
   apply(plugin = "java")
-  if (!isHiveMetastoreLib) {
+  // Declares the shared library groups of the binary package that a catalog or authorization
+  // plugin joins (see sharedLibGroups). It is not part of any classpath or published POM.
+  configurations.create("sharedLibGroup") {
+    isCanBeConsumed = false
+    isCanBeResolved = false
+  }
+  if (!isPackagingOnlyLib) {
     apply(plugin = "maven-publish")
   }
 
@@ -1027,7 +1058,7 @@ subprojects {
     }
   }
 
-  if (!isHiveMetastoreLib) {
+  if (!isPackagingOnlyLib) {
     apply(plugin = "signing")
     publishing {
       publications {
@@ -1135,11 +1166,11 @@ subprojects {
       val isCoreSuiteTask =
         project.path == ":core" &&
           name in setOf(
-          "coreUnitTest",
-          "coreH2Test",
-          "coreMySQLTest",
-          "corePostgreSQLTest"
-        )
+            "coreUnitTest",
+            "coreH2Test",
+            "coreMySQLTest",
+            "corePostgreSQLTest"
+          )
       if (!isCoreSuiteTask) {
         finalizedBy(tasks.getByName("jacocoTestReport"))
       }
@@ -1260,6 +1291,61 @@ tasks.rat {
 }
 
 tasks.check.get().dependsOn(tasks.rat)
+// Fails when a module that ships Netty jars resolves any Netty artifact to a version other than
+// the single Netty version of the build (`netty` in gradle/libs.versions.toml). It guards against
+// transitive dependencies (Hadoop, Hive, Arrow, AWS SDK, ...) silently pulling older Netty releases
+// into the distribution.
+// Each module verifies its own runtimeClasspath, because Gradle only supports resolving a
+// configuration from the project that owns it. The root task aggregates the module tasks.
+val nettyVersion: String = libs.versions.netty.get()
+val nettyShippingModules = listOf(
+  ":server",
+  ":catalogs:catalog-glue",
+  ":catalogs:hive-metastore2-libs",
+  ":catalogs:hive-metastore3-libs"
+)
+// HiveClientClassLoader loads every jar staged under these modules' build/libs in tests, so a jar
+// left over from an earlier build would be loaded next to the current ones.
+val nettyStagedModules = listOf(":catalogs:hive-metastore2-libs", ":catalogs:hive-metastore3-libs")
+subprojects {
+  if (project.path in nettyShippingModules) {
+    val checkStagedLibs = project.path in nettyStagedModules
+    tasks.register("verifyNettyVersions") {
+      group = "verification"
+      description = "Fails when ${project.path} resolves Netty to a version other than $nettyVersion."
+      if (checkStagedLibs) {
+        dependsOn("copyDepends")
+      }
+      doLast {
+        val resolved = configurations.getByName("runtimeClasspath").incoming.resolutionResult
+          .allComponents
+          .mapNotNull { it.moduleVersion }
+          .filter { it.group == "io.netty" && it.version != nettyVersion }
+          .map { "${project.path} resolves ${it.group}:${it.name}:${it.version}" }
+          .distinct()
+        val staged = if (checkStagedLibs) {
+          layout.buildDirectory.dir("libs").get().asFile
+            .listFiles { f -> f.name.startsWith("netty-") && f.name.endsWith(".jar") }
+            .orEmpty()
+            .filter { !it.name.endsWith("-$nettyVersion.jar") }
+            .map { "${project.path} stages ${it.name}" }
+        } else {
+          emptyList()
+        }
+        check(resolved.isEmpty() && staged.isEmpty()) {
+          "Expected every io.netty artifact to be $nettyVersion:\n" +
+            (resolved + staged).joinToString("\n")
+        }
+      }
+    }
+  }
+}
+val verifyNettyVersions by tasks.registering {
+  group = "verification"
+  description = "Fails when a module that ships Netty resolves it to a version other than $nettyVersion."
+  nettyShippingModules.forEach { dependsOn("$it:verifyNettyVersions") }
+}
+tasks.check.get().dependsOn(verifyNettyVersions)
 
 apply(from = "dev/release/maven/test-legal-files.gradle")
 
@@ -1289,6 +1375,7 @@ fun Project.contributesRuntimeJarsToPackageLibs(): Boolean {
     !name.startsWith("hive-metastore") &&
     !name.startsWith("trino-connector") &&
     name != "hadoop-common" &&
+    name != "hadoop3-client-libs" &&
     name != "integration-test" &&
     parentName != "bundles" &&
     parentName != "maintenance" &&
@@ -1319,6 +1406,153 @@ fun Project.packageLibsRuntimeJars(): FileCollection {
 
 extra["packageLibsJarNames"] =
   provider { packageLibsRuntimeJars().files.mapTo(sortedSetOf()) { it.name } }
+
+// Catalogs and authorization plugins are loaded by IsolatedClassLoader, whose parent is the
+// server class loader, so a class found in package/libs always wins over the copy in the plugin's
+// own libs directory. A jar that is byte-identical to one in package/libs is therefore never used
+// and only inflates the binary package. Auxiliary services (iceberg-rest-server,
+// lance-rest-server) keep all their jars, because they can also be started standalone from this
+// package with only their own libs on the classpath.
+// Only the top-level jars of each plugin's libs directory are pruned: nested directories such
+// as catalogs/hive/libs/hive-metastore{2,3}-libs are loaded by HiveClientClassLoader, which
+// does not delegate to the server class loader, and must keep their own copies.
+fun pruneJarsDuplicatedInPackageLibs(packageDir: File) {
+  val serverLibsDir = packageDir.resolve("libs")
+  var prunedFiles = 0
+  var prunedBytes = 0L
+  catalogAndAuthorizationLibsDirs(packageDir).forEach { libsDir ->
+    libsDir.listFiles { f -> f.isFile && f.name.endsWith(".jar") }?.forEach { jar ->
+      val serverJar = serverLibsDir.resolve(jar.name)
+      if (serverJar.isFile &&
+        serverJar.length() == jar.length() &&
+        Files.mismatch(serverJar.toPath(), jar.toPath()) == -1L
+      ) {
+        val size = jar.length()
+        Files.delete(jar.toPath())
+        prunedBytes += size
+        prunedFiles++
+      }
+    }
+  }
+  logger.lifecycle(
+    "Pruned $prunedFiles plugin jars ($prunedBytes bytes) already provided by ${serverLibsDir.path}"
+  )
+}
+
+// The top-level libs directories of the catalogs and authorization plugins in the binary package.
+// They are only loaded by IsolatedClassLoader.
+fun catalogAndAuthorizationLibsDirs(packageDir: File): List<File> =
+  listOf("catalogs", "authorizations").flatMap { parent ->
+    packageDir.resolve(parent).listFiles()?.map { it.resolve("libs") } ?: emptyList()
+  }.filter { it.isDirectory }
+
+// Shared library groups of the binary package, by the packaging-only project that holds the jars of
+// the group in its sharedJars configuration. The group's copyLibs task puts its jars, once, in
+// package/shared-libs/<group>. A catalog or authorization plugin joins a group with
+// "sharedLibGroup"(project("<group project>")), next to its usual dependencies on the same jars:
+// its packaged libs leave the group's jars out and list the group in libs/shared-libs.txt
+// (IsolatedClassLoader.SHARED_LIBS_MANIFEST) instead, and IsolatedClassLoader adds the group's
+// jars to the plugin's class loader. The sharedLibGroup configuration is not part of any
+// classpath or published POM. Embedded mode (build/libs) is not affected. Auxiliary services
+// keep their own copies, because they can also be started standalone from the package.
+val sharedLibGroups = mapOf(":catalogs:hadoop3-client-libs" to "hadoop3-client")
+
+// The artifact names (without version) of the jars of a shared library group, read from the
+// dependencies its project declares, so a plugin jar of another version is matched as well.
+fun sharedLibGroupArtifactNames(groupPath: String): Set<String> =
+  project(groupPath).configurations.getByName("sharedJars").dependencies.map { it.name }.toSet()
+
+// Whether a jar file name is a version of one of the given artifacts, e.g. hadoop-client-api-3.4.3.jar.
+fun isJarOfArtifacts(jarName: String, artifactNames: Set<String>): Boolean =
+  artifactNames.any {
+    jarName.startsWith("$it-") && jarName.endsWith(".jar") &&
+      jarName.removePrefix("$it-").firstOrNull()?.isDigit() == true
+  }
+
+// Returns true if the shared library group of the given project has the exact jar (same artifact
+// and version) that a plugin would package, so the plugin can leave it out. Fails the build
+// otherwise: the plugin was built and tested against another version than the group ships.
+fun checkSameJarAsSharedLibGroup(pluginPath: String, jarName: String, groupPath: String): Boolean {
+  val group = sharedLibGroups.getValue(groupPath)
+  val groupJars = rootProject.file("distribution/package/shared-libs/$group")
+    .listFiles { f -> f.isFile && f.name.endsWith(".jar") }?.map { it.name }?.sorted() ?: emptyList()
+  if (jarName !in groupJars) {
+    throw GradleException(
+      "$pluginPath packages $jarName, but the shared library group $group ($groupPath) has " +
+        "$groupJars. Use the same version as the group."
+    )
+  }
+  return true
+}
+
+subprojects {
+  afterEvaluate {
+    val groupPaths = configurations.findByName("sharedLibGroup")?.dependencies
+      ?.filterIsInstance<ProjectDependency>()
+      ?.map { it.dependencyProject.path }
+      ?.onEach {
+        if (it !in sharedLibGroups) {
+          throw GradleException("$path: $it is not a shared library group project")
+        }
+      }
+      ?.distinct()
+      ?: emptyList()
+    if (groupPaths.isEmpty()) {
+      return@afterEvaluate
+    }
+
+    val groupNames = groupPaths.map { sharedLibGroups.getValue(it) }.sorted()
+    val pluginPath = path
+    tasks.withType<Copy>()
+      .matching { it.name == "copyCatalogLibs" || it.name == "copyAuthorizationLibs" }
+      .configureEach {
+        // The plugin's packaged libs are only usable with the group's jars in place.
+        groupPaths.forEach { dependsOn("$it:copyLibs") }
+        exclude { details ->
+          groupPaths.any { groupPath ->
+            isJarOfArtifacts(details.name, sharedLibGroupArtifactNames(groupPath)) &&
+              checkSameJarAsSharedLibGroup(pluginPath, details.name, groupPath)
+          }
+        }
+        doLast {
+          destinationDir.resolve("shared-libs.txt")
+            .writeText(groupNames.joinToString("\n", postfix = "\n"))
+        }
+      }
+  }
+}
+
+// Fails the build if a catalog or authorization plugin in the binary package carries a jar of a
+// shared library group (of any version), if a group misses one of its jars, or if a plugin lists a
+// group that the package does not have.
+fun checkSharedLibGroups(packageDir: File) {
+  val sharedLibsDir = packageDir.resolve("shared-libs")
+  val problems = mutableListOf<String>()
+  val groupArtifacts = sharedLibGroups.entries.associate { (groupPath, group) ->
+    val artifactNames = sharedLibGroupArtifactNames(groupPath)
+    val groupJars = sharedLibsDir.resolve(group).listFiles()?.map { it.name } ?: emptyList()
+    artifactNames.filter { name -> groupJars.none { isJarOfArtifacts(it, setOf(name)) } }.forEach {
+      problems.add("shared library group $group has no $it jar in ${sharedLibsDir.resolve(group)}")
+    }
+    group to artifactNames
+  }
+  catalogAndAuthorizationLibsDirs(packageDir).forEach { libsDir ->
+    groupArtifacts.forEach { (group, artifactNames) ->
+      libsDir.listFiles { f -> isJarOfArtifacts(f.name, artifactNames) }?.forEach {
+        problems.add("${it.path} is a jar of the shared library group $group")
+      }
+    }
+    val manifest = libsDir.resolve("shared-libs.txt")
+    if (manifest.isFile) {
+      manifest.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        .filter { it !in groupArtifacts }
+        .forEach { problems.add("${manifest.path} lists unknown shared library group $it") }
+    }
+  }
+  if (problems.isNotEmpty()) {
+    throw GradleException("Invalid shared libraries in the binary package:\n" + problems.joinToString("\n"))
+  }
+}
 
 tasks {
   val projectDir = layout.projectDirectory
@@ -1430,6 +1664,9 @@ tasks {
           """.trimIndent() + "\n"
         )
       }
+
+      pruneJarsDuplicatedInPackageLibs(distributionPackageDir.asFile)
+      checkSharedLibGroups(distributionPackageDir.asFile)
 
       // Copy the all directory distribution/package to distribution/package-all
       copy {
@@ -1716,6 +1953,7 @@ tasks {
         it.name != "docs" &&
         it.name != "hadoop-auth" &&
         it.name != "hadoop-common" &&
+        it.name != "hadoop3-client-libs" &&
         it.name != "web" &&
         it.name != "web-v2" &&
         it.parent?.name != "bundles" &&
@@ -1748,6 +1986,7 @@ tasks {
       ":catalogs:catalog-lakehouse-iceberg:copyLibAndConfig",
       ":catalogs:catalog-lakehouse-paimon:copyLibAndConfig",
       ":catalogs:catalog-model:copyLibAndConfig",
+      ":catalogs:hadoop3-client-libs:copyLibs",
       ":catalogs:hive-metastore2-libs:copyLibs",
       ":catalogs:hive-metastore3-libs:copyLibs",
       ":catalogs:catalog-lakehouse-generic:copyLibAndConfig",
@@ -1781,9 +2020,50 @@ gradle.projectsEvaluated {
     // containers, and configuration files. Running them together lets one test stop or reset
     // resources while another test is still using them. Normal builds keep independent unit tests
     // parallel and serialize only projects that contain Docker-tagged tests.
+    // The settings that setTestEnvironment applies in doFirst change which tests run and against
+    // what, so declare them as inputs: a result from another backend, mode or test selection must
+    // not count as up to date or be taken from the build cache.
+    tasks.withType<Test>().configureEach {
+      inputs.property("gravitino.test.jdbcBackend", project.findProperty("jdbcBackend") ?: "h2")
+      inputs.property("gravitino.test.testMode", project.findProperty("testMode") ?: "embedded")
+      inputs.property("gravitino.test.skipTests", project.hasProperty("skipTests"))
+      inputs.property("gravitino.test.skipITs", project.hasProperty("skipITs"))
+      inputs.property("gravitino.test.dockerTest", rootProject.extra["dockerTest"] == true)
+      inputs.property(
+        "gravitino.test.dorisMultiVersionTest",
+        project.hasProperty("dorisMultiVersionTest")
+      )
+    }
+
+    // A normal test run also runs the integration tests of a project unless -PskipITs is set, even
+    // with Docker tests disabled.
+    val runsIntegrationTests =
+      runsIntegrationTestsOnly ||
+        (
+          !rootProject.hasProperty("skipITs") && !fileTree("src/test") {
+            include("**/integration/test/**/*.java", "**/integration/test/**/*.kt")
+          }.isEmpty
+          )
+
     if (runsIntegrationTestsOnly || hasDockerTests) {
       tasks.withType<Test>().configureEach {
         usesService(sharedTestEnvironmentLock)
+      }
+    }
+
+    if (testTaskSlots != null) {
+      tasks.withType<Test>().configureEach {
+        usesService(testTaskSlots)
+      }
+    }
+
+    if (runsIntegrationTests || hasDockerTests) {
+      tasks.withType<Test>().configureEach {
+        // These tests also depend on containers, servers and files outside the task's inputs and
+        // outputs, so run them every time: never skip them as up to date or take them from the
+        // build cache. Test tasks of projects without integration tests stay cacheable.
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("Integration tests depend on state that is not a task input") { true }
       }
     }
 

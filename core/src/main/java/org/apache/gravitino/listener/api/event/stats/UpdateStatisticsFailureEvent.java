@@ -28,6 +28,7 @@ import org.apache.gravitino.stats.StatisticValue;
 @DeveloperApi
 public class UpdateStatisticsFailureEvent extends StatisticsFailureEvent {
   private final Map<String, StatisticValue<?>> statistics;
+
   /**
    * Constructor for UpdateStatisticsFailureEvent.
    *

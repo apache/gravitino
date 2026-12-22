@@ -41,7 +41,6 @@ import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.literals.Literal;
 import org.apache.gravitino.rel.expressions.literals.Literals;
-import org.apache.gravitino.rel.types.Decimal;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 
@@ -212,8 +211,7 @@ public class DorisColumnDefaultValueConverter extends JdbcColumnDefaultValueConv
       case DOUBLE:
         return Literals.doubleLiteral(Double.valueOf(columnDefaultValue));
       case DECIMAL:
-        return Literals.decimalLiteral(
-            Decimal.of(columnDefaultValue, columnType.getColumnSize(), columnType.getScale()));
+        return decimalDefault(columnType, columnDefaultValue);
       case JdbcTypeConverter.DATE:
       case DATEV2:
         return Literals.dateLiteral(LocalDate.parse(columnDefaultValue, DATE_FORMATTER));

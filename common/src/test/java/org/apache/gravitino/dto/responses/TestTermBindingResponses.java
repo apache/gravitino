@@ -39,14 +39,14 @@ class TestTermBindingResponses {
   void testBindingListValidation() throws Exception {
     String table = "{\"kind\":\"IMPLEMENTED_BY\",\"object\":" + TABLE + "}";
     String metric = "{\"kind\":\"USED_BY\",\"metric\":\"units\",\"object\":" + MODEL + "}";
-    TermBindingListResponse response = response(table + "," + metric);
+    TermBindingListResponse response =
+        response(table + "," + metric + ",{\"kind\":\"IMPLEMENTED_BY\",\"object\":" + MODEL + "}");
     response.validate();
     for (String invalid :
         Arrays.asList(
             "null",
             "{}",
             "{\"kind\":\"IMPLEMENTED_BY\"}",
-            "{\"kind\":\"IMPLEMENTED_BY\",\"object\":" + MODEL + "}",
             "{\"kind\":\"IMPLEMENTED_BY\",\"metric\":\"units\",\"object\":" + TABLE + "}",
             "{\"kind\":\"USED_BY\",\"object\":" + MODEL + "}",
             "{\"kind\":\"USED_BY\",\"object\":" + TABLE + ",\"metric\":\"units\"}")) {
@@ -58,6 +58,20 @@ class TestTermBindingResponses {
     large.validate();
     assertEquals(1001, large.getBindings().length);
     new TermBindingListResponse(new TermBindingDTO[0]).validate();
+  }
+
+  @Test
+  void testViewColumnBinding() throws Exception {
+    String view = "{\"fullName\":\"dw.sales.v\",\"type\":\"VIEW\"}";
+    String prefix = "{\"kind\":\"IMPLEMENTED_BY\",\"viewColumn\":\"net.usd\",\"object\":";
+    TermBindingListResponse reply = response(prefix + view + "}");
+    reply.validate();
+    assertEquals("net.usd", reply.getBindings()[0].getViewColumn());
+    assertEquals("dw.sales.v", reply.getBindings()[0].getObject().fullName());
+    assertThrows(IllegalArgumentException.class, response(prefix + TABLE + "}")::validate);
+    assertThrows(
+        IllegalArgumentException.class,
+        response(prefix.replace("net.usd", " ") + view + "}")::validate);
   }
 
   @Test

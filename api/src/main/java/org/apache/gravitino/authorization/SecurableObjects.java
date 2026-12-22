@@ -240,7 +240,7 @@ public class SecurableObjects {
   public static void checkGrantScope(MetadataObject.Type type) {
     Preconditions.checkArgument(
         type != MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
-        "Article privileges must be granted on the metalake");
+        "Grant Article privileges on the governing domain or the metalake");
   }
 
   private static class SecurableObjectImpl extends MetadataObjectImpl implements SecurableObject {

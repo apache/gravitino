@@ -230,7 +230,7 @@ The Java and Python clients send the same request bodies.
 
 `GravitinoMetalake.testConnection(catalogName)` and `GravitinoMetalake.testConnection(catalogName, changes)` probe an existing catalog. Python `test_connection` does the same. Alter changes use `CatalogChange.setSecretBinding` and `CatalogChange.setSecretReference` in Java, and the matching Python change types.
 
-Method signatures are in the [Java API](pathname:///docs/2.0.0-SNAPSHOT/api/java/index.html) and the [Python API](pathname:///docs/2.0.0-SNAPSHOT/api/python/index.html).
+Method signatures are in the [Java API](pathname:///docs/2.1.0-SNAPSHOT/api/java/index.html) and the [Python API](pathname:///docs/2.1.0-SNAPSHOT/api/python/index.html).
 
 ## Related
 

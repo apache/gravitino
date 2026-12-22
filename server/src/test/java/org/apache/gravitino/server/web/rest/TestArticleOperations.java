@@ -70,6 +70,7 @@ import org.apache.gravitino.kb.ArticleListFilter;
 import org.apache.gravitino.kb.ArticleManager;
 import org.apache.gravitino.kb.ArticleObjectIdentifier;
 import org.apache.gravitino.kb.ArticlePage;
+import org.apache.gravitino.kb.ArticleRevisionPage;
 import org.apache.gravitino.kb.ArticleStatus;
 import org.apache.gravitino.kb.ArticleSummary;
 import org.apache.gravitino.kb.ArticleTermBinding;
@@ -294,6 +295,40 @@ class TestArticleOperations extends BaseOperationsTest {
   }
 
   @Test
+  void readsCommittedRevisionAndSummary() throws IOException {
+    var row =
+        KnowledgeBaseArticleEntity.builder()
+            .withId(7L)
+            .withNamespace(Namespace.of("test"))
+            .withName("guide")
+            .withTitle("Guide")
+            .withRevision(3L)
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+    var body = ArticleBody.of(ArticleBody.Format.MARKDOWN, "# Guide");
+    var summary = new ArticleManager.RevisionSummary(3, row.title(), row.status(), row.auditInfo());
+    when(manager.listArticleRevisions("test", "guide", 20, 0))
+        .thenReturn(ArticleRevisionPage.of(List.of(summary), false));
+    when(manager.getArticleRevision("test", "guide", 3))
+        .thenReturn(new ArticleManager.Revision(row, body));
+    var revisions = target(BASE + "/guide/revisions");
+    try (Response response = revisions.request().get()) {
+      var page = success(response);
+      assertFalse(page.get("hasMore").asBoolean());
+      assertEquals("Guide", page.at("/revisions/0/title").asText());
+      assertEquals(3, page.at("/revisions/0/revision").asLong());
+      assertFalse(page.at("/revisions/0").has("isCurrent"));
+    }
+    try (Response response = revisions.path("3").request().get()) {
+      var snapshot = success(response);
+      assertEquals(3, snapshot.get("revision").asLong());
+      assertEquals("# Guide", snapshot.at("/body/content").asText());
+      assertFalse(snapshot.get("article").has("revisionToken"));
+    }
+    assertError(revisions.path("latest").request().get(), 400, "NumberFormatException");
+  }
+
+  @Test
   void createsAndLoadsMetadataAndContentForUnicodeName() throws IOException {
     String name = "销售-Guide";
     var ref =
@@ -377,10 +412,42 @@ class TestArticleOperations extends BaseOperationsTest {
         terms.queryParam("limit", 1).queryParam("offset", 42).request().get()) {
       assertEquals(
           JsonUtils.objectMapper()
-              .readTree("""
+              .readTree(
+                  """
           {"code":0,"terms":[],"hasMore":false}
           """),
           success(response));
+    }
+  }
+
+  @Test
+  void listsOnlyNamesForBindingEdits() throws IOException {
+    when(manager.listTermNamesForEdit("test", "guide", 1, 0))
+        .thenReturn(new ArticleManager.TermNamePage(List.of("Salary"), true));
+    when(manager.listTermNamesForEdit("test", "guide", 1, 1))
+        .thenReturn(new ArticleManager.TermNamePage(List.of("Hours"), false));
+    try (Response response =
+            target(BASE + "/guide/terms/names").queryParam("limit", 1).request(V1).get();
+        Response offset =
+            target(BASE + "/guide/terms/names")
+                .queryParam("limit", 1)
+                .queryParam("offset", 1)
+                .request(V1)
+                .get()) {
+      assertEquals(
+          JsonUtils.objectMapper()
+              .readTree(
+                  """
+          {"code":0,"names":["Salary"],"hasMore":true}
+          """),
+          success(response));
+      assertEquals(
+          JsonUtils.objectMapper()
+              .readTree(
+                  """
+          {"code":0,"names":["Hours"],"hasMore":false}
+          """),
+          success(offset));
     }
   }
 
@@ -394,6 +461,24 @@ class TestArticleOperations extends BaseOperationsTest {
     when(manager.listAssetBindings("test", "guide", 20, 0))
         .thenReturn(new AssetBindingPage(List.of(), false));
     var objects = target(BASE + "/guide/objects");
+    when(manager.listAssetIdentifiersForEdit("test", "guide", 1, 1))
+        .thenReturn(new AssetBindingPage(List.of(column), false));
+    try (Response response =
+        objects
+            .path("identifiers")
+            .queryParam("limit", 1)
+            .queryParam("offset", 1)
+            .request(V1)
+            .get()) {
+      assertEquals(
+          JsonUtils.objectMapper()
+              .readTree(
+                  """
+          {"code":0,"objects":[{"type":"COLUMN","namespace":["warehouse","sales","orders"],
+          "name":"total.amount"}],"hasMore":false}
+          """),
+          success(response));
+    }
     try (Response response =
         objects.queryParam("limit", 1).queryParam("offset", 1).request().get()) {
       assertEquals(
@@ -408,7 +493,8 @@ class TestArticleOperations extends BaseOperationsTest {
     try (Response response = objects.request(V1).get()) {
       assertEquals(
           JsonUtils.objectMapper()
-              .readTree("""
+              .readTree(
+                  """
           {"code":0,"objects":[],"hasMore":false}
           """),
           success(response));

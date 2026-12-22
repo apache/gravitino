@@ -331,7 +331,7 @@ class TestPolicyAssociationSelectorDTO(unittest.TestCase):
         with self.assertRaises(IllegalArgumentException):
             PolicyAssociationSelectorDTO("TAG_VALUE", " ").validate()
         with self.assertRaises(IllegalArgumentException):
-            PolicyAssociationSelectorDTO("TAG_VALUE", "x" * 257).validate()
+            PolicyAssociationSelectorDTO("TAG_VALUE", "x" * 257).validate_for_write()
         PolicyAssociationSelectorDTO("TAG_VALUE", "x" * 256).validate()
         with self.assertRaises(IllegalArgumentException):
             PolicyAssociationSelectorDTO("OTHER", None).validate()

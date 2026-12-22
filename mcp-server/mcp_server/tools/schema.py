@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
+
 
 def load_schema_tools(mcp: FastMCP):
-    @mcp.tool(tags={"schema"})
+    @mcp.tool(tags={"schema"}, annotations=READ_ONLY)
     async def get_list_of_schemas(ctx: Context, catalog_name: str) -> str:
         """
         Retrieve a list of schemas belonging to a specific catalog.
@@ -62,7 +64,7 @@ def load_schema_tools(mcp: FastMCP):
             catalog_name
         )
 
-    @mcp.tool(tags={"schema"})
+    @mcp.tool(tags={"schema"}, annotations=ADDITIVE)
     async def create_schema(
         ctx: Context,
         catalog_name: str,
@@ -91,7 +93,7 @@ def load_schema_tools(mcp: FastMCP):
             catalog_name, name, comment, properties
         )
 
-    @mcp.tool(tags={"schema"})
+    @mcp.tool(tags={"schema"}, annotations=DESTRUCTIVE)
     async def alter_schema(
         ctx: Context, catalog_name: str, schema_name: str, updates: list
     ) -> str:
@@ -116,7 +118,7 @@ def load_schema_tools(mcp: FastMCP):
             catalog_name, schema_name, updates
         )
 
-    @mcp.tool(tags={"schema"})
+    @mcp.tool(tags={"schema"}, annotations=DESTRUCTIVE)
     async def drop_schema(
         ctx: Context, catalog_name: str, schema_name: str, cascade: bool = False
     ) -> str:

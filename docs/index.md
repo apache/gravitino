@@ -61,6 +61,8 @@ Use either to manage metadata. See
 * [Manage domains in Gravitino](./manage-domains-in-gravitino.md) to learn how to create domains,
   manage backing tags, and query membership using REST and the Java/Python clients. Start with
   [Domains](./domains.md) for concepts, hierarchy, and membership semantics.
+* [Manage glossary terms](./manage-glossary-terms-in-gravitino.md) to publish definitions and bind
+  them to data. See [Business Glossary](./business-glossary.md) for the term model.
 * [Manage relational metadata using Gravitino](./manage-relational-metadata-using-gravitino.md)
   to learn how to manage relational metadata.
 * [Manage view metadata using Gravitino](./manage-view-metadata-using-gravitino.md)
@@ -82,8 +84,8 @@ Use either to manage metadata. See
 
 Also, you can find the complete REST API definition in
 [Gravitino Open API](./api/rest/gravitino-rest-api),
-Java SDK definition in [Gravitino Java doc](pathname:///docs/2.0.0-SNAPSHOT/api/java/index.html),
-and Python SDK definition in [Gravitino Python doc](pathname:///docs/2.0.0-SNAPSHOT/api/python/index.html).
+Java SDK definition in [Gravitino Java doc](pathname:///docs/2.1.0-SNAPSHOT/api/java/index.html),
+and Python SDK definition in [Gravitino Python doc](pathname:///docs/2.1.0-SNAPSHOT/api/python/index.html).
 
 Gravitino also provides a web UI to manage the metadata. Visit the web UI in the browser via `http://<ip-address>:8090`.
 See [Gravitino web UI](./webui.md) for details.
@@ -170,7 +172,8 @@ Gravitino supports different catalogs to manage the metadata in different source
 
 Gravitino provides governance features to manage metadata in a unified way. See:
 
-* [Business glossary](./glossary.md#business-glossary): define business terms and connect them to data and metrics.
+* [Business Glossary](./business-glossary.md) explains term relationships, publication, and metadata bindings.
+* [Manage glossary terms](./manage-glossary-terms-in-gravitino.md) walks through creating, publishing, and binding a term.
 * [Domains](./domains.md): business groupings, membership and hierarchy.
 * [Manage domains in Gravitino](./manage-domains-in-gravitino.md): Java/Python examples, REST lifecycle and backing tags.
 * [Knowledge Base Articles](./knowledge-base-articles.md): publish explanations and find them from a term or data asset.
@@ -247,8 +250,8 @@ Gravitino MCP server provides the ability to manage Gravitino metadata for AI to
 ### Programming Guides
 
 * [Gravitino Open API](./api/rest/gravitino-rest-api): provides the complete Open API definition of Gravitino.
-* [Gravitino Java doc](pathname:///docs/2.0.0-SNAPSHOT/api/java/index.html): provides the Javadoc for the Gravitino API.
-* [Gravitino Python doc](pathname:///docs/2.0.0-SNAPSHOT/api/python/index.html): provides the Python doc for the Gravitino API.
+* [Gravitino Java doc](pathname:///docs/2.1.0-SNAPSHOT/api/java/index.html): provides the Javadoc for the Gravitino API.
+* [Gravitino Python doc](pathname:///docs/2.1.0-SNAPSHOT/api/python/index.html): provides the Python doc for the Gravitino API.
 
 ### Development Guides
 

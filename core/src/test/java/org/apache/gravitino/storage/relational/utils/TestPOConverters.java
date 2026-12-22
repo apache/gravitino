@@ -1158,7 +1158,7 @@ public class TestPOConverters {
             null,
             ImmutableMap.of("spark.executor.cores", "2"),
             ImmutableMap.of("metalake", "ml"));
-    assertFlatExecutionPeersPersisted(content, /*expectMinInterval=*/ false);
+    assertFlatExecutionPeersPersisted(content, /* expectMinInterval= */ false);
 
     PolicyEntity converted =
         POConverters.fromPolicyPO(
@@ -1186,7 +1186,7 @@ public class TestPOConverters {
             900_000L,
             ImmutableMap.of("spark.executor.memory", "2g"),
             ImmutableMap.of("queue", "tms"));
-    assertFlatExecutionPeersPersisted(content, /*expectMinInterval=*/ true);
+    assertFlatExecutionPeersPersisted(content, /* expectMinInterval= */ true);
 
     PolicyEntity converted =
         POConverters.fromPolicyPO(
@@ -1235,7 +1235,7 @@ public class TestPOConverters {
             null,
             ImmutableMap.of("spark.driver.memory", "1g"),
             ImmutableMap.of("metalake", "ml"));
-    assertFlatExecutionPeersPersisted(content, /*expectMinInterval=*/ false);
+    assertFlatExecutionPeersPersisted(content, /* expectMinInterval= */ false);
 
     PolicyEntity converted =
         POConverters.fromPolicyPO(

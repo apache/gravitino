@@ -415,6 +415,10 @@ class DTOConverters {
   }
 
   static TagUpdateRequest toTagUpdateRequest(TagChange change) {
+    if (change instanceof TagChange.AddAllowedValues) {
+      return new TagUpdateRequest.AddAllowedValuesRequest(
+          ((TagChange.AddAllowedValues) change).getValues());
+    }
     if (change instanceof TagChange.RenameTag) {
       return new TagUpdateRequest.RenameTagRequest(((TagChange.RenameTag) change).getNewName());
 
