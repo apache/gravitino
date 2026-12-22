@@ -47,6 +47,7 @@ import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SecurableObjects;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.integration.test.util.BaseIT;
 import org.apache.gravitino.lance.common.utils.ArrowUtils;
 import org.apache.gravitino.lance.common.utils.LanceConstants;
@@ -404,6 +405,43 @@ public class LanceTableAuthorizationIT extends BaseIT {
             .orElseThrow();
     Assertions.assertEquals(PROBER, owner.name());
     assertStatus(200, table(PROBER, WRITE_SCHEMA, EXIST_OK_NEW_TABLE, "describe"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testNativeOverwriteRequiresModify(boolean register) throws Exception {
+    String name = register ? "native_register_overwrite" : "native_create_overwrite";
+    createTable(WRITE_SCHEMA, name);
+    String replacement = location(name + "_replacement");
+    try (GravitinoAdminClient prober =
+        GravitinoAdminClient.builder(serverUri).withSimpleAuth(PROBER).build()) {
+      Catalog catalog = prober.loadMetalake(getLanceRESTServerMetalakeName()).loadCatalog(CATALOG);
+      Map<String, String> properties =
+          Map.of(
+              Table.PROPERTY_TABLE_FORMAT, "lance",
+              Table.PROPERTY_LOCATION, replacement,
+              Table.PROPERTY_EXTERNAL, "true",
+              LanceConstants.LANCE_TABLE_REGISTER, Boolean.toString(register),
+              LanceConstants.LANCE_CREATION_MODE, "OVERWRITE");
+      Assertions.assertThrows(
+          ForbiddenException.class,
+          () ->
+              catalog
+                  .asTableCatalog()
+                  .createTable(
+                      NameIdentifier.of(WRITE_SCHEMA, name),
+                      new Column[] {Column.of("replacement", Types.IntegerType.get())},
+                      null,
+                      properties));
+    }
+    Assertions.assertEquals(location(name), describe(ADMIN, WRITE_SCHEMA, name).getLocation());
+    Assertions.assertEquals(List.of("id", "value"), describedColumns(name));
+    try (Dataset original = Dataset.open().uri(location(name)).build()) {
+      Assertions.assertEquals(
+          List.of("id", "value"),
+          original.getSchema().getFields().stream().map(Field::getName).toList());
+    }
+    Assertions.assertFalse(Files.exists(Path.of(replacement)));
   }
 
   @Test

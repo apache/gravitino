@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,17 +48,21 @@ import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.EntityStore;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.ManagedTableOperations;
 import org.apache.gravitino.catalog.lakehouse.generic.GenericCatalogPropertiesMetadata;
 import org.apache.gravitino.connector.GenericColumn;
 import org.apache.gravitino.connector.GenericTable;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -76,9 +81,12 @@ import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.utils.ExceptionMessages;
+import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.lance.Dataset;
 import org.lance.ReadOptions;
@@ -444,7 +452,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
 
     // Capture and validate the target before any storage I/O, including registration validation.
     Optional<TableEntity> existing =
-        mode == CreationMode.OVERWRITE ? overwriteTarget(ident) : Optional.empty();
+        mode == CreationMode.OVERWRITE ? findTable(ident) : Optional.empty();
     existing.ifPresent(target -> validateOverwriteTarget(target, register));
     if (register) {
       validateExistingDatasetLocation(ident, location, properties);
@@ -576,7 +584,10 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
   }
 
   private Table loadTableInternal(NameIdentifier ident, boolean forAlter) {
-    Table table = super.loadTable(ident);
+    TableEntity observed =
+        findTable(ident)
+            .orElseThrow(() -> new NoSuchTableException("Table %s does not exist", ident));
+    Table table = toGenericTable(observed);
     // Spark staged create can write the actual schema only to the Lance dataset path. Refresh
     // Gravitino metadata when the stored table is declared-only, empty, or configured to track
     // Lance dataset versions.
@@ -635,12 +646,12 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
       // can skip the dataset open (see the early-return above). Declared tables are excluded
       // because their lance.declared flag is the authoritative "not yet written" signal.
       if (!declaredOnly) {
-        return recordCheckedEmptyVersion(ident, datasetVersion);
+        return recordCheckedEmptyVersion(observed, storageOptions, datasetVersion);
       }
       return table;
     }
 
-    return repairTableMetadata(ident, columns, datasetVersion);
+    return repairTableMetadata(observed, storageOptions, columns, datasetVersion);
   }
 
   private SchemaRefreshMode schemaRefreshMode() {
@@ -691,11 +702,17 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         .toArray(Column[]::new);
   }
 
-  private Table repairTableMetadata(NameIdentifier ident, Column[] columns, long datasetVersion) {
+  private Table repairTableMetadata(
+      TableEntity observed,
+      Map<String, String> storageOptions,
+      Column[] columns,
+      long datasetVersion) {
+    NameIdentifier ident = observed.nameIdentifier();
     try {
       TableEntity tableEntity =
           updateTableWithCasRetry(
-              ident,
+              observed,
+              storageOptions,
               current -> {
                 if (!needsSchemaRefresh(current, datasetVersion)) {
                   return current;
@@ -717,16 +734,35 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
    *
    * <p>Two concurrent loads can both read the old metadata. The first update wins; the second gets
    * {@link OptimisticLockException}. Repair is safe to run more than once, so the loser waits
-   * briefly, reads the winner's latest row, and tries again. Lock wait timeouts are returned
-   * immediately: each attempt has already consumed the backend's lock wait budget. Ordinary IO
-   * failures are not safe to retry here and are returned immediately.
+   * briefly and retries. If the snapshot or storage options changed, keep the current row and leave
+   * any refresh to a subsequent load. Lock wait timeouts are returned immediately: each attempt has
+   * already consumed the backend's lock wait budget. Ordinary IO failures are not safe to retry
+   * here and are returned immediately.
    */
   private TableEntity updateTableWithCasRetry(
-      NameIdentifier ident, Function<TableEntity, TableEntity> updater) throws IOException {
+      TableEntity observed,
+      Map<String, String> storageOptions,
+      Function<TableEntity, TableEntity> updater)
+      throws IOException {
+    NameIdentifier ident = observed.nameIdentifier();
     OptimisticLockException lastConflict = null;
     for (int attempt = 1; attempt <= REPAIR_UPDATE_MAX_ATTEMPTS; attempt++) {
       try {
-        return store.update(ident, TableEntity.class, Entity.EntityType.TABLE, updater);
+        return store.update(
+            ident,
+            TableEntity.class,
+            Entity.EntityType.TABLE,
+            current -> {
+              // Overwrite retains the table ID. Even on a retry, a dataset read is valid only for
+              // the original snapshot and effective storage options (including catalog defaults).
+              if (!observed.equals(current)
+                  || !storageOptions.equals(
+                      LancePropertiesUtils.resolveLanceStorageOptions(
+                          catalogProperties, current.properties()))) {
+                return current;
+              }
+              return updater.apply(current);
+            });
       } catch (OptimisticLockException e) {
         if (ExceptionUtils.isLockWaitTimeout(e)) {
           throw e;
@@ -773,11 +809,14 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     }
   }
 
-  private Table recordCheckedEmptyVersion(NameIdentifier ident, long datasetVersion) {
+  private Table recordCheckedEmptyVersion(
+      TableEntity observed, Map<String, String> storageOptions, long datasetVersion) {
+    NameIdentifier ident = observed.nameIdentifier();
     try {
       TableEntity tableEntity =
           updateTableWithCasRetry(
-              ident,
+              observed,
+              storageOptions,
               current -> {
                 if (!isDatasetVersionChanged(current.properties(), datasetVersion)) {
                   return current;
@@ -906,7 +945,10 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         .withName(tableEntity.name())
         .withComment(tableEntity.comment())
         .withColumns(
-            tableEntity.columns().stream().map(this::toGenericColumn).toArray(Column[]::new))
+            tableEntity.columns().stream()
+                .sorted(Comparator.comparingInt(ColumnEntity::position))
+                .map(this::toGenericColumn)
+                .toArray(Column[]::new))
         .withProperties(tableEntity.properties())
         .withAuditInfo(tableEntity.auditInfo())
         .withSortOrders(tableEntity.sortOrders())
@@ -1157,7 +1199,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     return external;
   }
 
-  private Optional<TableEntity> overwriteTarget(NameIdentifier ident) {
+  private Optional<TableEntity> findTable(NameIdentifier ident) {
     try {
       return Optional.of(store.get(ident, Entity.EntityType.TABLE, TableEntity.class));
     } catch (NoSuchEntityException e) {
@@ -1169,6 +1211,24 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
 
   private void validateOverwriteTarget(TableEntity target, boolean register) {
     NameIdentifier ident = target.nameIdentifier();
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    if (env.config() != null && env.config().get(Configs.ENABLE_AUTHORIZATION)) {
+      var authorizer = env.gravitinoAuthorizer();
+      if (authorizer == null
+          || !new AuthorizationExpressionEvaluator(
+                  AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION,
+                  authorizer)
+              .evaluate(
+                  NameIdentifierUtil.splitNameIdentifier(
+                      NameIdentifierUtil.getMetalake(ident), Entity.EntityType.TABLE, ident),
+                  Map.of(),
+                  new AuthorizationRequestContext(),
+                  Optional.of(Entity.EntityType.TABLE.name()))) {
+        throw new ForbiddenException(
+            "User '%s' is not authorized to overwrite '%s'",
+            PrincipalUtils.getCurrentUserName(), ident);
+      }
+    }
     validateLanceTable(ident, toGenericTable(target));
     if (register) {
       Preconditions.checkArgument(

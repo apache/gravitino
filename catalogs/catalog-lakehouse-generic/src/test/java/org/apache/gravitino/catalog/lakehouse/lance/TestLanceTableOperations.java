@@ -1319,6 +1319,79 @@ public class TestLanceTableOperations {
         .update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
   }
 
+  @ParameterizedTest
+  @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+  void testRepairKeepsConcurrentReplacement(boolean empty, boolean samePath) throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "table");
+    String endpoint = LANCE_STORAGE_OPTIONS_PREFIX + "endpoint";
+    TableEntity observed =
+        tableEntity(
+            ident, List.of(), Map.of(Table.PROPERTY_LOCATION, "original", endpoint, "first"));
+    ColumnEntity replacementColumn =
+        ColumnEntity.builder()
+            .withId(11L)
+            .withName("replacement")
+            .withDataType(Types.IntegerType.get())
+            .withPosition(0)
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+    TableEntity replacement =
+        tableEntity(
+            ident,
+            List.of(replacementColumn),
+            Map.of(
+                Table.PROPERTY_LOCATION,
+                samePath ? "original" : "other",
+                endpoint,
+                samePath ? "second" : "first",
+                LANCE_TABLE_VERSION,
+                "9"));
+    AtomicReference<TableEntity> stored = new AtomicReference<>(observed);
+    stubMutableTable(ident, stored);
+    Dataset dataset = mock(Dataset.class);
+    when(dataset.version()).thenReturn(8L);
+    when(dataset.getSchema())
+        .thenReturn(
+            new Schema(empty ? List.of() : List.of(Field.nullable("old", new ArrowType.Utf8()))));
+    Mockito.doAnswer(
+            invocation -> {
+              stored.set(replacement);
+              return dataset;
+            })
+        .when(lanceTableOps)
+        .openDataset("original", Map.of("endpoint", "first"));
+
+    Table loaded =
+        PrincipalUtils.doAs(new UserPrincipal("tester"), () -> lanceTableOps.loadTable(ident));
+    Assertions.assertSame(replacement, stored.get());
+    Assertions.assertEquals("9", loaded.properties().get(LANCE_TABLE_VERSION));
+    Assertions.assertEquals("replacement", loaded.columns()[0].name());
+    verify(dataset).close();
+  }
+
+  @Test
+  void testRepairSkipsChangedCatalogStorage() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "table");
+    TableEntity observed =
+        tableEntity(ident, List.of(), Map.of(Table.PROPERTY_LOCATION, "original"));
+    AtomicReference<TableEntity> stored = new AtomicReference<>(observed);
+    stubMutableTable(ident, stored);
+    Dataset dataset = mock(Dataset.class);
+    when(dataset.version()).thenReturn(8L);
+    when(dataset.getSchema()).thenReturn(new Schema(List.of()));
+    Mockito.doAnswer(
+            invocation -> {
+              lanceTableOps.setCatalogProperties(
+                  Map.of(LANCE_STORAGE_OPTIONS_PREFIX + "endpoint", "second"));
+              return dataset;
+            })
+        .when(lanceTableOps)
+        .openDataset("original", Map.of());
+    lanceTableOps.loadTable(ident);
+    verify(dataset).close();
+    Assertions.assertSame(observed, stored.get());
+  }
+
   @Test
   public void testVersionCheckRefreshIsIdempotentWhenCurrentEntityWasAlreadyRepaired()
       throws Exception {

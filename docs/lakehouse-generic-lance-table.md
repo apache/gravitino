@@ -184,7 +184,8 @@ Required and optional properties for tables in a Generic Lakehouse Catalog:
 
 - `CREATE`: Create a new table, fail if the table already exists.
 - `EXIST_OK`: Create a new table if it does not exist, otherwise do nothing.
-- `OVERWRITE` keeps the table ID, creator, owner, and table-level privileges. When creating a
+- `OVERWRITE` keeps the table ID, creator, owner, and table-level privileges. With authorization
+  enabled, replacing an existing table requires permission to modify it. When creating a
   replacement dataset, specify a fresh location separate from the old dataset (a declared-only
   table without an existing dataset may reuse its declared location). The writer uses create-only
   mode, so a location that already contains a dataset cannot be overwritten in place. Create

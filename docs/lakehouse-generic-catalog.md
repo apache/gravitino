@@ -266,14 +266,12 @@ complete record of the locations it handed out.
 - A provider deriving a deterministic path from a table's identity hands out the same path again
   when a table of the same name is created after the old one is gone, and the built-in provider is
   one such provider. If anything survived under that path -- a drop whose data deletion failed, or a
-  format-internal drop as below -- the next creation of that name fails inside the table format
-  rather than in the provider, and keeps failing, because every retry derives the same path.
+  location retained after an overwrite -- the next creation can fail inside the table format.
   Clearing what was left behind is outside what this interface can see or do.
-- A table format that drops a table through its own internals rather than through the catalog does
-  not trigger the unprovision callback. Lance's `OVERWRITE` creation mode does this: it drops the
-  existing table and creates a new one, so the old location is never handed back. This is the same
-  shape as the cascading schema drop, which the catalog does route through its own `dropTable`, but
-  a format-internal drop is not visible to the catalog at all.
+- Lance `OVERWRITE` replaces the existing table metadata without dropping the table or
+  unprovisioning the old location. The original dataset is retained. Creating a replacement
+  dataset requires a fresh location, so a deterministic provider must allocate a different
+  path when the old dataset exists. Registration points to an existing dataset.
 - `alterTable(rename(...))` changes a table's identity without telling the provider, and without
   moving any data. A provider deriving the path from the table name is left with a path that no
   longer matches the name, which is cosmetic. A provider that books allocations against
