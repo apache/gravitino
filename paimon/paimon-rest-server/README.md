@@ -61,7 +61,7 @@ or when the session has 61 minutes remaining, whichever comes first. Built-in S3
 providers issue read/write tokens for the configured warehouse prefix in both deployment
 modes. The service omits client access keys, secrets and session tokens from `/v1/config`
 for these STS catalogs. Other catalogs inherit service-level `client.*` defaults, so keep
-long-lived keys out of them. The source repository's
+long-lived keys out of them. The
 [service guide](../../docs/paimon-rest-service.md#registered-gravitino-catalogs)
 contains deployment, permission and credential lifetime settings.
 
@@ -74,7 +74,7 @@ contains deployment, permission and credential lifetime settings.
 
 The archive and its checksum are written to `distribution/`. The test suite includes
 Flink checkpoint commits, Spark appends, and a Flink batch read of the combined result.
-The source repository's [Paimon REST service guide](../../docs/paimon-rest-service.md)
+The [Paimon REST service guide](../../docs/paimon-rest-service.md)
 covers auxiliary deployment, catalog backends, and engine configuration.
 
 ### Packaged catalog regression tests

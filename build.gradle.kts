@@ -1567,7 +1567,18 @@ tasks {
     }
     from(projectDir.dir("licenses")) { into("licenses") }
     from(listOf("LICENSE.bin", "NOTICE.bin")) { rename { it.removeSuffix(".bin") } }
-    from("paimon/paimon-rest-server/README.md")
+    from("paimon/paimon-rest-server/README.md") {
+      filter { line -> line.replace("](../../docs/", "](docs/") }
+    }
+    from("docs/paimon-rest-service.md") {
+      into("docs")
+      filter { line ->
+        line.replace(
+          "](./security/how-to-authenticate.md",
+          "](https://gravitino.apache.org/docs/latest/security/how-to-authenticate/"
+        )
+      }
+    }
     into(outputDir.dir("gravitino-paimon-rest-server"))
   }
 

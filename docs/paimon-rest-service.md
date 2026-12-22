@@ -96,24 +96,40 @@ lock. The engine can regenerate its snapshot and retry a conflict.
 
 The Paimon REST server provides the following operations.
 
-- Database and table CRUD, rename, and schema evolution.
+- Database creation, listing, loading and deletion.
+- Table creation, listing, loading, deletion, rename and schema evolution.
 - Data commits through the REST protocol: snapshot files are persisted atomically server
   side, and conflicting commits return `{"success": false}` so writers regenerate and retry.
-- Snapshot loading and listing (latest, earliest, by id, or by tag name).
+- Snapshot loading and listing (latest, earliest, by id, or by tag name). A numeric
+  version selects the snapshot ID first, then the matching tag if that ID is absent.
 - Latest-snapshot statistics include the live data-file count, total size and latest file creation
   time from that snapshot's manifests. A missing snapshot returns HTTP 404.
 - Branches (create, rename, delete, fast-forward) and tags (create, load, list, delete).
+  Tag retention uses Paimon duration strings such as `2 h`. You can reuse the returned
+  duration when creating another tag.
 - Rollback to a snapshot or a tag.
-- External table registration (`POST .../databases/{db}/register`).
 - Optional table storage credential forwarding with `data-token.enabled`.
 - Bearer token authentication backed by the Gravitino authentication framework.
 - Health endpoints at `/paimon/health`, `/paimon/health/live` and `/paimon/health/ready`.
 
-The server returns HTTP 501 for the following operations.
+Database property changes and external table registration depend on the backend.
+For the bundled Paimon 2.1 backends, the following results apply to valid requests.
+
+| Operation | Filesystem | JDBC |
+| --- | --- | --- |
+| Create, list, load and drop a database | Supported | Supported |
+| Alter database properties | HTTP 501 | Supported |
+| Register an existing table (`POST .../databases/{db}/register`) | HTTP 501 | HTTP 501 |
+
+For other backends, check the native catalog's capabilities. Registration requires
+a table location inside the configured warehouse.
+
+The server also returns HTTP 501 for the following operations.
 
 - Partition endpoints. Paimon clients transparently fall back to filesystem partition
   listing when they receive 501.
-- Views, functions, consumers, policies and permissions endpoints.
+- Views, view details, semantic views, functions, function details, table details, consumers,
+  labels, auth, policies, permissions, replace, schemas, and `GET .../tables/id/{tableId}`.
 - Schema rollback.
 
 ## Deployment
@@ -227,12 +243,21 @@ Gravitino. Branch names are case-sensitive. Changes to a branch such as `MAIN` l
 registered `main` schema alone. On fast-forward, the service reads the main schema before
 and after the operation, including when the table path names a branch. When advancing
 `main`, it preserves tags across renames for top-level field IDs present in the most recent
-common schema. Columns added independently on each branch can have the same field ID
-and do not inherit each other's tags.
-The service omits `gravitino.identifier` from loaded table options so clients can
-copy a returned schema when creating another table. Requests to create, set or remove the
-internal identity options `gravitino.identifier` and `rest.uuid` return HTTP 400.
-The Gravitino `lakehouse-paimon` catalog also reserves `rest.uuid` on create and alter.
+common schema. If the source lacks a target schema version or defines it differently,
+the service returns HTTP 409 before changing the target UUID, snapshots or column tags.
+Before advancing `main`, the auxiliary service also checks the incoming top-level
+column names and comments against Gravitino's limits, including changes made by
+native Paimon clients. Invalid columns leave `main` unchanged.
+The service omits `gravitino.identifier` from database and table options and `rest.uuid`
+from table options so clients can copy returned schemas. A schema loaded from a branch
+can include the runtime `branch` option. When creating a table, the service removes this
+option so that the new table starts on its own `main` branch. To select a branch, use
+the branch-qualified table identifier. Setting or removing `branch` through REST ALTER
+returns HTTP 400 and rejects the whole batch. For tables created by older clients,
+the REST identifier takes precedence over a persisted `branch` option.
+Creating or altering a database or table with a reserved identity option, including
+removing the option, returns HTTP 400. The Gravitino `lakehouse-paimon` catalog
+reserves `rest.uuid`, `rest.writer-suffix` and `branch` on table creation and alteration.
 Deletes also notify the authorization hooks. Table listings follow the main API's visibility rules, including
 creation and probe privileges, with authorization filtering applied before pagination.
 
@@ -276,8 +301,13 @@ the configured service account when resolving catalog properties, secrets and cr
 Auxiliary mode evaluates per-request metadata permissions using the in-process authorizer.
 Standalone dynamic mode checks the catalog registration over HTTP on every lookup.
 Disabled catalogs return HTTP 409 and dropped catalogs return HTTP 404, even on cache hits.
-The service reuses cached backend options and storage credentials until refresh, so edits to
-those properties can take up to the configured cache lifetime to take effect.
+The service rechecks the registration after opening a backend and before serving its first
+request. If the creation time or registered properties changed during the load, it closes
+that backend and returns HTTP 409. Reload the catalog before retrying the request.
+The service compares the creation time and registered properties on each cache hit.
+If the catalog was recreated under the same name, its properties changed, or the creation
+time is unavailable, the service opens a fresh backend. Changes to credentials hidden from
+the registration response can take up to the configured cache lifetime to take effect.
 
 The provider reuses the catalog's property conversion, including `gravitino.bypass.*`,
 `token-provider` and DLF options. Kerberos catalogs return a clear unsupported-operation
@@ -316,6 +346,7 @@ Additional properties are listed below.
 | `gravitino.paimon-rest.token.<principal>` | Per-principal bearer token; requests carrying this token are authenticated as `<principal>` (visible in audit logs), so individual tokens can be revoked without affecting others | (none) |
 | `gravitino.paimon-rest.catalog-config-provider` | `static-config-provider` or `dynamic-config-provider` | `static-config-provider` |
 | `gravitino.paimon-rest.catalog-cache-ttl-ms` | Fixed lifetime of a dynamic catalog configuration in milliseconds | `30000` |
+| `gravitino.paimon-rest.catalog-cache-max-size` | Maximum number of cached backends. In-flight loads do not count against this limit. | `1024` |
 | `gravitino.paimon-rest.gravitino-metalake` | Metalake containing dynamically served catalogs | `default_metalake` |
 | `gravitino.paimon-rest.gravitino-uri` | Gravitino server URI for standalone dynamic lookup | (required in standalone dynamic mode) |
 | `gravitino.paimon-rest.gravitino-auth-type` | Authentication type for the standalone outgoing Gravitino client (`simple` or `oauth2`) | `simple` |
@@ -601,17 +632,67 @@ have targeted regression tests.
 ## Notes
 
 - Paimon drop semantics apply: dropping a table deletes its data (drop equals purge).
-- REST-created tables store their main branch UUID in the `rest.uuid` table option.
+- When writing to a non-main branch, load it by its branch-qualified identifier, for
+  example `catalog.getTable(new Identifier("db", "events", "dev"))`. Paimon 2.1's
+  `table.switchToBranch("dev")` retains the original table UUID. A commit to a branch
+  using the main UUID returns HTTP 400. Reload the branch before preparing data files.
+- On every branch, including `main`, the REST table response appends the current
+  writer UUID and a hyphen to the configured `data-file.prefix`. Writers must use
+  this prefix. When copying a REST schema to create another table, keep the
+  `rest.writer-suffix` option. The service removes the matching suffix and the
+  marker before storing the new schema. The new table gets its own writer UUID.
+  The server checks new files in the delta manifests before publishing
+  a snapshot. Compaction can still move an existing file to a higher level without
+  rewriting it when the current snapshot contains that file at its old level.
+  A recovered checkpoint that submits files from a previous table or
+  branch under the same name receives HTTP 409 even if it loads the new UUID.
+  Before upgrading, finish pending writes. Reload cached tables and prepare any
+  remaining writes again with the new prefix. Existing snapshots remain readable.
+- REST-created tables start with the main UUID in the `rest.uuid` table option.
   Other tables store it in `.rest-uuid` at the table root. Each non-main branch stores
-  its own `.rest-uuid` in the branch directory. Creating these files on first load requires
-  write access. Identities survive restarts and renames. Dropping and recreating a branch
-  gives it a new identity, so pending commits from the old branch fail. After upgrading
-  from a version that shared the table UUID across branches, reload non-main branches
-  before writing. A commit also requires its referenced schema to exist on the target branch.
-  Within one REST service process, table creation, registration, deletion and renaming
+  its own `.rest-uuid` in the branch directory. Creating these files requires write access.
+  Identities survive restarts and renames. Dropping and recreating a branch gives it a
+  new identity. After dropping or renaming a branch, the service checks that the old
+  name is gone and, for a rename, that the new name exists. An incomplete operation
+  returns HTTP 500. For filesystem branches, the service checks the copied schema history
+  and, for a branch created from a tag, the copied tag and snapshot. It attempts to remove
+  an incomplete new branch so that creation can be retried. It verifies tag creation and
+  deletion before reporting success. Deleting an already absent tag is idempotent.
+- Fast-forward requires the source to retain every target schema ID with
+  the same definition. Restored Flink checkpoints can use a freshly loaded UUID to commit
+  files written under an earlier schema ID, so even intermediate versions must match.
+  Before replacing any history, the service stages a new target UUID in `.rest-uuid.next`
+  and moves it to `.rest-uuid`. An interrupted publication leaves the staged UUID in effect
+  until the next fast-forward completes the move. Both files take precedence over `rest.uuid`.
+  After fast-forward, invalidate the client's cached target table, reload it and prepare
+  any outstanding writes again. A commit also requires its schema to exist on the target.
+- Fast-forward temporarily copies the target schema, snapshot and tag metadata under
+  `.rest-forward` in the table directory. The service checks each backup and restore
+  copy before publishing or clearing the recovery marker. Before discarding the backup, it
+  compares the target metadata files with the source. It also checks that target snapshots
+  and tags older than the first source snapshot survive unless replaced by name. These
+  checks read metadata files, including retained history, and do not scan data files.
+  A copy failure or mismatch triggers a restore. The rotated UUID stays in effect.
+- After an interruption, the next REST table load checks the recovery marker before
+  looking up the schema. An auxiliary REST rename performs this check before importing
+  the source table. With the filesystem catalog, REST table listing and database deletion
+  also check for tables hidden by an interrupted schema copy. A nonempty database
+  cannot be dropped through Paimon REST. If recovery fails, the operation fails and
+  the backup remains available for a retry.
+- The Gravitino main API does not replay a REST backup. Its filesystem catalog lists the
+  table name even when the schema is missing. While the marker exists, it blocks loading,
+  altering, purging or renaming the affected table and prevents another table from taking
+  its name. It also blocks dropping the database, including with `cascade=true`.
+  Let any active fast-forward finish. After a crash, load the affected table through the
+  Paimon REST service to restore it, then retry the main API request.
+  Keep `.rest-forward` intact until the service removes it. Allow space for one copy of
+  the target metadata. Coordinate fast-forward through one service process per table.
+  Another process cannot distinguish an active copy from an interrupted one.
+- Within one REST service process, table creation, registration, deletion and renaming
   wait for in-progress snapshot publication on the affected table, including branch commits.
-  Creating, dropping, renaming or fast-forwarding a branch uses the same lock. In auxiliary
-  dynamic mode, commits and branch rollbacks take the registered table's read lock
+  Snapshot and tag requests wait for the fast-forward to complete or roll back.
+  Schema changes and branch operations use the same lock. In auxiliary dynamic mode,
+  commits and branch rollbacks take the registered table's read lock
   to coordinate with DDL through the same Gravitino server. These process-local locks cannot serialize
   out-of-band DDL or changes made by another server. Coordinate such changes with writers.
 - Concurrent commits rely on atomic snapshot-file creation on the storage. On object
