@@ -518,8 +518,6 @@
    JSR 374 (JSON Processing) Default Provider
    JavaServlet
    Eclipse Jersey
-   JAXB API 2.3.0
-   (see licenses/paimon-rest-thirdparty.txt)
 
    This product bundles various third-party components also under the
    Eclipse Public License 1.0
@@ -607,6 +605,9 @@ For the MIT No Attribution license of Reactive Streams, see licenses/reactive-st
 
    Third-party license texts for Paimon REST runtime bundles, including nested
    code generation libraries, are reproduced in licenses/paimon-rest-thirdparty.txt.
+
+For the Common Development and Distribution License 1.1 of JAXB API 2.3.0
+included in the Paimon REST runtime, see licenses/paimon-rest-thirdparty.txt.
 
 Reactive Streams 1.0.4, included in the Paimon REST runtime, is distributed
 under the MIT No Attribution license, reproduced in licenses/paimon-rest-thirdparty.txt.
