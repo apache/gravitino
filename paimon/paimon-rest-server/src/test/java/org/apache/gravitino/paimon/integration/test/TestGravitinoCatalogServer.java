@@ -25,10 +25,10 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.gravitino.Version;
 import org.apache.gravitino.dto.AuditDTO;
 import org.apache.gravitino.dto.CatalogDTO;
 import org.apache.gravitino.dto.MetalakeDTO;
-import org.apache.gravitino.dto.VersionDTO;
 import org.apache.gravitino.dto.credential.CredentialDTO;
 import org.apache.gravitino.dto.responses.CatalogResponse;
 import org.apache.gravitino.dto.responses.CredentialResponse;
@@ -66,7 +66,7 @@ public class TestGravitinoCatalogServer implements AutoCloseable {
           String path = exchange.getRequestURI().getPath();
           Object response;
           if (path.equals("/api/version")) {
-            response = new VersionResponse(new VersionDTO("2.0.0-SNAPSHOT", "test", "test"));
+            response = new VersionResponse(Version.getCurrentVersionDTO());
           } else if (path.equals("/api/metalakes/ml")) {
             response =
                 new MetalakeResponse(
