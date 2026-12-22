@@ -336,6 +336,9 @@ public class CatalogConnectorManager {
         .values()
         .removeIf(
             state -> !usedMetalakes.contains(state.getMetalake()) && !hasLiveConnector(state));
+    catalogIdentifiers
+        .values()
+        .removeIf(id -> !usedMetalakes.contains(id.namespace().level(0)) && !hasLiveConnector(id));
     metalakeErrors.keySet().removeIf(metalakeName -> !usedMetalakes.contains(metalakeName));
     metalakes.keySet().removeIf(metalakeName -> !usedMetalakes.contains(metalakeName));
   }
@@ -547,6 +550,16 @@ public class CatalogConnectorManager {
                 state.getMetalake().equals(metalakeName)
                     && !presentTrinoNames.contains(state.getTrinoCatalogName())
                     && !hasLiveConnector(state));
+
+    // Failed initializations have ownership but no live connector to unload. Only a successful
+    // listing can confirm deletion. Keep ownership when unregistering a live connector failed.
+    catalogIdentifiers
+        .values()
+        .removeIf(
+            id ->
+                id.namespace().level(0).equals(metalakeName)
+                    && !allCatalogs.containsKey(id.name())
+                    && !hasLiveConnector(id));
 
     // Load new catalogs belows to the metalake.
     for (String catalogName : catalogNames) {
@@ -949,6 +962,12 @@ public class CatalogConnectorManager {
     return catalogStates.values().stream()
         .filter(state -> state.getMetalake().equals(metalake))
         .toList();
+  }
+
+  private boolean hasLiveConnector(NameIdentifier id) {
+    String metalake = id.namespace().level(0);
+    CatalogConnectorContext live = catalogConnectors.get(getTrinoCatalogName(metalake, id.name()));
+    return live != null && live.getCatalog().getMetalake().equals(metalake);
   }
 
   private static String stateKey(String metalake, String trinoCatalogName) {

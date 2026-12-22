@@ -417,7 +417,7 @@ public class CatalogRegister {
   }
 
   private String generateDropCatalogCommand(String name) {
-    return String.format("DROP CATALOG %s", name);
+    return String.format("DROP CATALOG IF EXISTS %s", name);
   }
 
   /**
@@ -546,10 +546,7 @@ public class CatalogRegister {
    */
   public void unregisterCatalog(String name) {
     try {
-      if (!checkCatalogExist(name)) {
-        LOG.warn("Catalog %s does not exist", name);
-        return;
-      }
+      // SHOW CATALOGS already hides deleted Gravitino catalogs from the JDBC session.
       String dropCatalogCommand = generateDropCatalogCommand(name);
       executeSql(dropCatalogCommand);
       LOG.info("Unregister catalog %s successfully: %s", name, dropCatalogCommand);

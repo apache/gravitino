@@ -117,6 +117,30 @@ public class TestGravitinoSystemStatusTables {
   }
 
   @Test
+  void testForwardedCollisionHidesOtherMetalake() {
+    CatalogConnectorManager manager = mock(CatalogConnectorManager.class);
+    when(manager.isUserForwardingEnabled()).thenReturn(true);
+    when(manager.getCatalogRegistrationStates("prod"))
+        .thenReturn(
+            List.of(
+                CatalogRegistrationState.failed(
+                    "prod",
+                    "shared",
+                    "shared",
+                    null,
+                    "Trino catalog name shared is already registered by metalake private")));
+    ConnectorSession session = mock(ConnectorSession.class);
+    ConnectorIdentity identity = ConnectorIdentity.ofUser("alice");
+    when(session.getIdentity()).thenReturn(identity);
+    when(manager.listCatalogsForUser(identity, Set.of("prod")))
+        .thenReturn(Map.of("prod", Set.of("shared")));
+    GravitinoSystemTableFactory factory = new GravitinoSystemTableFactory(manager, "prod");
+    Page page = factory.loadPageData(GravitinoSystemTableCatalogStatus.TABLE_NAME, session);
+    assertEquals("FAILED", varchar(page, 4));
+    assertTrue(page.getBlock(5).isNull(0));
+  }
+
+  @Test
   void testForwardedLoadStatusDoesNotExposeServiceErrors() {
     CatalogConnectorManager manager = mock(CatalogConnectorManager.class);
     when(manager.isUserForwardingEnabled()).thenReturn(true);

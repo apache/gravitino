@@ -88,6 +88,26 @@ public class TestCatalogConnectorManager {
   }
 
   @Test
+  void testDeletedFailedCatalogReleasesNameForNativeCatalog() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    fixture.withCatalogs(mockCatalog("memory", "memory", Catalog.Type.RELATIONAL));
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    when(fixture.catalogFactory.createCatalogConnectorContextBuilder(any()))
+        .thenThrow(new IllegalStateException("backend unavailable"));
+    assertThrows(
+        TrinoException.class,
+        () ->
+            manager.createCatalogConnectorContext(
+                "memory",
+                createConnectorConfig(catalogConfigJson("test", "memory")),
+                mockContext()));
+    assertTrue(manager.getCatalogIdentifiers().containsKey("memory"));
+    fixture.withCatalogs();
+    manager.loadMetalakeSync();
+    assertFalse(manager.getCatalogIdentifiers().containsKey("memory"));
+  }
+
+  @Test
   void testUserCatalogListingRefreshesPrivilegesAndClosesClients() throws Exception {
     LoadFixture fixture = new LoadFixture();
     CatalogConnectorManager manager =

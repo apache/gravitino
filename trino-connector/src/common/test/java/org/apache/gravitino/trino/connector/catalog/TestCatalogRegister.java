@@ -30,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
@@ -641,6 +643,18 @@ public class TestCatalogRegister {
     assertNull(catalogRegister.getLastConnectionError());
     assertFalse(catalogRegister.isTrinoReachable());
     assertEquals("Connection reset", catalogRegister.getLastConnectionError());
+  }
+
+  @Test
+  void testUnregisterDoesNotDependOnCatalogVisibility() throws Exception {
+    Connection connection = mock(Connection.class);
+    Statement statement = mock(Statement.class);
+    when(connection.createStatement()).thenReturn(statement);
+    CatalogRegister register = new CatalogRegister();
+    setPrivateField(register, "connection", connection);
+    register.unregisterCatalog("memory");
+    verify(statement, never()).execute("SHOW CATALOGS");
+    verify(statement).execute("DROP CATALOG IF EXISTS memory");
   }
 
   private static void setPrivateField(Object target, String fieldName, Object value)
