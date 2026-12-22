@@ -62,7 +62,7 @@ public class StarRocksTypeConverter extends JdbcTypeConverter {
       case BOOLEAN:
         return Types.BooleanType.get();
       case DECIMAL:
-        return Types.DecimalType.of(typeBean.getColumnSize(), typeBean.getScale());
+        return decimalOrExternal(DECIMAL, typeBean.getColumnSize(), typeBean.getScale());
       case DOUBLE:
         return Types.DoubleType.get();
       case FLOAT:
@@ -146,7 +146,12 @@ public class StarRocksTypeConverter extends JdbcTypeConverter {
     } else if (type instanceof Types.DateType) {
       return DATE;
     } else if (type instanceof Types.TimestampType) {
-      return DATETIME;
+      Types.TimestampType timestamp = (Types.TimestampType) type;
+      // StarRocks 3.3 accepts DATETIME without a precision parameter or time zone.
+      if (!timestamp.hasTimeZone()
+          && (!timestamp.hasPrecisionSet() || timestamp.precision() == 0)) {
+        return DATETIME;
+      }
     }
     throw new IllegalArgumentException(
         String.format("Couldn't convert Gravitino type %s to StarRocks type", type.simpleString()));
