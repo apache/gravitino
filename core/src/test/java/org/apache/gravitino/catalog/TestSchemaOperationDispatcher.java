@@ -37,9 +37,11 @@ import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -76,6 +78,11 @@ import org.apache.gravitino.secret.SecretPropertyUtils;
 import org.apache.gravitino.secret.SecretProviderRegistry;
 import org.apache.gravitino.secret.SecretUrn;
 import org.apache.gravitino.secret.memory.InMemorySecretsProvider;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -491,11 +498,42 @@ public class TestSchemaOperationDispatcher extends TestOperationDispatcher {
         .doReturn(concurrentSchemaEntity)
         .when(entityStore)
         .get(any(), eq(Entity.EntityType.SCHEMA), any());
-    doThrow(new EntityAlreadyExistsException("mock conflict"))
+    doThrow(new EntityAlreadyExistsException("mock conflict\nSQL details"))
         .when(entityStore)
         .put(any(), anyBoolean());
 
-    Schema loadedSchema = Assertions.assertDoesNotThrow(() -> dispatcher.loadSchema(schemaIdent));
+    List<LogEvent> events = new ArrayList<>();
+    AbstractAppender collector =
+        new AbstractAppender("schemaImport", null, null, true, null) {
+          @Override
+          public void append(LogEvent event) {
+            events.add(event.toImmutable());
+          }
+        };
+    LoggerContext context =
+        (LoggerContext)
+            LogManager.getContext(SchemaOperationDispatcher.class.getClassLoader(), false);
+    var logger = context.getLogger(SchemaOperationDispatcher.class.getName());
+    Level previous = logger.getLevel();
+    collector.start();
+    logger.addAppender(collector);
+    Schema loadedSchema;
+    try {
+      logger.setLevel(Level.DEBUG);
+      loadedSchema = dispatcher.loadSchema(schemaIdent);
+    } finally {
+      logger.removeAppender(collector);
+      logger.setLevel(previous);
+      collector.stop();
+    }
+
+    Assertions.assertEquals(1, events.size());
+    LogEvent event = events.get(0);
+    Assertions.assertEquals(Level.DEBUG, event.getLevel());
+    Assertions.assertNull(event.getThrown());
+    Assertions.assertEquals(
+        "Reusing schema " + schemaIdent + " after a concurrent import",
+        event.getMessage().getFormattedMessage());
     Assertions.assertEquals(schemaIdent.name(), loadedSchema.name());
     Assertions.assertEquals("comment", loadedSchema.comment());
     verify(entityStore).put(any(SchemaEntity.class), eq(false));
