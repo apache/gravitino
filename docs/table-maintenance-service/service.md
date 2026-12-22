@@ -41,7 +41,12 @@ curl -s -X POST -H "Accept: application/vnd.gravitino.v1+json" \
     "comment": "Compact small Iceberg files",
     "enabled": true,
     "content": {
-      "timeTrigger": "0 */5 * * * ?"
+      "timeTrigger": "0 */5 * * * ?",
+      "jobOptions": {
+        "catalog_type": "rest",
+        "catalog_uri": "http://localhost:9001/iceberg",
+        "warehouse_location": "rest_catalog"
+      }
     }
   }' \
   http://localhost:8090/api/metalakes/test/policies
@@ -146,6 +151,8 @@ The job reads two bags that were snapshotted at enqueue time:
 
 - `gravitinoAuth` becomes `updater_options`, including `gravitino_uri` and `metalake`. `metalake` always comes from the policy namespace.
 - `ircAuth` becomes Iceberg REST catalog properties under `spark.sql.catalog.<catalog>.*`.
+
+Spark catalog `type`, `uri`, and `warehouse` must be set in policy `jobOptions` (`catalog_type` / `type`, `catalog_uri` / `uri`, `warehouse_location` / `warehouse`) or in `gravitino.maintenance.ircAuth.*`. TMS does not derive these three values from Gravitino catalog metadata. Schedule and submit fail closed when any of them is missing.
 
 On Kubernetes, leave `spark_master` empty. See [Built-in jobs](../k8s-job-executor.md#built-in-jobs).
 
