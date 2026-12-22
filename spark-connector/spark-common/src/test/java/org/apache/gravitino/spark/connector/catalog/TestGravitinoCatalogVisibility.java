@@ -129,6 +129,43 @@ public class TestGravitinoCatalogVisibility {
   }
 
   @Test
+  void testReenableAfterEvictionByAnotherIdentity() {
+    GravitinoCatalogManager.get().close();
+    SparkConf conf = new SparkConf(false);
+    conf.set(GravitinoSparkConfig.GRAVITINO_AUTH_TYPE, AuthProperties.TOKEN_AUTH_TYPE);
+    conf.set(GravitinoSparkConfig.GRAVITINO_TOKEN_VALUE, "application-token");
+    GravitinoClient client = mock(GravitinoClient.class);
+    Catalog original = mock(Catalog.class);
+    Catalog updated = mock(Catalog.class);
+    for (Catalog catalog : new Catalog[] {original, updated}) {
+      when(catalog.name()).thenReturn("managed");
+      when(catalog.type()).thenReturn(Catalog.Type.RELATIONAL);
+    }
+    when(original.properties()).thenReturn(Map.of("uri", "old"));
+    when(updated.properties()).thenReturn(Map.of("uri", "new"));
+    when(client.loadCatalog("managed")).thenReturn(original, updated);
+    when(client.listCatalogsInfo(false))
+        .thenAnswer(invocation -> visible.values().toArray(new Catalog[0]));
+    GravitinoCatalogManager manager = GravitinoCatalogManager.create(conf, "user", id -> client);
+    SparkSession second = session.newSession();
+    SparkSession.setActiveSession(second);
+    second.conf().set(GravitinoSparkConfig.GRAVITINO_TOKEN_VALUE, "token-a");
+    visible.put("managed", original);
+    GravitinoCatalogVisibility.enable(second);
+    CatalogPlugin initial = second.sessionState().catalogManager().catalog("managed");
+    assertEquals("old", manager.getGravitinoCatalogInfo("managed").properties().get("uri"));
+    second.conf().set(GravitinoSparkConfig.GRAVITINO_TOKEN_VALUE, "token-b");
+    visible.clear();
+    assertFalse(
+        second.catalog().listCatalogs().collectAsList().stream()
+            .anyMatch(c -> c.name().equals("managed")));
+    visible.put("managed", updated);
+    second.conf().set(GravitinoSparkConfig.GRAVITINO_TOKEN_VALUE, "token-a");
+    assertNotSame(initial, second.sessionState().catalogManager().catalog("managed"));
+    assertEquals("new", manager.getGravitinoCatalogInfo("managed").properties().get("uri"));
+  }
+
+  @Test
   void testExtensionRegistrationDoesNotIncludeNativeCatalogOfSameClass() {
     SparkSession second = session.newSession();
     String provider = NativeCatalog.class.getName();

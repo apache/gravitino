@@ -49,7 +49,7 @@ import org.slf4j.LoggerFactory;
 public class GravitinoCatalogStore extends AbstractCatalogStore {
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogStore.class);
   private final GravitinoCatalogManager gravitinoCatalogManager;
-  private Consumer<Set<String>> onCatalogsListed = names -> {};
+  private volatile Consumer<Set<String>> onCatalogsListed;
 
   public GravitinoCatalogStore(GravitinoCatalogManager catalogManager) {
     this.gravitinoCatalogManager = catalogManager;
@@ -121,7 +121,10 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     }
   }
 
-  void onCatalogsListed(Consumer<Set<String>> listener) {
+  synchronized void onCatalogsListed(Consumer<Set<String>> listener) {
+    Preconditions.checkState(
+        onCatalogsListed == null,
+        "Catalog visibility requires a separate CatalogStore for each TableEnvironment");
     onCatalogsListed = listener;
   }
 
@@ -133,7 +136,9 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     } catch (Exception e) {
       throw new CatalogException("Failed to list catalog.", e);
     }
-    onCatalogsListed.accept(catalogs);
+    if (onCatalogsListed != null) {
+      onCatalogsListed.accept(catalogs);
+    }
     return catalogs;
   }
 

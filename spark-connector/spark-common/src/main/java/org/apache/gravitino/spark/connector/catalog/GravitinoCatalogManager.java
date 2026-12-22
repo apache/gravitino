@@ -313,11 +313,17 @@ public class GravitinoCatalogManager {
             .filter(catalog -> Catalog.Type.RELATIONAL.equals(catalog.type()))
             .filter(GravitinoCatalogManager::isEnabled)
             .collect(Collectors.toMap(Catalog::name, Function.identity()));
-    // Do not reuse a stale metadata handle when an evicted catalog is later re-enabled.
-    for (String name : managedNames) {
-      if (!visible.containsKey(name)) {
-        gravitinoCatalogs.invalidate(cacheKey(identity, name));
-      }
+    // A session may change tokens between initialization and eviction. Discard stale handles
+    // for the missing catalogs regardless of which identity observed their disappearance.
+    if (!visible.keySet().containsAll(managedNames)) {
+      gravitinoCatalogs
+          .asMap()
+          .values()
+          .removeIf(
+              cached -> {
+                String name = cached.catalog.name();
+                return managedNames.contains(name) && !visible.containsKey(name);
+              });
     }
     return visible;
   }

@@ -195,6 +195,8 @@ GravitinoCatalogVisibility.enable(tableEnv);
 ```
 
 The environment must use the Gravitino catalog store, optionally with session catalog support.
+Use a separate catalog store instance for each `TableEnvironment`. Enabling visibility on a
+second environment with the same store throws `IllegalStateException`.
 After installation, both `SHOW CATALOGS` and `tableEnv.listCatalogs()` hide disabled or deleted
 Gravitino catalogs even after they have been used. Discovery checks current Gravitino state on each
 listing. Disabled initialized catalogs are detached locally and closed, without deleting their

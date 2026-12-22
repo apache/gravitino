@@ -72,7 +72,6 @@ public final class GravitinoCatalogVisibility {
         @SuppressWarnings("unchecked")
         Map<String, Catalog> catalogs = (Map<String, Catalog>) existing;
         VisibilityCache cache = new VisibilityCache(catalogs, store);
-        catalogsField.set(manager, cache);
         // Flink opens a lazy keySet stream, then lists the store before consuming that stream.
         // Reconcile only after the store has successfully assembled the complete listing.
         if (store instanceof GravitinoSessionCatalogStore) {
@@ -80,6 +79,7 @@ public final class GravitinoCatalogVisibility {
         } else {
           ((GravitinoCatalogStore) store).onCatalogsListed(cache::reconcile);
         }
+        catalogsField.set(manager, cache);
       } catch (ReflectiveOperationException | ClassCastException e) {
         throw new IllegalStateException("Unsupported Flink catalog cache layout", e);
       }

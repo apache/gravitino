@@ -125,6 +125,23 @@ public class TestGravitinoCatalogVisibility {
   }
 
   @Test
+  void testSharedStoreCannotReplaceExistingCallback() throws Exception {
+    environment = createEnvironment(store);
+    environment.useCatalog("managed");
+    TableEnvironment second =
+        TableEnvironment.create(
+            EnvironmentSettings.newInstance().inStreamingMode().withCatalogStore(store).build());
+    try {
+      assertThrows(IllegalStateException.class, () -> GravitinoCatalogVisibility.enable(second));
+      assertThrows(IllegalStateException.class, () -> GravitinoCatalogVisibility.enable(second));
+      store.enabled = false;
+      assertVisible(false);
+    } finally {
+      ((TableEnvironmentImpl) second).getCatalogManager().close();
+    }
+  }
+
+  @Test
   void testEnvironmentsAreIndependentAndEnableIsIdempotent() throws Exception {
     environment = createEnvironment(store);
     TableEnvironment second = createEnvironment(new TestStore());

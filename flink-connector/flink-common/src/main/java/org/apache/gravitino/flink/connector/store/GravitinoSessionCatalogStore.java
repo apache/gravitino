@@ -131,7 +131,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
   private final Set<String> excludedCatalogs;
   private final boolean sessionCatalogShadowing;
   private final Set<String> accessedGravitinoCatalogs = ConcurrentHashMap.newKeySet();
-  private Consumer<Set<String>> onCatalogsListed = names -> {};
+  private volatile Consumer<Set<String>> onCatalogsListed;
 
   /**
    * Creates a session catalog store without excluded catalog names.
@@ -310,7 +310,10 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
     return gravitinoDescriptor;
   }
 
-  void onCatalogsListed(Consumer<Set<String>> listener) {
+  synchronized void onCatalogsListed(Consumer<Set<String>> listener) {
+    Preconditions.checkState(
+        onCatalogsListed == null,
+        "Catalog visibility requires a separate CatalogStore for each TableEnvironment");
     onCatalogsListed = listener;
   }
 
@@ -339,7 +342,9 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
         catalogs.add(catalogName);
       }
     }
-    onCatalogsListed.accept(catalogs);
+    if (onCatalogsListed != null) {
+      onCatalogsListed.accept(catalogs);
+    }
     return catalogs;
   }
 
