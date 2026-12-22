@@ -33,6 +33,16 @@ test('looks up the exact verified key across branches before accepting a prefix 
   assert.match(fallback, /restore-keys: \|\s+verified-gradle-/);
 });
 
+test('fork Gradle jobs restore exact or prefix matches without saving branch caches', () => {
+  const action = fs.readFileSync(path.resolve(__dirname, '../../actions/setup-java-with-cache/action.yml'), 'utf8');
+  const [, java, verified, fallback] = action.split(/^    - /m).slice(1);
+  assert.match(java, /cache: .*\(!github.event.repository.fork \|\| inputs.cache != 'gradle'\) && inputs.cache \|\| ''/);
+  assert.match(verified, /if: steps.warm.outputs.matched-key != ''$/m);
+  assert.match(verified, /uses: actions\/cache\/restore@/);
+  assert.match(verified, /key: .*steps.warm.outputs.matched-key/);
+  assert.match(fallback, /if: github.event.repository.fork && inputs.cache == 'gradle' && steps.verified.outputs.cache-hit != 'true'/);
+});
+
 test('new verified archives start cold even when setup-java or older verified caches exist', () => {
   const workflow = fs.readFileSync(path.resolve(__dirname, '../../workflows/warm-gradle-cache.yml'), 'utf8');
   const producer = workflow.split(/^  restore-and-build:/m)[0];

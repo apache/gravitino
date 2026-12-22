@@ -27,6 +27,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
@@ -60,6 +61,39 @@ public class ITUtils {
   public static final String TEST_MODE = "testMode";
   public static final String EMBEDDED_TEST_MODE = "embedded";
   public static final String DEPLOY_TEST_MODE = "deploy";
+
+  /** Returns the directory populated by Gradle for deploy integration tests. */
+  public static Path getJdbcDriverDir() {
+    String dir = System.getProperty("gravitino.test.jdbcDriverDir");
+    if (dir == null) {
+      throw new IllegalStateException(
+          "Run deploy integration tests with Gradle to stage JDBC drivers");
+    }
+    return Paths.get(dir);
+  }
+
+  /**
+   * Copies staged JDBC drivers matching the file name prefix and returns their file names. An empty
+   * prefix selects all drivers.
+   *
+   * @throws IOException if no matching driver is staged or a copy fails
+   */
+  public static List<String> installJdbcDrivers(Path driverDir, Path destination, String prefix)
+      throws IOException {
+    String[] drivers =
+        driverDir.toFile().list((dir, name) -> name.startsWith(prefix) && name.endsWith(".jar"));
+    if (drivers == null || drivers.length == 0) {
+      throw new IOException("No JDBC drivers matching " + prefix + "*.jar in " + driverDir);
+    }
+    Files.createDirectories(destination);
+    for (String name : drivers) {
+      Path target = destination.resolve(name);
+      if (!Files.exists(target)) {
+        Files.copy(driverDir.resolve(name), target);
+      }
+    }
+    return Arrays.asList(drivers);
+  }
 
   public static String joinPath(String... dirs) {
     return String.join(File.separator, dirs);

@@ -22,10 +22,4 @@ package org.apache.gravitino.catalog.mysql.integration.test;
 import org.junit.jupiter.api.Tag;
 
 @Tag("gravitino-docker-test")
-public class CatalogMysqlDriverIT extends CatalogMysqlIT {
-  public CatalogMysqlDriverIT() {
-    super();
-    DOWNLOAD_MYSQL_JDBC_DRIVER_URL =
-        "https://repo1.maven.org/maven2/mysql/mysql-connector-java/8.0.26/mysql-connector-java-8.0.26.jar";
-  }
-}
+public class CatalogMysqlDriverIT extends CatalogMysqlIT {}

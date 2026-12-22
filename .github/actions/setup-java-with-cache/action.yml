@@ -35,22 +35,21 @@ runs:
       uses: ./.github/actions/lookup-warm-gradle-cache
 
     - uses: actions/setup-java@v4
-      id: java
       with:
         distribution: temurin
         java-version: ${{ inputs.java-version }}
-        # Skip the overlapping setup-java archive on a verified hit. Gradle regenerates transforms locally.
-        cache: ${{ steps.warm.outputs.cache-hit != 'true' && inputs.cache || '' }}
+        # Only the warm-up workflow should save Gradle caches on forks, even on a cold miss.
+        cache: ${{ (!github.event.repository.fork || inputs.cache != 'gradle') && inputs.cache || '' }}
 
     - name: Restore verified Gradle dependencies
       id: verified
       continue-on-error: true
-      if: steps.warm.outputs.matched-key != '' && (steps.warm.outputs.cache-hit == 'true' || steps.java.outputs.cache-hit == 'false')
+      if: steps.warm.outputs.matched-key != ''
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         key: ${{ steps.warm.outputs.matched-key }}
         path: ${{ steps.warm.outputs.paths }}
 
     - name: Restore a default-branch setup-java cache
-      if: github.event.repository.fork && inputs.cache == 'gradle' && steps.java.outputs.cache-hit != 'true' && steps.verified.outputs.cache-hit != 'true'
+      if: github.event.repository.fork && inputs.cache == 'gradle' && steps.verified.outputs.cache-hit != 'true'
       uses: ./.github/actions/restore-default-gradle-cache
