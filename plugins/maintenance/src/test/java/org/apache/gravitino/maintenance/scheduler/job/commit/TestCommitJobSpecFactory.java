@@ -66,7 +66,7 @@ class TestCommitJobSpecFactory {
     Assertions.assertEquals(
         MaintenanceMinIntervalConfigs.DEFAULT_HOURLY_MIN_INTERVAL_MS,
         spec.getTasks().get(1).getMinIntervalMs());
-    String olderThan = String.valueOf(spec.getTasks().get(1).getParameters().get("older_than"));
+    String olderThan = spec.getTasks().get(1).getParameters().get("older_than");
     Assertions.assertEquals("7", olderThan);
     Assertions.assertEquals("10", spec.getTasks().get(1).getParameters().get("retain_last"));
     Assertions.assertTrue(spec.getUpdaterOptions().contains("metalake"));
@@ -81,9 +81,9 @@ class TestCommitJobSpecFactory {
     Assertions.assertTrue(tasksJson.contains("system_iceberg_compaction"));
     Assertions.assertTrue(tasksJson.contains("system_iceberg_snapshot_expiration"));
     Assertions.assertTrue(tasksJson.contains("\"options\""));
-    Object compactionOptions = spec.getTasks().get(0).getParameters().get("options");
-    Assertions.assertTrue(compactionOptions instanceof Map);
-    Assertions.assertFalse(((Map<?, ?>) compactionOptions).isEmpty());
+    String compactionOptions = spec.getTasks().get(0).getParameters().get("options");
+    Assertions.assertNotNull(compactionOptions);
+    Assertions.assertFalse(compactionOptions.isBlank());
     Assertions.assertFalse(spec.getTasks().get(1).getParameters().containsKey("options"));
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":202"));
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":303"));

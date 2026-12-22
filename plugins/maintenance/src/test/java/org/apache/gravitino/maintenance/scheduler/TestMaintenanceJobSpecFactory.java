@@ -166,9 +166,11 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertTrue(json.contains("\"parameters\""));
     Assertions.assertFalse(json.contains("\"rewriteOptions\""));
     Assertions.assertTrue(json.contains("\"options\""));
-    Object restoredOptions = restored.getTasks().get(0).getParameters().get("options");
-    Assertions.assertTrue(restoredOptions instanceof Map);
-    Assertions.assertFalse(((Map<?, ?>) restoredOptions).isEmpty());
+    String restoredOptions = restored.getTasks().get(0).getParameters().get("options");
+    Assertions.assertNotNull(restoredOptions);
+    Assertions.assertFalse(restoredOptions.isBlank());
+    Assertions.assertTrue(
+        restoredOptions.contains(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
     Assertions.assertTrue(json.contains("updater_options"));
     Assertions.assertTrue(json.contains("spark_conf"));
   }

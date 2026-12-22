@@ -115,7 +115,7 @@ public final class MaintenanceJobConfBuilder {
                 spec.updaterOptions(),
                 MaintenanceAuthConfigs.loadGravitinoAuthAsConfigKeys(gravitinoConfig)));
 
-    Map<String, Object> parameters = new LinkedHashMap<>();
+    Map<String, String> parameters = new LinkedHashMap<>();
     Map<String, String> sparkConf = new LinkedHashMap<>();
 
     String existingSparkConfJson = jobOptions.get("spark_conf");
@@ -360,7 +360,7 @@ public final class MaintenanceJobConfBuilder {
    * IcebergSparkConfigUtils#overlayFlatResourceAndCatalogKeys}.
    */
   private static void routeJobOption(
-      Map<String, Object> parameters,
+      Map<String, String> parameters,
       Map<String, String> sparkConf,
       String catalogName,
       String key,
@@ -396,7 +396,7 @@ public final class MaintenanceJobConfBuilder {
   }
 
   private void putTypedProcedureParams(
-      Map<String, Object> parameters, @Nullable PolicyContent content) {
+      Map<String, String> parameters, @Nullable PolicyContent content) {
     if (content instanceof IcebergDataCompactionContent) {
       IcebergDataCompactionContent compaction = (IcebergDataCompactionContent) content;
       parameters.put("strategy", compaction.rewriteStrategy());
@@ -404,7 +404,7 @@ public final class MaintenanceJobConfBuilder {
         parameters.put("sort_order", compaction.sortOrder());
       }
       if (!compaction.rewriteOptions().isEmpty()) {
-        parameters.put("options", Map.copyOf(compaction.rewriteOptions()));
+        parameters.put("options", writeJson(new TreeMap<>(compaction.rewriteOptions()), "options"));
       }
       return;
     }
@@ -476,20 +476,20 @@ public final class MaintenanceJobConfBuilder {
    * Per-policy job configuration produced by {@link #build} for cron-job and commit-job enqueue.
    */
   public static final class PolicyConf {
-    private final Map<String, Object> parameters;
+    private final Map<String, String> parameters;
     private final String updaterOptions;
     @Nullable private final String sparkConf;
 
-    PolicyConf(Map<String, Object> parameters, String updaterOptions, @Nullable String sparkConf) {
+    PolicyConf(Map<String, String> parameters, String updaterOptions, @Nullable String sparkConf) {
       this.parameters = Map.copyOf(Preconditions.checkNotNull(parameters, "parameters"));
       this.updaterOptions = Preconditions.checkNotNull(updaterOptions, "updaterOptions");
       this.sparkConf = sparkConf;
     }
 
     /**
-     * @return job parameters; compaction {@code options} is a nested string map
+     * @return job parameters; compaction {@code options} is a JSON object string
      */
-    public Map<String, Object> parameters() {
+    public Map<String, String> parameters() {
       return parameters;
     }
 
@@ -514,12 +514,7 @@ public final class MaintenanceJobConfBuilder {
      * @return parameters, updater options and Spark conf merged into one map
      */
     public Map<String, String> asMap() {
-      Map<String, String> out = new LinkedHashMap<>();
-      for (Map.Entry<String, Object> entry : parameters.entrySet()) {
-        if (entry.getValue() instanceof String) {
-          out.put(entry.getKey(), (String) entry.getValue());
-        }
-      }
+      Map<String, String> out = new LinkedHashMap<>(parameters);
       out.put(MaintenanceJobTemplates.UPDATER_OPTIONS_JOB_CONF_KEY, updaterOptions);
       if (sparkConf != null && !sparkConf.isBlank()) {
         out.put("spark_conf", sparkConf);
