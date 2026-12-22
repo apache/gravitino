@@ -197,6 +197,12 @@ use the existing Gradle commands below with their server or storage prerequisite
 
 ### Build and Test
 
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and make it available
+on `PATH` before running the client build, lint, or unit-test tasks. Gradle uses
+`uv.lock` to install the development dependencies in `clients/client-python/build/uv-venv`.
+The integration tests still use their Miniforge environment. Running the combined
+`test` task requires both environments.
+
 1. Clone the Gravitino project.
 
     ```shell

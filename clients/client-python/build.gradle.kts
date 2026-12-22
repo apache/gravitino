@@ -156,22 +156,65 @@ fun generatePypiProjectHomePage() {
 }
 
 tasks {
+  val uvPythonVersion = rootProject.extra["pythonVersion"].toString()
+  val uvEnvironment = layout.buildDirectory.dir("uv-venv")
+  val pythonSources = listOf("./gravitino", "./tests", "./scripts")
+  val versionScript = "scripts/generate_version.py"
+  val unitTestsDir = projectDir.resolve("tests/unittests")
+
+  val uvSetup by registering(Exec::class) {
+    group = "python"
+    description = "Install the locked Python client development environment with uv."
+    workingDir(projectDir)
+    environment("UV_PROJECT_ENVIRONMENT", uvEnvironment.get().asFile.absolutePath)
+    commandLine("uv", "sync", "--locked", "--extra", "dev", "--python", uvPythonVersion)
+  }
+
+  fun Exec.runUvPython(vararg arguments: String) {
+    group = "python"
+    dependsOn(uvSetup)
+    workingDir(projectDir)
+    executable(uvEnvironment.get().file("bin/python").asFile)
+    args(*arguments)
+  }
+
+  // The remaining Miniforge consumers still need their original preparation tasks.
   val pipInstall by registering(VenvTask::class) {
     venvExec = "pip"
     args = listOf("install", "-e", ".[dev]")
   }
 
-  val black by registering(VenvTask::class) {
+  val miniforgeBlack by registering(VenvTask::class) {
     dependsOn(pipInstall)
     venvExec = "black"
-    args = listOf("./gravitino", "./tests", "./scripts")
+    args = pythonSources
   }
 
-  val pylint by registering(VenvTask::class) {
-    dependsOn(pipInstall)
-    mustRunAfter(black)
+  val miniforgePylint by registering(VenvTask::class) {
+    dependsOn(miniforgeBlack)
     venvExec = "pylint"
-    args = listOf("./gravitino", "./tests", "./scripts")
+    args = pythonSources
+  }
+
+  val miniforgeGenerateVersion by registering(VenvTask::class) {
+    dependsOn(miniforgePylint)
+    venvExec = "python"
+    args = listOf(versionScript)
+  }
+
+  val black by registering(Exec::class) {
+    mustRunAfter(miniforgeBlack)
+    runUvPython("-m", "black", *pythonSources.toTypedArray())
+  }
+
+  val pylint by registering(Exec::class) {
+    mustRunAfter(black, miniforgeBlack)
+    runUvPython("-m", "pylint", *pythonSources.toTypedArray())
+  }
+
+  val generateVersion by registering(Exec::class) {
+    mustRunAfter(pylint, miniforgeGenerateVersion)
+    runUvPython(versionScript)
   }
 
   register("integrationCoverageReport", VenvTask::class){
@@ -180,10 +223,9 @@ tasks {
     workingDir = projectDir.resolve("./tests/integration")
   }
 
-  val build by registering(VenvTask::class) {
-    dependsOn(pylint)
-    venvExec = "python"
-    args = listOf("scripts/generate_version.py")
+  register("build") {
+    group = "python"
+    dependsOn(pylint, generateVersion)
   }
 
   val stopGravitinoServer by registering {
@@ -200,7 +242,7 @@ tasks {
   }
 
   val integrationTest by registering(VenvTask::class) {
-    dependsOn(startGravitinoServer)
+    dependsOn(startGravitinoServer, miniforgeGenerateVersion)
     finalizedBy(stopGravitinoServer)
     venvExec = "coverage"
     args = listOf("run", "--branch", "-m", "unittest")
@@ -287,22 +329,16 @@ tasks {
     }
   }
 
-  val unitCoverageReport by registering(VenvTask::class){
-    venvExec = "coverage"
-    args = listOf("html")
-    workingDir = projectDir.resolve("./tests/unittests")
+  val unitCoverageReport by registering(Exec::class) {
+    runUvPython("-m", "coverage", "html")
+    workingDir(unitTestsDir)
   }
 
-  val unitTests by registering(VenvTask::class) {
-    venvExec = "coverage"
-    args = listOf("run", "--branch", "-m", "unittest")
-    workingDir = projectDir.resolve("./tests/unittests")
-
-    environment = mapOf(
-      // Set the PYTHONPATH to the client-python directory, make sure the tests can import the
-      // modules from the client-python directory.
-      "PYTHONPATH" to "${project.rootDir.path}/clients/client-python"
-    )
+  val unitTests by registering(Exec::class) {
+    dependsOn(generateVersion)
+    runUvPython("-m", "coverage", "run", "--branch", "-m", "unittest")
+    workingDir(unitTestsDir)
+    environment("PYTHONPATH", projectDir.absolutePath)
 
     finalizedBy(unitCoverageReport)
   }
@@ -383,18 +419,13 @@ tasks {
     }
   }
 
-  register("test", VenvTask::class) {
-    val skipUTs = project.hasProperty("skipTests")
-    val skipITs = project.hasProperty("skipITs")
-    val skipAllTests = skipUTs && skipITs
-    if (!skipAllTests) {
-      dependsOn(pipInstall, pylint)
-      if (!skipUTs) {
-        dependsOn(unitTests)
-      }
-      if (!skipITs) {
-        dependsOn(integrationTest)
-      }
+  register("test") {
+    group = "python"
+    if (!project.hasProperty("skipTests")) {
+      dependsOn(pylint, unitTests)
+    }
+    if (!project.hasProperty("skipITs")) {
+      dependsOn(integrationTest)
     }
   }
 
@@ -405,7 +436,7 @@ tasks {
   }
 
   val distribution by registering(VenvTask::class) {
-    dependsOn(build)
+    dependsOn(miniforgeGenerateVersion)
     doFirst {
       delete("README.md")
       generatePypiProjectHomePage()
@@ -513,7 +544,6 @@ tasks {
   matching {
     it.name.endsWith("envSetup")
   }.all {
-    // add install package and code formatting before any tasks
-    finalizedBy(pipInstall, black, pylint, build)
+    finalizedBy(miniforgeGenerateVersion)
   }
 }
