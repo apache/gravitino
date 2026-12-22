@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
@@ -101,6 +102,9 @@ public class GravitinoConfig {
 
   private static final Map<String, ConfigEntry> CONFIG_DEFINITIONS = new HashMap<>();
   private final Map<String, String> config;
+  // Resolver for environment-variable references. Package-visible so tests can inject a stub
+  // instead of relying on real process environment variables.
+  Function<String, String> envLookup = System::getenv;
   private final List<Pattern> skipCatalogPatternList;
   // Iceberg REST server endpoints discovered from the Gravitino server, keyed by metalake. Written
   // by the catalog connector manager's periodic poll and read on every Iceberg catalog load.
@@ -338,7 +342,9 @@ public class GravitinoConfig {
    * @throws TrinoException if required configuration is missing
    */
   public GravitinoConfig(Map<String, String> requiredConfig) {
-    config = requiredConfig;
+    // Work on a writable copy: Trino typically passes an immutable map, and the environment
+    // reference resolution below needs to materialize resolved values into the config map.
+    config = new HashMap<>(requiredConfig);
     for (Map.Entry<String, ConfigEntry> entry : CONFIG_DEFINITIONS.entrySet()) {
       ConfigEntry configDefinition = entry.getValue();
       if (configDefinition.isRequired && !config.containsKey(configDefinition.key)) {
@@ -347,6 +353,21 @@ public class GravitinoConfig {
         throw new TrinoException(GravitinoErrorCode.GRAVITINO_MISSING_CONFIG, message);
       }
     }
+    // Resolve dynamic-catalog environment-variable references locally as well.
+    //
+    // A `gravitino.dynamic-catalog.environment-variable.<key>=<VAR>` entry tells Gravitino to
+    // propagate `<key>` to dynamically created catalogs as `${ENV:<VAR>}` (see toCatalogConfig).
+    // The static gravitino connector, however, is loaded by Trino from a local catalog properties
+    // file whose `${ENV:...}` placeholders are NOT substituted by this Trino version. As a result
+    // secrets that are only supplied via an environment variable (e.g. basic auth password) were
+    // unavailable to the static connector itself, forcing users to duplicate the secret in clear
+    // text in the static catalog properties file.
+    //
+    // Resolve such references here so the static connector reads the real value from the process
+    // environment. Values are only ever written into the in-memory config map; they are never
+    // emitted into the generated dynamic catalog properties, which still use `${ENV:<VAR>}`
+    // placeholders (the sensitive-key filter in toCatalogConfig keeps the clear text out).
+    resolveEnvironmentVariableReferences();
     if (isDynamicConnector() && !config.containsKey(GRAVITINO_DYNAMIC_CONNECTOR_CATALOG_CONFIG)) {
       throw new TrinoException(
           GravitinoErrorCode.GRAVITINO_MISSING_CONFIG,
@@ -359,6 +380,41 @@ public class GravitinoConfig {
           NOT_SUPPORTED,
           "Config `gravitino.trino.skip-catalog-patterns` is invalid because it contains an illegal regular expression",
           e);
+    }
+  }
+
+  /**
+   * Materializes {@code gravitino.dynamic-catalog.environment-variable.<key>=<VAR>} mappings into
+   * the in-memory config map by reading each {@code <VAR>} from the process environment. This lets
+   * the static connector use the same secret reference that is propagated to dynamic catalogs,
+   * without duplicating the secret as clear text in the local catalog properties file.
+   *
+   * <p>Only the in-memory map is changed. The value is never written back to any catalog properties
+   * file; {@link #toCatalogConfig()} still emits the {@code ${ENV:<VAR>}} placeholder for dynamic
+   * catalogs. If an environment variable is unset, no value is written, so existing behavior
+   * (including validation errors for missing credentials) is preserved.
+   */
+  void resolveEnvironmentVariableReferences() {
+    // Collect first to avoid ConcurrentModificationException while mutating the map.
+    List<Map.Entry<String, String>> mappings =
+        config.entrySet().stream()
+            .filter(entry -> entry.getKey().startsWith(GRAVITINO_DYNAMIC_CATALOG_ENV_PREFIX))
+            .collect(Collectors.toList());
+    for (Map.Entry<String, String> entry : mappings) {
+      String propertyName = entry.getKey().substring(GRAVITINO_DYNAMIC_CATALOG_ENV_PREFIX.length());
+      String environmentVariable = entry.getValue();
+      if (propertyName.isEmpty()
+          || !ENVIRONMENT_VARIABLE_NAME.matcher(environmentVariable).matches()) {
+        throw new TrinoException(
+            GravitinoErrorCode.GRAVITINO_ILLEGAL_ARGUMENT,
+            String.format(
+                "Invalid dynamic catalog environment-variable mapping '%s'='%s'",
+                entry.getKey(), environmentVariable));
+      }
+      String value = envLookup.apply(environmentVariable);
+      if (value != null) {
+        config.put(propertyName, value);
+      }
     }
   }
 
