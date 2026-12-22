@@ -34,6 +34,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -435,8 +436,7 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
   @MethodSource("ordinaryScalarTypes")
   void testReadOrdinaryScalarTypeFamiliesAndNullValues(
       String sqlType, String sqlValue, Object expectedValue) throws Exception {
-    int parameters = sqlType.indexOf('(');
-    String typeName = parameters < 0 ? sqlType : sqlType.substring(0, parameters);
+    String typeName = sqlType.replace('(', '_').replace(")", "").replace(',', '_');
     String tableName = ORDINARY_TYPES_TABLE_NAME + "_" + typeName.toLowerCase(Locale.ROOT);
     try {
       try (Connection connection = DriverManager.getConnection(jdbcUrl, jdbcUser, jdbcPassword);
@@ -466,8 +466,11 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
                   "SELECT required_value FROM " + dorisTable(tableName) + " WHERE id = 1")) {
             Assertions.assertTrue(resultSet.next());
             // Compare raw timestamps with direct JDBC, independently of Spark string rendering.
-            expectedValue = resultSet.getTimestamp(1);
-            Assertions.assertNotNull(expectedValue);
+            Timestamp jdbcTimestamp = resultSet.getTimestamp(1);
+            Assertions.assertNotNull(jdbcTimestamp);
+            Assertions.assertEquals(
+                ((Timestamp) expectedValue).getNanos(), jdbcTimestamp.getNanos());
+            expectedValue = jdbcTimestamp;
           }
         }
       }
@@ -484,6 +487,10 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
                       + " ORDER BY id");
       Assertions.assertFalse(result.schema().fields()[1].nullable(), sqlType);
       Assertions.assertTrue(result.schema().fields()[2].nullable(), sqlType);
+      if (expectedValue instanceof Timestamp) {
+        Assertions.assertEquals(DataTypes.TimestampType, result.schema().fields()[1].dataType());
+        Assertions.assertEquals(DataTypes.TimestampType, result.schema().fields()[2].dataType());
+      }
       List<Row> rows = result.collectAsList();
 
       Assertions.assertEquals(2, rows.size());
@@ -493,6 +500,83 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
       Assertions.assertEquals(2, rows.get(1).getInt(0));
       Assertions.assertEquals(expectedValue, rows.get(1).get(1), sqlType);
       Assertions.assertTrue(rows.get(1).isNullAt(2), sqlType);
+    } finally {
+      executeJdbcSql("DROP TABLE IF EXISTS " + dorisTable(tableName));
+    }
+  }
+
+  @Test
+  void testFractionalDatetimeQuerySemantics() throws Exception {
+    String tableName = "read_fractional_datetime";
+    String table = sparkTable(tableName);
+    String middle = "2024-01-02 03:04:05.123456";
+    try {
+      executeJdbcSql(
+          "CREATE TABLE "
+              + dorisTable(tableName)
+              + " (id INT NOT NULL, ts DATETIMEV2(6) NULL) DISTRIBUTED BY HASH(id) BUCKETS 1",
+          "INSERT INTO "
+              + dorisTable(tableName)
+              + " VALUES (1, '2024-01-02 03:04:05.123455'), (2, '"
+              + middle
+              + "'), (3, '2024-01-02 03:04:05.123457'), (4, NULL)");
+      // Match the JDBC connection's default JVM time zone for timestamp literal pushdown.
+      for (boolean pushDown : new boolean[] {false, true}) {
+        SparkSession session = getSparkSession().newSession();
+        session.conf().set("spark.sql.session.timeZone", ZoneId.systemDefault().getId());
+        session
+            .conf()
+            .set(
+                "spark.sql.catalog." + CATALOG_NAME + ".pushDownPredicate",
+                String.valueOf(pushDown));
+        String[] operators = {"<", "=", ">"};
+        for (int i = 0; i < operators.length; i++) {
+          String operator = operators[i];
+          Dataset<Row> filtered =
+              session.sql(
+                  "SELECT id FROM "
+                      + table
+                      + " WHERE ts "
+                      + operator
+                      + " TIMESTAMP '"
+                      + middle
+                      + "'");
+          Assertions.assertEquals(List.of(RowFactory.create(i + 1)), filtered.collectAsList());
+          Assertions.assertEquals(
+              pushDown,
+              Arrays.stream(jdbcScan(filtered).pushedPredicates())
+                  .anyMatch(predicate -> operator.equals(predicate.name())));
+        }
+        Assertions.assertEquals(
+            List.of(RowFactory.create(4)),
+            session.sql("SELECT id FROM " + table + " WHERE ts IS NULL").collectAsList());
+        Assertions.assertEquals(
+            List.of(RowFactory.create(3), RowFactory.create(2), RowFactory.create(1)),
+            session
+                .sql("SELECT id FROM " + table + " WHERE ts IS NOT NULL ORDER BY ts DESC")
+                .collectAsList());
+        Row extrema = session.sql("SELECT MIN(ts), MAX(ts) FROM " + table).head();
+        Assertions.assertEquals(123455000, extrema.getTimestamp(0).getNanos());
+        Assertions.assertEquals(123457000, extrema.getTimestamp(1).getNanos());
+      }
+
+      SparkSession utc = getSparkSession().newSession();
+      utc.conf().set("spark.sql.session.timeZone", "UTC");
+      SparkSession shanghai = getSparkSession().newSession();
+      shanghai.conf().set("spark.sql.session.timeZone", "Asia/Shanghai");
+      String query =
+          "SELECT unix_micros(ts), CAST(ts AS STRING), HOUR(ts), SECOND(ts) FROM "
+              + table
+              + " WHERE id = 2";
+      Row utcRow = utc.sql(query).head();
+      Row shanghaiRow = shanghai.sql(query).head();
+      Assertions.assertEquals(utcRow.getLong(0), shanghaiRow.getLong(0));
+      Assertions.assertEquals(123456L, Math.floorMod(utcRow.getLong(0), 1_000_000L));
+      Assertions.assertNotEquals(utcRow.getString(1), shanghaiRow.getString(1));
+      Assertions.assertTrue(utcRow.getString(1).endsWith(".123456"));
+      Assertions.assertTrue(shanghaiRow.getString(1).endsWith(".123456"));
+      Assertions.assertEquals((utcRow.getInt(2) + 8) % 24, shanghaiRow.getInt(2));
+      Assertions.assertEquals(5, shanghaiRow.getInt(3));
     } finally {
       executeJdbcSql("DROP TABLE IF EXISTS " + dorisTable(tableName));
     }
@@ -687,6 +771,24 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
         Arguments.of("DATETIME", "'2024-01-02 03:04:05'", Timestamp.valueOf("2024-01-02 03:04:05")),
         Arguments.of(
             "DATETIMEV2(0)", "'2024-01-02 03:04:05'", Timestamp.valueOf("2024-01-02 03:04:05")),
+        Arguments.of(
+            "DATETIME(1)", "'2024-01-02 03:04:05.1'", Timestamp.valueOf("2024-01-02 03:04:05.1")),
+        Arguments.of(
+            "DATETIME(3)",
+            "'2024-01-02 03:04:05.123'",
+            Timestamp.valueOf("2024-01-02 03:04:05.123")),
+        Arguments.of(
+            "DATETIMEV2(3)",
+            "'2024-01-02 03:04:05.123'",
+            Timestamp.valueOf("2024-01-02 03:04:05.123")),
+        Arguments.of(
+            "DATETIME(6)",
+            "'2024-01-02 23:59:59.999999'",
+            Timestamp.valueOf("2024-01-02 23:59:59.999999")),
+        Arguments.of(
+            "DATETIMEV2(6)",
+            "'2024-01-02 03:04:05.000001'",
+            Timestamp.valueOf("2024-01-02 03:04:05.000001")),
         Arguments.of("DECIMAL(10,2)", "12.34", new BigDecimal("12.34")),
         Arguments.of(
             "DECIMALV3(20,4)", "1234567890123456.1234", new BigDecimal("1234567890123456.1234")),

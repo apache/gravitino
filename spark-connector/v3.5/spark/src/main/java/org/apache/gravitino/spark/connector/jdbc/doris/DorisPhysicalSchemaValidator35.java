@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import javax.annotation.Nullable;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.types.Type;
@@ -112,10 +113,8 @@ final class DorisPhysicalSchemaValidator35 {
                 typeName,
                 nullableValue(resultSet.getInt("NULLABLE")),
                 resultSet.getInt("ORDINAL_POSITION"),
-                typeSignature(
-                    typeName,
-                    nullableInt(resultSet, "COLUMN_SIZE"),
-                    nullableInt(resultSet, "DECIMAL_DIGITS"))));
+                nullableInt(resultSet, "COLUMN_SIZE"),
+                nullableInt(resultSet, "DECIMAL_DIGITS")));
       }
     }
     columns.sort(Comparator.comparingInt(PhysicalColumn::ordinal));
@@ -138,8 +137,7 @@ final class DorisPhysicalSchemaValidator35 {
                 resultSet.getString(1),
                 typeName,
                 nullableValue(resultSet.getString(3)),
-                ordinal++,
-                typeSignature(typeName, null, null)));
+                ordinal++));
       }
     }
     return columns;
@@ -175,19 +173,29 @@ final class DorisPhysicalSchemaValidator35 {
           || !logical.name().equalsIgnoreCase(fe.name())) {
         throw mismatch(identifier, "column names or order differ");
       }
+      Type logicalType = logical.dataType();
+      // A JDBC display width can supply precision only when the logical schema also declares it.
+      boolean hasLogicalDatetimePrecision =
+          logicalType instanceof Types.TimestampType
+              && ((Types.TimestampType) logicalType).hasPrecisionSet();
+      String jdbcSignature = jdbc.signature(hasLogicalDatetimePrecision);
+      String feSignature = fe.signature(false);
+      if (jdbcSignature == null || feSignature == null) {
+        throw mismatch(
+            identifier, "invalid or conflicting DATETIME metadata for " + logical.name());
+      }
       boolean sameTypeFamily = baseType(jdbc.typeName()).equals(baseType(fe.typeName()));
-      boolean sameTypeSignature = jdbc.signature().equals(fe.signature());
+      boolean sameTypeSignature = jdbcSignature.equals(feSignature);
       if (!sameTypeFamily && !sameTypeSignature) {
         throw mismatch(identifier, "FE and JDBC type families differ for " + logical.name());
       }
       if (!sameTypeSignature) {
         throw mismatch(identifier, "FE and JDBC type signatures differ for " + logical.name());
       }
-      Type logicalType = logical.dataType();
       boolean logicalJson =
           logicalType instanceof Types.ExternalType
               && "json".equalsIgnoreCase(((Types.ExternalType) logicalType).catalogString());
-      boolean physicalJson = "json".equals(fe.signature());
+      boolean physicalJson = "json".equals(feSignature);
       if (logicalJson != physicalJson) {
         throw mismatch(identifier, "logical and physical JSON types differ for " + logical.name());
       }
@@ -207,7 +215,7 @@ final class DorisPhysicalSchemaValidator35 {
       if (!expected.equals(spark.dataType()) && !compatibleSmallInt) {
         throw mismatch(identifier, "logical and Spark physical types differ for " + logical.name());
       }
-      validateLogicalTypeSignature(identifier, logical, fe.signature());
+      validateLogicalTypeSignature(identifier, logical, feSignature);
       if (!jdbc.nullabilityKnown() || !fe.nullabilityKnown()) {
         throw mismatch(identifier, "FE or JDBC nullability is unknown for " + logical.name());
       }
@@ -253,7 +261,9 @@ final class DorisPhysicalSchemaValidator35 {
     return openingParenthesis < 0 ? normalized : normalized.substring(0, openingParenthesis).trim();
   }
 
-  private static String typeSignature(String typeName, Integer size, Integer scale) {
+  @Nullable
+  private static String typeSignature(
+      String typeName, Integer size, Integer scale, boolean inferDatetimePrecision) {
     if (typeName == null) {
       return "";
     }
@@ -262,9 +272,9 @@ final class DorisPhysicalSchemaValidator35 {
     switch (base) {
       case "datev2":
         return "date";
+      case "datetime":
       case "datetimev2":
-        base = "datetime";
-        break;
+        return datetimeSignature(normalized, base, size, scale, inferDatetimePrecision);
       case "decimalv3":
         base = "decimal";
         break;
@@ -284,10 +294,42 @@ final class DorisPhysicalSchemaValidator35 {
         parameters = "(" + size + ")";
       }
     }
-    if (parameters.isEmpty() && "datetime".equals(base)) {
-      parameters = "(" + (scale == null ? 0 : scale) + ")";
-    }
     return base + parameters;
+  }
+
+  @Nullable
+  private static String datetimeSignature(
+      String typeName, String base, Integer size, Integer scale, boolean inferPrecision) {
+    Integer precision = scale;
+    if (!typeName.equals(base)) {
+      String suffix = typeName.substring(base.length());
+      if (!suffix.matches("\\([0-6]\\)")) {
+        return null;
+      }
+      int declared = suffix.charAt(1) - '0';
+      if (scale != null && scale != declared) {
+        return null;
+      }
+      precision = declared;
+    }
+    if (precision != null && (precision < 0 || precision > 6)) {
+      return null;
+    }
+    // Connector/J 8.0.33 can report a NULL scale for DATETIME. Its getColumns width
+    // includes 19 date/time characters and, for fractional values, a dot and the precision.
+    if (size != null && (size == 19 || (size >= 21 && size <= 26))) {
+      int widthPrecision = size == 19 ? 0 : size - 20;
+      if (precision != null && precision != widthPrecision) {
+        return null;
+      }
+      if (precision == null && widthPrecision > 0) {
+        if (!inferPrecision) {
+          return null;
+        }
+        precision = widthPrecision;
+      }
+    }
+    return "datetime(" + (precision == null ? 0 : precision) + ")";
   }
 
   private static String parameters(String typeName) {
@@ -352,20 +394,23 @@ final class DorisPhysicalSchemaValidator35 {
   static final class PhysicalColumn {
     private final String name;
     private final String typeName;
-    private final String signature;
     private final Boolean nullable;
     private final int ordinal;
+    private final Integer size;
+    private final Integer scale;
 
     PhysicalColumn(String name, String typeName, Boolean nullable, int ordinal) {
-      this(name, typeName, nullable, ordinal, typeSignature(typeName, null, null));
+      this(name, typeName, nullable, ordinal, null, null);
     }
 
-    PhysicalColumn(String name, String typeName, Boolean nullable, int ordinal, String signature) {
+    private PhysicalColumn(
+        String name, String typeName, Boolean nullable, int ordinal, Integer size, Integer scale) {
       this.name = name;
       this.typeName = typeName;
-      this.signature = signature;
       this.nullable = nullable;
       this.ordinal = ordinal;
+      this.size = size;
+      this.scale = scale;
     }
 
     String name() {
@@ -376,8 +421,9 @@ final class DorisPhysicalSchemaValidator35 {
       return typeName;
     }
 
-    String signature() {
-      return signature;
+    @Nullable
+    String signature(boolean inferDatetimePrecision) {
+      return typeSignature(typeName, size, scale, inferDatetimePrecision);
     }
 
     Boolean nullable() {
