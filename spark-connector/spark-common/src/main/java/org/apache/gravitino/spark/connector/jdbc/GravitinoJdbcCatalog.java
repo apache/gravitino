@@ -143,10 +143,10 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
    */
   protected Table loadJdbcTable(Identifier ident) {
     try {
-      return sparkCatalog.loadTable(ident);
+      return sparkCatalog.loadTable(readerIdentifier(jdbcOptions, ident));
     } catch (NoSuchTableException e) {
       String table = String.join(".", getDatabase(ident), ident.name());
-      SQLException sourceError = sourceError(jdbcOptions, ident);
+      Exception sourceError = sourceError(jdbcOptions, ident);
       if (sourceError != null) {
         throw new RuntimeException(
             String.format(
@@ -219,23 +219,46 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
     return catalog.auditInfo() == null ? null : catalog.auditInfo().createTime();
   }
 
+  // Older Spark dialects wrap names in double quotes without escaping embedded quotes.
+  // Check the dialect to avoid double escaping when Spark already handles them.
+  static boolean needsQuoteEscaping(JdbcDialect dialect) {
+    return "\"\"\"".equals(dialect.quoteIdentifier("\""));
+  }
+
+  static Identifier readerIdentifier(Map<String, String> options, Identifier ident) {
+    String url = options.get(JDBCOptions.JDBC_URL());
+    if (url == null || !needsQuoteEscaping(JdbcDialects.get(url))) {
+      return ident;
+    }
+    String[] namespace =
+        Arrays.stream(ident.namespace())
+            .map(GravitinoJdbcCatalog::escapeQuotes)
+            .toArray(String[]::new);
+    return Identifier.of(namespace, escapeQuotes(ident.name()));
+  }
+
+  static String escapeQuotes(String name) {
+    return name.replace("\"", "\"\"");
+  }
+
   /**
    * Reads a table's schema the way Spark's JDBC catalog does and returns the source's error.
    *
    * @param options the catalog's Spark JDBC options
    * @param ident the Spark table identifier
-   * @return the source's error, or null if the schema can be read or no SQL error explains it
+   * @return the source's error, or null if the schema can be read or the URL is unavailable
    */
   @VisibleForTesting
   @Nullable
-  static SQLException sourceError(Map<String, String> options, Identifier ident) {
+  static Exception sourceError(Map<String, String> options, Identifier ident) {
     String url = options.get(JDBCOptions.JDBC_URL());
     if (url == null) {
       return null;
     }
     JdbcDialect dialect = JdbcDialects.get(url);
+    Identifier reader = readerIdentifier(options, ident);
     String table =
-        Stream.concat(Arrays.stream(ident.namespace()), Stream.of(ident.name()))
+        Stream.concat(Arrays.stream(reader.namespace()), Stream.of(reader.name()))
             .map(dialect::quoteIdentifier)
             .collect(Collectors.joining("."));
     Map<String, String> tableOptions = new HashMap<>(options);
@@ -252,8 +275,8 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
           return (SQLException) t;
         }
       }
-      LOG.debug("Failed to read the schema of {} again", table, e);
-      return null;
+      // Spark schema conversion can also fail before a JDBC exception is produced.
+      return e;
     }
   }
 
