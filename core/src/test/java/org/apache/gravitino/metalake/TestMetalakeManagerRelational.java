@@ -36,6 +36,7 @@ import org.apache.gravitino.cache.NoOpsCache;
 import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.NonEmptyMetalakeException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
@@ -74,6 +75,32 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
   @AfterEach
   void restoreLockManager() throws IllegalAccessException {
     FieldUtils.writeField(GravitinoEnv.getInstance(), "lockManager", previousLockManager, true);
+  }
+
+  @TestTemplate
+  void testConcurrentWarehouseDropsRevalidateBeforeCleanup() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    Namespace ns = Namespace.of(METALAKE);
+    CatalogEntity first =
+        createCatalog(RandomIdGenerator.INSTANCE.nextId(), ns, "first", AUDIT_INFO);
+    CatalogEntity last = createCatalog(RandomIdGenerator.INSTANCE.nextId(), ns, "last", AUDIT_INFO);
+    backend.insert(first, false);
+    backend.insert(last, false);
+    List<CatalogEntity> both = store.list(ns, CatalogEntity.class, EntityType.CATALOG);
+    Runnable cleanup = Mockito.mock(Runnable.class);
+    assertTrue(store.deleteCatalogWithCleanup(first.nameIdentifier(), both, () -> {}));
+    assertThrows(
+        OptimisticLockException.class,
+        () -> store.deleteCatalogWithCleanup(last.nameIdentifier(), both, cleanup));
+    Mockito.verifyNoInteractions(cleanup);
+    List<CatalogEntity> remaining = store.list(ns, CatalogEntity.class, EntityType.CATALOG);
+    assertEquals(1, remaining.size());
+    Mockito.doThrow(new IllegalStateException()).doNothing().when(cleanup).run();
+    assertThrows(
+        IllegalStateException.class,
+        () -> store.deleteCatalogWithCleanup(last.nameIdentifier(), remaining, cleanup));
+    assertTrue(store.deleteCatalogWithCleanup(last.nameIdentifier(), remaining, cleanup));
+    assertTrue(store.list(ns, CatalogEntity.class, EntityType.CATALOG).isEmpty());
   }
 
   @TestTemplate

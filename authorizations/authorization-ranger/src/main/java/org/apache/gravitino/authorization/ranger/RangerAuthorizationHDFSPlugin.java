@@ -23,17 +23,20 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
@@ -46,6 +49,7 @@ import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.MetadataObjectChange;
 import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.authorization.SecurableObject;
+import org.apache.gravitino.authorization.common.ChainedAuthorizationProperties;
 import org.apache.gravitino.authorization.common.ErrorMessages;
 import org.apache.gravitino.authorization.common.PathBasedMetadataObject;
 import org.apache.gravitino.authorization.common.PathBasedSecurableObject;
@@ -65,8 +69,29 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
   private static final Logger LOG = LoggerFactory.getLogger(RangerAuthorizationHDFSPlugin.class);
   private static final Pattern HDFS_PATTERN = Pattern.compile("^hdfs://[^/]*");
 
+  private final String locationService;
+
   public RangerAuthorizationHDFSPlugin(String metalake, Map<String, String> config) {
     super(metalake, config);
+    locationService = serviceKey(config);
+  }
+
+  static String serviceKey(Map<String, String> config) {
+    String endpoint =
+        config.get(RangerAuthorizationProperties.RANGER_ADMIN_URL).replaceFirst("/+$", "");
+    if (endpoint.contains("://")) {
+      URI uri = URI.create(endpoint);
+      String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+      if (uri.getHost() != null && ("http".equals(scheme) || "https".equals(scheme))) {
+        int port = uri.getPort() < 0 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
+        endpoint =
+            scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port + uri.getRawPath();
+      }
+    }
+    return "ranger-hdfs:"
+        + endpoint
+        + "\n"
+        + Objects.requireNonNull(config.get(RangerAuthorizationProperties.RANGER_SERVICE_NAME));
   }
 
   @Override
@@ -295,10 +320,14 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
       removeSchemaMetadataObject(authzMetadataObject);
     } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.TABLE) {
       removeTableMetadataObject(authzMetadataObject);
+    } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.CATALOG) {
+      RangerPolicy policy = findManagedPolicy(authzMetadataObject);
+      if (policy != null && RangerHelper.hasGravitinoManagedPolicyItem(policy)) {
+        rangerHelper.removeAllGravitinoManagedPolicyItem(policy);
+      }
     } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.FILESET) {
       removePolicyByMetadataObject(authzMetadataObject);
-    } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.METALAKE
-        || authzMetadataObject.metadataObjectType() == MetadataObject.Type.CATALOG) {
+    } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.METALAKE) {
       // Do nothing
     } else {
       throw new IllegalArgumentException(
@@ -687,6 +716,61 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
           authzMetadataObjects.add(pathBaseMetadataObject);
         });
     return authzMetadataObjects;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean requiresCatalogLocation() {
+    return true;
+  }
+
+  @Override
+  public Set<String> sharedCatalogLocationServices(Map<String, String> identity) {
+    String provider = identity.get(Catalog.AUTHORIZATION_PROVIDER);
+    if ("chain".equalsIgnoreCase(provider)) {
+      ChainedAuthorizationProperties chain = new ChainedAuthorizationProperties(identity);
+      for (String name : chain.plugins()) {
+        if (matchesService(chain.getPluginProvider(name), chain.fetchAuthPluginProperties(name))) {
+          return Set.of(locationService);
+        }
+      }
+    } else if (matchesService(provider, identity)) {
+      return Set.of(locationService);
+    }
+    return Set.of();
+  }
+
+  private boolean matchesService(String provider, Map<String, String> config) {
+    return "ranger".equalsIgnoreCase(provider)
+        && HDFS_SERVICE_TYPE.equalsIgnoreCase(
+            config.get(RangerAuthorizationProperties.RANGER_SERVICE_TYPE))
+        && locationService.equals(serviceKey(config));
+  }
+
+  @Override
+  public Boolean onCatalogRemoval(
+      MetadataObjectChange.RemoveMetadataObject removal, Map<String, Set<String>> peerLocations) {
+    String warehouse = warehousePath(removal.getLocations().get(0));
+    if (peerLocations.getOrDefault(locationService, Set.of()).stream()
+        .map(RangerAuthorizationHDFSPlugin::warehousePath)
+        .anyMatch(warehouse::equals)) {
+      return true;
+    }
+    // Older grants can use either spelling of a directory.
+    List<String> roots = warehouse.equals("/") ? List.of("/") : List.of(warehouse, warehouse + "/");
+    List<String> paths = new ArrayList<>();
+    for (String root : roots) {
+      paths.add(root);
+      paths.add(new SchemaPathExtractor().getPath(Entity.EntityType.CATALOG, root));
+      paths.add(new TableOrFilesetPathExtractor().getPath(Entity.EntityType.CATALOG, root));
+    }
+    return onMetadataUpdated(MetadataObjectChange.remove(removal.metadataObject(), paths));
+  }
+
+  private static String warehousePath(String location) {
+    String path = HDFS_PATTERN.matcher(location).replaceFirst("");
+    Preconditions.checkArgument(!path.isBlank(), "Missing warehouse path");
+    return path.equals("/") ? path : path.replaceFirst("/+$", "");
   }
 
   @Override

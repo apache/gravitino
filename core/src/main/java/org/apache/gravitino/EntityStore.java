@@ -30,6 +30,7 @@ import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
@@ -325,6 +326,21 @@ public interface EntityStore extends Closeable {
    * @throws IOException if the delete operation fails
    */
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
+
+  /**
+   * Validates and locks the catalog snapshot before cleaning up a shared resource. An exception
+   * from cleanup must abort deletion. External changes may need to be retried.
+   *
+   * @param ident catalog to delete
+   * @param snapshot all catalogs observed in the metalake before cleanup
+   * @param cleanup idempotent operation based on the snapshot
+   * @return true when the catalog was deleted
+   * @throws IOException on a storage failure
+   */
+  default boolean deleteCatalogWithCleanup(
+      NameIdentifier ident, List<CatalogEntity> snapshot, Runnable cleanup) throws IOException {
+    throw new UnsupportedOperationException("Store cannot coordinate shared catalog cleanup");
+  }
 
   /**
    * The only post-delete action an implementation that cannot run it before commit accepts.

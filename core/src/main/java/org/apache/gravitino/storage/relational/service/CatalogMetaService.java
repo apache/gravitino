@@ -22,6 +22,7 @@ import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATI
 
 import com.google.common.base.Preconditions;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
@@ -34,6 +35,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.helper.CatalogIds;
@@ -479,6 +481,31 @@ public class CatalogMetaService {
                     mapper.softDeleteCatalogMetasByCatalogId(
                         observedCatalogPO.getCatalogId(), observedCatalogPO.getCurrentVersion())),
         () -> catalogWriteFailure(identifier, observedCatalogPO));
+  }
+
+  /**
+   * Locks the parent before its children to serialize shared policy cleanup with creates and drops.
+   *
+   * @param ident catalog to delete
+   * @param snapshot membership and configuration used for the cleanup decision
+   */
+  public void lockCatalogSnapshot(NameIdentifier ident, List<CatalogEntity> snapshot) {
+    String name = ident.namespace().level(0);
+    Long id = MetalakeMetaService.getInstance().getMetalakeIdByName(name);
+    MetalakePO parent =
+        SessionUtils.getWithoutCommit(
+            MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByIdForUpdate(id));
+    if (parent == null || !name.equals(parent.getMetalakeName())) {
+      throw new OptimisticLockException("Metalake %s changed before cleanup", name);
+    }
+    List<CatalogPO> rows =
+        SessionUtils.getWithoutCommit(
+            CatalogMetaMapper.class, mapper -> mapper.listCatalogPOsByMetalakeIdForUpdate(id));
+    List<CatalogEntity> current = POConverters.fromCatalogPOs(rows, ident.namespace());
+    if (current.stream().noneMatch(c -> c.nameIdentifier().equals(ident))
+        || !new HashSet<>(current).equals(new HashSet<>(snapshot))) {
+      throw new OptimisticLockException("Catalogs changed in metalake %s. Retry the drop", name);
+    }
   }
 
   /**

@@ -1477,7 +1477,15 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
 
             // A refused drop must not revoke access. Keep the validated wrapper leased until the
             // delete finishes and run the plugin before any managed storage is removed.
-            removeCatalogPrivileges(ident, catalogWrapper);
+            AuthorizationPlugin plugin =
+                catalogWrapper.doWithCatalog(BaseCatalog::getAuthorizationPlugin);
+            boolean warehouseCleanup =
+                plugin != null
+                    && "hive".equals(catalogWrapper.catalog().provider())
+                    && catalogWrapper.doWithCatalog(catalog -> plugin.requiresCatalogLocation());
+            if (plugin != null && !warehouseCleanup) {
+              removeCatalogPrivileges(ident, catalogWrapper, plugin);
+            }
 
             // Child write-through secrets: capture properties (URNs) from the entity, then
             // deleteSecrets after a successful drop — same capture-before-delete pattern as
@@ -1515,7 +1523,10 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             // the cache with stale data between invalidate and delete.
             Map<String, String> catalogProperties =
                 copyProperties(catalogWrapper.catalog().entity().getProperties());
-            boolean deleted = store.delete(ident, EntityType.CATALOG, true);
+            boolean deleted =
+                warehouseCleanup
+                    ? HiveCatalogCleanup.drop(this, store, ident, catalogWrapper, plugin)
+                    : store.delete(ident, EntityType.CATALOG, true);
             if (deleted) {
               try {
                 catalogWrapper.doWithCatalogOps(
@@ -1558,12 +1569,26 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
         });
   }
 
-  private void removeCatalogPrivileges(NameIdentifier ident, CatalogWrapper wrapper)
-      throws Exception {
-    AuthorizationPlugin plugin = wrapper.doWithCatalog(BaseCatalog::getAuthorizationPlugin);
-    if (plugin == null) {
-      return;
-    }
+  /**
+   * Runs a forced metalake drop with one warehouse read per unchanged Hive catalog.
+   *
+   * @param drops synchronous catalog drops in one metalake
+   */
+  public static void withWarehouseCache(Runnable drops) {
+    HiveCatalogCleanup.withWarehouseCache(drops);
+  }
+
+  // A peer may use additional, unavailable Ranger services. Read only Hive, never publish this
+  // wrapper to the cache, and keep the original entity for snapshot and warehouse cache checks.
+  CatalogWrapper createWarehouseReader(CatalogEntity peer) {
+    Map<String, String> conf =
+        new HashMap<>(secretManager.toPlaintextOrMasked(peer.getProperties()));
+    conf.remove(Catalog.AUTHORIZATION_PROVIDER);
+    return createCatalogWrapper(peer, null, false, conf);
+  }
+
+  private void removeCatalogPrivileges(
+      NameIdentifier ident, CatalogWrapper wrapper, AuthorizationPlugin plugin) throws Exception {
     List<String> locations =
         AuthorizationUtils.getMetadataObjectLocation(ident, EntityType.CATALOG);
     wrapper.doWithCatalog(

@@ -30,6 +30,17 @@ If setting the owner or applying grants fails during creation, Gravitino tries t
 catalog. If cleanup also fails, check whether the catalog still exists and retry the drop after
 restoring the plugin before creating it again.
 
+For Hive catalogs with Ranger HDFS pushdown, Gravitino reads the warehouse from the default
+schema. It keeps the managed policy items while another Hive catalog in the same metalake uses
+that path on the same Ranger admin endpoint and service. The HDFS authority is ignored when
+comparing Ranger paths. Use the same Ranger hostname across catalogs. Gravitino does not
+resolve DNS aliases. A secret-backed service identifier on a peer prevents comparison and
+stops the drop. Cleanup covers the warehouse and the exact schema and table patterns generated
+by catalog grants. Other services in a chain still receive the drop. If a required warehouse
+cannot be read, restore access to Hive and retry. Gravitino rechecks catalog membership before
+cleanup and holds the metalake and catalog row locks during the Ranger update and local deletion.
+A slow Ranger response can delay concurrent catalog changes.
+
 ## Ranger
 
 The Ranger provider covers two Ranger service types. `HadoopSQL` governs schemas, tables, and columns for the Hive, Iceberg, and Paimon catalogs. `HDFS` governs paths, which is what a fileset catalog needs. A catalog selects one of them with `authorization.ranger.service.type`.

@@ -2045,6 +2045,83 @@ public class TestCatalogManager {
     Assertions.assertTrue(entityStore.exists(ident, EntityType.CATALOG));
   }
 
+  @Test
+  void testHiveDropSkipsUnrelatedColdCatalog() throws Exception {
+    NameIdentifier id = NameIdentifier.of(metalake, "hive_drop");
+    CatalogEntity target = hiveCatalog(id.name());
+    CatalogEntity peer = hiveCatalog("cold_peer");
+    AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
+    Mockito.when(plugin.requiresCatalogLocation()).thenReturn(true);
+    Mockito.when(plugin.sharedCatalogLocationServices(any())).thenReturn(Set.of());
+    Mockito.when(plugin.onCatalogRemoval(any(), eq(Map.of()))).thenReturn(true);
+    EntityStore store = Mockito.mock(EntityStore.class);
+    Mockito.when(store.list(id.namespace(), CatalogEntity.class, EntityType.CATALOG))
+        .thenReturn(List.of(target, peer));
+    Mockito.when(store.deleteCatalogWithCleanup(eq(id), any(), any()))
+        .thenAnswer(
+            call -> {
+              call.getArgument(2, Runnable.class).run();
+              return true;
+            });
+    BaseCatalog catalog = Mockito.mock(BaseCatalog.class);
+    Mockito.when(catalog.entity()).thenReturn(target);
+    Mockito.when(catalog.provider()).thenReturn("hive");
+    Mockito.when(catalog.getAuthorizationPlugin()).thenReturn(plugin);
+    CatalogManager.CatalogWrapper wrapper = Mockito.mock(CatalogManager.CatalogWrapper.class);
+    Mockito.when(wrapper.catalog()).thenReturn(catalog);
+    Mockito.when(wrapper.tryAcquire()).thenReturn(true);
+    Mockito.when(wrapper.capabilities()).thenReturn(Capability.DEFAULT);
+    Mockito.doAnswer(
+            call -> {
+              ThrowableFunction<BaseCatalog, Object> operation = call.getArgument(0);
+              return operation.apply(catalog);
+            })
+        .when(wrapper)
+        .doWithCatalog(any());
+    SupportsSchemas ops = Mockito.mock(SupportsSchemas.class);
+    Schema schema = Mockito.mock(Schema.class);
+    Mockito.when(schema.properties()).thenReturn(Map.of("location", "hdfs://nn/warehouse"));
+    Mockito.when(ops.loadSchema(NameIdentifier.of(metalake, id.name(), "default")))
+        .thenReturn(schema);
+    Mockito.doAnswer(
+            call -> {
+              ThrowableFunction<SupportsSchemas, Object> operation = call.getArgument(0);
+              return operation.apply(ops);
+            })
+        .when(wrapper)
+        .doWithSchemaOps(any());
+    try (SecretManager secrets = new SecretManager(config);
+        CatalogManager manager =
+            new CatalogManager(config, store, new RandomIdGenerator(), secrets)) {
+      manager.getCatalogCache().put(id, wrapper);
+      Assertions.assertTrue(manager.dropCatalog(id, true));
+      Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of()));
+      Mockito.verify(store, Mockito.never())
+          .get(peer.nameIdentifier(), EntityType.CATALOG, CatalogEntity.class);
+      Mockito.verify(plugin)
+          .sharedCatalogLocationServices(eq(Map.of(Catalog.AUTHORIZATION_PROVIDER, "ranger")));
+      Mockito.verify(ops).loadSchema(NameIdentifier.of(metalake, id.name(), "default"));
+    }
+  }
+
+  private CatalogEntity hiveCatalog(String name) {
+    return CatalogEntity.builder()
+        .withName(name)
+        .withId(RandomIdGenerator.INSTANCE.nextId())
+        .withType(Catalog.Type.RELATIONAL)
+        .withNamespace(Namespace.of(metalake))
+        .withProvider("hive")
+        .withProperties(
+            Map.of(
+                Catalog.AUTHORIZATION_PROVIDER,
+                "ranger",
+                "authorization.ranger.password",
+                "hidden"))
+        .withAuditInfo(
+            AuditInfo.builder().withCreator("user").withCreateTime(Instant.now()).build())
+        .build();
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"false", "null", "exception"})
   void testValidatedDropRequiresSuccessfulCleanup(String result) throws Exception {

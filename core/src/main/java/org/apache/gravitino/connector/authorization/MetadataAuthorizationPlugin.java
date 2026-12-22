@@ -18,6 +18,8 @@
  */
 package org.apache.gravitino.connector.authorization;
 
+import java.util.Map;
+import java.util.Set;
 import org.apache.gravitino.authorization.MetadataObjectChange;
 
 /**
@@ -25,6 +27,35 @@ import org.apache.gravitino.authorization.MetadataObjectChange;
  * system.
  */
 interface MetadataAuthorizationPlugin {
+  /**
+   * @return whether a Hive catalog drop requires a verified warehouse location
+   */
+  default boolean requiresCatalogLocation() {
+    return false;
+  }
+
+  /**
+   * Identifies shared policy services without initializing another catalog's authorization plugins.
+   *
+   * @param identity provider, chain names and service identifiers of another Hive catalog
+   * @return opaque identifiers of services shared with this plugin
+   */
+  default Set<String> sharedCatalogLocationServices(Map<String, String> identity) {
+    return Set.of();
+  }
+
+  /**
+   * Removes a Hive catalog after all required warehouse locations have been resolved.
+   *
+   * @param removal catalog removal with the warehouse location
+   * @param peerLocations other warehouses by policy service in the same metalake
+   * @return true on success, including when a shared resource must be retained
+   */
+  default Boolean onCatalogRemoval(
+      MetadataObjectChange.RemoveMetadataObject removal, Map<String, Set<String>> peerLocations) {
+    return onMetadataUpdated(removal);
+  }
+
   /**
    * Updates permissions in the underlying system. Catalog removal runs after drop validation and
    * before Gravitino deletes the catalog. Return true if cleanup succeeded or the privileges are
