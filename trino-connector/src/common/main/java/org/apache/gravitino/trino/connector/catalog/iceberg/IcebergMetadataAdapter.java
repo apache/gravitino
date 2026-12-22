@@ -37,7 +37,6 @@ import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.session.PropertyMetadata;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -101,25 +100,25 @@ public class IcebergMetadataAdapter extends CatalogConnectorMetadataAdapter {
   @Override
   public Map<String, String> toGravitinoTablePropertyUpdates(
       Map<String, Optional<Object>> properties) {
-    Map<String, Optional<Object>> remaining = new HashMap<>(properties);
-    Optional<Object> fileFormat = remaining.remove(ICEBERG_FORMAT_PROPERTY);
-    for (String property : remaining.keySet()) {
-      if (!tableConverter.engineToGravitinoMapping().containsKey(property)) {
+    // CREATE mappings include immutable properties. Validate the whole ALTER before any write.
+    for (String property : properties.keySet()) {
+      if (!ICEBERG_FORMAT_PROPERTY.equals(property)) {
         throw new TrinoException(
             NOT_SUPPORTED,
             "Cannot alter Iceberg table property '" + property + "' through Gravitino");
       }
     }
-    Map<String, String> updates = super.toGravitinoTablePropertyUpdates(remaining);
-    if (fileFormat != null) {
-      String format = ((String) fileFormat.orElse(DEFAULT_ICEBERG_FORMAT)).toLowerCase(Locale.ROOT);
-      if (!Set.of("orc", "parquet", "avro").contains(format)) {
-        throw new TrinoException(
-            INVALID_TABLE_PROPERTY, "Unsupported Iceberg file format: " + format);
-      }
-      updates.put("write.format.default", format);
+    if (properties.isEmpty()) {
+      return Map.of();
     }
-    return updates;
+    String format =
+        ((String) properties.get(ICEBERG_FORMAT_PROPERTY).orElse(DEFAULT_ICEBERG_FORMAT))
+            .toLowerCase(Locale.ROOT);
+    if (!Set.of("orc", "parquet", "avro").contains(format)) {
+      throw new TrinoException(
+          INVALID_TABLE_PROPERTY, "Unsupported Iceberg file format: " + format);
+    }
+    return Map.of("write.format.default", format);
   }
 
   @Override

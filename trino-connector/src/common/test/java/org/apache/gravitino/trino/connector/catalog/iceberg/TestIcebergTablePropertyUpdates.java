@@ -51,6 +51,21 @@ class TestIcebergTablePropertyUpdates {
   }
 
   @Test
+  void testRejectLocationBeforeApplyingFormat() {
+    for (Optional<Object> location :
+        List.of(Optional.<Object>of("s3://bucket/new-path"), Optional.empty())) {
+      assertEquals(
+          NOT_SUPPORTED.toErrorCode(),
+          assertThrows(
+                  TrinoException.class,
+                  () ->
+                      adapter.toGravitinoTablePropertyUpdates(
+                          Map.of("format", Optional.of("orc"), "location", location)))
+              .getErrorCode());
+    }
+  }
+
+  @Test
   void testRejectLayoutChangesIncludingResetsAndMixedUpdates() {
     for (String property : List.of("partitioning", "sorted_by")) {
       assertEquals(
