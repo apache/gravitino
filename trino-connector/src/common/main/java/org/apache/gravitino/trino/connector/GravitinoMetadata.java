@@ -203,6 +203,8 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
 
     // JDBC may skip an unsupported column or map it to a native type. Advertising a
     // placeholder varchar without a matching handle breaks even unrelated projections.
+    // Trino ColumnMetadata folds names to English lowercase. JDBC keys its handles by that
+    // same name, even when Gravitino preserves the spelling of a quoted identifier.
     Set<String> external =
         table.getColumns().stream()
             .filter(column -> column.getType() instanceof Types.ExternalType)
@@ -222,6 +224,7 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       }
       ColumnHandle handle = handles.get(column.getName());
       if (handle != null) {
+        // JDBC reads the type locally from the handle. A table lookup would also load properties.
         ColumnMetadata nativeColumn = internalMetadata.getColumnMetadata(session, reader, handle);
         columns.add(ColumnMetadata.builderFrom(column).setType(nativeColumn.getType()).build());
       }

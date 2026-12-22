@@ -18,13 +18,16 @@
  */
 package org.apache.gravitino.trino.connector;
 
+import static io.trino.spi.StandardErrorCode.NOT_SUPPORTED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
@@ -34,6 +37,8 @@ import io.trino.spi.connector.ColumnMetadata;
 import io.trino.spi.connector.ConnectorMetadata;
 import io.trino.spi.connector.ConnectorSession;
 import io.trino.spi.connector.ConnectorTableHandle;
+import io.trino.spi.connector.SchemaTableName;
+import io.trino.spi.connector.TableNotFoundException;
 import io.trino.spi.type.BigintType;
 import io.trino.spi.type.TimestampType;
 import java.util.List;
@@ -101,32 +106,69 @@ public class TestGravitinoMetadataColumnCheck {
   }
 
   @Test
-  void testJdbcExternalColumnsFollowReaderHandles() {
+  void testMixedCaseJdbcExternalColumnsFollowReaderHandles() {
     ConnectorMetadata reader = mock(ConnectorMetadata.class);
     GravitinoMetadata jdbc =
-        new GravitinoMetadata(
-            catalogMetadata,
-            new PostgreSQLMetadataAdapter(List.of(), List.of(), List.of()),
-            reader) {};
+        jdbcMetadata(
+            reader,
+            Column.of("id", Types.IntegerType.get()),
+            Column.of("MissingXml", Types.ExternalType.of("xml")),
+            Column.of("OrderAmount", Types.ExternalType.of("numeric")));
+    ConnectorTableHandle internal = GravitinoHandle.unWrap(tableHandle);
+    ColumnHandle id = mock(ColumnHandle.class);
+    ColumnHandle amount = mock(ColumnHandle.class);
+    ColumnMetadata nativeAmount =
+        ColumnMetadata.builder().setName("OrderAmount").setType(BigintType.BIGINT).build();
+    Map<String, ColumnHandle> handles = Map.of("id", id, nativeAmount.getName(), amount);
+    when(reader.getColumnHandles(session, internal)).thenReturn(handles);
+    when(reader.getColumnMetadata(session, internal, amount)).thenReturn(nativeAmount);
+
+    List<ColumnMetadata> visible = jdbc.getTableMetadata(session, tableHandle).getColumns();
+    assertEquals(
+        List.of("id", "orderamount"), visible.stream().map(ColumnMetadata::getName).toList());
+    assertEquals(BigintType.BIGINT, visible.get(1).getType());
+    verify(reader).getColumnHandles(session, internal);
+    verify(reader).getColumnMetadata(session, internal, amount);
+    verifyNoMoreInteractions(reader);
+
+    Map<String, ColumnHandle> resolved = jdbc.getColumnHandles(session, tableHandle);
+    assertEquals(handles, GravitinoHandle.unWrap(resolved));
+    assertEquals(
+        nativeAmount, jdbc.getColumnMetadata(session, tableHandle, resolved.get("orderamount")));
+  }
+
+  @Test
+  void testNoReadableJdbcColumns() {
+    ConnectorMetadata reader = mock(ConnectorMetadata.class);
+    GravitinoMetadata jdbc =
+        jdbcMetadata(reader, Column.of("MissingXml", Types.ExternalType.of("xml")));
+    ConnectorTableHandle internal = GravitinoHandle.unWrap(tableHandle);
+    when(reader.getColumnHandles(session, internal)).thenReturn(Map.of());
+    TrinoException error =
+        assertThrows(TrinoException.class, () -> jdbc.getTableMetadata(session, tableHandle));
+    assertEquals(NOT_SUPPORTED.toErrorCode(), error.getErrorCode());
+    assertEquals(Map.of(), jdbc.getColumnHandles(session, tableHandle));
+
+    // PostgreSQL can reject the table before returning any handles.
+    TableNotFoundException failure =
+        new TableNotFoundException(new SchemaTableName("db", "tbl"), "No supported columns");
+    when(reader.getColumnHandles(session, internal)).thenThrow(failure);
+    assertSame(
+        failure,
+        assertThrows(
+            TableNotFoundException.class, () -> jdbc.getTableMetadata(session, tableHandle)));
+    assertSame(
+        failure,
+        assertThrows(
+            TableNotFoundException.class, () -> jdbc.getColumnHandles(session, tableHandle)));
+  }
+
+  private GravitinoMetadata jdbcMetadata(ConnectorMetadata reader, Column... columns) {
     when(catalogMetadata.isJdbcCatalog()).thenReturn(true);
-    Column[] columns = {
-      Column.of("id", Types.IntegerType.get()),
-      Column.of("missing", Types.ExternalType.of("xml")),
-      Column.of("amount", Types.ExternalType.of("numeric"))
-    };
     when(catalogMetadata.getTable("db", "tbl"))
         .thenReturn(new GravitinoTable("db", "tbl", columns, "comment", Map.of()));
-    ConnectorTableHandle internal = GravitinoHandle.unWrap(tableHandle);
-    ColumnHandle amount = mock(ColumnHandle.class);
-    when(reader.getColumnHandles(session, internal)).thenReturn(Map.of("amount", amount));
-    when(reader.getColumnMetadata(session, internal, amount))
-        .thenReturn(ColumnMetadata.builder().setName("amount").setType(BigintType.BIGINT).build());
-    List<ColumnMetadata> visible = jdbc.getTableMetadata(session, tableHandle).getColumns();
-    assertEquals(List.of("id", "amount"), visible.stream().map(ColumnMetadata::getName).toList());
-    assertEquals(BigintType.BIGINT, visible.get(1).getType());
-    when(catalogMetadata.getTable("db", "tbl"))
-        .thenReturn(new GravitinoTable("db", "tbl", new Column[] {columns[1]}, null, Map.of()));
-    assertThrows(TrinoException.class, () -> jdbc.getTableMetadata(session, tableHandle));
+    return new GravitinoMetadata(
+        catalogMetadata, new PostgreSQLMetadataAdapter(List.of(), List.of(), List.of()), reader) {};
   }
 
   private void mockTableType(String tableType) {
