@@ -106,6 +106,8 @@ public abstract class BaseCatalog<T extends BaseCatalog>
 
   private volatile CatalogCredentialManager catalogCredentialManager;
 
+  private volatile IllegalArgumentException unresolvedSecret;
+
   private static String ENTITY_IS_NOT_SET = "entity is not set";
 
   // Any Gravitino configuration that starts with this prefix will be trim and passed to the
@@ -204,6 +206,7 @@ public abstract class BaseCatalog<T extends BaseCatalog>
         if (ops == null) {
           Preconditions.checkArgument(
               entity != null && conf != null, "entity and conf must be set before calling ops()");
+          resolveSecretsForUse();
           CatalogOperations newOps = createOps(conf);
           // Check metalake and catalog in use
           checkMetalakeAndCatalogInUse();
@@ -219,6 +222,7 @@ public abstract class BaseCatalog<T extends BaseCatalog>
       }
     }
 
+    checkSecretsResolved();
     return ops;
   }
 
@@ -495,6 +499,7 @@ public abstract class BaseCatalog<T extends BaseCatalog>
     if (catalogCredentialManager == null) {
       synchronized (this) {
         if (catalogCredentialManager == null) {
+          resolveSecretsForUse();
           Map<String, String> props = propertiesWithCredentialProviders();
           // Existing catalogs and Fileset connection probes also reach this path.
           rejectGcsImpersonation(props);
@@ -502,7 +507,28 @@ public abstract class BaseCatalog<T extends BaseCatalog>
         }
       }
     }
+    checkSecretsResolved();
     return catalogCredentialManager;
+  }
+
+  private void resolveSecretsForUse() {
+    if (secretManager == null) {
+      return;
+    }
+    try {
+      conf = secretManager.toPlaintextProperties(entity.getProperties());
+    } catch (IllegalArgumentException e) {
+      if (!isInvokedBy("dropCatalog")) {
+        throw e;
+      }
+      unresolvedSecret = e;
+    }
+  }
+
+  private void checkSecretsResolved() {
+    if (unresolvedSecret != null && !isInvokedBy("dropCatalog")) {
+      throw new IllegalArgumentException(unresolvedSecret.getMessage(), unresolvedSecret);
+    }
   }
 
   private boolean isInvokedBy(String methodName) {

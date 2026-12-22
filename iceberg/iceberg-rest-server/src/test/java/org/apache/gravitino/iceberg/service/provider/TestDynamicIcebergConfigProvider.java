@@ -50,6 +50,7 @@ import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SecretPropertyUtils;
 import org.apache.gravitino.secret.SecretProviderRegistry;
+import org.apache.gravitino.secret.SecretUrn;
 import org.apache.gravitino.secret.SupportsSecrets;
 import org.apache.gravitino.secret.memory.InMemorySecretsProvider;
 import org.apache.gravitino.storage.GCSProperties;
@@ -817,6 +818,57 @@ public class TestDynamicIcebergConfigProvider {
           config.get().getIcebergCatalogProperties().get(IcebergConstants.GRAVITINO_JDBC_USER));
       Assertions.assertEquals(
           "9", config.get().getIcebergCatalogProperties().get(IcebergConstants.CATALOG_UUID));
+    }
+  }
+
+  @Test
+  public void testAuxUnresolvedSecretFails() throws Exception {
+    try (SecretManager sm = memorySecretManager()) {
+      String catalogName = "jdbc_catalog";
+
+      Map<String, String> entityProps = new HashMap<>();
+      entityProps.put(IcebergConstants.CATALOG_BACKEND, "jdbc");
+      Map<String, String> plaintexts =
+          sm.assembleSecretPlaintexts(
+              Map.of(),
+              entityProps,
+              "catalog",
+              9L,
+              Map.of(
+                  IcebergConstants.GRAVITINO_JDBC_PASSWORD,
+                  new SecretBinding("memory", "aux-mem-pwd")),
+              Map.of());
+      sm.stageSecrets(null, entityProps, "catalog", 9L, plaintexts);
+      SecretUrn urn = SecretUrn.parse(entityProps.get(IcebergConstants.GRAVITINO_JDBC_PASSWORD));
+      sm.getRegistry().getProvider(urn.providerName()).deleteSecret(urn);
+
+      BaseCatalog<?> baseCatalog = Mockito.mock(BaseCatalog.class);
+      CatalogEntity catalogEntity = Mockito.mock(CatalogEntity.class);
+      Mockito.when(baseCatalog.provider()).thenReturn("lakehouse-iceberg");
+      Mockito.when(baseCatalog.propertiesWithCredentialProviders())
+          .thenReturn(sm.toPlaintextOrMasked(entityProps));
+      Mockito.when(baseCatalog.entity()).thenReturn(catalogEntity);
+      Mockito.when(catalogEntity.getProperties()).thenReturn(entityProps);
+      Mockito.when(catalogEntity.id()).thenReturn(9L);
+
+      FieldUtils.writeField(GravitinoEnv.getInstance(), "secretManager", sm, true);
+
+      Map<String, String> properties = new HashMap<>();
+      properties.put(IcebergConstants.GRAVITINO_URI, "http://localhost:8090");
+      properties.put(IcebergConstants.GRAVITINO_METALAKE, "test_metalake");
+
+      DynamicIcebergConfigProvider provider = new DynamicIcebergConfigProvider();
+      provider.initialize(properties);
+      setMockCatalogFetcher(provider, Map.of(catalogName, baseCatalog));
+
+      IllegalArgumentException e =
+          Assertions.assertThrows(
+              IllegalArgumentException.class, () -> provider.getIcebergCatalogConfig(catalogName));
+      Assertions.assertTrue(
+          e.getMessage()
+              .contains("Secret for property '" + IcebergConstants.GRAVITINO_JDBC_PASSWORD + "'"),
+          e.getMessage());
+      Assertions.assertFalse(e.getMessage().contains("aux-mem-pwd"), e.getMessage());
     }
   }
 

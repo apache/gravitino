@@ -45,6 +45,7 @@ import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.RESTException;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
+import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SupportsSecrets;
 import org.apache.gravitino.server.web.JettyServerConfig;
 import org.apache.gravitino.utils.MapUtils;
@@ -119,11 +120,11 @@ public class DynamicIcebergConfigProvider implements IcebergConfigProvider {
     // for cloud/JDBC fields (expiring tokens are skipped; this config has no refresh path).
     if (catalog instanceof BaseCatalog) {
       BaseCatalog<?> baseCatalog = (BaseCatalog<?>) catalog;
+      SecretManager secretManager = GravitinoEnv.getInstance().secretManager();
+      secretManager.toPlaintextProperties(baseCatalog.entity().getProperties());
       Map<String, String> props =
           new HashMap<>(
-              GravitinoEnv.getInstance()
-                  .secretManager()
-                  .toPlaintextProperties(baseCatalog.propertiesWithCredentialProviders()));
+              secretManager.toPlaintextProperties(baseCatalog.propertiesWithCredentialProviders()));
       props.put(IcebergConstants.CATALOG_UUID, baseCatalog.entity().id().toString());
       return props;
     }
