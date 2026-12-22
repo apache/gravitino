@@ -32,6 +32,7 @@ import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScan;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScanBuilder;
 import org.apache.spark.sql.jdbc.JdbcDialect;
 import org.apache.spark.sql.jdbc.JdbcDialects;
+import scala.Function2;
 import scala.Option;
 
 /**
@@ -52,6 +53,11 @@ public class SparkJdbcScanBuilder extends SparkJdbcScanBuilderBase {
   @Override
   public JDBCScan build() {
     JDBCScan scan = super.build();
+    // Spark builds partition predicates independently of the projection, even if the partition
+    // column was pruned. Single-partition scans have no range predicates.
+    if (scan.relation().parts().length > 1 && jdbcOptions().partitionColumn().isDefined()) {
+      validatePartitionColumn(jdbcOptions().partitionColumn().get());
+    }
     String[] names = scan.readSchema().fieldNames();
     if (scan.groupByColumns().isDefined()
         || Arrays.stream(names).noneMatch(name -> name.contains("\""))) {
@@ -141,6 +147,28 @@ public class SparkJdbcScanBuilder extends SparkJdbcScanBuilderBase {
       }
     }
     return super.pushTopN(orders, limit);
+  }
+
+  private void validatePartitionColumn(String partitionColumn) {
+    JdbcDialect dialect = JdbcDialects.get(jdbcOptions().url());
+    if (!GravitinoJdbcCatalog.needsQuoteEscaping(dialect)) {
+      return;
+    }
+    // Match JDBCRelation's first raw or dialect-quoted name with the session's case rules.
+    Function2<String, String, Object> resolver = session().sessionState().conf().resolver();
+    for (String name : schema().fieldNames()) {
+      if (!(boolean) resolver.apply(name, partitionColumn)
+          && !(boolean) resolver.apply(dialect.quoteIdentifier(name), partitionColumn)) {
+        continue;
+      }
+      if (name.contains("\"")) {
+        throw new UnsupportedOperationException(
+            "Spark JDBC cannot escape the double quote in partitionColumn '"
+                + name
+                + "'. Choose another column or set numPartitions to 1.");
+      }
+      return;
+    }
   }
 
   private boolean canPush(Aggregation aggregation) {

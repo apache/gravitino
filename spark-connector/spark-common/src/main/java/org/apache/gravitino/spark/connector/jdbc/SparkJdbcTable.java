@@ -133,7 +133,7 @@ public class SparkJdbcTable extends SparkJdbcTableBase {
   }
 
   /**
-   * Validates PostgreSQL write types before Spark creates a JDBC writer.
+   * Validates column names and PostgreSQL types before Spark creates a JDBC writer.
    *
    * @param info the write information supplied by Spark
    * @return the JDBC write builder for supported column types
@@ -141,17 +141,26 @@ public class SparkJdbcTable extends SparkJdbcTableBase {
   @Override
   public WriteBuilder newWriteBuilder(LogicalWriteInfo info) {
     validateConnection.run();
-    if (jdbcOptions().url().toLowerCase(Locale.ROOT).startsWith("jdbc:postgresql:")) {
-      for (Column column : gravitinoTable.columns()) {
-        if (column.dataType() instanceof Types.UUIDType
-            || column.dataType() instanceof Types.ExternalType) {
-          throw new UnsupportedOperationException(
-              "Spark JDBC writes to PostgreSQL column '"
-                  + column.name()
-                  + "' of type "
-                  + column.dataType().simpleString()
-                  + " are not supported because Spark binds this type as VARCHAR; use a native PostgreSQL writer");
-        }
+    String url = jdbcOptions().url();
+    boolean postgres = url.toLowerCase(Locale.ROOT).startsWith("jdbc:postgresql:");
+    boolean unsafeQuotes = GravitinoJdbcCatalog.needsQuoteEscaping(JdbcDialects.get(url));
+    for (Column column : gravitinoTable.columns()) {
+      // Spark can truncate the table before it prepares the INSERT for an overwrite.
+      if (unsafeQuotes && column.name().contains("\"")) {
+        throw new UnsupportedOperationException(
+            "Spark JDBC cannot escape the double quote in column '"
+                + column.name()
+                + "' for writes. Use a native JDBC writer.");
+      }
+      if (postgres
+          && (column.dataType() instanceof Types.UUIDType
+              || column.dataType() instanceof Types.ExternalType)) {
+        throw new UnsupportedOperationException(
+            "Spark JDBC writes to PostgreSQL column '"
+                + column.name()
+                + "' of type "
+                + column.dataType().simpleString()
+                + " are not supported because Spark binds this type as VARCHAR; use a native PostgreSQL writer");
       }
     }
     return super.newWriteBuilder(info);

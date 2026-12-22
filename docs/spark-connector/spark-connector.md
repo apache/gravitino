@@ -183,6 +183,14 @@ INSERT OVERWRITE. The error identifies the unsupported column. Spark binds these
 as VARCHAR, which does not preserve the PostgreSQL target type. Use a native PostgreSQL
 writer for these tables. Other PostgreSQL column types retain their existing write behavior.
 
+### JDBC identifiers with embedded double quotes
+
+On dialects that leave embedded double quotes unescaped, such as PostgreSQL on Spark 3.5,
+the connector escapes schema, table, and column names for reads. If a column name contains
+a double quote, use a different `partitionColumn` or set `numPartitions` to 1.
+The connector rejects writes to tables with such columns before Spark can truncate the
+table during `INSERT OVERWRITE`. Use a native JDBC writer for these tables.
+
 ### Reading JDBC TIME columns
 
 The connector follows the Spark JDBC reader's representation of SQL `TIME`. Spark 3.5
