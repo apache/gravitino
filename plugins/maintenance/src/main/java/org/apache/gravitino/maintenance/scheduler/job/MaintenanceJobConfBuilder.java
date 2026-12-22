@@ -224,17 +224,22 @@ public final class MaintenanceJobConfBuilder {
         resolved.put(key, MaintenanceAuthConfigs.resolveConfigReference(gravitinoConfig, value));
       }
     }
-    Map<String, String> sparkConf = Map.of();
-    String sparkConfJson = resolved.get("spark_conf");
-    if (sparkConfJson != null && !sparkConfJson.trim().isEmpty()) {
-      sparkConf = IcebergSparkConfigUtils.parseFlatJsonMap(sparkConfJson, "spark_conf");
-    }
+    requireResolvedIcebergCatalogSettings(resolved);
+    return resolved;
+  }
+
+  /**
+   * After conf-key resolution, require Spark catalog {@code type}/{@code uri}/{@code warehouse} for
+   * the catalog named in {@code tasks[0].params}.
+   */
+  private static void requireResolvedIcebergCatalogSettings(Map<String, String> resolved) {
+    Map<String, String> sparkConf =
+        IcebergSparkConfigUtils.parseFlatJsonMap(resolved.get("spark_conf"), "spark_conf");
     String tasksJson = resolved.get(MaintenanceJobTemplates.TASKS_KEY);
     Preconditions.checkArgument(
         tasksJson != null && !tasksJson.isBlank(),
         "jobConf.%s is required",
         MaintenanceJobTemplates.TASKS_KEY);
-    String catalogName;
     try {
       JsonNode root = JsonUtils.anyFieldMapper().readTree(tasksJson);
       Preconditions.checkArgument(
@@ -247,13 +252,11 @@ public final class MaintenanceJobConfBuilder {
       Preconditions.checkArgument(
           catalogNode != null && catalogNode.isTextual() && !catalogNode.asText().isBlank(),
           "tasks[0].params.catalog_name is required");
-      catalogName = catalogNode.asText();
+      requireIcebergCatalogSettings(sparkConf, catalogNode.asText());
     } catch (IOException e) {
       throw new IllegalArgumentException(
           "Failed to read catalog_name from " + MaintenanceJobTemplates.TASKS_KEY, e);
     }
-    requireIcebergCatalogSettings(sparkConf, catalogName);
-    return resolved;
   }
 
   /**
