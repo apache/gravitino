@@ -70,6 +70,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.authorization.OwnerDispatcher;
+import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.connector.job.JobContext;
 import org.apache.gravitino.connector.job.JobExecutionInfo;
 import org.apache.gravitino.connector.job.JobExecutor;
@@ -1324,6 +1325,43 @@ public class TestJobManager {
     Assertions.assertEquals(
         Lists.newArrayList("--greeting", "Hi", "--note", "", "Bob"),
         runtimeJobTemplateDTO.arguments());
+  }
+
+  @Test
+  public void testRunJobStoresMaskedRuntimeJobTemplate() throws IOException {
+    mockedMetalake
+        .when(() -> MetalakeManager.checkMetalake(metalakeIdent, entityStore))
+        .thenAnswer(a -> null);
+
+    String secret = "ReproSecret-4f2a";
+    String updaterOptions =
+        "{\"auth_type\":\"basic\",\"username\":\"repro\",\"password\":\"" + secret + "\"}";
+    JobTemplateEntity jobTemplateEntity =
+        newShellJobTemplateEntity(
+            "shell_job_with_credentials",
+            Lists.newArrayList("--updater-options", "{{updater_options}}"));
+    when(jobManager.getJobTemplate(metalake, jobTemplateEntity.name()))
+        .thenReturn(jobTemplateEntity);
+    when(jobExecutor.submitJob(any(), any())).thenReturn("job_execution_id_for_test");
+    doNothing().when(entityStore).put(any(JobEntity.class), anyBoolean());
+
+    jobManager.runJob(
+        metalake, jobTemplateEntity.name(), ImmutableMap.of("updater_options", updaterOptions));
+
+    // The runtime template stored with the job carries the credential masked.
+    ArgumentCaptor<JobEntity> storedCaptor = ArgumentCaptor.forClass(JobEntity.class);
+    verify(entityStore).put(storedCaptor.capture(), anyBoolean());
+    String storedTemplate = storedCaptor.getValue().runtimeJobTemplate();
+    Assertions.assertFalse(storedTemplate.contains(secret), storedTemplate);
+    Assertions.assertTrue(
+        storedTemplate.contains(HiddenPropertyMaskUtils.MASKED_VALUE), storedTemplate);
+
+    // The job executor still receives the real value.
+    ArgumentCaptor<JobTemplate> templateCaptor = ArgumentCaptor.forClass(JobTemplate.class);
+    verify(jobExecutor).submitJob(any(), templateCaptor.capture());
+    Assertions.assertEquals(
+        Lists.newArrayList("--updater-options", updaterOptions),
+        templateCaptor.getValue().arguments());
   }
 
   @Test
