@@ -31,6 +31,7 @@ import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper;
+import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
 import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
@@ -91,7 +92,7 @@ final class IcebergLoadAuthzHandlerHelper {
     return new LoadContext(catalogId.namespace().level(0), catalogId.name(), schemaId.name());
   }
 
-  static IcebergCatalogWrapper getCatalogWrapper(
+  static CatalogWrapperForREST getCatalogWrapper(
       String catalog, Map<EntityType, NameIdentifier> nameIdentifierMap) {
     try {
       return IcebergRESTServerContext.getInstance()

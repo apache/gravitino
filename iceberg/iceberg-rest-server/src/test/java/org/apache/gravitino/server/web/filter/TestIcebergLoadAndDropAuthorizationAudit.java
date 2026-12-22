@@ -37,8 +37,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.sun.net.httpserver.HttpServer;
+import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import javax.ws.rs.core.Response;
@@ -56,6 +62,7 @@ import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
+import org.apache.gravitino.iceberg.service.FederatedCatalogWrapper;
 import org.apache.gravitino.iceberg.service.IcebergCatalogWrapperManager;
 import org.apache.gravitino.iceberg.service.IcebergObjectMapper;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
@@ -83,6 +90,9 @@ import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.exceptions.ServiceUnavailableException;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.jdbc.JdbcCatalogWithMetadataLocationSupport;
+import org.apache.iceberg.rest.Endpoint;
+import org.apache.iceberg.rest.responses.ConfigResponse;
+import org.apache.iceberg.rest.responses.ConfigResponseParser;
 import org.apache.iceberg.rest.responses.ErrorResponse;
 import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.AfterEach;
@@ -117,6 +127,9 @@ class TestIcebergLoadAndDropAuthorizationAudit {
     when(configProvider.getDefaultCatalogName()).thenReturn("cat");
     wrapperManager = mock(IcebergCatalogWrapperManager.class);
     wrapper = mock(CatalogWrapperForREST.class);
+    when(wrapper.supportsTableExistenceCheck()).thenCallRealMethod();
+    when(wrapper.supportsTableLoad()).thenCallRealMethod();
+    when(wrapper.supportsViewExistenceCheck()).thenCallRealMethod();
     when(wrapperManager.getCatalogWrapper("cat")).thenReturn(wrapper);
     IcebergRESTServerContext.create(configProvider, false, false, true, wrapperManager);
 
@@ -342,7 +355,9 @@ class TestIcebergLoadAndDropAuthorizationAudit {
     }
     verify(wrapper, never()).tableExists(any());
     verify(wrapper, never()).resolvesToMetadataTable(any());
-    verify(wrapper, never()).supportsViewOperations();
+    verify(wrapper, never()).supportsTableExistenceCheck();
+    verify(wrapper, never()).supportsTableLoad();
+    verify(wrapper, never()).supportsViewExistenceCheck();
     verify(wrapper, never()).viewExists(any());
     verify(invocation, never()).proceed();
   }
@@ -357,7 +372,9 @@ class TestIcebergLoadAndDropAuthorizationAudit {
     assertEquals("dropped", interceptor.invoke(invocation));
     verify(wrapper, never()).tableExists(any());
     verify(wrapper, never()).resolvesToMetadataTable(any());
-    verify(wrapper, never()).supportsViewOperations();
+    verify(wrapper, never()).supportsTableExistenceCheck();
+    verify(wrapper, never()).supportsTableLoad();
+    verify(wrapper, never()).supportsViewExistenceCheck();
     verify(wrapper, never()).viewExists(any());
     verify(eventBus, never()).dispatchEvent(any());
   }
@@ -413,6 +430,64 @@ class TestIcebergLoadAndDropAuthorizationAudit {
     }
     verify(wrapper, never()).viewExists(any());
     verify(invocation, never()).proceed();
+  }
+
+  @ParameterizedTest
+  @MethodSource("federatedDropCases")
+  void testFederatedDropRequiresConclusiveLookup(
+      String operation,
+      String name,
+      Endpoint endpoint,
+      int lookupStatus,
+      int expectedStatus,
+      List<String> expectedLookups)
+      throws Throwable {
+    grant(USE_CATALOG, USE_SCHEMA, operation.equals("dropTable") ? CREATE_TABLE : CREATE_VIEW);
+    ConfigResponse config = ConfigResponse.builder().withEndpoints(List.of(endpoint)).build();
+    byte[] body = ConfigResponseParser.toJson(config).getBytes(StandardCharsets.UTF_8);
+    List<String> lookups = new CopyOnWriteArrayList<>();
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/v1/config",
+        exchange -> {
+          exchange.getResponseHeaders().add("Content-Type", "application/json");
+          exchange.sendResponseHeaders(200, body.length);
+          try (OutputStream stream = exchange.getResponseBody()) {
+            stream.write(body);
+          }
+        });
+    server.createContext(
+        "/",
+        exchange -> {
+          String path = exchange.getRequestURI().getPath();
+          lookups.add(
+              exchange.getRequestMethod() + " " + path.substring(path.lastIndexOf('/') + 1));
+          exchange.sendResponseHeaders(lookupStatus, -1);
+          exchange.close();
+        });
+    IcebergConfig catalogConfig =
+        new IcebergConfig(
+            Map.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "rest",
+                IcebergConstants.URI,
+                "http://127.0.0.1:" + server.getAddress().getPort(),
+                IcebergConstants.REST_BACKEND_AUTH_TYPE,
+                IcebergConstants.REST_BACKEND_AUTH_TYPE_SERVICE_ACCOUNT,
+                IcebergConstants.REST_BACKEND_TOKEN,
+                "test-token"));
+    server.start();
+    try (FederatedCatalogWrapper remote = new FederatedCatalogWrapper("cat", catalogConfig)) {
+      when(wrapperManager.getCatalogWrapper("cat")).thenReturn(remote);
+      MethodInvocation invocation = dropInvocation(operation, "db%1Ft", name, null, null);
+      try (Response response = (Response) interceptor.invoke(invocation)) {
+        assertEquals(expectedStatus, response.getStatus());
+      }
+      assertEquals(expectedLookups, lookups);
+      verify(invocation, never()).proceed();
+    } finally {
+      server.stop(0);
+    }
   }
 
   @Test
@@ -501,6 +576,25 @@ class TestIcebergLoadAndDropAuthorizationAudit {
                         && object.fullName().equals("cat.s.my object")),
             any()))
         .thenReturn(true);
+  }
+
+  private static Stream<Arguments> federatedDropCases() {
+    return Stream.of(
+        Arguments.of(
+            "dropTable", "files", Endpoint.V1_TABLE_EXISTS, 200, 403, List.of("HEAD files")),
+        Arguments.of(
+            "dropTable", "files", Endpoint.V1_TABLE_EXISTS, 404, 404, List.of("HEAD files")),
+        // After a 404 on files, Iceberg tries the metadata table of db.t.
+        Arguments.of(
+            "dropTable", "files", Endpoint.V1_LOAD_TABLE, 404, 404, List.of("GET files", "GET t")),
+        Arguments.of(
+            "dropTable", "ordinary", Endpoint.V1_LOAD_TABLE, 404, 404, List.of("GET ordinary")),
+        Arguments.of("dropTable", "ordinary", Endpoint.V1_LIST_TABLES, 200, 403, List.of()),
+        Arguments.of("dropView", "ordinary", Endpoint.V1_LIST_VIEWS, 200, 403, List.of()),
+        Arguments.of(
+            "dropView", "ordinary", Endpoint.V1_VIEW_EXISTS, 404, 404, List.of("HEAD ordinary")),
+        Arguments.of(
+            "dropView", "ordinary", Endpoint.V1_LOAD_VIEW, 404, 404, List.of("GET ordinary")));
   }
 
   private static Stream<Arguments> insufficientDropPrivileges() {

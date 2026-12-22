@@ -23,7 +23,7 @@ import java.lang.reflect.Parameter;
 import java.util.Map;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.NameIdentifier;
-import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper;
+import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.IcebergAuthorizationMetadata.RequestType;
 import org.apache.gravitino.server.web.filter.BaseMetadataAuthorizationMethodInterceptor.AuthorizationHandler;
@@ -77,14 +77,21 @@ final class DropEntityAuthzHandler implements AuthorizationHandler {
   }
 
   private boolean exists(Map<EntityType, NameIdentifier> identifiers) {
-    IcebergCatalogWrapper catalog =
+    CatalogWrapperForREST catalog =
         IcebergLoadAuthzHandlerHelper.getCatalogWrapper(
             identifiers.get(EntityType.CATALOG).name(), identifiers);
     TableIdentifier id = TableIdentifier.of(target.namespace(), target.name());
-    if (table) {
-      return IcebergLoadAuthzHandlerHelper.physicalTableExists(catalog, id);
+    // Keep the original denial if the catalog cannot establish absence.
+    if (!table) {
+      return !catalog.supportsViewExistenceCheck() || catalog.viewExists(id);
     }
-    // Without view support we cannot establish absence. Keep the original authorization denial.
-    return !catalog.supportsViewOperations() || catalog.viewExists(id);
+    if (!catalog.supportsTableExistenceCheck()) {
+      return true;
+    }
+    // Iceberg throws NoSuchTableException for an unsupported LOAD. A HEAD-only catalog
+    // can still confirm absence, but a successful HEAD cannot rule out a physical table.
+    return catalog.supportsTableLoad()
+        ? IcebergLoadAuthzHandlerHelper.physicalTableExists(catalog, id)
+        : catalog.tableExists(id);
   }
 }
