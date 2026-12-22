@@ -115,7 +115,7 @@ public final class MaintenanceJobConfBuilder {
                 spec.updaterOptions(),
                 MaintenanceAuthConfigs.loadGravitinoAuthAsConfigKeys(gravitinoConfig)));
 
-    Map<String, String> scalarParameters = new LinkedHashMap<>();
+    Map<String, Object> parameters = new LinkedHashMap<>();
     Map<String, String> sparkConf = new LinkedHashMap<>();
 
     String existingSparkConfJson = jobOptions.get("spark_conf");
@@ -136,23 +136,15 @@ public final class MaintenanceJobConfBuilder {
       if (IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY.equals(key)) {
         long days = parsePositiveDays(value, IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY);
         IcebergSnapshotExpirationContent.validateOlderThanDays(days);
-        scalarParameters.put("older_than", Long.toString(days));
+        parameters.put("older_than", Long.toString(days));
         continue;
       }
-      routeJobOption(scalarParameters, sparkConf, catalogName, key, value);
+      routeJobOption(parameters, sparkConf, catalogName, key, value);
     }
     // Same priority as update-stats: flat jobOptions win over nested spark_conf.
     IcebergSparkConfigUtils.overlayFlatResourceAndCatalogKeys(sparkConf, jobOptions, catalogName);
 
-    putTypedProcedureParams(scalarParameters, content);
-    Map<String, Object> parameters = new LinkedHashMap<>(scalarParameters);
-    if (content instanceof IcebergDataCompactionContent) {
-      Map<String, String> rewriteOptions =
-          ((IcebergDataCompactionContent) content).rewriteOptions();
-      if (!rewriteOptions.isEmpty()) {
-        parameters.put("options", Map.copyOf(rewriteOptions));
-      }
-    }
+    putTypedProcedureParams(parameters, content);
     ensureIcebergCatalogImpl(sparkConf, catalogName);
     requireIcebergCatalogSettings(sparkConf, catalogName);
 
@@ -368,7 +360,7 @@ public final class MaintenanceJobConfBuilder {
    * IcebergSparkConfigUtils#overlayFlatResourceAndCatalogKeys}.
    */
   private static void routeJobOption(
-      Map<String, String> parameters,
+      Map<String, Object> parameters,
       Map<String, String> sparkConf,
       String catalogName,
       String key,
@@ -404,12 +396,15 @@ public final class MaintenanceJobConfBuilder {
   }
 
   private void putTypedProcedureParams(
-      Map<String, String> parameters, @Nullable PolicyContent content) {
+      Map<String, Object> parameters, @Nullable PolicyContent content) {
     if (content instanceof IcebergDataCompactionContent) {
       IcebergDataCompactionContent compaction = (IcebergDataCompactionContent) content;
       parameters.put("strategy", compaction.rewriteStrategy());
       if (compaction.sortOrder() != null && !compaction.sortOrder().isEmpty()) {
         parameters.put("sort_order", compaction.sortOrder());
+      }
+      if (!compaction.rewriteOptions().isEmpty()) {
+        parameters.put("options", Map.copyOf(compaction.rewriteOptions()));
       }
       return;
     }
