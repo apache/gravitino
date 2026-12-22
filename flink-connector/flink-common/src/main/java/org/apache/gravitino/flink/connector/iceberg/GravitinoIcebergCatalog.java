@@ -106,8 +106,9 @@ public abstract class GravitinoIcebergCatalog extends BaseCatalog {
     this.icebergCatalog = icebergCatalog;
   }
 
+  /** Initializes Iceberg credentials and opens the native catalog. */
   @Override
-  public void open() throws CatalogException {
+  protected void openCatalog() throws CatalogException {
     if (icebergCatalog == null) {
       try {
         Catalog gravitinoCatalog = catalog();
@@ -135,7 +136,7 @@ public abstract class GravitinoIcebergCatalog extends BaseCatalog {
           asAbstractCatalog(
               createInnerIcebergCatalog(icebergCatalogName, mutableIcebergProperties));
     }
-    super.open();
+    super.openCatalog();
   }
 
   /**

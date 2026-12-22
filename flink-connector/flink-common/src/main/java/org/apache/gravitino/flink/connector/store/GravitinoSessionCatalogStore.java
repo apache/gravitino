@@ -39,6 +39,7 @@ import org.apache.flink.table.catalog.CommonCatalogOptions;
 import org.apache.flink.table.catalog.GenericInMemoryCatalogStore;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
 import org.apache.flink.util.Preconditions;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerBinding;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -124,6 +125,8 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
    */
   private static final ThreadLocal<ShadowedCatalog> SHADOWED_GRAVITINO_CATALOG =
       new ThreadLocal<>();
+
+  private static final ThreadLocal<ShadowedCatalog> MEMORY_CATALOG_LOOKUP = new ThreadLocal<>();
 
   private final GenericInMemoryCatalogStore memoryCatalogStore;
   private final GravitinoCatalogStore gravitinoCatalogStore;
@@ -218,19 +221,50 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
     }
   }
 
-  /** Clears the Gravitino catalog name recorded on the current thread. Used by tests only. */
-  @VisibleForTesting
-  static void clearShadowedGravitinoCatalog() {
-    SHADOWED_GRAVITINO_CATALOG.remove();
+  @Override
+  public void close() throws CatalogException {
+    clearOwnedThreadLocals();
+    Throwable failure = null;
+    try {
+      gravitinoCatalogStore.close();
+    } catch (RuntimeException | Error e) {
+      failure = e;
+    }
+    try {
+      memoryCatalogStore.close();
+    } catch (RuntimeException | Error e) {
+      if (failure == null) {
+        failure = e;
+      } else if (e != failure) {
+        failure.addSuppressed(e);
+      }
+    }
+    try {
+      super.close();
+    } catch (RuntimeException | Error e) {
+      if (failure == null) {
+        failure = e;
+      } else if (e != failure) {
+        failure.addSuppressed(e);
+      }
+    }
+    if (failure instanceof RuntimeException) {
+      throw (RuntimeException) failure;
+    }
+    if (failure instanceof Error) {
+      throw (Error) failure;
+    }
   }
 
   @Override
   public void storeCatalog(String catalogName, CatalogDescriptor descriptor)
       throws CatalogException {
+    MEMORY_CATALOG_LOOKUP.remove();
     boolean shadowing = isShadowedGravitinoCatalog(catalogName);
     SHADOWED_GRAVITINO_CATALOG.remove();
     String catalogType = descriptor.getConfiguration().get(CommonCatalogOptions.CATALOG_TYPE);
     if (catalogType == null) {
+      CatalogManagerBinding.clearPendingStoreBinding();
       throw new CatalogException(
           String.format(
               "Cannot store catalog '%s': '%s' is not set in the catalog descriptor. "
@@ -240,6 +274,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
 
     if (isGravitinoManagedCatalogType(catalogType)) {
       if (isExcluded(catalogName)) {
+        CatalogManagerBinding.clearPendingStoreBinding();
         throw new CatalogException(
             String.format(
                 "Cannot create Gravitino-managed catalog '%s' of type '%s': the catalog name is "
@@ -249,6 +284,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
                 GravitinoCatalogStoreFactoryOptions.GRAVITINO_EXCLUDED_CATALOGS.key()));
       }
       if (shadowing) {
+        CatalogManagerBinding.clearPendingStoreBinding();
         throw gravitinoManagedCatalogAlreadyExists(catalogName, catalogType);
       }
       gravitinoCatalogStore.storeCatalog(catalogName, descriptor);
@@ -256,6 +292,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
         accessedGravitinoCatalogs.add(catalogName);
       }
     } else {
+      CatalogManagerBinding.clearPendingStoreBinding();
       memoryCatalogStore.storeCatalog(catalogName, descriptor);
       if (shadowing) {
         LOG.warn(
@@ -278,6 +315,8 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public void removeCatalog(String catalogName, boolean ignoreIfNotExists) throws CatalogException {
+    MEMORY_CATALOG_LOOKUP.remove();
+    CatalogManagerBinding.clearPendingStoreBinding();
     SHADOWED_GRAVITINO_CATALOG.remove();
     if (isExcluded(catalogName) || memoryCatalogStore.contains(catalogName)) {
       memoryCatalogStore.removeCatalog(catalogName, ignoreIfNotExists);
@@ -296,9 +335,17 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public Optional<CatalogDescriptor> getCatalog(String catalogName) throws CatalogException {
+    MEMORY_CATALOG_LOOKUP.remove();
+    CatalogManagerBinding.clearPendingStoreBinding();
     SHADOWED_GRAVITINO_CATALOG.remove();
     Optional<CatalogDescriptor> descriptor = memoryCatalogStore.getCatalog(catalogName);
-    if (descriptor.isPresent() || isExcluded(catalogName)) {
+    if (descriptor.isPresent()) {
+      if (!isExcluded(catalogName)) {
+        MEMORY_CATALOG_LOOKUP.set(new ShadowedCatalog(this, catalogName));
+      }
+      return descriptor;
+    }
+    if (isExcluded(catalogName)) {
       return descriptor;
     }
     Optional<CatalogDescriptor> gravitinoDescriptor = gravitinoCatalogStore.getCatalog(catalogName);
@@ -316,6 +363,8 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public Set<String> listCatalogs() throws CatalogException {
+    MEMORY_CATALOG_LOOKUP.remove();
+    CatalogManagerBinding.clearPendingStoreBinding();
     SHADOWED_GRAVITINO_CATALOG.remove();
     Set<String> catalogs = new HashSet<>();
     catalogs.addAll(memoryCatalogStore.listCatalogs());
@@ -347,19 +396,29 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
    */
   @Override
   public boolean contains(String catalogName) throws CatalogException {
+    boolean fromMemoryGetCatalog = consumeMemoryCatalogLookup(catalogName);
     SHADOWED_GRAVITINO_CATALOG.remove();
     if (memoryCatalogStore.contains(catalogName)) {
+      CatalogManagerBinding.clearPendingStoreBinding();
       // Flink also checks the store before it replaces a catalog in ALTER CATALOG. Record a
       // session catalog that shadows a Gravitino catalog, so that it cannot be altered into a
       // Gravitino-managed catalog that would resolve the shadowed Gravitino catalog.
-      if (sessionCatalogShadowing
-          && !isExcluded(catalogName)
-          && gravitinoCatalogStore.contains(catalogName)) {
+      boolean shadowsGravitino =
+          sessionCatalogShadowing
+              && !isExcluded(catalogName)
+              && gravitinoCatalogStore.contains(catalogName);
+      if (shadowsGravitino) {
         SHADOWED_GRAVITINO_CATALOG.set(new ShadowedCatalog(this, catalogName));
+        CatalogManagerBinding.clearPendingStoreBinding();
+      } else if (fromMemoryGetCatalog && !isExcluded(catalogName)) {
+        gravitinoCatalogStore.recordPendingBindingForCatalog(catalogName);
+      } else {
+        CatalogManagerBinding.clearPendingStoreBinding();
       }
       return true;
     }
     if (isExcluded(catalogName)) {
+      CatalogManagerBinding.clearPendingStoreBinding();
       return false;
     }
     if (!sessionCatalogShadowing || accessedGravitinoCatalogs.contains(catalogName)) {
@@ -367,8 +426,33 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
     }
     if (gravitinoCatalogStore.contains(catalogName)) {
       SHADOWED_GRAVITINO_CATALOG.set(new ShadowedCatalog(this, catalogName));
+      CatalogManagerBinding.clearPendingStoreBinding();
     }
     return false;
+  }
+
+  /** Clears the Gravitino catalog name recorded on the current thread. Used by tests only. */
+  @VisibleForTesting
+  static void clearShadowedGravitinoCatalog() {
+    SHADOWED_GRAVITINO_CATALOG.remove();
+  }
+
+  private boolean consumeMemoryCatalogLookup(String catalogName) {
+    ShadowedCatalog lookup = MEMORY_CATALOG_LOOKUP.get();
+    MEMORY_CATALOG_LOOKUP.remove();
+    return lookup != null && lookup.owner.get() == this && lookup.catalogName.equals(catalogName);
+  }
+
+  private void clearOwnedThreadLocals() {
+    ShadowedCatalog shadowed = SHADOWED_GRAVITINO_CATALOG.get();
+    if (shadowed != null && shadowed.owner.get() == this) {
+      SHADOWED_GRAVITINO_CATALOG.remove();
+    }
+    ShadowedCatalog lookup = MEMORY_CATALOG_LOOKUP.get();
+    if (lookup != null && lookup.owner.get() == this) {
+      MEMORY_CATALOG_LOOKUP.remove();
+    }
+    CatalogManagerBinding.clearPendingStoreBinding(gravitinoCatalogStore);
   }
 
   private boolean isExcluded(String catalogName) {

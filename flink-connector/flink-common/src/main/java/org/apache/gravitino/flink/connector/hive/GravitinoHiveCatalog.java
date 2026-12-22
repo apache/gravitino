@@ -56,6 +56,7 @@ import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalog;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerHold;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableChange;
@@ -99,8 +100,9 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
     return hiveCatalog.getHiveConf();
   }
 
+  /** Injects Hive credentials before opening the native catalog. */
   @Override
-  public void open() throws CatalogException {
+  protected void openCatalog() throws CatalogException {
     try {
       applyS3Credential(catalog(), hiveCatalog.getHiveConf());
     } catch (NoSuchCatalogException e) {
@@ -110,7 +112,7 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
           catalogName(),
           e);
     }
-    super.open();
+    super.openCatalog();
   }
 
   static void applyS3Credential(Catalog catalog, Configuration conf) {
@@ -197,6 +199,8 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
       }
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -219,6 +223,8 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
     } catch (Exception e) {
       LOG.warn("Failed to load table {} from catalog {}", tablePath, catalogName(), e);
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
 
     return loadViewOrThrow(tablePath);
@@ -286,6 +292,8 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
       return null;
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -334,6 +342,8 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
       throw new TableNotExistException(catalogName(), tablePath, e);
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 

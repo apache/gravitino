@@ -179,6 +179,16 @@ A Gravitino catalog is *accessed* by a session once the session loads it, for ex
 
 Shadowing only affects the current Flink session. The Gravitino catalog and its metadata are not modified, and other sessions still see it. Names are case-sensitive. Names in `excludedCatalogs` are never resolved against Gravitino, regardless of shadowing. When a session catalog shadows a Gravitino catalog, the connector logs a warning.
 
+## Share Gravitino clients across sessions
+
+Sessions in one JVM, such as Flink SQL Gateway sessions, share a Gravitino client when they use the same Gravitino URI, metalake, and `table.catalog-store.gravitino.gravitino.client.` properties. Sessions with different settings get separate clients and can run at the same time.
+
+With simple or Kerberos authentication, sessions also need the same Hadoop user to share a client. With Kerberos, they also need the same login: a session that logs in again with the same principal gets a new client. Basic and OAuth2 authentication use the configured credentials, so sessions with the same settings share a client whichever Hadoop user runs them. See [Flink authentication](flink-authentication-with-gravitino.md).
+
+A client stays open until the last session and open catalog that use it close. Closing a session's `CatalogManager` also closes the catalogs loaded in that session, so they stop using the client. A catalog that remains open, such as one obtained with `TableEnvironment.getCatalog()` after its `TableEnvironment` is abandoned and garbage collected without closing the `CatalogManager`, or a catalog opened outside the session, keeps its client open until the catalog is closed or garbage collected. If session setup fails after Flink opens the catalog store, or a Flink 1.x SQL Gateway closes a session without closing its catalog store ([FLINK-35735](https://issues.apache.org/jira/browse/FLINK-35735)), the client is released when the JVM collects the store. Sessions with other settings can still open in the meantime.
+
+Catalogs created through the catalog store use the client of their session. A catalog object that an application constructs and registers with `registerCatalog()` uses the only open client, and fails to open if several clients are open. A catalog from a `GravitinoCatalogStore` that the application constructs and passes to `EnvironmentSettings.withCatalogStore()` does the same, unless the session configuration also sets `table.catalog-store.kind` to `gravitino`; then it uses the open client for the `table.catalog-store.gravitino.gravitino.` settings of the session, and fails if none is open.
+
 
 ## Catalog Naming Restrictions
 

@@ -20,7 +20,6 @@
 package org.apache.gravitino.flink.connector.store;
 
 import static org.apache.flink.table.factories.FactoryUtil.createCatalogStoreFactoryHelper;
-import static org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactory.extractClientConfig;
 
 import java.util.Map;
 import org.apache.flink.configuration.Configuration;
@@ -28,6 +27,7 @@ import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.table.factories.CatalogStoreFactory;
 import org.apache.flink.table.factories.FactoryUtil;
 import org.apache.flink.table.factories.TableFactoryUtil;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -70,6 +70,6 @@ public class TestGravitinoFlinkConfig {
     factoryHelper.validate();
 
     ReadableConfig options = factoryHelper.getOptions();
-    return extractClientConfig(options);
+    return CatalogManagerSettings.fromStoreOptions(options).clientConfig();
   }
 }

@@ -33,6 +33,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import org.apache.flink.table.catalog.AbstractCatalog;
 import org.apache.flink.table.catalog.CatalogBaseTable;
 import org.apache.flink.table.catalog.CatalogDatabase;
@@ -116,6 +117,13 @@ public abstract class BaseCatalog extends AbstractCatalog {
   private final PartitionConverter partitionConverter;
   private final Map<String, String> catalogOptions;
 
+  @Nullable private volatile CatalogManagerBinding storeBinding;
+  @Nullable private volatile CatalogManagerHold managerHold;
+  @Nullable private CatalogManagerHold openingHold;
+  @Nullable private GravitinoCatalogManager.ConfigurationBinding managerBinding;
+  private boolean opening;
+  private boolean opened;
+  private volatile boolean closed;
   private volatile LoadedCatalog loadedCatalog;
 
   protected BaseCatalog(
@@ -128,6 +136,24 @@ public abstract class BaseCatalog extends AbstractCatalog {
     this.schemaAndTablePropertiesConverter = schemaAndTablePropertiesConverter;
     this.partitionConverter = partitionConverter;
     this.catalogOptions = catalogOptions;
+  }
+
+  /**
+   * Makes a catalog created by a factory use the catalog manager of the Gravitino catalog store of
+   * the creating session, instead of the only registered manager.
+   *
+   * @param catalog the catalog that the factory created
+   * @param managerBinding the binding of the session's Gravitino catalog store, or null if the
+   *     session does not use one
+   * @param <T> the type of the catalog
+   * @return the catalog
+   */
+  public static <T> T withManagerBinding(
+      T catalog, @Nullable CatalogManagerBinding managerBinding) {
+    if (catalog instanceof BaseCatalog) {
+      ((BaseCatalog) catalog).storeBinding = managerBinding;
+    }
+    return catalog;
   }
 
   protected abstract AbstractCatalog realCatalog();
@@ -155,18 +181,80 @@ public abstract class BaseCatalog extends AbstractCatalog {
   }
 
   @Override
-  public void open() throws CatalogException {
-    realCatalog().open();
+  public synchronized void open() throws CatalogException {
+    boolean newHold = managerHold == null;
+    opening = true;
+    try {
+      if (newHold) {
+        openingHold = bindManager(false);
+      }
+      openCatalog();
+      // Without an opening hold, a reopen can bind a hold while the native catalog opens.
+      if (newHold && openingHold != null) {
+        managerHold = openingHold;
+        openingHold = null;
+      }
+      opened = true;
+      closed = false;
+    } catch (RuntimeException | Error failure) {
+      loadedCatalog = null;
+      closed = !opened;
+      if (newHold) {
+        CatalogManagerHold hold = openingHold;
+        openingHold = null;
+        if (hold != null) {
+          try {
+            hold.close();
+          } catch (RuntimeException | Error cleanupFailure) {
+            if (cleanupFailure != failure) {
+              failure.addSuppressed(cleanupFailure);
+            }
+          }
+        }
+      }
+      throw failure;
+    } finally {
+      opening = false;
+      CatalogManagerHold.keepAlive(this);
+    }
   }
 
   @Override
-  public void close() throws CatalogException {
+  public synchronized void close() throws CatalogException {
+    try {
+      closeCatalog();
+    } catch (RuntimeException | Error failure) {
+      markClosed();
+      try {
+        releaseManagerHold();
+      } catch (RuntimeException | Error cleanupFailure) {
+        if (cleanupFailure != failure) {
+          failure.addSuppressed(cleanupFailure);
+        }
+      }
+      throw failure;
+    }
+    markClosed();
+    releaseManagerHold();
+  }
+
+  /** Opens the native catalog while this catalog holds its Gravitino manager, if registered. */
+  protected void openCatalog() throws CatalogException {
+    realCatalog().open();
+  }
+
+  /** Closes the native catalog before releasing the Gravitino manager hold. */
+  protected void closeCatalog() throws CatalogException {
     realCatalog().close();
   }
 
   @Override
   public List<String> listDatabases() throws CatalogException {
-    return Arrays.asList(catalog().asSchemas().listSchemas());
+    try {
+      return Arrays.asList(catalog().asSchemas().listSchemas());
+    } finally {
+      CatalogManagerHold.keepAlive(this);
+    }
   }
 
   @Override
@@ -181,12 +269,18 @@ public abstract class BaseCatalog extends AbstractCatalog {
       return new CatalogDatabaseImpl(properties, schema.comment());
     } catch (NoSuchSchemaException e) {
       throw new DatabaseNotExistException(catalogName(), databaseName);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
   @Override
   public boolean databaseExists(String databaseName) throws CatalogException {
-    return catalog().asSchemas().schemaExists(databaseName);
+    try {
+      return catalog().asSchemas().schemaExists(databaseName);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
+    }
   }
 
   @Override
@@ -204,6 +298,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       }
     } catch (NoSuchCatalogException e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -219,6 +315,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       throw new DatabaseNotEmptyException(catalogName(), databaseName);
     } catch (NoSuchCatalogException e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -235,6 +333,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       }
     } catch (NoSuchCatalogException e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -249,6 +349,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       throw new DatabaseNotExistException(catalogName(), databaseName, e);
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -272,6 +374,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       throw new DatabaseNotExistException(catalogName(), databaseName, e);
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -292,6 +396,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
     } catch (Exception e) {
       LOG.warn("Failed to load table {} from catalog {}", ident, catalogName(), e);
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
 
     return loadViewOrThrow(tablePath);
@@ -309,6 +415,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       throw new CatalogException(e);
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
     try {
       return catalog().asViewCatalog().viewExists(ident);
@@ -328,6 +436,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       return false;
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -356,6 +466,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       throw e;
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -387,6 +499,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       throw new TableAlreadyExistException(catalogName(), newPath, e);
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
 
     ViewCatalog viewCatalog;
@@ -410,6 +524,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       throw new TableAlreadyExistException(catalogName(), newPath, e);
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -461,6 +577,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       }
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -484,6 +602,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       }
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -553,6 +673,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       } catch (Exception e) {
         LOG.warn("Failed to alter view {} in catalog {}", identifier, catalogName(), e);
         throw new CatalogException(e);
+      } finally {
+        CatalogManagerHold.keepAlive(this);
       }
     } else {
       TableChange[] changes = getGravitinoTableChanges(existingTable, newTable);
@@ -607,6 +729,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       } catch (Exception e) {
         LOG.warn("Failed to alter view {} in catalog {}", identifier, catalogName(), e);
         throw new CatalogException(e);
+      } finally {
+        CatalogManagerHold.keepAlive(this);
       }
     } else {
       TableChange[] changes = getGravitinoTableChanges(tableChanges);
@@ -1051,8 +1175,12 @@ public abstract class BaseCatalog extends AbstractCatalog {
     if (changes.length == 0) {
       return false;
     }
-    catalog().asTableCatalog().alterTable(identifier, changes);
-    return true;
+    try {
+      catalog().asTableCatalog().alterTable(identifier, changes);
+      return true;
+    } finally {
+      CatalogManagerHold.keepAlive(this);
+    }
   }
 
   @VisibleForTesting
@@ -1135,6 +1263,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
       throw new TableNotExistException(catalogName(), tablePath, e);
     } catch (Exception e) {
       throw new CatalogException(e);
+    } finally {
+      CatalogManagerHold.keepAlive(this);
     }
   }
 
@@ -1289,14 +1419,12 @@ public abstract class BaseCatalog extends AbstractCatalog {
   }
 
   protected Catalog catalog() {
-    // The Gravitino client has no catalog cache and Flink calls catalog() before nearly every
-    // schema or table request, so load the catalog once per instance. Load it again when the
-    // shared manager has been replaced, since the handle keeps using the REST client of the
-    // manager that loaded it.
-    GravitinoCatalogManager manager = GravitinoCatalogManager.get();
+    GravitinoCatalogManager manager = managerForCatalog();
+    // Cache the handle for the manager that loaded it because the handle uses that REST client.
     LoadedCatalog loaded = loadedCatalog;
     if (loaded == null || loaded.manager != manager) {
       synchronized (this) {
+        manager = managerForCatalogLocked();
         loaded = loadedCatalog;
         if (loaded == null || loaded.manager != manager) {
           loaded = new LoadedCatalog(manager, manager.getGravitinoCatalogInfo(getName()));
@@ -1317,6 +1445,61 @@ public abstract class BaseCatalog extends AbstractCatalog {
 
   protected Map<String, String> fromGravitinoDistribution(Distribution distribution) {
     return Collections.emptyMap();
+  }
+
+  private GravitinoCatalogManager managerForCatalog() {
+    CatalogManagerHold hold = managerHold;
+    if (hold != null && !closed) {
+      return hold.manager();
+    }
+    synchronized (this) {
+      return managerForCatalogLocked();
+    }
+  }
+
+  /** Must be called with {@code this} monitor held. */
+  private GravitinoCatalogManager managerForCatalogLocked() {
+    Preconditions.checkState(!closed || opening, "Catalog %s is closed", getName());
+    if (opening && openingHold != null) {
+      return openingHold.manager();
+    }
+    CatalogManagerHold hold = managerHold;
+    if (hold == null && opened) {
+      // A native-only open can precede installation of the Gravitino catalog store.
+      hold = bindManager(true);
+      managerHold = hold;
+    }
+    if (hold != null) {
+      return hold.manager();
+    }
+    CatalogManagerBinding binding = storeBinding;
+    return binding == null
+        ? GravitinoCatalogManager.get()
+        : GravitinoCatalogManager.registeredFor(binding);
+  }
+
+  @Nullable
+  private CatalogManagerHold bindManager(boolean required) {
+    CatalogManagerHold hold =
+        GravitinoCatalogManager.retainRegistered(this, required, storeBinding, managerBinding);
+    if (hold != null) {
+      managerBinding = hold.manager().configurationBinding();
+    }
+    return hold;
+  }
+
+  private void markClosed() {
+    closed = true;
+    opened = false;
+    loadedCatalog = null;
+  }
+
+  private void releaseManagerHold() {
+    CatalogManagerHold hold = managerHold;
+    if (hold != null) {
+      managerHold = null;
+      hold.close();
+    }
   }
 
   /** A Gravitino catalog handle together with the manager that loaded it. */

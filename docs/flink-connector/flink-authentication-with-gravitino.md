@@ -13,6 +13,8 @@ Flink connector supports `simple`, `basic`, `oauth2`, and `kerberos` authenticat
 |----------------------------------------------------------|--------|---------------|---------------------------------------------------------------|----------|
 | table.catalog-store.gravitino.gravitino.client.auth.type | string | (none)        | When explicitly set, only `oauth2` and `basic` are supported. | No       |
 
+The authentication mode decides whether the Hadoop user also has to match for sessions in one JVM to share a Gravitino client. See [Share Gravitino clients across sessions](flink-connector.md#share-gravitino-clients-across-sessions).
+
 ## Simple Mode
 
 In simple mode, the username originates from Flink. The resolution order is:

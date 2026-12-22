@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.flink.connector.store;
 
+import static org.apache.flink.table.api.config.TableConfigOptions.TABLE_CATALOG_MODIFICATION_LISTENERS;
 import static org.apache.flink.table.factories.FactoryUtil.createCatalogStoreFactoryHelper;
 import static org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions.GRAVITINO;
 import static org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions.GRAVITINO_CLIENT_CONFIG;
@@ -31,20 +32,19 @@ import static org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFa
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
+import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.table.catalog.CatalogStore;
 import org.apache.flink.table.catalog.GenericInMemoryCatalogStore;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
+import org.apache.flink.table.catalog.listener.CatalogModificationListenerFactory;
 import org.apache.flink.table.factories.CatalogStoreFactory;
 import org.apache.flink.table.factories.FactoryUtil;
-import org.apache.gravitino.client.GravitinoClientConfiguration;
-import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
+import org.apache.gravitino.flink.connector.catalog.CatalogManagerSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -52,32 +52,25 @@ import org.slf4j.LoggerFactory;
 public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogStoreFactory.class);
 
-  private GravitinoCatalogManager catalogManager;
   private boolean enableSessionCatalogSupport;
   private GravitinoCatalogStore gravitinoCatalogStore;
   private GenericInMemoryCatalogStore memoryCatalogStore;
   private CatalogStore catalogStore;
 
   @Override
-  public CatalogStore createCatalogStore() {
+  public synchronized CatalogStore createCatalogStore() {
     return catalogStore;
   }
 
   @Override
-  public void open(Context context) throws CatalogException {
+  public synchronized void open(Context context) throws CatalogException {
     FactoryUtil.FactoryHelper<CatalogStoreFactory> factoryHelper =
         createCatalogStoreFactoryHelper(this, context);
     factoryHelper.validate();
 
     ReadableConfig options = factoryHelper.getOptions();
 
-    String gravitinoUri = options.get(GRAVITINO_URI);
-    String gravitinoName = options.get(GRAVITINO_METALAKE);
-    Preconditions.checkArgument(
-        gravitinoUri != null && gravitinoName != null,
-        "Both %s and %s must be set",
-        GRAVITINO_URI.key(),
-        GRAVITINO_METALAKE.key());
+    CatalogManagerSettings settings = CatalogManagerSettings.fromStoreOptions(options);
 
     boolean sessionCatalogSupport = options.get(GRAVITINO_ENABLE_SESSION_CATALOG_SUPPORT);
     // Validate before creating the Gravitino client so that a misconfiguration does not leave an
@@ -88,39 +81,88 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
         parseSessionCatalogShadowing(
             options.get(GRAVITINO_ENABLE_SESSION_CATALOG_SHADOWING), sessionCatalogSupport);
 
-    this.catalogManager =
-        GravitinoCatalogManager.create(gravitinoUri, gravitinoName, extractClientConfig(options));
-    this.enableSessionCatalogSupport = sessionCatalogSupport;
-    this.gravitinoCatalogStore = new GravitinoCatalogStore(catalogManager);
-    if (enableSessionCatalogSupport) {
-      this.memoryCatalogStore = new GenericInMemoryCatalogStore();
-      this.memoryCatalogStore.open();
-      if (!excludedCatalogs.isEmpty()) {
-        LOG.info(
-            "Catalogs {} are excluded from Gravitino in this session; only session catalogs "
-                + "can use these names.",
-            excludedCatalogs);
+    // Flink can abandon the factory without closing it if listener discovery fails. Check that
+    // the factories are discoverable before taking a hold. Flink creates the listeners itself.
+    ReadableConfig sessionConfiguration = context.getConfiguration();
+    List<String> listenerIdentifiers =
+        sessionConfiguration == null
+            ? Collections.emptyList()
+            : sessionConfiguration
+                .getOptional(TABLE_CATALOG_MODIFICATION_LISTENERS)
+                .orElse(Collections.emptyList());
+    for (String identifier : listenerIdentifiers) {
+      FactoryUtil.discoverFactory(
+          context.getClassLoader(), CatalogModificationListenerFactory.class, identifier);
+    }
+
+    GravitinoCatalogStore store = new GravitinoCatalogStore(settings, context.getClassLoader());
+    try {
+      this.enableSessionCatalogSupport = sessionCatalogSupport;
+      this.gravitinoCatalogStore = store;
+      if (enableSessionCatalogSupport) {
+        this.memoryCatalogStore = new GenericInMemoryCatalogStore();
+        this.memoryCatalogStore.open();
+        if (!excludedCatalogs.isEmpty()) {
+          LOG.info(
+              "Catalogs {} are excluded from Gravitino in this session; only session catalogs "
+                  + "can use these names.",
+              excludedCatalogs);
+        }
+        if (sessionCatalogShadowing) {
+          LOG.info(
+              "Session catalog shadowing is enabled; session catalogs can use the names of "
+                  + "Gravitino catalogs that this session has not accessed.");
+        }
+        this.catalogStore =
+            new GravitinoSessionCatalogStore(
+                gravitinoCatalogStore,
+                memoryCatalogStore,
+                excludedCatalogs,
+                sessionCatalogShadowing);
+      } else {
+        this.catalogStore = gravitinoCatalogStore;
       }
-      if (sessionCatalogShadowing) {
-        LOG.info(
-            "Session catalog shadowing is enabled; session catalogs can use the names of "
-                + "Gravitino catalogs that this session has not accessed.");
+    } catch (RuntimeException | Error failure) {
+      this.gravitinoCatalogStore = null;
+      this.memoryCatalogStore = null;
+      this.catalogStore = null;
+      try {
+        store.releaseManager();
+      } catch (RuntimeException | Error cleanupFailure) {
+        if (cleanupFailure != failure) {
+          failure.addSuppressed(cleanupFailure);
+        }
       }
-      this.catalogStore =
-          new GravitinoSessionCatalogStore(
-              gravitinoCatalogStore, memoryCatalogStore, excludedCatalogs, sessionCatalogShadowing);
-    } else {
-      this.catalogStore = gravitinoCatalogStore;
+      throw failure;
     }
   }
 
   @Override
-  public void close() throws CatalogException {
-    if (catalogManager != null) {
-      catalogManager.close();
+  public synchronized void close() throws CatalogException {
+    Throwable failure = null;
+    if (gravitinoCatalogStore != null) {
+      try {
+        gravitinoCatalogStore.releaseManager();
+      } catch (RuntimeException | Error e) {
+        failure = e;
+      }
     }
     if (memoryCatalogStore != null) {
-      memoryCatalogStore.close();
+      try {
+        memoryCatalogStore.close();
+      } catch (RuntimeException | Error e) {
+        if (failure == null) {
+          failure = e;
+        } else if (e != failure) {
+          failure.addSuppressed(e);
+        }
+      }
+    }
+    if (failure instanceof RuntimeException) {
+      throw (RuntimeException) failure;
+    }
+    if (failure instanceof Error) {
+      throw (Error) failure;
     }
   }
 
@@ -193,16 +235,5 @@ public class GravitinoCatalogStoreFactory implements CatalogStoreFactory {
       builder.add(catalogName.trim());
     }
     return builder.build();
-  }
-
-  @VisibleForTesting
-  static Map<String, String> extractClientConfig(ReadableConfig options) {
-    return options.get(GRAVITINO_CLIENT_CONFIG).entrySet().stream()
-        .collect(
-            Collectors.toMap(
-                entry ->
-                    GravitinoClientConfiguration.GRAVITINO_CLIENT_CONFIG_PREFIX + entry.getKey(),
-                Map.Entry::getValue,
-                (oldVal, newVal) -> newVal));
   }
 }
