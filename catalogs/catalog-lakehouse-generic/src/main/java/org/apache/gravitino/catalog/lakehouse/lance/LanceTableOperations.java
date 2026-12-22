@@ -29,6 +29,8 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1239,6 +1241,18 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     }
   }
 
+  // Compare local paths and file URIs consistently. Remote storage aliases remain the
+  // location provider's responsibility.
+  private static String locationKey(String location) {
+    if (location.startsWith("file:")) {
+      return Path.of(URI.create(location)).normalize().toString();
+    }
+    if (location.contains("://")) {
+      return StringUtils.stripEnd(location, "/");
+    }
+    return Path.of(location).toAbsolutePath().normalize().toString();
+  }
+
   private Table replaceTable(
       TableEntity original,
       Column[] columns,
@@ -1254,16 +1268,25 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
 
     Map<String, String> replacement = new HashMap<>(properties);
     replacement.put(StringIdentifier.ID_KEY, StringIdentifier.fromId(original.id()).toString());
+    if (!register) {
+      // A reader can hydrate a declaration as soon as a dataset appears at its path,
+      // even if the metadata commit fails. Keep every replacement write separate.
+      String previous = original.properties().get(Table.PROPERTY_LOCATION);
+      Preconditions.checkArgument(
+          StringUtils.isBlank(previous) || !locationKey(location).equals(locationKey(previous)),
+          "Overwriting Lance table %s requires a fresh dataset location",
+          ident);
+      Preconditions.checkArgument(
+          !isDeclaredOnly(properties)
+              || !LancePropertiesUtils.isExternalTable(original.properties())
+              || LancePropertiesUtils.isExternalTable(properties),
+          "A declaration cannot convert external Lance table %s to a managed table",
+          ident);
+    }
     if (!register && !isDeclaredOnly(properties)) {
       Map<String, String> storage =
           LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
       WriteDatasetBuilder builder = prepareDataset(location, columns, storage);
-      if (!isDeclaredOnly(original.properties())) {
-        Preconditions.checkArgument(
-            !location.equals(original.properties().get(Table.PROPERTY_LOCATION)),
-            "Overwriting Lance table %s requires a fresh dataset location",
-            ident);
-      }
       // CREATE cannot replace another writer's dataset. Finish and close it before publication.
       try (Dataset dataset = writeDataset(location, builder)) {
         replacement.put(LanceConstants.LANCE_TABLE_VERSION, String.valueOf(dataset.version()));

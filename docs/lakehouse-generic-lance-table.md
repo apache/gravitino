@@ -186,13 +186,15 @@ Required and optional properties for tables in a Generic Lakehouse Catalog:
 - `EXIST_OK`: Create a new table if it does not exist, otherwise do nothing.
 - `OVERWRITE` keeps the table ID, creator, owner, and table-level privileges. With authorization
   enabled, replacing an existing table requires permission to modify it. When creating a
-  replacement dataset, specify a fresh location separate from the old dataset (a declared-only
-  table without an existing dataset may reuse its declared location). The writer uses create-only
+  replacement dataset, specify a fresh location even if the old table is a declaration.
+  A metadata-only declaration cannot convert an external table to a managed table.
+  The writer uses create-only
   mode, so a location that already contains a dataset cannot be overwritten in place. Create
   overwrite retains the original dataset and does not require `lance.allow-external-table-purge=true`,
   and preserves matching column IDs.
-  A registration overwrite validates the dataset and replaces only external-table metadata without
-  populating columns (columns are hydrated on the next load). It can reuse the same dataset.
+  A registration overwrite validates the dataset and replaces only external-table metadata.
+  It can reuse the same dataset. Lance REST registers without columns, which are hydrated on the
+  next load. The generic API retains any explicitly supplied columns.
   Registering over a managed table is rejected.
 
 Gravitino switches metadata only after preparing the replacement. If the table changed in the

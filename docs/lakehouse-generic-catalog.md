@@ -271,7 +271,7 @@ complete record of the locations it handed out.
 - Lance `OVERWRITE` replaces the existing table metadata without dropping the table or
   unprovisioning the old location. The original dataset is retained. Creating a replacement
   dataset requires a fresh location, so a deterministic provider must allocate a different
-  path when the old dataset exists. Registration points to an existing dataset.
+  path even for a declaration. Registration points to an existing dataset.
 - `alterTable(rename(...))` changes a table's identity without telling the provider, and without
   moving any data. A provider deriving the path from the table name is left with a path that no
   longer matches the name, which is cosmetic. A provider that books allocations against

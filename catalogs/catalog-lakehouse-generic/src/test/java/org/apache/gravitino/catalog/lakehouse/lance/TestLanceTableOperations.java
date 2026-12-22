@@ -639,10 +639,18 @@ public class TestLanceTableOperations {
     Assertions.assertEquals("new comment", updatedColumns.get(1).comment());
   }
 
-  @Test
-  void testCreateOverwriteDeclaredOnlyTableCanReuseDeclaredLocation() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"same", "slash", "uri", "commit", "success"})
+  void testDeclaredTableOverwriteIsIsolatedUntilCommit(String scenario) throws Exception {
     NameIdentifier ident = NameIdentifier.of("schema", "declared_orders");
-    String declaredLocation = tempDir.resolve("declared_orders").toString();
+    String declared = tempDir.resolve("declared_orders").toString();
+    String target =
+        switch (scenario) {
+          case "same" -> declared;
+          case "slash" -> declared + "/";
+          case "uri" -> Path.of(declared).toUri().toString();
+          default -> tempDir.resolve("replacement").toString();
+        };
     TableEntity before =
         tableEntity(
             ident,
@@ -651,7 +659,7 @@ public class TestLanceTableOperations {
                 Table.PROPERTY_TABLE_FORMAT,
                 "lance",
                 Table.PROPERTY_LOCATION,
-                declaredLocation,
+                declared,
                 Table.PROPERTY_EXTERNAL,
                 "true",
                 LANCE_TABLE_DECLARED,
@@ -659,33 +667,107 @@ public class TestLanceTableOperations {
     AtomicReference<TableEntity> stored = new AtomicReference<>(before);
     stubMutableTable(ident, stored);
     when(idGenerator.nextId()).thenReturn(10L);
+    Callable<Table> overwrite =
+        () ->
+            PrincipalUtils.doAs(
+                new UserPrincipal("writer"),
+                () ->
+                    lanceTableOps.createTable(
+                        ident,
+                        new Column[] {Column.of("id", Types.IntegerType.get())},
+                        null,
+                        Map.of(
+                            Table.PROPERTY_TABLE_FORMAT,
+                            "lance",
+                            Table.PROPERTY_LOCATION,
+                            target,
+                            Table.PROPERTY_EXTERNAL,
+                            "true",
+                            LANCE_CREATION_MODE,
+                            "OVERWRITE"),
+                        new Transform[0],
+                        null,
+                        new SortOrder[0],
+                        new Index[0]));
+    if ("success".equals(scenario)) {
+      Table replaced = overwrite.call();
+      Assertions.assertEquals(target, replaced.properties().get(Table.PROPERTY_LOCATION));
+      Assertions.assertNull(replaced.properties().get(LANCE_TABLE_DECLARED));
+      Assertions.assertNotNull(replaced.properties().get(LANCE_TABLE_VERSION));
+      try (Dataset dataset = Dataset.open().uri(target).build()) {
+        Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
+      }
+    } else {
+      if ("commit".equals(scenario)) {
+        IOException failure = new IOException("commit failed");
+        doThrow(failure)
+            .when(store)
+            .update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
+        Assertions.assertSame(
+            failure, Assertions.assertThrows(RuntimeException.class, overwrite::call).getCause());
+        Assertions.assertTrue(Files.exists(Path.of(target)));
+      } else {
+        Assertions.assertThrows(IllegalArgumentException.class, overwrite::call);
+        verify(lanceTableOps, never()).writeDataset(anyString(), any());
+      }
+      Table reloaded = lanceTableOps.loadTable(ident);
+      Assertions.assertEquals("true", reloaded.properties().get(LANCE_TABLE_DECLARED));
+      Assertions.assertEquals(0, reloaded.columns().length);
+      Assertions.assertSame(before, stored.get());
+    }
+    Assertions.assertFalse(Files.exists(Path.of(declared)));
+  }
 
-    Table replaced =
-        PrincipalUtils.doAs(
-            new UserPrincipal("writer"),
-            () ->
-                lanceTableOps.createTable(
-                    ident,
-                    new Column[] {Column.of("id", Types.IntegerType.get())},
-                    null,
-                    Map.of(
-                        Table.PROPERTY_TABLE_FORMAT,
-                        "lance",
-                        Table.PROPERTY_LOCATION,
-                        declaredLocation,
-                        Table.PROPERTY_EXTERNAL,
-                        "true",
-                        LANCE_CREATION_MODE,
-                        "OVERWRITE"),
-                    new Transform[0],
-                    null,
-                    new SortOrder[0],
-                    new Index[0]));
-
-    Assertions.assertEquals(declaredLocation, replaced.properties().get(Table.PROPERTY_LOCATION));
-    Assertions.assertNull(replaced.properties().get(LANCE_TABLE_DECLARED));
-    Assertions.assertNotNull(replaced.properties().get(LANCE_TABLE_VERSION));
-    try (Dataset dataset = Dataset.open().uri(declaredLocation).build()) {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testDeclarationCannotConvertExternalDatasetToManagedOnOverwrite(boolean samePath)
+      throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "external");
+    String location = tempDir.resolve("external").toString();
+    try (Dataset ignored =
+        lanceTableOps.createDataset(
+            location, new Column[] {Column.of("id", Types.IntegerType.get())}, Map.of())) {
+      // The external dataset must survive the subsequent ordinary drop.
+    }
+    TableEntity before =
+        tableEntity(
+            ident,
+            List.of(),
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                location,
+                Table.PROPERTY_EXTERNAL,
+                "true"));
+    AtomicReference<TableEntity> stored = new AtomicReference<>(before);
+    stubMutableTable(ident, stored);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            lanceTableOps.createTable(
+                ident,
+                new Column[0],
+                null,
+                Map.of(
+                    Table.PROPERTY_TABLE_FORMAT,
+                    "lance",
+                    Table.PROPERTY_LOCATION,
+                    samePath ? location : tempDir.resolve("other").toString(),
+                    Table.PROPERTY_EXTERNAL,
+                    "false",
+                    LANCE_TABLE_DECLARED,
+                    "true",
+                    LANCE_CREATION_MODE,
+                    "OVERWRITE"),
+                new Transform[0],
+                null,
+                new SortOrder[0],
+                new Index[0]));
+    Assertions.assertSame(before, stored.get());
+    when(store.delete(ident, Entity.EntityType.TABLE)).thenReturn(true);
+    Assertions.assertTrue(lanceTableOps.dropTable(ident));
+    try (Dataset dataset = Dataset.open().uri(location).build()) {
       Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
     }
   }

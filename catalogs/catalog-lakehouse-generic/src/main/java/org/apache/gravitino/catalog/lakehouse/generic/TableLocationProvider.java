@@ -120,9 +120,10 @@ package org.apache.gravitino.catalog.lakehouse.generic;
  *   <li>A provider deriving a deterministic path from a table's identity hands out the same path
  *       again when a table of the same name is created after the old one is gone, and the built-in
  *       provider is one such provider. If anything survived under that path -- a drop whose data
- *       deletion failed, or a format-internal drop as above -- the next creation of that name fails
- *       inside the table format rather than here, and keeps failing, because every retry derives
- *       the same path. Clearing what was left behind is outside what this interface can see or do.
+ *       deletion failed, or a retained location after overwrite -- the next creation of that name
+ *       fails inside the table format rather than here, and keeps failing, because every retry
+ *       derives the same path. Clearing what was left behind is outside what this interface can see
+ *       or do.
  *   <li>{@code alterTable(rename(...))} changes a table's identity without telling this provider,
  *       and without moving any data. A provider deriving the path from the table name is left with
  *       a path that no longer matches the name, which is cosmetic. A provider that books
