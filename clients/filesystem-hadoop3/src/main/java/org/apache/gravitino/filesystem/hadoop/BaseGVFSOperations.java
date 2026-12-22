@@ -1252,12 +1252,17 @@ public abstract class BaseGVFSOperations implements Closeable {
   // and then clears, so either the lookup sees the flag or close() sees the entry.
   private void putLoginSettings(Map<String, String> properties, HdfsLogin login) {
     if (!closed) {
+      beforePutLoginSettings();
       hdfsLoginSettingsCache.put(properties, login);
       if (closed) {
         hdfsLoginSettingsCache.invalidate(properties);
       }
     }
   }
+
+  /** Runs after a put has seen the cache open and before it puts; tests close the cache here. */
+  @VisibleForTesting
+  void beforePutLoginSettings() {}
 
   /**
    * Builds the Hadoop configuration from the config.resources files of the properties, and resolves

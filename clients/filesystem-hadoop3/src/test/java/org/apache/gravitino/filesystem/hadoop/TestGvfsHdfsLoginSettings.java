@@ -20,13 +20,18 @@ package org.apache.gravitino.filesystem.hadoop;
 
 import static org.apache.gravitino.catalog.hadoop.fs.Constants.CONFIG_RESOURCES;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -52,6 +57,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
 import org.apache.gravitino.catalog.hadoop.fs.Constants;
 import org.apache.gravitino.catalog.hadoop.fs.HDFSFileSystemProxy;
@@ -61,6 +67,13 @@ import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Appender;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.config.LoggerConfig;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -70,6 +83,7 @@ public class TestGvfsHdfsLoginSettings {
 
   private static final String METALAKE = "metalake";
   private static final Path HDFS_PATH = new Path("hdfs://localhost:8020/fileset/a");
+  private static final String SECRET_KEYTAB_URI = "http://user:secret@host/k.keytab";
 
   @TempDir File tempDir;
 
@@ -96,30 +110,31 @@ public class TestGvfsHdfsLoginSettings {
     assertSame(
         base, ops.getActualFileSystemByPath(HDFS_PATH, with(kerberos, "gvfs.test.unrelated", "x")));
 
-    // Each one differs from the first in one setting that the authority of the path leaves out.
-    // Listed here, not read from the code under test, so that dropping a setting fails this test.
+    // Each one differs from the first in one login setting. Listed here, not read from the code
+    // under test, so that dropping a setting fails this test.
     List<Map<String, String>> variants =
         ImmutableList.of(
             with(kerberos, AuthenticationConfig.AUTH_TYPE_KEY, "simple"),
             with(kerberos, KerberosConfig.PRINCIPAL_KEY, "svc@B.COM"),
             with(kerberos, KerberosConfig.KEY_TAB_URI_KEY, "file:///etc/b.keytab"),
             with(kerberos, Constants.HADOOP_KRB5_CONF, "/etc/b-krb5.conf"),
-            with(kerberos, CONFIG_RESOURCES, "/etc/b-core-site.xml"));
+            with(kerberos, CONFIG_RESOURCES, "/etc/b-core-site.xml"),
+            with(kerberos, AuthenticationConfig.IMPERSONATION_ENABLE_KEY, "true"));
     Set<FileSystem> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     seen.add(base);
     for (Map<String, String> variant : variants) {
       FileSystem fs = ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(variant));
       assertTrue(seen.add(fs), "Shared a file system with " + variant);
     }
-    // The five Kerberos variants all share one authority before the separator, while simple drops
-    // the Kerberos principal from its resolved settings.
+    // Before the separator, simple drops the Kerberos principal and impersonation changes its flag;
+    // the other Kerberos variants share the authority of the first and differ only after it.
     assertEquals(
-        2,
+        3,
         ops.internalFileSystemCache().asMap().keySet().stream()
             .map(key -> BaseGVFSOperations.withoutLoginSettings(key.authority()))
             .distinct()
             .count());
-    assertEquals(6, ops.internalFileSystemCache().asMap().size());
+    assertEquals(7, ops.internalFileSystemCache().asMap().size());
 
     // A principal that only a config.resources file holds, through a variable of the properties.
     File resource =
@@ -184,7 +199,7 @@ public class TestGvfsHdfsLoginSettings {
     LoginTrackingOps ops = newOps();
     ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
 
-    // Resolved once, on the calling thread; the loader does not resolve again.
+    // Resolved once; the loader does not resolve again.
     assertEquals(1, ops.resolved.size());
     assertEquals(1, ops.created.size());
     assertSame(ops.resolved.get(0), ops.created.get(0));
@@ -358,15 +373,16 @@ public class TestGvfsHdfsLoginSettings {
     ops.close();
     assertEquals(0, ops.internalLoginSettingsCache().asMap().size());
 
-    // A lookup that puts settings after close() removes them, as their keys may hold secrets.
+    // A lookup after close() caches no settings, as their keys may hold secrets.
     ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
     assertEquals(0, ops.internalLoginSettingsCache().asMap().size());
   }
 
   @Test
-  public void testClosingDuringALookupDropsTheSettingsItPuts() {
+  public void testClosingWhileResolvingCachesNoSettings() {
     LoginTrackingOps ops = newOps();
-    // Closes while the lookup resolves its settings, before it puts them.
+    // Closes while the lookup resolves its settings, so the put sees the cache closed and caches
+    // nothing.
     ops.beforeResolve =
         () -> {
           ops.beforeResolve = null;
@@ -569,6 +585,7 @@ public class TestGvfsHdfsLoginSettings {
     Map<String, String> properties = kerberosProperties();
     ExecutorService pool = Executors.newSingleThreadExecutor();
     AtomicBoolean interruptedFlagObserved = new AtomicBoolean();
+    AtomicReference<Throwable> waiterFailure = new AtomicReference<>();
     try {
       Future<FileSystem> owner =
           pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
@@ -577,27 +594,210 @@ public class TestGvfsHdfsLoginSettings {
       Thread waiter =
           new Thread(
               () -> {
-                GravitinoRuntimeException e =
-                    assertThrows(
-                        GravitinoRuntimeException.class,
-                        () -> ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
-                assertTrue(e.getMessage().contains(HDFS_PATH.toString()), e.getMessage());
-                assertTrue(e.getCause() instanceof InterruptedException);
-                interruptedFlagObserved.set(Thread.currentThread().isInterrupted());
+                try {
+                  GravitinoRuntimeException e =
+                      assertThrows(
+                          GravitinoRuntimeException.class,
+                          () ->
+                              ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
+                  assertTrue(e.getMessage().contains(HDFS_PATH.toString()), e.getMessage());
+                  assertTrue(e.getCause() instanceof InterruptedException);
+                  interruptedFlagObserved.set(Thread.currentThread().isInterrupted());
+                } catch (Throwable t) {
+                  waiterFailure.set(t);
+                }
               });
       waiter.start();
       awaitInFlightWaiter(ops, properties);
       waiter.interrupt();
       waiter.join(10_000);
+      assertFalse(waiter.isAlive(), "The waiter did not finish");
+      if (waiterFailure.get() != null) {
+        throw new AssertionError("The waiter failed", waiterFailure.get());
+      }
       assertTrue(interruptedFlagObserved.get());
 
       release.countDown();
       assertNotNull(owner.get(10, TimeUnit.SECONDS));
       assertEquals(1, ops.resolved.size());
       assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
+      // The owner still cached its settings, so the next lookup resolves nothing.
+      assertNotNull(ops.internalLoginSettingsCache().getIfPresent(properties));
+      ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties));
+      assertEquals(1, ops.resolved.size());
     } finally {
       release.countDown();
       pool.shutdownNow();
+    }
+  }
+
+  @Test
+  public void testConcurrentWaiterRethrowsTheErrorOfTheOwner() throws Exception {
+    LoginTrackingOps ops = newOps();
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ResolutionError rootFailure = new ResolutionError("resolution failed");
+    ops.beforeResolve =
+        () -> {
+          ops.beforeResolve = null;
+          entered.countDown();
+          try {
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+          }
+          throw rootFailure;
+        };
+
+    Map<String, String> properties = kerberosProperties();
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      Future<FileSystem> first =
+          pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
+      assertTrue(entered.await(10, TimeUnit.SECONDS));
+      Future<FileSystem> second =
+          pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, new HashMap<>(properties)));
+      awaitInFlightWaiter(ops, properties);
+      release.countDown();
+
+      // Errors are not wrapped, neither for the owner nor for the waiter.
+      ExecutionException e1 =
+          assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+      assertSame(rootFailure, e1.getCause());
+      ExecutionException e2 =
+          assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
+      assertSame(rootFailure, e2.getCause());
+      assertTrue(ops.inFlightHdfsLoginResolutions.isEmpty());
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  public void testClosingRightBeforeThePutDropsTheSettings() {
+    LoginTrackingOps ops = newOps();
+    // Closes after the put saw the cache open, so only the check after the put can remove them.
+    ops.beforePut =
+        () -> {
+          ops.beforePut = null;
+          try {
+            ops.close();
+          } catch (IOException e) {
+            throw new UncheckedIOException(e);
+          }
+        };
+
+    ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
+
+    assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+  }
+
+  @Test
+  public void testSettingsCacheTakesTheExpiryOfTheFileSystemCache() {
+    Configuration conf = newConf();
+    conf.setLong(
+        GravitinoVirtualFileSystemConfiguration
+            .FS_GRAVITINO_FILESET_CACHE_EVICTION_MILLS_AFTER_ACCESS_KEY,
+        12345L);
+    LoginTrackingOps ops = newOps(conf);
+
+    assertEquals(
+        12345L,
+        ops.internalFileSystemCache()
+            .policy()
+            .expireAfterAccess()
+            .get()
+            .getExpiresAfter(TimeUnit.MILLISECONDS));
+    assertEquals(
+        12345L,
+        ops.internalLoginSettingsCache()
+            .policy()
+            .expireAfterAccess()
+            .get()
+            .getExpiresAfter(TimeUnit.MILLISECONDS));
+    assertEquals(1000L, ops.internalLoginSettingsCache().policy().eviction().get().getMaximum());
+  }
+
+  @Test
+  public void testExpiredSettingsAreRemovedWithoutAnyLookup() {
+    Configuration conf = newConf();
+    conf.setLong(
+        GravitinoVirtualFileSystemConfiguration
+            .FS_GRAVITINO_FILESET_CACHE_EVICTION_MILLS_AFTER_ACCESS_KEY,
+        200L);
+    LoginTrackingOps ops = newOps(conf);
+    ops.internalLoginSettingsCache()
+        .put(
+            kerberosProperties(),
+            new BaseGVFSOperations.HdfsLogin(
+                null, ImmutableMap.of(AuthenticationConfig.AUTH_TYPE_KEY, "kerberos")));
+
+    // asMap().isEmpty() runs no cache maintenance, so without a scheduler the expired entry stays.
+    Awaitility.await()
+        .atMost(10, TimeUnit.SECONDS)
+        .pollInterval(100, TimeUnit.MILLISECONDS)
+        .until(() -> ops.internalLoginSettingsCache().asMap().isEmpty());
+  }
+
+  @Test
+  public void testFailingToCloseAFileSystemStillDropsTheSettings() {
+    LoginTrackingOps ops = newOps();
+    FileSystem fs = mock(FileSystem.class);
+    try {
+      // Only the first close fails, so that closing again after the test does not.
+      doThrow(new RuntimeException("close failed")).doNothing().when(fs).close();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    ops.nextFileSystem = fs;
+    assertSame(fs, ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties()));
+    assertEquals(1, ops.internalLoginSettingsCache().asMap().size());
+
+    RuntimeException e = assertThrows(RuntimeException.class, ops::close);
+
+    assertEquals("close failed", e.getMessage());
+    assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+  }
+
+  @Test
+  public void testRemovalLogLeavesOutTheLoginSettings() {
+    // A host no other test uses, so that a late removal from another test is not selected.
+    Path path = new Path("hdfs://redaction-debug-nn:8020/fileset/a");
+    LoginTrackingOps ops = newOps();
+    try (LogCapture capture = new LogCapture()) {
+      ops.getActualFileSystemByPath(path, propertiesWithSecretKeytab());
+      ops.internalFileSystemCache().invalidateAll();
+
+      // The removal listener runs on another thread.
+      assertLoggedWithoutLoginSettings(
+          capture, Level.DEBUG, "Removing FileSystem from cache", expectedLoggedAuthority(path));
+    }
+  }
+
+  @Test
+  public void testCloseFailureLogLeavesOutTheLoginSettings() {
+    Configuration conf = newConf();
+    conf.setBoolean(
+        GravitinoVirtualFileSystemConfiguration.FS_GRAVITINO_FILESET_CACHE_CLOSE_ON_EVICTION_KEY,
+        true);
+    LoginTrackingOps ops = newOps(conf);
+    FileSystem fs = mock(FileSystem.class);
+    try {
+      doThrow(new IOException("close failed")).when(fs).close();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    ops.nextFileSystem = fs;
+    // A host no other test uses, so that a late close failure from another test is not selected.
+    Path path = new Path("hdfs://redaction-error-nn:8020/fileset/a");
+    try (LogCapture capture = new LogCapture()) {
+      ops.getActualFileSystemByPath(path, propertiesWithSecretKeytab());
+      ops.internalFileSystemCache().invalidateAll();
+
+      assertLoggedWithoutLoginSettings(
+          capture, Level.ERROR, "Failed to close cached FileSystem", expectedLoggedAuthority(path));
     }
   }
 
@@ -637,9 +837,42 @@ public class TestGvfsHdfsLoginSettings {
   }
 
   private LoginTrackingOps newOps() {
-    LoginTrackingOps ops = new LoginTrackingOps(newConf());
+    return newOps(newConf());
+  }
+
+  private LoginTrackingOps newOps(Configuration conf) {
+    LoginTrackingOps ops = new LoginTrackingOps(conf);
     opened.add(ops);
     return ops;
+  }
+
+  // An HDFS lookup whose resolved settings hold a keytab URI with a password in it.
+  private static Map<String, String> propertiesWithSecretKeytab() {
+    return with(kerberosProperties(), KerberosConfig.KEY_TAB_URI_KEY, SECRET_KEYTAB_URI);
+  }
+
+  // The principal without its realm, then the authority of the path and the impersonation flag.
+  private static String expectedLoggedAuthority(Path path) {
+    return "svc@" + path.toUri().getAuthority() + "?impersonation_enabled=false";
+  }
+
+  // Waits for a message with the prefix and the authority of this test, then checks that every
+  // such message stops the authority before the login settings. The selection does not require
+  // ", user=" right after the authority, so that a message that leaks the settings is selected and
+  // fails here rather than timing out.
+  private static void assertLoggedWithoutLoginSettings(
+      LogCapture capture, Level level, String prefix, String authority) {
+    String selector = "authority=" + authority;
+    List<String> selected =
+        Awaitility.await()
+            .atMost(10, TimeUnit.SECONDS)
+            .pollInterval(100, TimeUnit.MILLISECONDS)
+            .until(() -> capture.messages(level, prefix, selector), list -> !list.isEmpty());
+    for (String message : selected) {
+      assertTrue(message.contains(selector + ", user="), message);
+      assertFalse(message.contains("secret"), message);
+      assertFalse(message.indexOf(HDFSFileSystemProxy.LOGIN_SETTINGS_SEPARATOR) >= 0, message);
+    }
   }
 
   private static Configuration newConf() {
@@ -685,10 +918,20 @@ public class TestGvfsHdfsLoginSettings {
     private final List<Configuration> resolved = new CopyOnWriteArrayList<>();
     private final List<Configuration> created = new CopyOnWriteArrayList<>();
     @Nullable private volatile Runnable beforeResolve;
+    @Nullable private volatile Runnable beforePut;
     @Nullable private volatile RuntimeException createFailure;
+    // Returned by the next creation instead of a fresh mock.
+    @Nullable private volatile FileSystem nextFileSystem;
 
     LoginTrackingOps(Configuration configuration) {
       super(configuration);
+    }
+
+    @Override
+    void beforePutLoginSettings() {
+      if (beforePut != null) {
+        beforePut.run();
+      }
     }
 
     @Override
@@ -708,7 +951,69 @@ public class TestGvfsHdfsLoginSettings {
         throw createFailure;
       }
       created.add(hadoopConf);
-      return mock(FileSystem.class);
+      FileSystem next = nextFileSystem;
+      nextFileSystem = null;
+      return next != null ? next : mock(FileSystem.class);
+    }
+  }
+
+  /** An Error of this test, so that the one rethrown cannot be one the JVM threw. */
+  private static final class ResolutionError extends Error {
+    ResolutionError(String message) {
+      super(message);
+    }
+  }
+
+  /** Captures what BaseGVFSOperations logs at DEBUG and above, until closed. */
+  private static final class LogCapture implements AutoCloseable {
+    private static final String LOGGER_NAME = BaseGVFSOperations.class.getName();
+
+    private final List<LogEvent> events = new CopyOnWriteArrayList<>();
+    private final LoggerContext context;
+    @Nullable private final LoggerConfig previous;
+
+    LogCapture() {
+      context =
+          (LoggerContext) LogManager.getContext(BaseGVFSOperations.class.getClassLoader(), false);
+      previous = context.getConfiguration().getLoggers().get(LOGGER_NAME);
+      Appender appender = mock(Appender.class);
+      when(appender.getName()).thenReturn("gvfsLoginSettingsCapture");
+      when(appender.isStarted()).thenReturn(true);
+      doAnswer(
+              invocation -> {
+                events.add(((LogEvent) invocation.getArgument(0)).toImmutable());
+                return null;
+              })
+          .when(appender)
+          .append(any(LogEvent.class));
+      LoggerConfig loggerConfig = new LoggerConfig(LOGGER_NAME, Level.DEBUG, true);
+      loggerConfig.addAppender(appender, Level.DEBUG, null);
+      context.getConfiguration().removeLogger(LOGGER_NAME);
+      context.getConfiguration().addLogger(LOGGER_NAME, loggerConfig);
+      context.updateLoggers();
+    }
+
+    // The messages at the level that start with the prefix and contain the fragment.
+    List<String> messages(Level level, String prefix, String fragment) {
+      List<String> messages = new ArrayList<>();
+      for (LogEvent event : events) {
+        String message = event.getMessage().getFormattedMessage();
+        if (level.equals(event.getLevel())
+            && message.startsWith(prefix)
+            && message.contains(fragment)) {
+          messages.add(message);
+        }
+      }
+      return messages;
+    }
+
+    @Override
+    public void close() {
+      context.getConfiguration().removeLogger(LOGGER_NAME);
+      if (previous != null) {
+        context.getConfiguration().addLogger(LOGGER_NAME, previous);
+      }
+      context.updateLoggers();
     }
   }
 }
