@@ -92,7 +92,7 @@ public class IsolatedClassLoader implements Closeable {
     this.execJars = execJars;
     this.sharedClasses = sharedClasses;
     this.barrierClasses = barrierClasses;
-    this.baseClassLoader = getBaseClassLoader(Thread.currentThread().getContextClassLoader());
+    this.baseClassLoader = getBaseClassLoader();
   }
 
   /**
@@ -170,10 +170,17 @@ public class IsolatedClassLoader implements Closeable {
    * @return The isolated class loader.
    */
   public static IsolatedClassLoader buildClassLoader(List<String> libAndResourcesPaths) {
+    return buildClassLoaderWithBarriers(libAndResourcesPaths, Collections.emptyList());
+  }
+
+  /** Builds a loader that defines its own copies of the given parent classes. */
+  public static IsolatedClassLoader buildClassLoaderWithBarriers(
+      List<String> libAndResourcesPaths, List<String> barrierClasses) {
     String gravitinoHome = System.getenv("GRAVITINO_HOME");
     return buildClassLoader(
         libAndResourcesPaths,
-        StringUtils.isBlank(gravitinoHome) ? null : new File(gravitinoHome, SHARED_LIBS_DIR));
+        StringUtils.isBlank(gravitinoHome) ? null : new File(gravitinoHome, SHARED_LIBS_DIR),
+        barrierClasses);
   }
 
   /**
@@ -187,6 +194,13 @@ public class IsolatedClassLoader implements Closeable {
   @VisibleForTesting
   static IsolatedClassLoader buildClassLoader(
       List<String> libAndResourcesPaths, @Nullable File sharedLibsDir) {
+    return buildClassLoader(libAndResourcesPaths, sharedLibsDir, Collections.emptyList());
+  }
+
+  private static IsolatedClassLoader buildClassLoader(
+      List<String> libAndResourcesPaths,
+      @Nullable File sharedLibsDir,
+      List<String> barrierClasses) {
     // Listing all the classPath under the package path and build the isolated class loader.
     List<URL> classPathContents = Lists.newArrayList();
     // Several paths of one class loader (e.g. a catalog and its authorization plugin) may use the
@@ -222,8 +236,7 @@ public class IsolatedClassLoader implements Closeable {
       }
     }
 
-    return new IsolatedClassLoader(
-        classPathContents, Collections.emptyList(), Collections.emptyList());
+    return new IsolatedClassLoader(classPathContents, Collections.emptyList(), barrierClasses);
   }
 
   /**
@@ -355,7 +368,10 @@ public class IsolatedClassLoader implements Closeable {
           LOG.debug("barrier class: {}", name);
         }
         byte[] bytes = loadClassBytes(name);
-        return defineClass(name, bytes, 0, bytes.length);
+        synchronized (getClassLoadingLock(name)) {
+          Class<?> loaded = findLoadedClass(name);
+          return loaded != null ? loaded : defineClass(name, bytes, 0, bytes.length);
+        }
 
       } else if (!isSharedClass(name)) {
         if (LOG.isDebugEnabled()) {
@@ -388,10 +404,11 @@ public class IsolatedClassLoader implements Closeable {
     return classLoader;
   }
 
-  private static ClassLoader getBaseClassLoader(@Nullable ClassLoader contextClassLoader) {
+  /** Returns the parent a new isolated loader will delegate to. */
+  public static ClassLoader getBaseClassLoader() {
     // Catalog loaders have independent lifecycles. Retaining one as a shared base or parent
     // would reuse its provider classes even after its JARs have been closed.
-    ClassLoader base = contextClassLoader;
+    ClassLoader base = Thread.currentThread().getContextClassLoader();
     while (base instanceof CustomURLClassLoader) {
       base = ((CustomURLClassLoader) base).baseClassLoader;
     }
