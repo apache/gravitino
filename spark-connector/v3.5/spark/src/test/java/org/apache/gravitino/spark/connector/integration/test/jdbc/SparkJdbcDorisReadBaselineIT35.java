@@ -577,6 +577,23 @@ public class SparkJdbcDorisReadBaselineIT35 extends SparkEnvIT {
       Assertions.assertTrue(shanghaiRow.getString(1).endsWith(".123456"));
       Assertions.assertEquals((utcRow.getInt(2) + 8) % 24, shanghaiRow.getInt(2));
       Assertions.assertEquals(5, shanghaiRow.getInt(3));
+
+      // Choose the session where the same instant has a different wall-clock value from Doris.
+      boolean utcMatchesDoris = middle.equals(utcRow.getString(1));
+      SparkSession differentZone = utcMatchesDoris ? shanghai : utc;
+      String sessionTimestamp = (utcMatchesDoris ? shanghaiRow : utcRow).getString(1);
+      Assertions.assertNotEquals(middle, sessionTimestamp);
+      Dataset<Row> localFilter =
+          differentZone
+              .read()
+              .option("pushDownPredicate", "false")
+              .table(table)
+              .where("ts = TIMESTAMP '" + sessionTimestamp + "'")
+              .select("id");
+      Assertions.assertEquals(List.of(RowFactory.create(2)), localFilter.collectAsList());
+      JDBCScan localScan = jdbcScan(localFilter);
+      Assertions.assertFalse(localScan.relation().jdbcOptions().pushDownPredicate());
+      Assertions.assertEquals(0, localScan.pushedPredicates().length);
     } finally {
       executeJdbcSql("DROP TABLE IF EXISTS " + dorisTable(tableName));
     }
