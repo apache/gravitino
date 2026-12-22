@@ -20,6 +20,7 @@ package org.apache.gravitino.maintenance.optimizer.recommender.handler;
 
 import java.util.HashMap;
 import java.util.Map;
+import org.apache.gravitino.maintenance.optimizer.common.BuiltInMetricNames;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -49,8 +50,36 @@ public class TestTriggerExprEvaluator {
     Map<String, Object> context = new HashMap<>();
     context.put("data-file-mse", 1L);
     context.put("custom-data-file-mse", 2L);
-    TriggerExprEvaluator.addLegacyCustomPrefixAliases(context);
+    BuiltInMetricNames.addLegacyAliases(context);
     Assertions.assertEquals(1L, context.get("data-file-mse"));
     Assertions.assertEquals(2L, context.get("custom-data-file-mse"));
+  }
+
+  @Test
+  public void testUnrelatedUserDefinedNamesAreNotAliased() {
+    Map<String, Object> context = new HashMap<>();
+    context.put("custom-column-count", 5L);
+    context.put("column_count", 3L);
+    context.put("storage", 1L);
+    context.put("custom-storage", 2L);
+    BuiltInMetricNames.addLegacyAliases(context);
+    // No column-count alias may appear: it would normalize to the column_count metadata variable.
+    Assertions.assertFalse(context.containsKey("column-count"));
+    Assertions.assertEquals(4, context.size());
+    Assertions.assertEquals(5L, context.get("custom-column-count"));
+    Assertions.assertEquals(3L, context.get("column_count"));
+    Assertions.assertEquals(1L, context.get("storage"));
+    Assertions.assertEquals(2L, context.get("custom-storage"));
+  }
+
+  @Test
+  public void testAliasSkippedOnNormalizedIdentifierCollision() {
+    Map<String, Object> context = new HashMap<>();
+    context.put("data_file_mse", 7L);
+    context.put("custom-data-file-mse", 10L);
+    BuiltInMetricNames.addLegacyAliases(context);
+    Assertions.assertFalse(context.containsKey("data-file-mse"));
+    Assertions.assertEquals(7L, context.get("data_file_mse"));
+    Assertions.assertEquals(10L, context.get("custom-data-file-mse"));
   }
 }

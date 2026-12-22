@@ -19,9 +19,9 @@
 package org.apache.gravitino.maintenance.optimizer.recommender.handler;
 
 import com.google.common.base.Preconditions;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
+import org.apache.gravitino.maintenance.optimizer.common.BuiltInMetricNames;
 import org.apache.gravitino.maintenance.optimizer.recommender.util.ExpressionEvaluator;
 import org.apache.gravitino.maintenance.optimizer.recommender.util.QLExpressionEvaluator;
 import org.slf4j.Logger;
@@ -43,34 +43,9 @@ public final class TriggerExprEvaluator {
    */
   public static final String TRIGGER_EXPR_KEY = "trigger-expr";
 
-  private static final String LEGACY_CUSTOM_PREFIX = "custom-";
-
   private static final ExpressionEvaluator EVALUATOR = new QLExpressionEvaluator();
 
   private TriggerExprEvaluator() {}
-
-  /**
-   * Binds each entry under its legacy {@code custom-}-prefixed name and its unprefixed name.
-   *
-   * <p>Built-in metrics dropped the {@code custom-} prefix, while stored statistics keep it and
-   * existing rules may reference either form. Original entries win, so a name present in both forms
-   * keeps its own value.
-   *
-   * @param context expression context to add aliases to, modified in place
-   */
-  public static void addLegacyCustomPrefixAliases(Map<String, Object> context) {
-    for (Map.Entry<String, Object> entry : new ArrayList<>(context.entrySet())) {
-      String name = entry.getKey();
-      if (name == null) {
-        continue;
-      }
-      if (name.startsWith(LEGACY_CUSTOM_PREFIX)) {
-        context.putIfAbsent(name.substring(LEGACY_CUSTOM_PREFIX.length()), entry.getValue());
-      } else {
-        context.putIfAbsent(LEGACY_CUSTOM_PREFIX + name, entry.getValue());
-      }
-    }
-  }
 
   /**
    * Evaluates {@code trigger-expr} from a policy {@code rules()} map against sampled metrics.
@@ -99,8 +74,11 @@ public final class TriggerExprEvaluator {
             // Non-numeric rule values (expressions, strings) are not QL bindings.
           }
         });
-    context.putAll(metricValues);
-    addLegacyCustomPrefixAliases(context);
+    // Resolve renamed-metric aliases on the metric values before overlaying them, so a
+    // measured value wins over a numeric rule keyed by either form of the metric name.
+    Map<String, Object> aliasedMetricValues = new HashMap<>(metricValues);
+    BuiltInMetricNames.addLegacyAliases(aliasedMetricValues);
+    context.putAll(aliasedMetricValues);
 
     Object trigger = rules.get(TRIGGER_EXPR_KEY);
     String expression =

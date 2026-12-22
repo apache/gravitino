@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import javax.annotation.Nullable;
 import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.maintenance.optimizer.common.BuiltInMetricNames;
 import org.apache.gravitino.maintenance.optimizer.recommender.handler.TriggerExprEvaluator;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
@@ -140,7 +141,7 @@ final class MaintenanceTriggerGate {
     } catch (IOException | RuntimeException e) {
       LOG.warn("Failed to parse metrics JSON: {}", e.toString());
     }
-    TriggerExprEvaluator.addLegacyCustomPrefixAliases(metrics);
+    BuiltInMetricNames.addLegacyAliases(metrics);
     return metrics;
   }
 }

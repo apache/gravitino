@@ -207,7 +207,7 @@ instead of the local `file:///` samples.
 
 Policy-driven compaction also needs statistics. Submit `builtin-iceberg-update-stats` (see
 [Update Statistics](./optimizer-cli-reference.md#update-statistics)), wait for it to finish, and
-confirm `data-file-mse` and `delete-file-number` on the table. For a secured server,
+confirm the persisted statistics `custom-data-file-mse` and `custom-delete-file-number` on the table. Statistics keep the `custom-` prefix, while the corresponding metric and expression names are the unprefixed `data-file-mse` and `delete-file-number` (legacy `custom-*` expressions still evaluate against the same values). For a secured server,
 put Gravitino client auth short names in `updater_options` and set REST `warehouse_location` to
 the catalog name as in the shared prerequisites.
 

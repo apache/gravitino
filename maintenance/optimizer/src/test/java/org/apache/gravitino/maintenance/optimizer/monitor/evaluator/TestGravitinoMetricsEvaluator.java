@@ -471,6 +471,30 @@ public class TestGravitinoMetricsEvaluator {
     Assertions.assertTrue(result);
   }
 
+  @Test
+  public void testUnrelatedUserDefinedMetricsAreNotCombined() {
+    GravitinoMetricsEvaluator evaluator = createEvaluator("table:storage:avg:le");
+    DataScope scope = DataScope.forTable(NameIdentifier.parse("catalog.db.table"));
+
+    boolean result =
+        evaluateMetrics(
+            evaluator,
+            scope,
+            Map.of(
+                "storage",
+                List.of(metric(100L, "storage", 10L)),
+                "custom-storage",
+                List.of(metric(100L, "custom-storage", 1000L))),
+            Map.of(
+                "storage",
+                List.of(metric(110L, "storage", 15L)),
+                "custom-storage",
+                List.of(metric(110L, "custom-storage", 0L))));
+
+    // Exact samples only: 15 <= 10 is false. Combining custom-storage would make it pass.
+    Assertions.assertFalse(result);
+  }
+
   private static GravitinoMetricsEvaluator createEvaluator(String rules) {
     GravitinoMetricsEvaluator evaluator = new GravitinoMetricsEvaluator();
     evaluator.initialize(optimizerEnv(rules));

@@ -34,6 +34,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.maintenance.optimizer.api.common.DataScope;
 import org.apache.gravitino.maintenance.optimizer.api.common.MetricSample;
 import org.apache.gravitino.maintenance.optimizer.api.monitor.MetricsEvaluator;
+import org.apache.gravitino.maintenance.optimizer.common.BuiltInMetricNames;
 import org.apache.gravitino.maintenance.optimizer.common.OptimizerEnv;
 import org.apache.gravitino.maintenance.optimizer.common.conf.OptimizerConfig;
 import org.slf4j.Logger;
@@ -92,8 +93,6 @@ public class GravitinoMetricsEvaluator implements MetricsEvaluator {
       OptimizerConfig.MONITOR_PREFIX + CONFIG_NAME + ".rules";
 
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoMetricsEvaluator.class);
-
-  private static final String LEGACY_CUSTOM_PREFIX = "custom-";
 
   private Map<RuleScope, Map<String, RuleConfig>> metricRulesByScope = Map.of();
 
@@ -317,15 +316,12 @@ public class GravitinoMetricsEvaluator implements MetricsEvaluator {
       return List.of();
     }
     String normalized = normalizeMetricName(metricName);
-    // Built-in metrics dropped the custom- prefix; samples recorded under either form are the
-    // same metric, so legacy rules keep evaluating and mixed historical/new samples aggregate
-    // together.
-    String alias =
-        normalized.startsWith(LEGACY_CUSTOM_PREFIX)
-            ? normalized.substring(LEGACY_CUSTOM_PREFIX.length())
-            : LEGACY_CUSTOM_PREFIX + normalized;
     List<MetricSample> exact = metrics.getOrDefault(normalized, List.of());
-    List<MetricSample> aliased = metrics.getOrDefault(alias, List.of());
+    // Only renamed built-in metrics alias between their legacy custom- form and current form, so
+    // legacy rules keep evaluating and mixed historical/new samples aggregate together, while
+    // unrelated user-defined metrics are never combined.
+    String alias = BuiltInMetricNames.aliasOf(normalized);
+    List<MetricSample> aliased = alias == null ? List.of() : metrics.getOrDefault(alias, List.of());
     if (aliased.isEmpty()) {
       return exact;
     }
