@@ -29,7 +29,11 @@ The specialized path validates the Gravitino logical schema against Doris FE and
 
 Ordinary scalar reads require agreement among the FE, JDBC, Gravitino, and Spark schemas. Supported type families are `BIGINT`, `BOOLEAN`, `DATE`/`DATEV2`, `DATETIME`/`DATETIMEV2`, `DECIMAL`/`DECIMALV3`, `DOUBLE`, `INT`/`INTEGER`, `SMALLINT`, `STRING`/`TEXT`, `TINYINT`, and `VARCHAR`. Precision, scale, length, and nullability must match the available metadata. `CHAR` and `FLOAT` are rejected because their Gravitino logical types differ from the types exposed by Spark JDBC.
 
-`DATETIME(p)` and `DATETIMEV2(p)` support 0 to 6 fractional digits. Both are exposed as Spark `TimestampType` with the subsecond value returned by JDBC. Spark uses `spark.sql.session.timeZone` when displaying timestamps. Keep the Spark session and JDBC connection time zones aligned when pushing timestamp literals into comparisons against Doris's zone-free datetime columns. Use `pushDownPredicate=false` to evaluate those comparisons in Spark when the time zones differ.
+`DATETIME(p)` and `DATETIMEV2(p)` support 0 to 6 fractional digits. Spark reads both through JDBC `ResultSet.getTimestamp()` and exposes them as `TimestampType`. The JDBC driver interprets the Doris datetime in its configured time zone. Spark uses `spark.sql.session.timeZone` to display the resulting timestamp.
+
+The JDBC conversion can fail for values that Doris accepts. With MySQL Connector/J 8.0.33, examples include dates in year 0000, dates in the Gregorian calendar cutover such as `1582-10-10`, and local times skipped during a daylight saving transition in the time zone used by the driver. During a fall-back transition, the driver resolves a repeated local time to one of its two possible instants.
+
+Keep the Spark session and JDBC connection time zones aligned when pushing timestamp literals into comparisons against Doris datetime columns. Use `pushDownPredicate=false` to evaluate these comparisons in Spark when the time zones differ. JDBC still converts the values before Spark evaluates the comparisons.
 
 Doris `JSON` columns are exposed as Spark `StringType` using the JSON text returned by JDBC. Formatting and object-key order may differ from the original input. Spark evaluates expressions on JSON columns as string operations; users can parse the text with Spark JSON functions.
 
