@@ -38,11 +38,13 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import org.apache.gravitino.Audit;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
@@ -176,6 +178,50 @@ public class TestDynamicPaimonConfigProvider {
   }
 
   @Test
+  void testRemoteRegistrationChangesWithoutRefetchingCredentials() throws Exception {
+    GravitinoClient client = mock(GravitinoClient.class);
+    Catalog catalog = mock(Catalog.class);
+    Audit audit = mock(Audit.class);
+    when(client.loadCatalog("sales")).thenReturn(catalog);
+    when(catalog.provider()).thenReturn("lakehouse-paimon");
+    when(catalog.properties()).thenReturn(Map.of("warehouse", "file:///old"));
+    when(catalog.auditInfo()).thenReturn(audit);
+    when(audit.createTime()).thenReturn(Instant.EPOCH);
+    try (DynamicPaimonConfigProvider provider = new DynamicPaimonConfigProvider(client)) {
+      provider.initialize(Map.of("gravitino-uri", "http://localhost:1"));
+      CatalogConfig config = provider.getCatalogConfig("sales").orElseThrow();
+      assertTrue(config.canReuse());
+      assertFalse(provider.isCatalogStale("sales", config));
+      when(audit.createTime()).thenReturn(Instant.EPOCH.plusSeconds(1));
+      assertTrue(provider.isCatalogStale("sales", config));
+      when(audit.createTime()).thenReturn(Instant.EPOCH);
+      when(catalog.properties()).thenReturn(Map.of("warehouse", "file:///new"));
+      assertTrue(provider.isCatalogStale("sales", config));
+      when(catalog.auditInfo()).thenReturn(null);
+      assertTrue(provider.isCatalogStale("sales", config));
+      verify(catalog).supportsSecrets();
+      verify(catalog).supportsCredentials();
+    }
+  }
+
+  @Test
+  void testMissingAuditAllowsInitialRecheckButPreventsReuse() throws Exception {
+    GravitinoClient client = mock(GravitinoClient.class);
+    Catalog catalog = mock(Catalog.class);
+    when(client.loadCatalog("sales")).thenReturn(catalog);
+    when(catalog.provider()).thenReturn("lakehouse-paimon");
+    when(catalog.properties()).thenReturn(Map.of("warehouse", "file:///old"));
+    try (DynamicPaimonConfigProvider provider = new DynamicPaimonConfigProvider(client)) {
+      provider.initialize(Map.of("gravitino-uri", "http://localhost:1"));
+      CatalogConfig config = provider.getCatalogConfig("sales").orElseThrow();
+      assertFalse(config.canReuse());
+      assertFalse(provider.isCatalogStale("sales", config));
+      when(catalog.properties()).thenReturn(Map.of("warehouse", "file:///new"));
+      assertTrue(provider.isCatalogStale("sales", config));
+    }
+  }
+
+  @Test
   void testDisabledStandaloneCatalogDoesNotResolveSecretsOrCredentials() throws Exception {
     GravitinoClient client = mock(GravitinoClient.class);
     Catalog catalog = mock(Catalog.class);
@@ -187,6 +233,9 @@ public class TestDynamicPaimonConfigProvider {
           Map.of("gravitino-uri", "http://localhost:1", "gravitino-metalake", "ml"));
       assertThrows(CatalogNotInUseException.class, () -> provider.getCatalogConfig("sales"));
       assertThrows(CatalogNotInUseException.class, () -> provider.checkCatalogInUse("sales"));
+      assertThrows(
+          CatalogNotInUseException.class,
+          () -> provider.isCatalogStale("sales", new CatalogConfig(Map.of())));
       verify(catalog, never()).supportsSecrets();
       verify(catalog, never()).supportsCredentials();
     }
@@ -231,6 +280,9 @@ public class TestDynamicPaimonConfigProvider {
           .checkMetalakeAndCatalogInUse();
       assertThrows(CatalogNotInUseException.class, () -> provider.getCatalogConfig("sales"));
       assertThrows(CatalogNotInUseException.class, () -> provider.checkCatalogInUse("sales"));
+      assertThrows(
+          CatalogNotInUseException.class,
+          () -> provider.isCatalogStale("sales", new CatalogConfig(Map.of())));
       verify(credentials).getCredentials(any(), any());
       Consumer<String> invalidate = mock(Consumer.class);
       provider.addInvalidationListener(invalidate);
@@ -326,5 +378,14 @@ public class TestDynamicPaimonConfigProvider {
     } finally {
       server.stop(0);
     }
+  }
+
+  @Test
+  void testClosedStandaloneProviderDoesNotRecreateClient() {
+    DynamicPaimonConfigProvider provider = new DynamicPaimonConfigProvider(false);
+    provider.initialize(Map.of("gravitino-uri", "http://127.0.0.1:1"));
+    provider.close();
+    assertThrows(IllegalStateException.class, () -> provider.getCatalogConfig("sales"));
+    assertThrows(IllegalStateException.class, () -> provider.catalogNames());
   }
 }

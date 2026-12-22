@@ -51,6 +51,9 @@ public class TestGravitinoCatalogServer implements AutoCloseable {
   public TestGravitinoCatalogServer(Path warehouse) throws Exception {
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     AuditDTO audit = AuditDTO.builder().withCreator("test").withCreateTime(Instant.now()).build();
+    // Path.toUri() adds a trailing slash once the backend creates the directory. A registered
+    // warehouse keeps its original URI across catalog loads.
+    String warehouseUri = warehouse.toUri().toString();
     server.createContext(
         "/",
         exchange -> {
@@ -82,11 +85,7 @@ public class TestGravitinoCatalogServer implements AutoCloseable {
                         .withProvider("lakehouse-paimon")
                         .withAudit(audit)
                         .withProperties(
-                            Map.of(
-                                "catalog-backend",
-                                "filesystem",
-                                "warehouse",
-                                warehouse.toUri().toString()))
+                            Map.of("catalog-backend", "filesystem", "warehouse", warehouseUri))
                         .build());
           } else if (path.endsWith("/secrets")) {
             response = new SecretsResponse(Map.of());

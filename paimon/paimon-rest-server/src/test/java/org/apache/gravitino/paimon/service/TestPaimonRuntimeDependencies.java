@@ -201,7 +201,8 @@ public class TestPaimonRuntimeDependencies {
               "org/eclipse/jetty/util/thread/QueuedThreadPool.class",
               "javax/servlet/Servlet.class",
               "org/apache/hadoop/conf/Configuration.class",
-              "com/github/luben/zstd/Zstd.class")) {
+              "com/github/luben/zstd/Zstd.class",
+              "io/netty/buffer/ByteBuf.class")) {
         List<URL> definitions = Collections.list(loader.getResources(resource));
         Assertions.assertEquals(1, definitions.size(), definitions::toString);
       }

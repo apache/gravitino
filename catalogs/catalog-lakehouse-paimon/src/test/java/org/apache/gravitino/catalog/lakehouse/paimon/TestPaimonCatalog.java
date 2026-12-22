@@ -126,7 +126,7 @@ public class TestPaimonCatalog {
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> catalog.validateCredentialProviders(Map.of("credential-providers", "gcs-token")));
-    for (String provider : new String[] {"s3-token", "oss-token"}) {
+    for (String provider : new String[] {"s3-token", "S3-Token", "oss-token", "OSS-TOKEN"}) {
       Assertions.assertDoesNotThrow(
           () -> catalog.validateCredentialProviders(Map.of("credential-providers", provider)));
     }

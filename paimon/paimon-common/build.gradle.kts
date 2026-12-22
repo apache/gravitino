@@ -65,6 +65,9 @@ dependencies {
     exclude(group = "org.mortbay.jetty")
     exclude(group = "org.apache.tomcat.embed", module = "tomcat-embed-core")
     exclude(group = "javax.servlet")
+    // The AWS SDK supplies Netty 4.1 for the integrated service.
+    exclude(group = "io.netty", module = "netty-all")
+    exclude(group = "io.netty", module = "netty")
   }
   runtimeOnly(libs.paimonRest.s3) {
     exclude(group = "org.apache.paimon", module = "paimon-format")

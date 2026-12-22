@@ -82,6 +82,20 @@ public class TestPaimonCatalogWrapper {
   @TempDir Path directory;
 
   @Test
+  void testListTablesFiltersBeforeLoadingMetadata() throws Exception {
+    Catalog catalog = mock(Catalog.class);
+    when(catalog.listTables("db")).thenReturn(List.of("hidden", "visible"));
+    Table table = mock(Table.class);
+    when(table.options()).thenReturn(Map.of("type", "table"));
+    when(catalog.getTable(Identifier.create("db", "visible"))).thenReturn(table);
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("c", new Options(), catalog)) {
+      List<String> result = wrapper.listTables("db", "table", "visible"::equals);
+      assertEquals(List.of("visible"), result);
+      verify(catalog, never()).getTable(Identifier.create("db", "hidden"));
+    }
+  }
+
+  @Test
   void testTableTypeFilteringIncludesDefaultAndExactTypes() throws Exception {
     Catalog catalog = mock(Catalog.class);
     when(catalog.listTables("db")).thenReturn(List.of("default", "explicit", "format"));
@@ -117,6 +131,28 @@ public class TestPaimonCatalogWrapper {
           assertThrows(PaimonCatalogException.class, () -> wrapper.listTables("missing", "table"));
       assertEquals(PaimonCatalogException.Reason.NOT_FOUND, error.reason());
       assertEquals(PaimonCatalogException.Resource.DATABASE, error.resource());
+    }
+  }
+
+  @Test
+  void testTableTypeAfterRecreationInAnotherCatalog() throws Exception {
+    Identifier id = Identifier.create("db", "events");
+    Options config = options();
+    config.setString("cache-enabled", "true");
+    try (PaimonCatalogWrapper writer = new PaimonCatalogWrapper("writer", config);
+        PaimonCatalogWrapper reader = new PaimonCatalogWrapper("reader", config)) {
+      writer.createDatabase("db", Map.of());
+      writer.createTable(id, schema());
+      assertEquals(List.of("events"), reader.listTables("db", "table"));
+      writer.dropTable(id);
+      writer.createTable(
+          id,
+          Schema.newBuilder()
+              .column("id", DataTypes.INT())
+              .option("type", "materialized-table")
+              .build());
+      assertEquals(List.of("events"), reader.listTables("db", "materialized-table"));
+      assertTrue(reader.listTables("db", "table").isEmpty());
     }
   }
 

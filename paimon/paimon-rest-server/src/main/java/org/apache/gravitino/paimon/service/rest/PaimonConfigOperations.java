@@ -22,6 +22,7 @@ import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import com.google.common.collect.ImmutableMap;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -36,7 +37,6 @@ import org.apache.gravitino.paimon.common.PaimonCatalogWrapper;
 import org.apache.gravitino.paimon.service.PaimonCatalogRequest;
 import org.apache.gravitino.paimon.service.PaimonCatalogWrapperManager;
 import org.apache.gravitino.paimon.service.PaimonRESTUtils;
-import org.apache.gravitino.secret.SecretPropertyUtils;
 import org.apache.paimon.options.Options;
 import org.apache.paimon.rest.responses.ConfigResponse;
 
@@ -82,7 +82,9 @@ public class PaimonConfigOperations {
   @ResponseMetered(name = "config", absolute = true)
   public Response getConfig(@QueryParam("warehouse") String warehouse) {
     String catalogName =
-        warehouse == null ? PaimonCatalogWrapperManager.DEFAULT_CATALOG_NAME : warehouse;
+        warehouse == null || warehouse.trim().isEmpty()
+            ? PaimonCatalogWrapperManager.DEFAULT_CATALOG_NAME
+            : warehouse;
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName);
 
     Map<String, String> defaults = new HashMap<>();
@@ -95,8 +97,7 @@ public class PaimonConfigOperations {
         .anyMatch(
             key ->
                 key.startsWith(CLIENT_CONFIG_PREFIX)
-                    && SecretPropertyUtils.isSensitivePropertyKey(
-                        key.substring(CLIENT_CONFIG_PREFIX.length())))) {
+                    && isSensitiveClientOption(key.substring(CLIENT_CONFIG_PREFIX.length())))) {
       catalogs.requireCredentials(catalogName);
     }
     options.toMap().entrySet().stream()
@@ -117,5 +118,25 @@ public class PaimonConfigOperations {
     }
 
     return PaimonRESTUtils.ok(new ConfigResponse(ImmutableMap.copyOf(defaults), ImmutableMap.of()));
+  }
+
+  private static boolean isSensitiveClientOption(String key) {
+    String option = key.toLowerCase(Locale.ROOT);
+    String compact = option.replace(".", "").replace("-", "").replace("_", "");
+    return compact.contains("secret")
+        || compact.contains("password")
+        || compact.contains("credential")
+        || compact.contains("privatekey")
+        || compact.contains("accesskey")
+        || compact.contains("accountkey")
+        || compact.equals("token")
+        || compact.endsWith("sessiontoken")
+        || compact.endsWith("securitytoken")
+        || compact.endsWith("authtoken")
+        || compact.endsWith("bearertoken")
+        || compact.endsWith("delegationtoken")
+        || option.endsWith(".token")
+        || option.startsWith("fs.azure.sas.")
+        || option.contains(".sas.");
   }
 }

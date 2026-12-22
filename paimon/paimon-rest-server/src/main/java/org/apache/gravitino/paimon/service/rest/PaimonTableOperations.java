@@ -27,6 +27,7 @@ import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -137,15 +138,19 @@ public class PaimonTableOperations {
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     int pageSize = PaimonRESTUtils.getMaxResults(query);
     String databaseName = database;
+    Pattern regex =
+        pattern == null || pattern.isEmpty()
+            ? null
+            : PaimonRESTUtils.sqlLikePatternToRegex(pattern);
+    List<String> matchingTables =
+        wrapper.listTables(
+            database,
+            tableType,
+            name ->
+                (regex == null || regex.matcher(name).matches())
+                    && catalogs.canReadTable(catalogName(rawPrefix), databaseName, name));
     List<String> page =
-        PaimonRESTUtils.buildPagedEntities(
-            PaimonRESTUtils.filterBySqlLikePattern(wrapper.listTables(database, tableType), pattern)
-                .stream()
-                .filter(name -> catalogs.canReadTable(catalogName(rawPrefix), databaseName, name))
-                .collect(Collectors.toList()),
-            name -> name,
-            pageSize,
-            pageToken);
+        PaimonRESTUtils.buildPagedEntities(matchingTables, name -> name, pageSize, pageToken);
     String nextPageToken = PaimonRESTUtils.nextPageToken(page, name -> name, pageSize);
     return PaimonRESTUtils.ok(new ListTablesResponse(page, nextPageToken));
   }

@@ -30,6 +30,7 @@ import org.apache.gravitino.paimon.common.PaimonCatalogWrapper;
 import org.apache.gravitino.paimon.service.PaimonCatalogWrapperManager.CatalogLease;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.paimon.catalog.Identifier;
+import org.apache.paimon.rest.exceptions.BadRequestException;
 import org.apache.paimon.rest.exceptions.ForbiddenException;
 import org.apache.paimon.schema.Schema;
 import org.apache.paimon.schema.SchemaChange;
@@ -246,6 +247,11 @@ public class PaimonCatalogRequest {
           return null;
         };
     if (isBranch(identifier)) {
+      if (change == PaimonMetadataHooks.Change.CREATE_TABLE
+          || change == PaimonMetadataHooks.Change.DROP_TABLE) {
+        throw new BadRequestException(
+            "Operation %s is not supported on branch %s.", change, identifier.getBranchName());
+      }
       metadataHooks.withTableLock(lease, base, write);
     } else {
       metadataHooks.mutate(lease, change, base, write);
@@ -321,6 +327,10 @@ public class PaimonCatalogRequest {
    * @param destination new native identifier
    */
   public void renameTable(String catalog, Identifier source, Identifier destination) {
+    if (isBranch(source) || isBranch(destination)) {
+      throw new BadRequestException(
+          "Renaming branch-qualified table identifiers is not supported.");
+    }
     CatalogLease lease = acquire(catalog);
     metadataHooks.rename(
         lease,

@@ -28,17 +28,20 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.apache.gravitino.Config;
@@ -67,6 +70,8 @@ import org.apache.gravitino.paimon.service.PaimonMetadataHooks.Change;
 import org.apache.gravitino.paimon.service.rest.PaimonTableOperations;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.paimon.catalog.Identifier;
+import org.apache.paimon.data.GenericRow;
+import org.apache.paimon.options.Options;
 import org.apache.paimon.rest.RESTApi;
 import org.apache.paimon.rest.exceptions.AlreadyExistsException;
 import org.apache.paimon.rest.exceptions.NoSuchResourceException;
@@ -77,10 +82,14 @@ import org.apache.paimon.schema.SchemaManager;
 import org.apache.paimon.schema.TableSchema;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Instant.SnapshotInstant;
+import org.apache.paimon.table.sink.TableCommitImpl;
+import org.apache.paimon.table.sink.TableWriteImpl;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataTypes;
 import org.glassfish.jersey.server.CloseableService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -90,6 +99,11 @@ import org.mockito.MockedStatic;
 /** Verifies metadata import, creator ownership, failure propagation and deployment isolation. */
 public class TestPaimonMetadataHooks {
   private final CatalogLease lease = mock(CatalogLease.class);
+
+  @BeforeEach
+  void setUpWrapper() {
+    when(lease.wrapper()).thenReturn(mock(PaimonCatalogWrapper.class));
+  }
 
   @Test
   void testSchemaCreationValidatesLengthAndRegistrationBeforeNativeWrite() throws Exception {
@@ -281,6 +295,7 @@ public class TestPaimonMetadataHooks {
                 .build());
     when(table.schema()).thenReturn(before, after);
     when(target.listAllIds()).thenReturn(List.of(0L, 1L));
+    when(source.latest()).thenReturn(Optional.of(after));
     when(source.schemaExists(0L)).thenReturn(true);
     when(source.schemaExists(1L)).thenReturn(true);
     when(target.schema(0L)).thenReturn(shared);
@@ -295,6 +310,7 @@ public class TestPaimonMetadataHooks {
       expected.put("first", null);
       InOrder order = inOrder(lock, target, source, wrapper, tables);
       order.verify(lock).lock(LockType.WRITE);
+      order.verify(source).latest();
       order.verify(target).schema(1L);
       order.verify(source).schema(0L);
       order.verify(wrapper).fastForwardBranch(main, "staged");
@@ -331,8 +347,8 @@ public class TestPaimonMetadataHooks {
       order.verify(locks).createTreeLock(NameIdentifier.of("ml", "sales"));
       order.verify(lock).lock(LockType.WRITE);
       order.verify(lease).requireCurrentRegistration();
-      order.verify(tables).importTable(registered, AuditInfo.EMPTY);
       order.verify(wrapper).getFileTable(main);
+      order.verify(tables).importTable(registered, AuditInfo.EMPTY);
       order.verify(wrapper).fastForwardBranch(staged, "release");
       order.verify(wrapper).getFileTable(main);
       order.verify(tables).importTable(registered, AuditInfo.EMPTY, Map.of("id", "new_id"));
@@ -495,6 +511,54 @@ public class TestPaimonMetadataHooks {
     verifyNoInteractions(mutation, rename);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testRejectUnimportableBranchBeforeChangingMain(boolean invalidName, @TempDir Path warehouse)
+      throws Exception {
+    GravitinoEnv env = mock(GravitinoEnv.class);
+    when(env.lockManager()).thenReturn(new LockManager(new Config(false) {}));
+    TableDispatcher tables = mock(TableDispatcher.class);
+    when(env.internalTableDispatcher()).thenReturn(tables);
+    Identifier main = Identifier.create("db", "t");
+    Identifier source = new Identifier("db", "t", "dev");
+    Options config = Options.fromMap(Map.of("warehouse", warehouse.toUri().toString()));
+    PaimonMetadataHooks hooks = new PaimonMetadataHooks(true, "ml");
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("sales", config)) {
+      when(lease.wrapper()).thenReturn(wrapper);
+      wrapper.createDatabase("db", Map.of());
+      wrapper.createTable(main, Schema.newBuilder().column("id", DataTypes.INT()).build());
+      wrapper.createBranch(main, "dev", null);
+      SchemaChange change =
+          invalidName
+              ? SchemaChange.addColumn("c".repeat(301), DataTypes.INT())
+              : SchemaChange.addColumn("amount", DataTypes.INT(), "bad\0comment");
+      wrapper.alterTable(source, List.of(change));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> hooks.validateCreateTable(wrapper.getFileTable(source).schema().toSchema()));
+      FileStoreTable dev = wrapper.getFileTable(source);
+      try (TableWriteImpl<?> writer = dev.newWrite("native");
+          TableCommitImpl commit = dev.newCommit("native")) {
+        writer.write(GenericRow.of(1, 2));
+        commit.commit(writer.prepareCommit());
+      }
+      String original = wrapper.getTable(main).id();
+      try (MockedStatic<GravitinoEnv> envs = mockStatic(GravitinoEnv.class)) {
+        envs.when(GravitinoEnv::getInstance).thenReturn(env);
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> catalogRequest().fastForwardBranch("sales", main, "dev"));
+      }
+      assertEquals(
+          1,
+          wrapper.getFileTable(main).schema().fields().size(),
+          "A rejected schema must not replace main");
+      assertEquals(original, wrapper.getTable(main).id());
+      assertEquals(Optional.empty(), wrapper.loadLatestSnapshot(main));
+      verify(tables, never()).importTable(any(), any(), any());
+    }
+  }
+
   @Test
   void testOversizedNamesAreRejectedBeforeNativeMutation() {
     PaimonMetadataHooks hooks = new PaimonMetadataHooks(true, "ml");
@@ -556,7 +620,9 @@ public class TestPaimonMetadataHooks {
       environments.when(GravitinoEnv::getInstance).thenReturn(env);
       PaimonMetadataHooks hooks = new PaimonMetadataHooks(true, "ml");
       hooks.rename(lease, source, target, rename);
-      InOrder order = inOrder(schemas, rename);
+      InOrder order = inOrder(lease.wrapper(), tables, schemas, rename);
+      order.verify(lease.wrapper()).getFileTable(Identifier.create("db", "t"));
+      order.verify(tables).importTable(source, AuditInfo.EMPTY);
       order.verify(schemas).importSchema(targetSchema, AuditInfo.EMPTY);
       order.verify(rename).run();
       doThrow(new NoSuchSchemaException("missing target"))

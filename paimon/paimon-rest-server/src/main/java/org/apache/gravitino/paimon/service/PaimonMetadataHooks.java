@@ -46,6 +46,7 @@ import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.paimon.service.PaimonCatalogWrapperManager.CatalogLease;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.rest.exceptions.AlreadyExistsException;
 import org.apache.paimon.rest.exceptions.NoSuchResourceException;
 import org.apache.paimon.schema.Schema;
@@ -207,7 +208,11 @@ public class PaimonMetadataHooks {
         NameIdentifier.of(metalake, source.namespace().level(1)),
         LockType.WRITE,
         () -> {
-          // Import an external source before rename so its existing registration can be moved.
+          // The connector cannot distinguish a live fast-forward from a crash. Recover under
+          // the registration lock before asking the connector to import the source schema.
+          lease
+              .wrapper()
+              .getFileTable(Identifier.create(source.namespace().level(2), source.name()));
           importSourceTable(source);
           try {
             GravitinoEnv.getInstance()
@@ -300,14 +305,15 @@ public class PaimonMetadataHooks {
         NameIdentifier.of(metalake, identifier.namespace().level(1)),
         LockType.WRITE,
         () -> {
-          // Register the old columns before changing the native schema, including cold tables.
-          importSourceTable(identifier);
+          // Loading through the wrapper first restores any interrupted fast-forward. The native
+          // catalog used by importTable cannot load a partially replaced schema directory.
           FileStoreTable original = table.get();
+          importSourceTable(identifier);
           TableSchema before = original.schema();
           Set<Integer> inherited =
               mainForwardSource == null
                   ? before.idToFieldMap().keySet()
-                  : sharedFieldIds(original.schemaManager(), mainForwardSource);
+                  : validateForwardSource(original.schemaManager(), mainForwardSource);
           mutation.run();
           Map<Integer, String> after = new HashMap<>();
           for (DataField field : table.get().schema().fields()) {
@@ -346,9 +352,7 @@ public class PaimonMetadataHooks {
   public void validateCreateTable(Schema schema) {
     schema.options().keySet().forEach(PaimonMetadataHooks::validateMutableProperty);
     if (enabled) {
-      for (DataField field : schema.fields()) {
-        validateColumn(field.name(), field.description());
-      }
+      validateColumns(schema.fields());
     }
   }
 
@@ -386,11 +390,21 @@ public class PaimonMetadataHooks {
     }
   }
 
-  private static Set<Integer> sharedFieldIds(SchemaManager main, String branch) {
+  private static void validateColumns(List<DataField> fields) {
+    for (DataField field : fields) {
+      validateColumn(field.name(), field.description());
+    }
+  }
+
+  private static Set<Integer> validateForwardSource(SchemaManager main, String branch) {
+    // Native clients can evolve a branch without going through the REST DDL validators.
+    // Check the incoming columns under the registration lock before changing main.
+    SchemaManager source = main.copyWithBranch(branch);
+    source.latest().ifPresent(schema -> validateColumns(schema.fields()));
+
     // Paimon copies schema history on branch creation. After the fork, both sides can allocate
     // the same schema version and field ID independently. Compare the stored versions before
     // fast-forward replaces main's history, and only carry identities from a common schema.
-    SchemaManager source = main.copyWithBranch(branch);
     List<Long> versions = new ArrayList<>(main.listAllIds());
     versions.sort(Comparator.reverseOrder());
     for (long version : versions) {

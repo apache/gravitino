@@ -113,6 +113,8 @@ public class PaimonExceptionMapper implements ExceptionMapper<Exception> {
             exception.resourceName(),
             exception.getMessage(),
             exception.reason() == PaimonCatalogException.Reason.NOT_FOUND ? 404 : 409);
+      case CONFLICT:
+        return error(exception, 409);
       case INVALID:
         return error(exception, 400);
       case UNSUPPORTED:

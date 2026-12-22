@@ -27,26 +27,35 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.gravitino.paimon.common.PaimonCatalogException.Resource;
+import org.apache.paimon.CoreOptions;
 import org.apache.paimon.Snapshot;
+import org.apache.paimon.catalog.AbstractCatalog;
 import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.catalog.CatalogContext;
 import org.apache.paimon.catalog.CatalogFactory;
 import org.apache.paimon.catalog.CatalogLockFactory;
+import org.apache.paimon.catalog.CatalogUtils;
 import org.apache.paimon.catalog.Database;
+import org.apache.paimon.catalog.DelegateCatalog;
+import org.apache.paimon.catalog.FileSystemCatalog;
 import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.catalog.PropertyChange;
 import org.apache.paimon.fs.FileIO;
+import org.apache.paimon.fs.FileStatus;
 import org.apache.paimon.fs.Path;
 import org.apache.paimon.manifest.ManifestEntry;
 import org.apache.paimon.operation.Lock;
@@ -54,12 +63,15 @@ import org.apache.paimon.options.CatalogOptions;
 import org.apache.paimon.options.Options;
 import org.apache.paimon.schema.Schema;
 import org.apache.paimon.schema.SchemaChange;
+import org.apache.paimon.schema.SchemaManager;
+import org.apache.paimon.schema.TableSchema;
 import org.apache.paimon.table.CatalogEnvironment;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.table.TableSnapshot;
 import org.apache.paimon.tag.Tag;
 import org.apache.paimon.utils.BranchManager;
+import org.apache.paimon.utils.FileSystemBranchManager;
 import org.apache.paimon.utils.SnapshotManager;
 import org.apache.paimon.utils.TagManager;
 import org.apache.paimon.utils.TimeUtils;
@@ -88,6 +100,10 @@ public class PaimonCatalogWrapper implements Closeable {
       Striped.lazyWeakLock(1024);
 
   // Coordinate all wrappers and branches in this process without re-entering catalog DDL locks.
+  // A database drop must exclude table mutations across all wrappers until the native
+  // non-cascading check and delete are both complete.
+  private static final Striped<ReadWriteLock> DATABASE_LIFECYCLE =
+      Striped.lazyWeakReadWriteLock(256);
   private static final Striped<ReadWriteLock> TABLE_LIFECYCLE = Striped.lazyWeakReadWriteLock(1024);
 
   private static final String PATH_OPTION = "path";
@@ -188,13 +204,22 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param name the database name
    */
   public void dropDatabase(String name) {
+    java.util.concurrent.locks.Lock lock = DATABASE_LIFECYCLE.get(name).writeLock();
+    lock.lock();
     try {
+      if (backend() instanceof FileSystemCatalog
+          && !CatalogUtils.isSystemDatabase(name)
+          && !listTables(name).isEmpty()) {
+        throw new Catalog.DatabaseNotEmptyException(name);
+      }
       catalog.dropDatabase(name, false /* ignoreIfNotExists */, false /* cascade */);
     } catch (Catalog.DatabaseNotExistException e) {
       throw databaseNotExist(name);
     } catch (Catalog.DatabaseNotEmptyException e) {
       throw PaimonCatalogException.invalid(
           "Database %s is not empty. It must be empty before it is dropped.", name);
+    } finally {
+      lock.unlock();
     }
   }
 
@@ -251,9 +276,19 @@ public class PaimonCatalogWrapper implements Closeable {
    */
   public List<String> listTables(String database) {
     try {
-      return catalog.listTables(database).stream().sorted().collect(Collectors.toList());
+      List<String> tables = catalog.listTables(database);
+      Catalog nativeCatalog = backend();
+      if (nativeCatalog instanceof FileSystemCatalog
+          && !CatalogUtils.isSystemDatabase(database)
+          && recoverMissingTables((FileSystemCatalog) nativeCatalog, database, tables)) {
+        tables = catalog.listTables(database);
+      }
+      return tables.stream().sorted().collect(Collectors.toList());
     } catch (Catalog.DatabaseNotExistException e) {
       throw databaseNotExist(database);
+    } catch (IOException e) {
+      throw PaimonCatalogException.failure(
+          e, "Cannot check pending table recovery in %s", database);
     }
   }
 
@@ -265,16 +300,30 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return the matching table names
    */
   public List<String> listTables(String databaseName, @Nullable String tableType) {
-    List<String> tables = listTables(databaseName);
+    return listTables(databaseName, tableType, name -> true);
+  }
+
+  /**
+   * Lists tables matching a name predicate before fetching table metadata for {@code tableType}.
+   *
+   * @param databaseName the database name
+   * @param tableType the type to match, or null or empty for all types
+   * @param nameFilter predicate applied to table names before any table metadata lookup
+   * @return the matching table names
+   */
+  public List<String> listTables(
+      String databaseName, @Nullable String tableType, Predicate<String> nameFilter) {
+    List<String> tables =
+        listTables(databaseName).stream().filter(nameFilter).collect(Collectors.toList());
     if (tableType == null || tableType.isEmpty()) {
       return tables;
     }
     List<String> matching = new ArrayList<>();
     for (String name : tables) {
       Identifier identifier = Identifier.create(databaseName, name);
-      try {
-        if (tableType.equals(
-            catalog.getTable(identifier).options().getOrDefault("type", "table"))) {
+      try (TableRead ignored = new TableRead(identifier)) {
+        recoverFastForward(identifier);
+        if (tableType.equals(loadFreshTable(identifier).options().getOrDefault("type", "table"))) {
           matching.add(name);
         }
       } catch (Catalog.TableNotExistException e) {
@@ -296,8 +345,10 @@ public class PaimonCatalogWrapper implements Closeable {
       throw PaimonCatalogException.unsupported(
           "External tables (custom path) are not supported by the Paimon REST server yet.");
     }
-    schema.options().keySet().forEach(PaimonCatalogWrapper::validateMutableProperty);
     Map<String, String> options = new HashMap<>(schema.options());
+    // A branch-qualified load sets the reader's branch. A new table always starts on main.
+    options.remove(CoreOptions.BRANCH.key());
+    options.keySet().forEach(PaimonCatalogWrapper::validateMutableProperty);
     options.put(TABLE_UUID_OPTION, UUID.randomUUID().toString());
     Schema withUuid =
         new Schema(
@@ -307,6 +358,7 @@ public class PaimonCatalogWrapper implements Closeable {
             options,
             schema.comment());
     try (TableMutation ignored = new TableMutation(identifier)) {
+      recoverFastForward(identifier);
       catalog.createTable(identifier, withUuid, false);
     } catch (Catalog.DatabaseNotExistException e) {
       throw databaseNotExist(identifier.getDatabaseName());
@@ -375,7 +427,8 @@ public class PaimonCatalogWrapper implements Closeable {
         validateMutableProperty(((SchemaChange.RemoveOption) change).key());
       }
     }
-    try {
+    try (TableMutation ignored = new TableMutation(identifier)) {
+      recoverFastForward(identifier);
       catalog.alterTable(identifier, changes, false);
     } catch (Catalog.TableNotExistException e) {
       throw tableNotExist(identifier);
@@ -403,6 +456,7 @@ public class PaimonCatalogWrapper implements Closeable {
    */
   public void dropTable(Identifier identifier) {
     try (TableMutation ignored = new TableMutation(identifier)) {
+      recoverFastForward(identifier);
       catalog.dropTable(identifier, false);
     } catch (Catalog.TableNotExistException e) {
       throw tableNotExist(identifier);
@@ -417,6 +471,8 @@ public class PaimonCatalogWrapper implements Closeable {
    */
   public void renameTable(Identifier source, Identifier destination) {
     try (TableMutation ignored = new TableMutation(source, destination)) {
+      recoverFastForward(source);
+      recoverFastForward(destination);
       catalog.renameTable(source, destination, false);
     } catch (Catalog.TableNotExistException e) {
       throw tableNotExist(source);
@@ -494,8 +550,10 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return the latest snapshot, or empty when the table has no snapshot yet
    */
   public Optional<Snapshot> loadLatestSnapshot(Identifier identifier) {
-    FileStoreTable table = getFileTable(identifier);
-    return Optional.ofNullable(table.snapshotManager().latestSnapshot());
+    try (TableRead ignored = new TableRead(identifier)) {
+      FileStoreTable table = getFileTable(identifier);
+      return Optional.ofNullable(table.snapshotManager().latestSnapshot());
+    }
   }
 
   /**
@@ -505,20 +563,23 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return snapshot statistics, or empty if the table has no snapshot
    */
   public Optional<TableSnapshot> loadLatestTableSnapshot(Identifier identifier) {
-    FileStoreTable table = getFileTable(identifier);
-    Snapshot snapshot = table.snapshotManager().latestSnapshot();
-    if (snapshot == null) {
-      return Optional.empty();
+    try (TableRead ignored = new TableRead(identifier)) {
+      FileStoreTable table = getFileTable(identifier);
+      Snapshot snapshot = table.snapshotManager().latestSnapshot();
+      if (snapshot == null) {
+        return Optional.empty();
+      }
+      List<ManifestEntry> files = table.store().newScan().withSnapshot(snapshot).plan().files();
+      long size = 0;
+      long creationTime = 0;
+      for (ManifestEntry entry : files) {
+        size += entry.file().fileSize();
+        creationTime = Math.max(creationTime, entry.file().creationTimeEpochMillis());
+      }
+      return Optional.of(
+          new TableSnapshot(
+              snapshot, snapshot.totalRecordCount(), size, files.size(), creationTime));
     }
-    List<ManifestEntry> files = table.store().newScan().withSnapshot(snapshot).plan().files();
-    long size = 0;
-    long creationTime = 0;
-    for (ManifestEntry entry : files) {
-      size += entry.file().fileSize();
-      creationTime = Math.max(creationTime, entry.file().creationTimeEpochMillis());
-    }
-    return Optional.of(
-        new TableSnapshot(snapshot, snapshot.totalRecordCount(), size, files.size(), creationTime));
   }
 
   /**
@@ -530,28 +591,30 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return the snapshot
    */
   public Snapshot loadSnapshot(Identifier identifier, String version) {
-    FileStoreTable table = getFileTable(identifier);
-    SnapshotManager snapshotManager = table.snapshotManager();
-    Snapshot snapshot;
-    try {
-      if (EARLIEST_SNAPSHOT.equalsIgnoreCase(version)) {
-        snapshot = snapshotManager.earliestSnapshot();
-      } else if (LATEST_SNAPSHOT.equalsIgnoreCase(version)) {
-        snapshot = snapshotManager.latestSnapshot();
-      } else {
-        try {
-          snapshot = snapshotManager.tryGetSnapshot(Long.parseLong(version));
-        } catch (NumberFormatException e) {
-          snapshot = table.tagManager().get(version).map(Tag::trimToSnapshot).orElse(null);
+    try (TableRead ignored = new TableRead(identifier)) {
+      FileStoreTable table = getFileTable(identifier);
+      SnapshotManager snapshotManager = table.snapshotManager();
+      Snapshot snapshot;
+      try {
+        if (EARLIEST_SNAPSHOT.equalsIgnoreCase(version)) {
+          snapshot = snapshotManager.earliestSnapshot();
+        } else if (LATEST_SNAPSHOT.equalsIgnoreCase(version)) {
+          snapshot = snapshotManager.latestSnapshot();
+        } else {
+          try {
+            snapshot = snapshotManager.tryGetSnapshot(Long.parseLong(version));
+          } catch (NumberFormatException e) {
+            snapshot = table.tagManager().get(version).map(Tag::trimToSnapshot).orElse(null);
+          }
         }
+      } catch (FileNotFoundException e) {
+        throw snapshotNotExist(identifier, version);
       }
-    } catch (FileNotFoundException e) {
-      throw snapshotNotExist(identifier, version);
+      if (snapshot == null) {
+        throw snapshotNotExist(identifier, version);
+      }
+      return snapshot;
     }
-    if (snapshot == null) {
-      throw snapshotNotExist(identifier, version);
-    }
-    return snapshot;
   }
 
   /**
@@ -561,16 +624,18 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return the snapshots
    */
   public List<Snapshot> listSnapshots(Identifier identifier) {
-    FileStoreTable table = getFileTable(identifier);
-    try {
-      List<Snapshot> snapshots = new ArrayList<>();
-      table.snapshotManager().snapshots().forEachRemaining(snapshots::add);
-      snapshots.sort(Comparator.comparingLong(Snapshot::id));
-      return snapshots;
-    } catch (IOException e) {
-      throw PaimonCatalogException.failure(
-          "Failed to list snapshots of table %s: %s",
-          identifier.getFullName(), e.getMessage() == null ? "" : e.getMessage());
+    try (TableRead ignored = new TableRead(identifier)) {
+      FileStoreTable table = getFileTable(identifier);
+      try {
+        List<Snapshot> snapshots = new ArrayList<>();
+        table.snapshotManager().snapshots().forEachRemaining(snapshots::add);
+        snapshots.sort(Comparator.comparingLong(Snapshot::id));
+        return snapshots;
+      } catch (IOException e) {
+        throw PaimonCatalogException.failure(
+            "Failed to list snapshots of table %s: %s",
+            identifier.getFullName(), e.getMessage() == null ? "" : e.getMessage());
+      }
     }
   }
 
@@ -585,7 +650,9 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return the branch names
    */
   public List<String> listBranches(Identifier identifier) {
-    return branchManager(identifier).branches();
+    try (TableRead ignored = new TableRead(identifier)) {
+      return branchManager(identifier).branches();
+    }
   }
 
   /**
@@ -597,12 +664,7 @@ public class PaimonCatalogWrapper implements Closeable {
    */
   public void createBranch(Identifier identifier, String branch, @Nullable String fromTag) {
     try (TableMutation ignored = new TableMutation(identifier)) {
-      BranchManager branchManager = branchManager(identifier);
-      if (fromTag == null) {
-        branchManager.createBranch(branch);
-      } else {
-        branchManager.createBranch(branch, fromTag);
-      }
+      createBranch(getFileTable(identifier), branch, fromTag);
     } catch (PaimonCatalogException e) {
       throw e;
     } catch (Exception e) {
@@ -618,7 +680,7 @@ public class PaimonCatalogWrapper implements Closeable {
    */
   public void dropBranch(Identifier identifier, String branch) {
     try (TableMutation ignored = new TableMutation(identifier)) {
-      branchManager(identifier).dropBranch(branch);
+      dropBranch(branchManager(identifier), branch);
     } catch (PaimonCatalogException e) {
       throw e;
     } catch (Exception e) {
@@ -635,7 +697,12 @@ public class PaimonCatalogWrapper implements Closeable {
    */
   public void renameBranch(Identifier identifier, String branch, String toBranch) {
     try (TableMutation ignored = new TableMutation(identifier)) {
-      branchManager(identifier).renameBranch(branch, toBranch);
+      BranchManager branches = branchManager(identifier);
+      branches.renameBranch(branch, toBranch);
+      if (branches.branchExists(branch) || !branches.branchExists(toBranch)) {
+        throw PaimonCatalogException.failure(
+            "Branch rename from %s to %s did not complete.", branch, toBranch);
+      }
     } catch (PaimonCatalogException e) {
       throw e;
     } catch (Exception e) {
@@ -651,7 +718,24 @@ public class PaimonCatalogWrapper implements Closeable {
    */
   public void fastForwardBranch(Identifier identifier, String branch) {
     try (TableMutation ignored = new TableMutation(identifier)) {
-      branchManager(identifier).fastForward(branch);
+      FileStoreTable target = getFileTable(identifier);
+      BranchManager branches = target.branchManager();
+      BranchManager.fastForwardValidate(branch, identifier.getBranchNameOrDefault());
+      if (!branches.branchExists(branch)) {
+        throw PaimonCatalogException.notFound(
+            Resource.BRANCH, branch, "Branch %s does not exist.", branch);
+      }
+      Long firstSnapshot = target.snapshotManager().copyWithBranch(branch).earliestSnapshotId();
+      if (firstSnapshot == null) {
+        throw PaimonCatalogException.invalid("Branch %s has no snapshot to fast-forward.", branch);
+      }
+      validateFastForwardSchemas(target.schemaManager(), branch);
+      new PaimonFastForward(target.fileIO(), target.location())
+          .run(
+              identifier.getBranchNameOrDefault(),
+              branch,
+              firstSnapshot,
+              () -> branches.fastForward(branch));
     } catch (PaimonCatalogException e) {
       throw e;
     } catch (Exception e) {
@@ -666,14 +750,16 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return the tag names
    */
   public List<String> listTags(Identifier identifier) {
-    try {
-      List<String> tags = new ArrayList<>(tagManager(identifier).allTagNames());
-      tags.sort(Comparator.naturalOrder());
-      return tags;
-    } catch (PaimonCatalogException e) {
-      throw e;
-    } catch (Exception e) {
-      throw mapBranchTagException(e, Resource.TAG, null);
+    try (TableRead ignored = new TableRead(identifier)) {
+      try {
+        List<String> tags = new ArrayList<>(tagManager(identifier).allTagNames());
+        tags.sort(Comparator.naturalOrder());
+        return tags;
+      } catch (PaimonCatalogException e) {
+        throw e;
+      } catch (Exception e) {
+        throw mapBranchTagException(e, Resource.TAG, null);
+      }
     }
   }
 
@@ -685,24 +771,26 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return the tag metadata
    */
   public Tag getTag(Identifier identifier, String tagName) {
-    TagManager tagManager = tagManager(identifier);
-    Optional<Tag> tag;
-    try {
-      tag = tagManager.get(tagName);
-    } catch (PaimonCatalogException e) {
-      throw e;
-    } catch (Exception e) {
-      throw mapBranchTagException(e, Resource.TAG, tagName);
+    try (TableRead ignored = new TableRead(identifier)) {
+      TagManager tagManager = tagManager(identifier);
+      Optional<Tag> tag;
+      try {
+        tag = tagManager.get(tagName);
+      } catch (PaimonCatalogException e) {
+        throw e;
+      } catch (Exception e) {
+        throw mapBranchTagException(e, Resource.TAG, tagName);
+      }
+      if (!tag.isPresent()) {
+        throw PaimonCatalogException.notFound(
+            Resource.TAG,
+            tagName,
+            "Tag %s of table %s does not exist.",
+            tagName,
+            identifier.getFullName());
+      }
+      return tag.get();
     }
-    if (!tag.isPresent()) {
-      throw PaimonCatalogException.notFound(
-          Resource.TAG,
-          tagName,
-          "Tag %s of table %s does not exist.",
-          tagName,
-          identifier.getFullName());
-    }
-    return tag.get();
   }
 
   /**
@@ -719,37 +807,42 @@ public class PaimonCatalogWrapper implements Closeable {
       String tagName,
       @Nullable Long snapshotId,
       @Nullable String timeRetained) {
-    FileStoreTable table = getFileTable(identifier);
-    Duration retained = null;
-    if (timeRetained != null) {
+    try (TableMutation ignored = new TableMutation(identifier)) {
+      FileStoreTable table = getFileTable(identifier);
+      Duration retained = null;
+      if (timeRetained != null) {
+        try {
+          retained = TimeUtils.parseDuration(timeRetained);
+        } catch (Exception e) {
+          throw PaimonCatalogException.invalid("Invalid timeRetained format: %s", timeRetained);
+        }
+      }
       try {
-        retained = TimeUtils.parseDuration(timeRetained);
+        if (snapshotId == null) {
+          Snapshot latest = table.snapshotManager().latestSnapshot();
+          if (latest == null) {
+            throw snapshotNotExist(identifier, "latest");
+          }
+          if (retained == null) {
+            table.createTag(tagName, latest.id());
+          } else {
+            table.createTag(tagName, latest.id(), retained);
+          }
+        } else {
+          if (retained == null) {
+            table.createTag(tagName, snapshotId);
+          } else {
+            table.createTag(tagName, snapshotId, retained);
+          }
+        }
+        if (!table.tagManager().tagExists(tagName)) {
+          throw PaimonCatalogException.failure("Tag %s was not created.", tagName);
+        }
+      } catch (PaimonCatalogException e) {
+        throw e;
       } catch (Exception e) {
-        throw PaimonCatalogException.invalid("Invalid timeRetained format: %s", timeRetained);
+        throw mapBranchTagException(e, Resource.TAG, tagName);
       }
-    }
-    try {
-      if (snapshotId == null) {
-        Snapshot latest = table.snapshotManager().latestSnapshot();
-        if (latest == null) {
-          throw snapshotNotExist(identifier, "latest");
-        }
-        if (retained == null) {
-          table.createTag(tagName, latest.id());
-        } else {
-          table.createTag(tagName, latest.id(), retained);
-        }
-      } else {
-        if (retained == null) {
-          table.createTag(tagName, snapshotId);
-        } else {
-          table.createTag(tagName, snapshotId, retained);
-        }
-      }
-    } catch (PaimonCatalogException e) {
-      throw e;
-    } catch (Exception e) {
-      throw mapBranchTagException(e, Resource.TAG, tagName);
     }
   }
 
@@ -760,12 +853,19 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param tagName the tag name
    */
   public void deleteTag(Identifier identifier, String tagName) {
-    try {
-      getFileTable(identifier).deleteTag(tagName);
-    } catch (PaimonCatalogException e) {
-      throw e;
-    } catch (Exception e) {
-      throw mapBranchTagException(e, Resource.TAG, tagName);
+    try (TableMutation ignored = new TableMutation(identifier)) {
+      try {
+        FileStoreTable table = getFileTable(identifier);
+        table.deleteTag(tagName);
+        // Paimon uses deleteQuietly. Check under the same lock that excludes recreation.
+        if (table.tagManager().tagExists(tagName)) {
+          throw PaimonCatalogException.failure("Tag %s still exists after deletion.", tagName);
+        }
+      } catch (PaimonCatalogException e) {
+        throw e;
+      } catch (Exception e) {
+        throw mapBranchTagException(e, Resource.TAG, tagName);
+      }
     }
   }
 
@@ -827,6 +927,7 @@ public class PaimonCatalogWrapper implements Closeable {
       throw databaseNotExist(identifier.getDatabaseName());
     }
     try (TableMutation ignored = new TableMutation(identifier)) {
+      recoverFastForward(identifier);
       catalog.registerTable(identifier, path);
     } catch (Catalog.TableAlreadyExistException e) {
       throw PaimonCatalogException.alreadyExists(
@@ -844,13 +945,25 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return the native file store table
    */
   public FileStoreTable getFileTable(Identifier identifier) {
-    Table table = getTableOrThrow(identifier);
-    if (!(table instanceof FileStoreTable)) {
-      throw PaimonCatalogException.unsupported(
-          "Table %s is not backed by a file store and is not supported by the REST server.",
-          identifier.getFullName());
+    try (TableRead ignored = new TableRead(identifier)) {
+      recoverFastForward(identifier);
+      Table table = getTableOrThrow(identifier);
+      if (!(table instanceof FileStoreTable)) {
+        throw PaimonCatalogException.unsupported(
+            "Table %s is not backed by a file store and is not supported by the REST server.",
+            identifier.getFullName());
+      }
+      FileStoreTable fileTable = (FileStoreTable) table;
+      // Older servers allowed ALTER to persist a branch on main. Keep all reads, commits
+      // and maintenance operations on the branch named by the request.
+      String configured = fileTable.options().get(CoreOptions.BRANCH.key());
+      if (configured != null && !configured.equals(identifier.getBranchNameOrDefault())) {
+        Map<String, String> options = new HashMap<>(fileTable.schema().options());
+        options.put(CoreOptions.BRANCH.key(), identifier.getBranchNameOrDefault());
+        return fileTable.copy(fileTable.schema().copy(options));
+      }
+      return fileTable;
     }
-    return (FileStoreTable) table;
   }
 
   /**
@@ -874,15 +987,75 @@ public class PaimonCatalogWrapper implements Closeable {
   // ------------------------------------------------------------------
 
   private static void validateMutableProperty(String key) {
+    if (CoreOptions.BRANCH.key().equals(key)) {
+      throw PaimonCatalogException.invalid(
+          "Select a branch with the table identifier, not a table property.");
+    }
     if (TABLE_UUID_OPTION.equals(key)) {
       throw new IllegalArgumentException("Table identity property is reserved: " + key);
     }
   }
 
+  private Catalog backend() {
+    Catalog backend = catalog;
+    while (backend instanceof DelegateCatalog) {
+      backend = ((DelegateCatalog) backend).wrapped();
+    }
+    return backend;
+  }
+
+  // The filesystem catalog omits a table while its schema directory is being replaced.
+  // Inspect only missing names, then list again after any in-flight replacement has finished.
+  private boolean recoverMissingTables(FileSystemCatalog fs, String database, List<String> tables)
+      throws IOException {
+    Set<String> visible = new HashSet<>(tables);
+    boolean retry = false;
+    for (FileStatus entry : fs.fileIO().listDirectories(fs.newDatabasePath(database))) {
+      String name = entry.getPath().getName();
+      if (visible.contains(name)) {
+        continue;
+      }
+      Identifier identifier = Identifier.create(database, name);
+      try (TableRead ignored = new TableRead(identifier)) {
+        recoverFastForward(identifier);
+        retry = true;
+      }
+    }
+    return retry;
+  }
+
+  private void recoverFastForward(Identifier identifier) {
+    // Resolve the location without loading a schema. The native copy may have deleted schema-0
+    // just before the server stopped, in which case catalog.getTable would report a missing table.
+    Catalog backend = backend();
+    if (!(backend instanceof AbstractCatalog)) {
+      return;
+    }
+    AbstractCatalog nativeCatalog = (AbstractCatalog) backend;
+    Identifier base = baseTable(identifier);
+    PaimonFastForward recovery =
+        new PaimonFastForward(nativeCatalog.fileIO(), nativeCatalog.getTableLocation(base));
+    try {
+      if (recovery.pending()) {
+        // Concurrent readers share the lifecycle lock. Only the first one has to restore.
+        synchronized (TABLE_LIFECYCLE.get(base)) {
+          recovery.recover();
+        }
+      }
+    } catch (IOException e) {
+      throw PaimonCatalogException.failure(
+          e, "Cannot recover fast-forward for %s", base.getFullName());
+    }
+  }
+
+  private Table loadFreshTable(Identifier identifier) throws Catalog.TableNotExistException {
+    catalog.invalidateTable(identifier);
+    return catalog.getTable(identifier);
+  }
+
   private Table getTableOrThrow(Identifier identifier) {
     try {
-      catalog.invalidateTable(identifier);
-      return catalog.getTable(identifier);
+      return loadFreshTable(identifier);
     } catch (Catalog.TableNotExistException e) {
       throw tableNotExist(identifier);
     }
@@ -912,6 +1085,29 @@ public class PaimonCatalogWrapper implements Closeable {
 
   private static boolean isMain(Identifier identifier) {
     return BranchManager.isMainBranch(identifier.getBranchNameOrDefault());
+  }
+
+  private static void validateFastForwardSchemas(SchemaManager target, String branch) {
+    // A restored Flink committer can reload the new UUID and submit files written with any
+    // earlier schema ID. Removing a version would also allow that ID to be reused later.
+    SchemaManager source = target.copyWithBranch(branch);
+    for (long id : target.listAllIds()) {
+      if (!source.schemaExists(id)) {
+        throw PaimonCatalogException.conflict(
+            "Cannot fast-forward from branch %s: target schema %s is missing on the source.",
+            branch, id);
+      }
+      TableSchema existing = target.schema(id);
+      TableSchema incoming = source.schema(id);
+      // Ignore the schema creation timestamp, but retain field IDs and their allocation history.
+      if (existing.version() != incoming.version()
+          || existing.highestFieldId() != incoming.highestFieldId()
+          || !existing.toSchema().equals(incoming.toSchema())) {
+        throw PaimonCatalogException.conflict(
+            "Cannot fast-forward from branch %s: schema %s has conflicting definitions.",
+            branch, id);
+      }
+    }
   }
 
   private static Path identityPath(Identifier identifier, FileStoreTable table) {
@@ -971,15 +1167,34 @@ public class PaimonCatalogWrapper implements Closeable {
     }
   }
 
+  private static final class TableRead implements AutoCloseable {
+    private final java.util.concurrent.locks.Lock lock;
+
+    private TableRead(Identifier identifier) {
+      lock = TABLE_LIFECYCLE.get(baseTable(identifier)).readLock();
+      lock.lock();
+    }
+
+    @Override
+    public void close() {
+      lock.unlock();
+    }
+  }
+
   private static final class TableMutation implements AutoCloseable {
     private final List<java.util.concurrent.locks.Lock> locks = new ArrayList<>();
 
     private TableMutation(Identifier... identifiers) {
       List<Identifier> keys = new ArrayList<>();
+      List<String> databases = new ArrayList<>();
       for (Identifier identifier : identifiers) {
         keys.add(baseTable(identifier));
+        databases.add(identifier.getDatabaseName());
       }
-      // bulkGet orders stripes consistently even for renames in opposite directions.
+      // Always lock databases before tables. Order both sets for cross-database renames.
+      for (ReadWriteLock stripe : DATABASE_LIFECYCLE.bulkGet(databases)) {
+        locks.add(stripe.readLock());
+      }
       for (ReadWriteLock stripe : TABLE_LIFECYCLE.bulkGet(keys)) {
         locks.add(stripe.writeLock());
       }
@@ -1018,6 +1233,81 @@ public class PaimonCatalogWrapper implements Closeable {
     } catch (Exception e) {
       throw PaimonCatalogException.failure(
           "Failed to roll back table %s: %s", identifier.getFullName(), e.getMessage());
+    }
+  }
+
+  private static void createBranch(FileStoreTable table, String branch, @Nullable String fromTag) {
+    BranchManager branches = table.branchManager();
+    boolean filesystem = branches instanceof FileSystemBranchManager;
+    if (filesystem) {
+      BranchManager.validateBranch(branch);
+      if (branches.branchExists(branch)) {
+        throw PaimonCatalogException.alreadyExists(
+            Resource.BRANCH, branch, "Branch %s already exists.", branch);
+      }
+    }
+    try {
+      if (fromTag == null) {
+        branches.createBranch(branch);
+      } else {
+        branches.createBranch(branch, fromTag);
+      }
+    } catch (RuntimeException failure) {
+      // The filesystem manager wraps copy errors in a RuntimeException. Never clean up
+      // a name conflict or a branch that was already present before this request.
+      if (filesystem && failure.getCause() instanceof IOException) {
+        discardPartialBranch(branches, branch, failure);
+      }
+      throw failure;
+    }
+    if (!branches.branchExists(branch)) {
+      throw PaimonCatalogException.failure("Branch %s was not created.", branch);
+    }
+    if (filesystem && !hasBranchMetadata(table, branch, fromTag)) {
+      PaimonCatalogException failure =
+          PaimonCatalogException.failure("Branch %s has incomplete metadata.", branch);
+      discardPartialBranch(branches, branch, failure);
+      throw failure;
+    }
+  }
+
+  private static boolean hasBranchMetadata(
+      FileStoreTable table, String branch, @Nullable String fromTag) {
+    long lastSchema = table.schema().id();
+    if (fromTag != null) {
+      Tag source = table.tagManager().getOrThrow(fromTag);
+      if (!table.tagManager().copyWithBranch(branch).tagExists(fromTag)
+          || !table.snapshotManager().copyWithBranch(branch).snapshotExists(source.id())) {
+        return false;
+      }
+      lastSchema = source.schemaId();
+    }
+    // Branch creation copies all retained schema versions through the fork point.
+    SchemaManager source = table.schemaManager();
+    Set<Long> copied = new HashSet<>(source.copyWithBranch(branch).listAllIds());
+    for (long id : source.listAllIds()) {
+      if (id <= lastSchema && !copied.contains(id)) {
+        return false;
+      }
+    }
+    return copied.contains(lastSchema);
+  }
+
+  private static void discardPartialBranch(
+      BranchManager branches, String branch, RuntimeException failure) {
+    try {
+      if (branches.branchExists(branch)) {
+        dropBranch(branches, branch);
+      }
+    } catch (RuntimeException cleanupFailure) {
+      failure.addSuppressed(cleanupFailure);
+    }
+  }
+
+  private static void dropBranch(BranchManager branches, String branch) {
+    branches.dropBranch(branch);
+    if (branches.branchExists(branch)) {
+      throw PaimonCatalogException.failure("Branch %s still exists after deletion.", branch);
     }
   }
 

@@ -29,6 +29,8 @@ public final class PaimonCatalogException extends RuntimeException {
     NOT_FOUND,
     /** The resource already exists. */
     ALREADY_EXISTS,
+    /** The operation conflicts with existing table history. */
+    CONFLICT,
     /** An input or precondition was invalid. */
     INVALID,
     /** The backend does not support the operation. */
@@ -119,6 +121,10 @@ public final class PaimonCatalogException extends RuntimeException {
       String message,
       Object... args) {
     return new PaimonCatalogException(Reason.ALREADY_EXISTS, resource, name, cause, message, args);
+  }
+
+  static PaimonCatalogException conflict(String message, Object... args) {
+    return new PaimonCatalogException(Reason.CONFLICT, null, null, null, message, args);
   }
 
   static PaimonCatalogException invalid(String message, Object... args) {

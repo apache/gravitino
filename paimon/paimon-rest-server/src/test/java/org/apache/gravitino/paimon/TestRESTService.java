@@ -27,10 +27,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
-/** Verifies the auxiliary service cannot start when Gravitino requires authorization. */
+/** Verifies the auxiliary service rejects authorization without {@code dynamic-config-provider}. */
 public class TestRESTService {
   @Test
-  void testAuxiliaryServiceRejectsAuthorizationEnabled() {
+  void testAuxiliaryServiceRequiresDynamicProviderWhenAuthorizationEnabled() {
     GravitinoEnv environment = Mockito.mock(GravitinoEnv.class);
     Config config = Mockito.mock(Config.class);
     Mockito.when(environment.config()).thenReturn(config);

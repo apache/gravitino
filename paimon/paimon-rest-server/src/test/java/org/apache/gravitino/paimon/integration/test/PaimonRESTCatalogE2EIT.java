@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.apache.gravitino.paimon.RESTService;
+import org.apache.paimon.CoreOptions;
 import org.apache.paimon.Snapshot;
 import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.catalog.CatalogContext;
@@ -46,6 +47,7 @@ import org.apache.paimon.reader.RecordReader;
 import org.apache.paimon.rest.RESTApi;
 import org.apache.paimon.rest.RESTUtil;
 import org.apache.paimon.rest.exceptions.BadRequestException;
+import org.apache.paimon.rest.responses.GetTableResponse;
 import org.apache.paimon.rest.responses.GetVersionSnapshotResponse;
 import org.apache.paimon.schema.Schema;
 import org.apache.paimon.schema.SchemaChange;
@@ -372,6 +374,88 @@ public class PaimonRESTCatalogE2EIT {
     Assertions.assertEquals(next.operation(), stored.operation());
     Assertions.assertEquals(next.writerVersion(), stored.writerVersion());
     Assertions.assertEquals(next.uuid(), table.snapshotManager().snapshot(next.id()).uuid());
+  }
+
+  @Test
+  void testFastForwardRejectsDivergentSchemas() throws Exception {
+    String db = "divergent";
+    restCatalog.createDatabase(db, false);
+    Identifier main = Identifier.create(db, TABLE);
+    restCatalog.createTable(main, newTableSchema(), false);
+    restCatalog.createBranch(main, "dev", null, false);
+    Identifier dev = new Identifier(db, TABLE, "dev");
+    restCatalog.alterTable(main, SchemaChange.addColumn("first", DataTypes.INT()), false);
+    restCatalog.alterTable(dev, SchemaChange.addColumn("second", DataTypes.INT()), false);
+    writeRows(
+        (FileStoreTable) restCatalog.getTable(dev),
+        GenericRow.of(1, BinaryString.fromString("dev"), 3));
+    HttpResponse<String> result = requestTable(db, TABLE, "/branches/dev/forward", "POST", "");
+    restCatalog.invalidateTable(main);
+    FileStoreTable reloaded = (FileStoreTable) restCatalog.getTable(main);
+    Assertions.assertEquals(409, result.statusCode(), result.body());
+    Assertions.assertTrue(result.body().contains("conflicting definitions"), result.body());
+    Assertions.assertEquals(List.of("id", "name", "first"), reloaded.rowType().getFieldNames());
+    Assertions.assertTrue(restCatalog.loadSnapshot(main).isEmpty());
+  }
+
+  @Test
+  void testAlterOptionMustNotRedirectMainToDev() throws Exception {
+    String db = "branch_option";
+    restCatalog.createDatabase(db, false);
+    Identifier main = Identifier.create(db, TABLE);
+    restCatalog.createTable(main, newTableSchema(), false);
+    restCatalog.createBranch(main, "dev", null, false);
+    Identifier dev = new Identifier(db, TABLE, "dev");
+    FileStoreTable branch = (FileStoreTable) restCatalog.getTable(dev);
+    writeRows(branch, GenericRow.of(1, BinaryString.fromString("dev-only")));
+    Assertions.assertTrue(restCatalog.loadSnapshot(main).isEmpty());
+    for (Identifier target : List.of(main, dev)) {
+      for (SchemaChange change :
+          List.of(
+              SchemaChange.setOption(CoreOptions.BRANCH.key(), "dev"),
+              SchemaChange.removeOption(CoreOptions.BRANCH.key()))) {
+        HttpResponse<String> rejected =
+            requestTable(
+                db,
+                target.getObjectName(),
+                "",
+                "POST",
+                RESTApi.OBJECT_MAPPER.writeValueAsString(
+                    Map.of(
+                        "changes",
+                        List.of(SchemaChange.addColumn("partial", DataTypes.INT()), change))));
+        Assertions.assertEquals(400, rejected.statusCode(), rejected.body());
+      }
+      Assertions.assertFalse(
+          restCatalog.getTable(target).rowType().getFieldNames().contains("partial"));
+    }
+    Assertions.assertTrue(restCatalog.loadSnapshot(main).isEmpty());
+    Assertions.assertEquals(1, readAllRows(branch).size());
+  }
+
+  @Test
+  void testCloneBranchSchemaCreatesWritableMain() throws Exception {
+    String db = "cloned_branch";
+    restCatalog.createDatabase(db, false);
+    Identifier id = Identifier.create(db, TABLE);
+    Schema schema = newTableSchema();
+    schema.options().put(CoreOptions.COMMIT_MAX_RETRIES.key(), "0");
+    restCatalog.createTable(id, schema, false);
+    restCatalog.createBranch(id, "dev", null, false);
+    Identifier dev = new Identifier(db, TABLE, "dev");
+    restCatalog.alterTable(dev, SchemaChange.addColumn("amount", DataTypes.INT()), false);
+    HttpResponse<String> response = requestTable(db, dev.getObjectName(), "", "GET", "");
+    Assertions.assertEquals(200, response.statusCode(), response.body());
+    GetTableResponse loaded = RESTApi.fromJson(response.body(), GetTableResponse.class);
+    Assertions.assertEquals("dev", loaded.getSchema().options().get(CoreOptions.BRANCH.key()));
+    Identifier copy = Identifier.create(db, "copy");
+    restCatalog.createTable(copy, loaded.getSchema(), false);
+    FileStoreTable clone = (FileStoreTable) restCatalog.getTable(copy);
+    Assertions.assertEquals(
+        1L, writeRows(clone, GenericRow.of(1, BinaryString.fromString("one"), 2)));
+    Assertions.assertEquals(2, readAllRows(clone).get(0).getInt(2));
+    Assertions.assertTrue(restCatalog.loadSnapshot(dev).isEmpty());
+    Assertions.assertEquals("main", clone.coreOptions().branch(), clone.options().toString());
   }
 
   private HttpResponse<String> requestTable(

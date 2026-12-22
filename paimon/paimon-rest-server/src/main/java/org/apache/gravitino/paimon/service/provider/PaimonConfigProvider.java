@@ -19,11 +19,15 @@
 package org.apache.gravitino.paimon.service.provider;
 
 import java.io.Closeable;
+import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
+import org.apache.gravitino.Audit;
+import org.apache.gravitino.Catalog;
 import org.apache.gravitino.meta.CatalogEntity;
 
 /** Resolves backend configuration for a REST-visible catalog name. */
@@ -46,12 +50,24 @@ public interface PaimonConfigProvider extends Closeable {
   Optional<CatalogConfig> getCatalogConfig(String catalogName);
 
   /**
-   * Checks whether a cached catalog can still be used without resolving storage credentials again.
-   * Static catalogs remain available for the lifetime of the service.
+   * Checks whether a catalog remains available without resolving its credentials.
    *
    * @param catalogName the REST-visible catalog name
    */
   default void checkCatalogInUse(String catalogName) {}
+
+  /**
+   * Checks whether a cached catalog can still be used without resolving storage credentials again.
+   * Disabled and missing catalogs raise the same exception as during initial resolution.
+   *
+   * @param catalogName the REST-visible catalog name
+   * @param cached the configuration of the cached backend
+   * @return true if the registration changed and the backend must be reopened
+   */
+  default boolean isCatalogStale(String catalogName, CatalogConfig cached) {
+    checkCatalogInUse(catalogName);
+    return false;
+  }
 
   /**
    * Returns the names of all catalogs known to this provider.
@@ -74,11 +90,13 @@ public interface PaimonConfigProvider extends Closeable {
    */
   default void addInvalidationListener(Consumer<String> listener) {}
 
-  /** Backend options and the registration from which an auxiliary catalog was resolved. */
+  /** Backend options and the registration that supplied them, if dynamically resolved. */
   final class CatalogConfig {
     private final Map<String, String> properties;
     private final long expiresAtMillis;
     @Nullable private final CatalogEntity registration;
+    @Nullable private final Instant createdAt;
+    @Nullable private final Map<String, String> registeredProperties;
 
     /**
      * Creates the resolved catalog configuration.
@@ -96,16 +114,34 @@ public interface PaimonConfigProvider extends Closeable {
      * @param expiresAtMillis earliest expiry in epoch milliseconds, or zero for static keys
      */
     public CatalogConfig(Map<String, String> properties, long expiresAtMillis) {
-      this(properties, expiresAtMillis, null);
+      this(properties, expiresAtMillis, null, null);
     }
 
     CatalogConfig(
         Map<String, String> properties,
         long expiresAtMillis,
-        @Nullable CatalogEntity registration) {
+        @Nullable CatalogEntity registration,
+        @Nullable Catalog remote) {
       this.registration = registration;
+      Audit audit = remote == null ? null : remote.auditInfo();
+      this.createdAt = audit == null ? null : audit.createTime();
+      this.registeredProperties = remote == null ? null : Map.copyOf(remote.properties());
       this.properties = Map.copyOf(properties);
       this.expiresAtMillis = expiresAtMillis;
+    }
+
+    boolean matchesRemote(Catalog catalog) {
+      Audit audit = catalog.auditInfo();
+      return Objects.equals(createdAt, audit == null ? null : audit.createTime())
+          && Objects.equals(registeredProperties, catalog.properties());
+    }
+
+    /**
+     * @return whether another request can reuse this backend. Remote catalog DTOs without a
+     *     creation time have no stable identity, even when their properties match.
+     */
+    public boolean canReuse() {
+      return registeredProperties == null || createdAt != null;
     }
 
     /**
