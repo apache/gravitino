@@ -171,7 +171,10 @@ public abstract class BaseGVFSOperations implements Closeable {
   private final ScheduledThreadPoolExecutor cacheCleaner =
       new ScheduledThreadPoolExecutor(1, newDaemonThreadFactory("gvfs-filesystem-cache-cleaner"));
 
-  // Set by close(). A lookup that puts login settings afterwards removes them.
+  // Guards state transitions between close() and FileSystem creation/tracking.
+  private final Object closeLock = new Object();
+
+  // Set by close(). Lookups that observe it reject or clean up late state.
   private volatile boolean closed;
 
   /**
@@ -380,39 +383,62 @@ public abstract class BaseGVFSOperations implements Closeable {
 
   @Override
   public void close() throws IOException {
-    closed = true;
-    // The keys hold merged properties, which may carry secrets. Cleared before the file systems
-    // are closed, so that a failure there does not skip it.
-    hdfsLoginSettingsCache.invalidateAll();
+    List<FileSystem> fileSystemsToClose;
+    synchronized (closeLock) {
+      closed = true;
+      fileSystemsToClose = Lists.newArrayList(allCreatedFileSystems);
+      allCreatedFileSystems.clear();
+    }
+    try {
+      // The keys hold merged properties, which may carry secrets. Cleared before the file systems
+      // are closed, so that a failure there does not skip it.
+      hdfsLoginSettingsCache.invalidateAll();
 
-    // Invalidate cache first so the removal listener can close cached FileSystems,
-    // then close any remaining ones tracked in allCreatedFileSystems to avoid double-close.
-    fileSystemCache.invalidateAll();
+      // Invalidate cache after draining allCreatedFileSystems under closeLock so the removal
+      // listener cannot observe them and double-close them.
+      fileSystemCache.invalidateAll();
 
-    for (FileSystem fileSystem : allCreatedFileSystems) {
+      Throwable firstFailure = null;
+      for (FileSystem fileSystem : fileSystemsToClose) {
+        try {
+          fileSystem.close();
+        } catch (IOException e) {
+          LOG.warn("Failed to close FileSystem during GVFS shutdown: {}", fileSystem, e);
+        } catch (Throwable t) {
+          if (firstFailure == null) {
+            firstFailure = t;
+          } else if (firstFailure != t) {
+            firstFailure.addSuppressed(t);
+          }
+        }
+      }
+      if (firstFailure instanceof RuntimeException) {
+        throw (RuntimeException) firstFailure;
+      }
+      if (firstFailure instanceof Error) {
+        throw (Error) firstFailure;
+      }
+    } finally {
       try {
-        fileSystem.close();
-      } catch (IOException e) {
-        LOG.warn("Failed to close FileSystem during GVFS shutdown: {}", fileSystem, e);
-      }
-    }
-    allCreatedFileSystems.clear();
+        try {
+          if (filesetMetadataCache != null && filesetMetadataCache.isPresent()) {
+            filesetMetadataCache.get().close();
+          }
+        } catch (Exception e) {
+          // ignore
+        }
 
-    try {
-      if (filesetMetadataCache != null && filesetMetadataCache.isPresent()) {
-        filesetMetadataCache.get().close();
+        // Close the GravitinoClient if it was initialized
+        try {
+          if (gravitinoClient != null) {
+            gravitinoClient.close();
+          }
+        } catch (Exception e) {
+          // ignore
+        }
+      } finally {
+        cacheCleaner.shutdownNow();
       }
-    } catch (IOException e) {
-      // ignore
-    }
-
-    // Close the GravitinoClient if it was initialized
-    try {
-      if (gravitinoClient != null) {
-        gravitinoClient.close();
-      }
-    } catch (Exception e) {
-      // ignore
     }
   }
 
@@ -990,6 +1016,11 @@ public abstract class BaseGVFSOperations implements Closeable {
     return allCreatedFileSystems;
   }
 
+  @VisibleForTesting
+  ScheduledThreadPoolExecutor cacheCleaner() {
+    return cacheCleaner;
+  }
+
   /**
    * Lazy initialization of GravitinoClient using double-checked locking pattern. This ensures the
    * expensive client creation only happens when actually needed.
@@ -1029,6 +1060,7 @@ public abstract class BaseGVFSOperations implements Closeable {
    */
   protected FileSystem getActualFileSystemByPath(
       Path actualFilePath, Map<String, String> allProperties) {
+    ensureOpen(actualFilePath);
     URI uri = actualFilePath.toUri();
     String scheme = uri.getScheme();
     Preconditions.checkArgument(
@@ -1062,6 +1094,7 @@ public abstract class BaseGVFSOperations implements Closeable {
             hdfsCacheKey(scheme, provider, actualFilePath, ugi, login),
             login);
     if (fs == null) {
+      ensureOpen(actualFilePath);
       // The properties no longer resolve to the cached settings. Newer settings that another
       // lookup cached meanwhile are kept.
       Map<String, String> stale = login.settings;
@@ -1121,38 +1154,80 @@ public abstract class BaseGVFSOperations implements Closeable {
       FileSystemProvider provider,
       FileSystemCacheKey key,
       @Nullable HdfsLogin login) {
+    ensureOpen(path);
     String scheme = key.scheme();
-    return fileSystemCache.get(
-        key,
-        cacheKey -> {
-          try {
+    FileSystem fs =
+        fileSystemCache.get(
+            key,
+            cacheKey -> {
+              ensureOpen(path);
+              try {
+                // Reset the FileSystem service loader to make sure the FileSystem will reload the
+                // service file systems, this is a temporary solution to fix the issue
+                // https://github.com/apache/gravitino/issues/5609
+                resetFileSystemServiceLoader(scheme);
 
-            // Reset the FileSystem service loader to make sure the FileSystem will reload the
-            // service file systems, this is a temporary solution to fix the issue
-            // https://github.com/apache/gravitino/issues/5609
-            resetFileSystemServiceLoader(scheme);
-
-            FileSystem created;
-            if (login == null) {
-              created = provider.getFileSystem(path, properties);
-            } else {
-              // checkedLoginConfiguration only throws RuntimeException (via
-              // resolveHdfsLoginForPath), so the IOException catch below does not apply to it.
-              Configuration loginConf = checkedLoginConfiguration(path, properties, login);
-              if (loginConf == null) {
-                return null;
+                FileSystem created;
+                if (login == null) {
+                  created = provider.getFileSystem(path, properties);
+                } else {
+                  // checkedLoginConfiguration only throws RuntimeException (via
+                  // resolveHdfsLoginForPath), so the IOException catch below does not apply to it.
+                  Configuration loginConf = checkedLoginConfiguration(path, properties, login);
+                  if (loginConf == null) {
+                    return null;
+                  }
+                  created = createHdfsFileSystem(path, properties, loginConf);
+                }
+                // Track every FS we create so we can guarantee close() at GVFS shutdown,
+                // even if the entry is later evicted from the cache (see #11303).
+                if (!trackCreatedFileSystem(created)) {
+                  GravitinoRuntimeException closedError = closedException(path);
+                  try {
+                    created.close();
+                  } catch (Exception e) {
+                    LOG.warn("Failed to close late FileSystem after GVFS shutdown: {}", created, e);
+                    closedError.addSuppressed(e);
+                  }
+                  throw closedError;
+                }
+                afterTrackCreatedFileSystem();
+                return created;
+              } catch (IOException e) {
+                throw new GravitinoRuntimeException(e, "Cannot get FileSystem for path: %s", path);
               }
-              created = createHdfsFileSystem(path, properties, loginConf);
-            }
-            // Track every FS we create so we can guarantee close() at GVFS shutdown,
-            // even if the entry is later evicted from the cache (see #11303).
-            allCreatedFileSystems.add(created);
-            return created;
-          } catch (IOException e) {
-            throw new GravitinoRuntimeException(e, "Cannot get FileSystem for path: %s", path);
-          }
-        });
+            });
+    if (fs != null && closed) {
+      fileSystemCache.asMap().remove(key, fs);
+      throw closedException(path);
+    }
+    return fs;
   }
+
+  private void ensureOpen(Path path) {
+    if (closed) {
+      throw closedException(path);
+    }
+  }
+
+  private static GravitinoRuntimeException closedException(Path path) {
+    return new GravitinoRuntimeException(
+        "Cannot get FileSystem for path: %s, GVFS operations is closed", path);
+  }
+
+  private boolean trackCreatedFileSystem(FileSystem fileSystem) {
+    synchronized (closeLock) {
+      if (closed) {
+        return false;
+      }
+      allCreatedFileSystems.add(fileSystem);
+      return true;
+    }
+  }
+
+  /** Runs after a newly created FileSystem is tracked and before it is cached; tests close here. */
+  @VisibleForTesting
+  void afterTrackCreatedFileSystem() {}
 
   // The configuration to log in with: the one the settings were resolved from (claimed at most
   // once), or for settings found in the cache / already claimed one resolved again here, or null if
@@ -1370,18 +1445,22 @@ public abstract class BaseGVFSOperations implements Closeable {
                   if (closeOnEviction) {
                     FileSystem fs = (FileSystem) value;
                     if (fs != null) {
-                      // Remove from allCreatedFileSystems first to avoid double-close at shutdown.
-                      allCreatedFileSystems.remove(fs);
-                      try {
-                        fs.close();
-                      } catch (IOException e) {
-                        LOG.error(
-                            "Failed to close cached FileSystem: scheme={}, authority={}, user={}, cause={}",
-                            cacheKey == null ? null : cacheKey.scheme(),
-                            loggedAuthority,
-                            user,
-                            cause,
-                            e);
+                      boolean removed;
+                      synchronized (closeLock) {
+                        removed = allCreatedFileSystems.remove(fs);
+                      }
+                      if (removed) {
+                        try {
+                          fs.close();
+                        } catch (IOException e) {
+                          LOG.error(
+                              "Failed to close cached FileSystem: scheme={}, authority={}, user={}, cause={}",
+                              cacheKey == null ? null : cacheKey.scheme(),
+                              loggedAuthority,
+                              user,
+                              cause,
+                              e);
+                        }
                       }
                     }
                     return;

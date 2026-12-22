@@ -31,6 +31,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
@@ -39,9 +41,11 @@ import com.google.common.collect.Iterables;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -54,6 +58,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -367,22 +372,35 @@ public class TestGvfsHdfsLoginSettings {
   @Test
   public void testClosingDropsTheSettingsAndThosePutAfterwards() throws Exception {
     LoginTrackingOps ops = newOps();
-    ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
+    FileSystem first = ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
     assertEquals(1, ops.internalLoginSettingsCache().asMap().size());
 
     ops.close();
-    assertEquals(0, ops.internalLoginSettingsCache().asMap().size());
+    assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+    assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+    assertTrue(ops.allCreatedFileSystems().isEmpty());
+    assertTrue(ops.cacheCleaner().isShutdown());
+    verify(first, times(1)).close();
 
-    // A lookup after close() caches no settings, as their keys may hold secrets.
-    ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
-    assertEquals(0, ops.internalLoginSettingsCache().asMap().size());
+    // A lookup after close() is rejected and caches neither settings nor a FileSystem.
+    GravitinoRuntimeException e =
+        assertThrows(
+            GravitinoRuntimeException.class,
+            () -> ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties()));
+    assertTrue(e.getMessage().contains(HDFS_PATH.toString()), e.getMessage());
+    assertTrue(e.getMessage().contains("closed"), e.getMessage());
+    assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+    assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+    assertTrue(ops.allCreatedFileSystems().isEmpty());
+    assertEquals(1, ops.resolved.size());
+    assertEquals(1, ops.created.size());
   }
 
   @Test
   public void testClosingWhileResolvingCachesNoSettings() {
     LoginTrackingOps ops = newOps();
-    // Closes while the lookup resolves its settings, so the put sees the cache closed and caches
-    // nothing.
+    // Closes while the lookup resolves its settings, so the put sees the cache closed and
+    // filesystem creation is rejected without leaking a FileSystem.
     ops.beforeResolve =
         () -> {
           ops.beforeResolve = null;
@@ -393,19 +411,163 @@ public class TestGvfsHdfsLoginSettings {
           }
         };
 
-    ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
+    GravitinoRuntimeException e =
+        assertThrows(
+            GravitinoRuntimeException.class,
+            () -> ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties()));
 
-    assertEquals(0, ops.internalLoginSettingsCache().asMap().size());
+    assertTrue(e.getMessage().contains(HDFS_PATH.toString()), e.getMessage());
+    assertTrue(e.getMessage().contains("closed"), e.getMessage());
+    assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+    assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+    assertTrue(ops.allCreatedFileSystems().isEmpty());
+    // No FileSystem was created; late-creation close cleanup is covered by
+    // testClosingWhileCreatingFileSystemClosesAndDropsIt.
+    assertTrue(ops.created.isEmpty());
+  }
+
+  @Test
+  public void testClosingWhileCreatingFileSystemClosesAndDropsIt() throws Exception {
+    LoginTrackingOps ops = newOps();
+    FileSystem lateFs = mock(FileSystem.class);
+    ops.nextFileSystem = lateFs;
+    CountDownLatch enteredCreate = new CountDownLatch(1);
+    CountDownLatch closeCompleted = new CountDownLatch(1);
+    ops.beforeCreate =
+        () -> {
+          ops.beforeCreate = null;
+          enteredCreate.countDown();
+          try {
+            assertTrue(closeCompleted.await(10, TimeUnit.SECONDS));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+          }
+        };
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<FileSystem> lookup =
+          pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties()));
+      assertTrue(enteredCreate.await(10, TimeUnit.SECONDS));
+
+      ops.close();
+      closeCompleted.countDown();
+
+      ExecutionException e =
+          assertThrows(ExecutionException.class, () -> lookup.get(10, TimeUnit.SECONDS));
+      assertTrue(e.getCause() instanceof GravitinoRuntimeException);
+      assertTrue(e.getCause().getMessage().contains("closed"), e.getCause().getMessage());
+      assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+      assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+      assertTrue(ops.allCreatedFileSystems().isEmpty());
+      assertTrue(ops.cacheCleaner().isShutdown());
+      verify(lateFs, times(1)).close();
+    } finally {
+      closeCompleted.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  public void testLateFileSystemCloseFailureIsSuppressedOnClosedError() throws Exception {
+    for (Exception closeError :
+        Arrays.asList(new IOException("late io close"), new IllegalStateException("late rt"))) {
+      LoginTrackingOps ops = newOps();
+      FileSystem lateFs = mock(FileSystem.class);
+      doThrow(closeError).when(lateFs).close();
+      ops.nextFileSystem = lateFs;
+      CountDownLatch enteredCreate = new CountDownLatch(1);
+      CountDownLatch closeCompleted = new CountDownLatch(1);
+      ops.beforeCreate =
+          () -> {
+            ops.beforeCreate = null;
+            enteredCreate.countDown();
+            try {
+              assertTrue(closeCompleted.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              throw new RuntimeException(e);
+            }
+          };
+
+      ExecutorService pool = Executors.newSingleThreadExecutor();
+      try {
+        Future<FileSystem> lookup =
+            pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties()));
+        assertTrue(enteredCreate.await(10, TimeUnit.SECONDS));
+
+        ops.close();
+        closeCompleted.countDown();
+
+        ExecutionException e =
+            assertThrows(ExecutionException.class, () -> lookup.get(10, TimeUnit.SECONDS));
+        assertTrue(e.getCause() instanceof GravitinoRuntimeException);
+        assertTrue(e.getCause().getMessage().contains("closed"), e.getCause().getMessage());
+        assertEquals(1, e.getCause().getSuppressed().length);
+        assertSame(closeError, e.getCause().getSuppressed()[0]);
+        assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+        assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+        assertTrue(ops.allCreatedFileSystems().isEmpty());
+        verify(lateFs, times(1)).close();
+      } finally {
+        closeCompleted.countDown();
+        pool.shutdownNow();
+      }
+    }
+  }
+
+  @Test
+  public void testClosingAfterTrackingBeforeCachingDropsEntryAndClosesOnce() throws Exception {
+    LoginTrackingOps ops = newOps();
+    FileSystem trackedFs = mock(FileSystem.class);
+    ops.nextFileSystem = trackedFs;
+    CountDownLatch enteredAfterTrack = new CountDownLatch(1);
+    CountDownLatch closeCompleted = new CountDownLatch(1);
+    ops.afterTrack =
+        () -> {
+          ops.afterTrack = null;
+          enteredAfterTrack.countDown();
+          try {
+            assertTrue(closeCompleted.await(10, TimeUnit.SECONDS));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+          }
+        };
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<FileSystem> lookup =
+          pool.submit(() -> ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties()));
+      assertTrue(enteredAfterTrack.await(10, TimeUnit.SECONDS));
+
+      ops.close();
+      closeCompleted.countDown();
+
+      ExecutionException e =
+          assertThrows(ExecutionException.class, () -> lookup.get(10, TimeUnit.SECONDS));
+      assertTrue(e.getCause() instanceof GravitinoRuntimeException);
+      assertTrue(e.getCause().getMessage().contains("closed"), e.getCause().getMessage());
+      assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+      assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+      assertTrue(ops.allCreatedFileSystems().isEmpty());
+      verify(trackedFs, times(1)).close();
+    } finally {
+      closeCompleted.countDown();
+      pool.shutdownNow();
+    }
   }
 
   @Test
   public void testClosingTwiceKeepsBothCachesEmpty() throws Exception {
     LoginTrackingOps ops = newOps();
-    ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
+    FileSystem fs = ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
 
     ops.close();
     ops.close();
 
+    verify(fs, times(1)).close();
     assertEquals(0, ops.internalLoginSettingsCache().asMap().size());
     assertEquals(0, ops.internalFileSystemCache().asMap().size());
     assertTrue(ops.allCreatedFileSystems().isEmpty());
@@ -689,9 +851,16 @@ public class TestGvfsHdfsLoginSettings {
           }
         };
 
-    ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties());
+    GravitinoRuntimeException e =
+        assertThrows(
+            GravitinoRuntimeException.class,
+            () -> ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties()));
 
+    assertTrue(e.getMessage().contains("closed"), e.getMessage());
     assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+    assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+    assertTrue(ops.allCreatedFileSystems().isEmpty());
+    assertTrue(ops.created.isEmpty());
   }
 
   @Test
@@ -742,23 +911,232 @@ public class TestGvfsHdfsLoginSettings {
   }
 
   @Test
-  public void testFailingToCloseAFileSystemStillDropsTheSettings() {
+  public void testFailingToCloseAFileSystemStillDropsTheSettings() throws Exception {
     LoginTrackingOps ops = newOps();
-    FileSystem fs = mock(FileSystem.class);
-    try {
-      // Only the first close fails, so that closing again after the test does not.
-      doThrow(new RuntimeException("close failed")).doNothing().when(fs).close();
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
-    ops.nextFileSystem = fs;
-    assertSame(fs, ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties()));
+    FileSystem fs1 = mock(FileSystem.class);
+    FileSystem fs2 = mock(FileSystem.class);
+    FileSystem fs3 = mock(FileSystem.class);
+    RuntimeException failure1 = new RuntimeException("close failed 1");
+    RuntimeException failure2 = new RuntimeException("close failed 2");
+    doThrow(failure1).when(fs1).close();
+    doThrow(failure2).when(fs2).close();
+
+    ops.nextFileSystem = fs1;
+    assertSame(
+        fs1,
+        ops.getActualFileSystemByPath(
+            new Path("hdfs://close-fail-1:8020/fileset/a"), kerberosProperties()));
+    ops.nextFileSystem = fs2;
+    assertSame(
+        fs2,
+        ops.getActualFileSystemByPath(
+            new Path("hdfs://close-fail-2:8020/fileset/a"), kerberosProperties()));
+    ops.nextFileSystem = fs3;
+    assertSame(
+        fs3,
+        ops.getActualFileSystemByPath(
+            new Path("hdfs://close-fail-3:8020/fileset/a"), kerberosProperties()));
     assertEquals(1, ops.internalLoginSettingsCache().asMap().size());
 
     RuntimeException e = assertThrows(RuntimeException.class, ops::close);
 
-    assertEquals("close failed", e.getMessage());
+    // Iteration order of allCreatedFileSystems is unspecified, so check the unordered failure pair.
+    assertEquals(1, e.getSuppressed().length);
+    Set<Throwable> failures = Collections.newSetFromMap(new IdentityHashMap<>());
+    failures.add(e);
+    failures.add(e.getSuppressed()[0]);
+    assertTrue(failures.contains(failure1));
+    assertTrue(failures.contains(failure2));
+    verify(fs1, times(1)).close();
+    verify(fs2, times(1)).close();
+    verify(fs3, times(1)).close();
     assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+    assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+    assertTrue(ops.allCreatedFileSystems().isEmpty());
+    assertTrue(ops.cacheCleaner().isShutdown());
+    assertTrue(ops.cacheCleaner().awaitTermination(5, TimeUnit.SECONDS));
+  }
+
+  @Test
+  public void testCloseRethrowsErrorAfterClosingRemainingFileSystems() throws Exception {
+    LoginTrackingOps ops = newOps();
+    FileSystem fs1 = mock(FileSystem.class);
+    FileSystem fs2 = mock(FileSystem.class);
+    FileSystem fs3 = mock(FileSystem.class);
+    ResolutionError error1 = new ResolutionError("fatal close error 1");
+    ResolutionError error2 = new ResolutionError("fatal close error 2");
+    doThrow(error1).when(fs1).close();
+    doThrow(error2).when(fs2).close();
+
+    ops.nextFileSystem = fs1;
+    assertSame(
+        fs1,
+        ops.getActualFileSystemByPath(
+            new Path("hdfs://close-error-1:8020/fileset/a"), kerberosProperties()));
+    ops.nextFileSystem = fs2;
+    assertSame(
+        fs2,
+        ops.getActualFileSystemByPath(
+            new Path("hdfs://close-error-2:8020/fileset/a"), kerberosProperties()));
+    ops.nextFileSystem = fs3;
+    assertSame(
+        fs3,
+        ops.getActualFileSystemByPath(
+            new Path("hdfs://close-error-3:8020/fileset/a"), kerberosProperties()));
+
+    ResolutionError thrown = assertThrows(ResolutionError.class, ops::close);
+
+    // Two failing FSs ensure iteration order cannot mask aborting the close loop on Error.
+    assertEquals(1, thrown.getSuppressed().length);
+    Set<Throwable> errors = Collections.newSetFromMap(new IdentityHashMap<>());
+    errors.add(thrown);
+    errors.add(thrown.getSuppressed()[0]);
+    assertTrue(errors.contains(error1));
+    assertTrue(errors.contains(error2));
+    verify(fs1, times(1)).close();
+    verify(fs2, times(1)).close();
+    verify(fs3, times(1)).close();
+    assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+    assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+    assertTrue(ops.allCreatedFileSystems().isEmpty());
+    assertTrue(ops.cacheCleaner().isShutdown());
+    assertTrue(ops.cacheCleaner().awaitTermination(5, TimeUnit.SECONDS));
+  }
+
+  @Test
+  public void testCloseWithCloseOnEvictionClosesCachedFileSystemOnce() throws Exception {
+    Configuration conf = newConf();
+    conf.setBoolean(
+        GravitinoVirtualFileSystemConfiguration.FS_GRAVITINO_FILESET_CACHE_CLOSE_ON_EVICTION_KEY,
+        true);
+    LoginTrackingOps ops = newOps(conf);
+    FileSystem fs = mock(FileSystem.class);
+    ops.nextFileSystem = fs;
+    Path path = new Path("hdfs://close-on-eviction-once-nn:8020/fileset/a");
+
+    try (LogCapture capture = new LogCapture()) {
+      assertSame(fs, ops.getActualFileSystemByPath(path, kerberosProperties()));
+
+      ops.close();
+      ops.internalFileSystemCache().cleanUp();
+
+      // Wait until the async removal listener has executed for this entry before asserting count.
+      assertLoggedWithoutLoginSettings(
+          capture, Level.DEBUG, "Removing FileSystem from cache", expectedLoggedAuthority(path));
+      assertTrue(ForkJoinPool.commonPool().awaitQuiescence(10, TimeUnit.SECONDS));
+    }
+
+    verify(fs, times(1)).close();
+    assertTrue(ops.internalFileSystemCache().asMap().isEmpty());
+    assertTrue(ops.allCreatedFileSystems().isEmpty());
+  }
+
+  @Test
+  public void testGvfsCloseRemovesFromHadoopCacheWhenOperationsCloseThrows() throws Exception {
+    Configuration gvfsConf = newConf();
+    gvfsConf.set("fs.gvfs.impl", GravitinoVirtualFileSystem.class.getName());
+    gvfsConf.setBoolean("fs.gvfs.impl.disable.cache", false);
+    gvfsConf.set(
+        GravitinoVirtualFileSystemConfiguration.FS_GRAVITINO_HOOK_CLASS,
+        ThrowingCloseHook.class.getName());
+    URI gvfsUri = URI.create("gvfs://fileset");
+
+    FileSystem gvfs1 = FileSystem.get(gvfsUri, gvfsConf);
+    FileSystem gvfs2 = null;
+    GravitinoVirtualFileSystem gravitinoFs = (GravitinoVirtualFileSystem) gvfs1;
+    ThrowingCloseHook hook = (ThrowingCloseHook) gravitinoFs.getHook();
+    FileSystem trackedFs = mock(FileSystem.class);
+    try {
+      RuntimeException hookFailure = new IllegalStateException("hook close failed");
+      hook.closeFailure = hookFailure;
+
+      RuntimeException opsFailure = new IllegalStateException("fs close failed");
+      doThrow(opsFailure).when(trackedFs).close();
+      gravitinoFs.getOperations().allCreatedFileSystems().add(trackedFs);
+
+      RuntimeException thrown = assertThrows(RuntimeException.class, gvfs1::close);
+
+      assertSame(hookFailure, thrown);
+      assertEquals(1, thrown.getSuppressed().length);
+      assertSame(opsFailure, thrown.getSuppressed()[0]);
+      verify(trackedFs, times(1)).close();
+      assertTrue(gravitinoFs.getOperations().cacheCleaner().isShutdown());
+
+      // super.close() removed gvfs1 from Hadoop's FileSystem.CACHE, so FileSystem.get returns a
+      // fresh open instance instead of the permanently closed gvfs1.
+      gvfs2 = FileSystem.get(gvfsUri, gvfsConf);
+      assertNotSame(gvfs1, gvfs2);
+    } finally {
+      hook.closeFailure = null;
+      gravitinoFs.getOperations().allCreatedFileSystems().remove(trackedFs);
+      try {
+        gvfs1.close();
+      } finally {
+        if (gvfs2 != null && gvfs2 != gvfs1) {
+          gvfs2.close();
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testGvfsCloseIgnoresSelfSuppressionWhenStagesThrowSameException() throws Exception {
+    RuntimeException shared = new IllegalStateException("shared failure");
+    Configuration gvfsConf = newConf();
+    gvfsConf.set(
+        GravitinoVirtualFileSystemConfiguration.FS_GRAVITINO_HOOK_CLASS,
+        ThrowingCloseHook.class.getName());
+    GravitinoVirtualFileSystem gvfs =
+        new GravitinoVirtualFileSystem() {
+          @Override
+          public boolean exists(Path f) {
+            return true;
+          }
+
+          @Override
+          public boolean delete(Path f, boolean recursive) {
+            throw shared;
+          }
+        };
+    gvfs.initialize(URI.create("gvfs://fileset"), gvfsConf);
+    ThrowingCloseHook hook = (ThrowingCloseHook) gvfs.getHook();
+    hook.closeFailure = shared;
+    FileSystem trackedFs = mock(FileSystem.class);
+    doThrow(shared).when(trackedFs).close();
+    gvfs.getOperations().allCreatedFileSystems().add(trackedFs);
+    assertTrue(gvfs.deleteOnExit(new Path("gvfs://fileset/c/s/f/x")));
+
+    RuntimeException thrown = assertThrows(RuntimeException.class, gvfs::close);
+
+    assertSame(shared, thrown);
+    assertEquals(0, thrown.getSuppressed().length);
+    verify(trackedFs, times(1)).close();
+    assertTrue(gvfs.getOperations().cacheCleaner().isShutdown());
+  }
+
+  @Test
+  public void testClosingAfterFailedHdfsLoginShutsDownCacheCleaner() throws Exception {
+    LoginTrackingOps ops = newOps();
+    RuntimeException failure = new IllegalStateException("login failed");
+    ops.createFailure = failure;
+
+    RuntimeException e =
+        assertThrows(
+            RuntimeException.class,
+            () -> ops.getActualFileSystemByPath(HDFS_PATH, kerberosProperties()));
+    assertSame(failure, e);
+    assertEquals(1, ops.internalLoginSettingsCache().asMap().size());
+    // Caching the resolved settings before login fails schedules expiry on cacheCleaner.
+    Awaitility.await()
+        .atMost(5, TimeUnit.SECONDS)
+        .pollInterval(20, TimeUnit.MILLISECONDS)
+        .until(() -> ops.cacheCleaner().getPoolSize() > 0);
+
+    ops.close();
+
+    assertTrue(ops.internalLoginSettingsCache().asMap().isEmpty());
+    assertTrue(ops.cacheCleaner().isShutdown());
+    assertTrue(ops.cacheCleaner().awaitTermination(5, TimeUnit.SECONDS));
   }
 
   @Test
@@ -833,6 +1211,11 @@ public class TestGvfsHdfsLoginSettings {
     assertEquals(
         "svc@localhost:8020?impersonation_enabled=false",
         BaseGVFSOperations.withoutLoginSettings(authority));
+    assertEquals("plain-authority", BaseGVFSOperations.withoutLoginSettings("plain-authority"));
+    assertEquals(
+        "prefix|part",
+        BaseGVFSOperations.withoutLoginSettings(
+            HDFSFileSystemProxy.loginSettingsToAuthority("prefix|part", encoded)));
     assertNull(BaseGVFSOperations.withoutLoginSettings(null));
   }
 
@@ -919,6 +1302,8 @@ public class TestGvfsHdfsLoginSettings {
     private final List<Configuration> created = new CopyOnWriteArrayList<>();
     @Nullable private volatile Runnable beforeResolve;
     @Nullable private volatile Runnable beforePut;
+    @Nullable private volatile Runnable beforeCreate;
+    @Nullable private volatile Runnable afterTrack;
     @Nullable private volatile RuntimeException createFailure;
     // Returned by the next creation instead of a fresh mock.
     @Nullable private volatile FileSystem nextFileSystem;
@@ -935,6 +1320,13 @@ public class TestGvfsHdfsLoginSettings {
     }
 
     @Override
+    void afterTrackCreatedFileSystem() {
+      if (afterTrack != null) {
+        afterTrack.run();
+      }
+    }
+
+    @Override
     HdfsLogin resolveHdfsLogin(Map<String, String> properties) {
       if (beforeResolve != null) {
         beforeResolve.run();
@@ -947,6 +1339,9 @@ public class TestGvfsHdfsLoginSettings {
     @Override
     FileSystem createHdfsFileSystem(
         Path path, Map<String, String> properties, Configuration hadoopConf) {
+      if (beforeCreate != null) {
+        beforeCreate.run();
+      }
       if (createFailure != null) {
         throw createFailure;
       }
@@ -954,6 +1349,20 @@ public class TestGvfsHdfsLoginSettings {
       FileSystem next = nextFileSystem;
       nextFileSystem = null;
       return next != null ? next : mock(FileSystem.class);
+    }
+  }
+
+  /** Hook whose close() can throw an injected unchecked exception to test GVFS shutdown cleanup. */
+  public static final class ThrowingCloseHook extends NoOpHook {
+    @Nullable volatile RuntimeException closeFailure;
+
+    @Override
+    public void close() {
+      RuntimeException failure = closeFailure;
+      closeFailure = null;
+      if (failure != null) {
+        throw failure;
+      }
     }
   }
 
