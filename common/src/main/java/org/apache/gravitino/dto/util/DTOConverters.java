@@ -1331,18 +1331,34 @@ public class DTOConverters {
     if (defaultUnset && initialUnset) {
       return column;
     }
+    Expression defaultValue =
+        defaultUnset
+            ? Column.DEFAULT_VALUE_NOT_SET
+            : fromFunctionArg((FunctionArg) column.defaultValue());
+    Expression initialDefaultValue =
+        initialUnset
+            ? Column.INITIAL_DEFAULT_VALUE_NOT_SET
+            : fromFunctionArg((FunctionArg) column.initialDefaultValue());
+    if (column.generated()) {
+      return ColumnDTO.builder()
+          .withName(column.name())
+          .withDataType(column.dataType())
+          .withComment(column.comment())
+          .withNullable(column.nullable())
+          .withAutoIncrement(column.autoIncrement())
+          .withGenerated(true)
+          .withDefaultValue(defaultValue)
+          .withInitialDefaultValue(initialDefaultValue)
+          .build();
+    }
     return Column.of(
         column.name(),
         column.dataType(),
         column.comment(),
         column.nullable(),
         column.autoIncrement(),
-        defaultUnset
-            ? Column.DEFAULT_VALUE_NOT_SET
-            : fromFunctionArg((FunctionArg) column.defaultValue()),
-        initialUnset
-            ? Column.INITIAL_DEFAULT_VALUE_NOT_SET
-            : fromFunctionArg((FunctionArg) column.initialDefaultValue()));
+        defaultValue,
+        initialDefaultValue);
   }
 
   /**
