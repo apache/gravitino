@@ -75,6 +75,7 @@ import org.apache.gravitino.storage.relational.po.FunctionPO;
 import org.apache.gravitino.storage.relational.po.GlossaryTermBindingPO;
 import org.apache.gravitino.storage.relational.po.SchemaPO;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
@@ -202,7 +203,8 @@ public class SchemaMetaService {
       // That lock is what stops a catalog drop from running at the same time as this insert. A
       // plain insert can use a shared lock; nested ancestors or an overwrite need an exclusive
       // lock to serialize the name/identity checks with other registrations and schema drops.
-      SessionUtils.doMultipleWithCommit(
+      runSchemaInsert(
+          overwrite,
           () -> lockCatalogForSchemaCreate(catalogPO, rowsToInsert.size() > 1 || overwrite),
           () ->
               SessionUtils.doWithoutCommit(
@@ -579,6 +581,22 @@ public class SchemaMetaService {
       throw new EntityAlreadyExistsException(
           "Schema %s has an identifier already registered in another catalog", identifier);
     }
+  }
+
+  private static void runSchemaInsert(boolean overwrite, Runnable... operations) {
+    if (overwrite || !SessionUtils.isInTransaction()) {
+      SessionUtils.doMultipleWithCommit(operations);
+      return;
+    }
+
+    // A caller may reload the winning schema after a create-only conflict. Roll back the
+    // entire insert (including ancestors) so PostgreSQL can serve that read in the same
+    // transaction.
+    SqlSessions.withSavepoint(
+        () -> {
+          SessionUtils.doMultipleWithCommit(operations);
+          return null;
+        });
   }
 
   /**

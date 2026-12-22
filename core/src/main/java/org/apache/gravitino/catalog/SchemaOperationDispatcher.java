@@ -715,15 +715,12 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
       } catch (EntityAlreadyExistsException e) {
         // A create-only import can conflict with a concurrent import or an identity registered
         // under another catalog. Reload to verify the winning registration's identity.
-        LOG.info(
-            "Schema {} import conflicted with existing metadata; reloading from store: {}",
-            ident,
-            e.getMessage());
         EntityCombinedSchema reloaded =
             TreeLockUtils.doWithTreeLock(ident, LockType.READ, () -> internalLoadSchema(ident));
         if (!reloaded.imported()) {
           throw retainedExternalIdentifierConflictException(ident, SCHEMA);
         }
+        LOG.debug("Reusing schema {} after a concurrent import", ident);
         schema = reloaded;
       }
     }
@@ -764,12 +761,6 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
 
     long uid;
     if (stringId != null) {
-      // If the entity in the store doesn't match the one in the external system, we use the data
-      // of external system to correct it.
-      LOG.warn(
-          "Verifying ownership of schema identifier {} before import; the source may have been "
-              + "renamed externally or may carry a copied identifier.",
-          stringId);
       uid = stringId.id();
     } else {
       // If the entity doesn't exist, we import the entity from the external system.
