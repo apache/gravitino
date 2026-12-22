@@ -81,6 +81,10 @@ final class DropEntityAuthzHandler implements AuthorizationHandler {
         IcebergLoadAuthzHandlerHelper.getCatalogWrapper(
             identifiers.get(EntityType.CATALOG).name(), identifiers);
     TableIdentifier id = TableIdentifier.of(target.namespace(), target.name());
-    return table ? catalog.tableExists(id) : catalog.viewExists(id);
+    if (table) {
+      return IcebergLoadAuthzHandlerHelper.physicalTableExists(catalog, id);
+    }
+    // Without view support we cannot establish absence. Keep the original authorization denial.
+    return !catalog.supportsViewOperations() || catalog.viewExists(id);
   }
 }

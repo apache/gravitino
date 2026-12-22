@@ -40,9 +40,12 @@ import org.apache.gravitino.server.authorization.annotations.IcebergAuthorizatio
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.apache.iceberg.MetadataTableType;
 import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
+import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.rest.RESTUtil;
 
 /** Shared authorization and existence checks for Iceberg table and view requests. */
@@ -106,6 +109,23 @@ final class IcebergLoadAuthzHandlerHelper {
         throw new NoSuchNamespaceException(e, "No Iceberg configuration for catalog '%s'", catalog);
       }
       throw new BadRequestException(e, "%s", e.getMessage());
+    }
+  }
+
+  static boolean mayBeMetadataTable(TableIdentifier id) {
+    return id.namespace().length() > 1 && MetadataTableType.from(id.name()) != null;
+  }
+
+  // tableExists also returns true for virtual tables such as db.t.files. For ambiguous
+  // names, load once to distinguish the metadata table from a physical table named files.
+  static boolean physicalTableExists(IcebergCatalogWrapper catalog, TableIdentifier id) {
+    if (!mayBeMetadataTable(id)) {
+      return catalog.tableExists(id);
+    }
+    try {
+      return !catalog.resolvesToMetadataTable(id);
+    } catch (NoSuchTableException e) {
+      return false;
     }
   }
 
