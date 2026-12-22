@@ -69,6 +69,14 @@ You could start Gravitino MCP server by Docker image, `docker run -p 8000:8000 -
 
 Gravitino MCP server supports the following tools, and you could export tool by tag.
 
+Every tool declares MCP tool annotations so that clients can decide which calls need the user's confirmation:
+
+- Read tools set `readOnlyHint: true`.
+- Tools that only add something, such as `create_*`, `register_model`, `link_model_version` and `associate_*`, set `readOnlyHint: false` and `destructiveHint: false`.
+- Tools that delete, replace, disable or undo something, such as `drop_*`, `delete_*`, `alter_*`, `disassociate_*`, `set_catalog_in_use` and `cancel_job`, set `readOnlyHint: false` and `destructiveHint: true`. So does `run_job`, because the job it starts can change data outside Gravitino.
+
+These annotations are hints for MCP clients and do not enforce authorization. Requests to Gravitino remain subject to the server's configured authorization policies.
+
 | Tool name                           | Description                                                                    | Tag              |
 |-------------------------------------|--------------------------------------------------------------------------------|------------------|
 | `list_metalakes`                    | Retrieve the metalakes the caller can access.                                  | `metalake`       |
