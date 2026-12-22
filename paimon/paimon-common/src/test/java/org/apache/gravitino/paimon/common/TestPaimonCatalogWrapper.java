@@ -48,6 +48,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -62,6 +63,8 @@ import org.apache.paimon.fs.FileIO;
 import org.apache.paimon.operation.Lock;
 import org.apache.paimon.options.Options;
 import org.apache.paimon.schema.Schema;
+import org.apache.paimon.schema.SchemaChange;
+import org.apache.paimon.schema.SchemaManager;
 import org.apache.paimon.table.CatalogEnvironment;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
@@ -118,18 +121,17 @@ public class TestPaimonCatalogWrapper {
   }
 
   @Test
-  void testConcurrentExternalIdentityInitializationAcrossBranches() throws Exception {
+  void testConcurrentBranchIdentityInitializationAcrossWrappers() throws Exception {
     Catalog catalog = mock(Catalog.class);
     FileStoreTable table = mock(FileStoreTable.class);
     FileIO fileIO = mock(FileIO.class);
     CatalogEnvironment environment = mock(CatalogEnvironment.class);
     CatalogLockFactory factory = mock(CatalogLockFactory.class);
     CatalogLock backendLock = mock(CatalogLock.class);
-    Identifier main = Identifier.create("db", "t");
     Identifier branch = new Identifier("db", "t", "b1");
     org.apache.paimon.fs.Path location = new org.apache.paimon.fs.Path("s3://bucket/t");
-    org.apache.paimon.fs.Path uuidPath = new org.apache.paimon.fs.Path(location, ".rest-uuid");
-    when(catalog.getTable(main)).thenReturn(table);
+    org.apache.paimon.fs.Path uuidPath =
+        new org.apache.paimon.fs.Path(location, "branch/branch-b1/.rest-uuid");
     when(catalog.getTable(branch)).thenReturn(table);
     when(table.location()).thenReturn(location);
     when(table.options()).thenReturn(Map.of());
@@ -166,7 +168,7 @@ public class TestPaimonCatalogWrapper {
     when(fileIO.tryToWriteAtomic(eq(uuidPath), anyString()))
         .thenAnswer(
             invocation -> {
-              assertTrue(locks.get("t").isHeldByCurrentThread());
+              assertTrue(locks.get(branch.getObjectName()).isHeldByCurrentThread());
               // Model an object store whose rename overwrites an existing destination.
               stored.set(invocation.getArgument(1));
               return true;
@@ -176,15 +178,15 @@ public class TestPaimonCatalogWrapper {
         PaimonCatalogWrapper second = new PaimonCatalogWrapper("test", new Options(), catalog)) {
       ExecutorService executor = Executors.newFixedThreadPool(2);
       try {
-        Future<String> mainId = executor.submit(() -> first.getTable(main).id());
+        Future<String> firstId = executor.submit(() -> first.getTable(branch).id());
         Future<String> branchId = executor.submit(() -> second.getTable(branch).id());
-        String id = mainId.get(20, TimeUnit.SECONDS);
+        String id = firstId.get(20, TimeUnit.SECONDS);
         assertNotNull(id);
         assertEquals(id, branchId.get(20, TimeUnit.SECONDS));
-        assertEquals(id, second.getTable(main).id());
+        assertEquals(id, second.getTable(branch).id());
         assertEquals(id, first.getTable(branch).id());
         verify(fileIO, times(1)).tryToWriteAtomic(eq(uuidPath), anyString());
-        verify(backendLock, times(2)).runWithLock(eq("db"), eq("t"), any());
+        verify(backendLock, times(2)).runWithLock(eq("db"), eq(branch.getObjectName()), any());
         verify(backendLock, times(2)).close();
       } finally {
         executor.shutdownNow();
@@ -328,6 +330,189 @@ public class TestPaimonCatalogWrapper {
   }
 
   @Test
+  void testDropAndRecreateWaitForValidatedCommit() throws Exception {
+    checkConcurrentReplacement(false, false);
+  }
+
+  @Test
+  void testRenameAndRecreateWaitForValidatedCommit() throws Exception {
+    checkConcurrentReplacement(true, false);
+  }
+
+  @Test
+  void testDropWaitsForValidatedBranchCommit() throws Exception {
+    checkConcurrentReplacement(false, true);
+  }
+
+  private void checkConcurrentReplacement(boolean rename, boolean branch) throws Exception {
+    Identifier source = Identifier.create("db", "t");
+    Identifier target = Identifier.create("db", "moved");
+    Identifier written = branch ? new Identifier("db", "t", "b1") : source;
+    try (PaimonCatalogWrapper writer = new PaimonCatalogWrapper("writer", options());
+        PaimonCatalogWrapper ddl = new PaimonCatalogWrapper("ddl", options())) {
+      ddl.createDatabase("db", Map.of());
+      ddl.createTable(source, schema());
+      if (branch) {
+        ddl.createBranch(source, "b1", null);
+      }
+      String original = writer.getTable(written).id();
+      checkMutationWaitsForCommit(
+          writer,
+          written,
+          original,
+          () -> {
+            if (rename) {
+              ddl.renameTable(source, target);
+            } else {
+              ddl.dropTable(source);
+            }
+            ddl.createTable(source, schema());
+          });
+      assertNotEquals(original, writer.getTable(source).id());
+      assertFalse(writer.loadLatestSnapshot(source).isPresent());
+      assertStaleTableId(writer, source, original);
+      if (rename) {
+        assertEquals("original", writer.loadLatestSnapshot(target).orElseThrow().commitUser());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testBranchRecreationRejectsOldWriterEvenWithIdenticalSchema(boolean rename)
+      throws Exception {
+    Identifier main = Identifier.create("db", "t");
+    Identifier branch = new Identifier("db", "t", "b1");
+    try (PaimonCatalogWrapper writer = new PaimonCatalogWrapper("writer", options());
+        PaimonCatalogWrapper ddl = new PaimonCatalogWrapper("ddl", options())) {
+      ddl.createDatabase("db", Map.of());
+      ddl.createTable(main, schema());
+      String mainId = writer.getTable(main).id();
+      ddl.createBranch(main, "b1", null);
+      String oldId = writer.getTable(branch).id();
+      assertNotEquals(mainId, oldId);
+      assertEquals(oldId, ddl.getTable(branch).id());
+      if (rename) {
+        ddl.renameBranch(main, "b1", "b2");
+        assertEquals(oldId, ddl.getTable(new Identifier("db", "t", "b2")).id());
+      } else {
+        ddl.dropBranch(main, "b1");
+      }
+      ddl.createBranch(main, "b1", null);
+      assertStaleTableId(writer, branch, oldId);
+      String newId = ddl.getTable(branch).id();
+      assertNotEquals(oldId, newId);
+      assertStaleTableId(writer, branch, oldId);
+      assertFalse(writer.loadLatestSnapshot(branch).isPresent());
+      assertTrue(writer.commitTable(branch, newId, null, snapshot("new")));
+      assertEquals(mainId, writer.getTable(main).id());
+      assertFalse(writer.loadLatestSnapshot(main).isPresent());
+    }
+  }
+
+  @Test
+  void testCommitRejectsMissingSchemaButAllowsAnExistingOlderSchema() throws Exception {
+    Identifier table = Identifier.create("db", "t");
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("test", options())) {
+      wrapper.createDatabase("db", Map.of());
+      wrapper.createTable(table, schema());
+      String id = wrapper.getTable(table).id();
+      Snapshot missing = mock(Snapshot.class);
+      when(missing.id()).thenReturn(1L);
+      when(missing.schemaId()).thenReturn(1L);
+      when(missing.toJson()).thenThrow(new AssertionError("Missing schema must block publication"));
+      assertFalse(wrapper.commitTable(table, id, null, missing));
+      assertFalse(wrapper.loadLatestSnapshot(table).isPresent());
+      wrapper.alterTable(table, List.of(SchemaChange.addColumn("extra", DataTypes.INT())));
+      assertTrue(wrapper.commitTable(table, id, null, snapshot("old-schema")));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"drop", "rename", "forward-source", "forward-target", "create"})
+  void testBranchMutationWaitsForValidatedCommit(String operation) throws Exception {
+    Identifier main = Identifier.create("db", "t");
+    Identifier branch = new Identifier("db", "t", "b1");
+    try (PaimonCatalogWrapper writer = new PaimonCatalogWrapper("writer", options());
+        PaimonCatalogWrapper ddl = new PaimonCatalogWrapper("ddl", options())) {
+      ddl.createDatabase("db", Map.of());
+      ddl.createTable(main, schema());
+      ddl.createBranch(main, "b1", null);
+      String id = writer.getTable(branch).id();
+      String mainId = writer.getTable(main).id();
+      switch (operation) {
+        case "drop":
+          checkMutationWaitsForCommit(writer, branch, id, () -> ddl.dropBranch(main, "b1"));
+          assertFalse(ddl.listBranches(main).contains("b1"));
+          break;
+        case "rename":
+          checkMutationWaitsForCommit(writer, branch, id, () -> ddl.renameBranch(main, "b1", "b2"));
+          assertEquals(
+              "original",
+              writer
+                  .loadLatestSnapshot(new Identifier("db", "t", "b2"))
+                  .orElseThrow()
+                  .commitUser());
+          break;
+        case "forward-source":
+          checkMutationWaitsForCommit(writer, branch, id, () -> ddl.fastForwardBranch(main, "b1"));
+          assertEquals("original", writer.loadLatestSnapshot(main).orElseThrow().commitUser());
+          break;
+        case "forward-target":
+          assertTrue(writer.commitTable(branch, id, null, snapshot("branch")));
+          checkMutationWaitsForCommit(
+              writer, main, mainId, () -> ddl.fastForwardBranch(main, "b1"));
+          assertEquals("branch", writer.loadLatestSnapshot(main).orElseThrow().commitUser());
+          break;
+        case "create":
+          checkMutationWaitsForCommit(
+              writer, main, mainId, () -> ddl.createBranch(main, "b2", null));
+          assertTrue(ddl.listBranches(main).contains("b2"));
+          break;
+        default:
+          throw new AssertionError(operation);
+      }
+    }
+  }
+
+  private static void checkMutationWaitsForCommit(
+      PaimonCatalogWrapper writer, Identifier written, String original, Runnable mutation)
+      throws Exception {
+    CountDownLatch validated = new CountDownLatch(1);
+    CountDownLatch publish = new CountDownLatch(1);
+    CountDownLatch replacing = new CountDownLatch(1);
+    Snapshot pending = mock(Snapshot.class);
+    when(pending.id())
+        .thenAnswer(
+            call -> {
+              validated.countDown();
+              assertTrue(publish.await(10, TimeUnit.SECONDS));
+              return 1L;
+            });
+    when(pending.toJson()).thenReturn(snapshot("original").toJson());
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<Boolean> commit =
+          executor.submit(() -> writer.commitTable(written, original, null, pending));
+      assertTrue(validated.await(10, TimeUnit.SECONDS));
+      Future<?> replacement =
+          executor.submit(
+              () -> {
+                replacing.countDown();
+                mutation.run();
+              });
+      assertTrue(replacing.await(10, TimeUnit.SECONDS));
+      assertThrows(TimeoutException.class, () -> replacement.get(250, TimeUnit.MILLISECONDS));
+      publish.countDown();
+      assertTrue(commit.get(10, TimeUnit.SECONDS));
+      replacement.get(10, TimeUnit.SECONDS);
+    } finally {
+      publish.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
   void testConcurrentFilesystemCommitsWithoutBackendLock() throws Exception {
     Options options = options();
     Identifier identifier = Identifier.create("db", "t");
@@ -374,6 +559,15 @@ public class TestPaimonCatalogWrapper {
     SnapshotManager snapshots = mock(SnapshotManager.class);
     FileIO fileIO = mock(FileIO.class);
     Identifier identifier = new Identifier("db", "t", branch);
+    org.apache.paimon.fs.Path location = new org.apache.paimon.fs.Path("s3://bucket/t");
+    when(table.location()).thenReturn(location);
+    org.apache.paimon.fs.Path identity =
+        new org.apache.paimon.fs.Path(location, "branch/branch-b1/.rest-uuid");
+    when(fileIO.exists(identity)).thenReturn(true);
+    when(fileIO.readFileUtf8(identity)).thenReturn("table-id");
+    SchemaManager schemas = mock(SchemaManager.class);
+    when(table.schemaManager()).thenReturn(schemas);
+    when(schemas.schemaExists(0L)).thenReturn(true);
     org.apache.paimon.fs.Path snapshotPath =
         new org.apache.paimon.fs.Path("s3://bucket/t/branch/snapshot-1");
     when(catalog.getTable(identifier)).thenReturn(table);
@@ -478,6 +672,9 @@ public class TestPaimonCatalogWrapper {
     when(table.fileIO()).thenReturn(fileIO);
     when(snapshots.snapshotPath(1L)).thenReturn(snapshotPath);
     when(snapshots.tryGetSnapshot(1L)).thenReturn(snapshot("writer"));
+    SchemaManager schemas = mock(SchemaManager.class);
+    when(table.schemaManager()).thenReturn(schemas);
+    when(schemas.schemaExists(0L)).thenReturn(true);
 
     CountDownLatch writerReady = new CountDownLatch(1);
     CountDownLatch rollbackStarted = new CountDownLatch(1);

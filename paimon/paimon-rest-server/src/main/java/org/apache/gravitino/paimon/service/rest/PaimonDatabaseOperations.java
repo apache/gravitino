@@ -124,12 +124,11 @@ public class PaimonDatabaseOperations {
         catalogName(rawPrefix),
         request.getName(),
         "ANY(OWNER, METALAKE, CATALOG, SCHEMA) || ANY_USE_CATALOG && ANY_CREATE_SCHEMA");
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     catalogs.mutateSchema(
         Change.CREATE_SCHEMA,
         catalogName(rawPrefix),
         request.getName(),
-        () -> {
+        wrapper -> {
           wrapper.createDatabase(request.getName(), request.getOptions());
           return null;
         });
@@ -180,7 +179,6 @@ public class PaimonDatabaseOperations {
         catalogName(rawPrefix),
         database,
         "ANY(OWNER, METALAKE, CATALOG) || SCHEMA_OWNER_WITH_USE_CATALOG");
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     AlterDatabaseRequest request = PaimonRESTUtils.fromJson(body, AlterDatabaseRequest.class);
     String databaseName = database;
     PaimonCatalogWrapper.AlterDatabaseResult result =
@@ -188,7 +186,8 @@ public class PaimonDatabaseOperations {
             Change.ALTER_SCHEMA,
             catalogName(rawPrefix),
             databaseName,
-            () -> wrapper.alterDatabase(databaseName, request.getRemovals(), request.getUpdates()));
+            wrapper ->
+                wrapper.alterDatabase(databaseName, request.getRemovals(), request.getUpdates()));
     return PaimonRESTUtils.ok(
         new AlterDatabaseResponse(result.removed(), result.updated(), result.missing()));
   }
@@ -226,16 +225,12 @@ public class PaimonDatabaseOperations {
         catalogName(rawPrefix),
         database,
         AuthorizationExpressionConstants.CREATE_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     Identifier target = identifier;
     catalogs.mutateTable(
         Change.CREATE_TABLE,
         catalogName(rawPrefix),
         target,
-        () -> {
-          wrapper.registerTable(target, request.getPath());
-          return null;
-        });
+        wrapper -> wrapper.registerTable(target, request.getPath()));
     return Response.ok().build();
   }
 
@@ -258,13 +253,12 @@ public class PaimonDatabaseOperations {
         catalogName(rawPrefix),
         database,
         "ANY(OWNER, METALAKE, CATALOG) || SCHEMA_OWNER_WITH_USE_CATALOG");
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     String databaseName = database;
     catalogs.mutateSchema(
         Change.DROP_SCHEMA,
         catalogName(rawPrefix),
         databaseName,
-        () -> {
+        wrapper -> {
           wrapper.dropDatabase(databaseName);
           return null;
         });

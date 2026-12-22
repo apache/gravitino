@@ -23,6 +23,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import javax.annotation.Nullable;
+import org.apache.gravitino.meta.CatalogEntity;
 
 /** Resolves backend configuration for a REST-visible catalog name. */
 public interface PaimonConfigProvider extends Closeable {
@@ -42,6 +44,14 @@ public interface PaimonConfigProvider extends Closeable {
    * @return the configuration, or empty when the catalog is unknown to this provider
    */
   Optional<CatalogConfig> getCatalogConfig(String catalogName);
+
+  /**
+   * Checks whether a cached catalog can still be used without resolving storage credentials again.
+   * Static catalogs remain available for the lifetime of the service.
+   *
+   * @param catalogName the REST-visible catalog name
+   */
+  default void checkCatalogInUse(String catalogName) {}
 
   /**
    * Returns the names of all catalogs known to this provider.
@@ -64,10 +74,11 @@ public interface PaimonConfigProvider extends Closeable {
    */
   default void addInvalidationListener(Consumer<String> listener) {}
 
-  /** Backend options for a statically configured catalog. */
+  /** Backend options and the registration from which an auxiliary catalog was resolved. */
   final class CatalogConfig {
     private final Map<String, String> properties;
     private final long expiresAtMillis;
+    @Nullable private final CatalogEntity registration;
 
     /**
      * Creates the resolved catalog configuration.
@@ -85,8 +96,24 @@ public interface PaimonConfigProvider extends Closeable {
      * @param expiresAtMillis earliest expiry in epoch milliseconds, or zero for static keys
      */
     public CatalogConfig(Map<String, String> properties, long expiresAtMillis) {
+      this(properties, expiresAtMillis, null);
+    }
+
+    CatalogConfig(
+        Map<String, String> properties,
+        long expiresAtMillis,
+        @Nullable CatalogEntity registration) {
+      this.registration = registration;
       this.properties = Map.copyOf(properties);
       this.expiresAtMillis = expiresAtMillis;
+    }
+
+    /**
+     * @return the registered catalog metadata in auxiliary dynamic mode, otherwise null
+     */
+    @Nullable
+    public CatalogEntity registration() {
+      return registration;
     }
 
     /**

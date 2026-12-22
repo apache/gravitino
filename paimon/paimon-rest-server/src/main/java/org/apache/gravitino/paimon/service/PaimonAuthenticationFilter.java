@@ -109,6 +109,11 @@ public class PaimonAuthenticationFilter extends AuthenticationFilter {
           (principal, token) -> {
             if (StringUtils.isNotBlank(token)) {
               String trimmed = token.trim();
+              if (expectedBearerToken.filter(trimmed::equals).isPresent()) {
+                throw new IllegalArgumentException(
+                    "Duplicate bearer token configured for the shared token and principal "
+                        + principal);
+              }
               String existing = this.tokensByPrincipal.putIfAbsent(trimmed, principal);
               if (existing != null && !existing.equals(principal)) {
                 throw new IllegalArgumentException(

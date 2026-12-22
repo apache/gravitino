@@ -182,8 +182,7 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         database,
         AuthorizationExpressionConstants.CREATE_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
-    catalogs.createTable(catalogName(rawPrefix), identifier, wrapper, request.getSchema());
+    catalogs.createTable(catalogName(rawPrefix), identifier, request.getSchema());
     return Response.ok().build();
   }
 
@@ -264,10 +263,9 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     AlterTableRequest request = PaimonRESTUtils.fromJson(body, AlterTableRequest.class);
     Identifier target = identifier(database, table);
-    catalogs.alterTable(catalogName(rawPrefix), target, wrapper, request.getChanges());
+    catalogs.alterTable(catalogName(rawPrefix), target, request.getChanges());
     return Response.ok().build();
   }
 
@@ -293,16 +291,9 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.DROP_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     Identifier target = identifier(database, table);
     catalogs.mutateTable(
-        Change.DROP_TABLE,
-        catalogName(rawPrefix),
-        target,
-        () -> {
-          wrapper.dropTable(target);
-          return null;
-        });
+        Change.DROP_TABLE, catalogName(rawPrefix), target, wrapper -> wrapper.dropTable(target));
     return Response.ok().build();
   }
 
@@ -331,14 +322,18 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     CommitTableRequest request = PaimonRESTUtils.fromJson(body, CommitTableRequest.class);
+    Identifier target = identifier(database, table);
     boolean success =
-        wrapper.commitTable(
-            identifier(database, table),
-            request.getTableId(),
-            request.getBaseSnapshotUuid(),
-            request.getSnapshot());
+        catalogs.writeVersion(
+            catalogName(rawPrefix),
+            target,
+            wrapper ->
+                wrapper.commitTable(
+                    target,
+                    request.getTableId(),
+                    request.getBaseSnapshotUuid(),
+                    request.getSnapshot()));
     return PaimonRESTUtils.ok(new CommitTableResponse(success));
   }
 
@@ -503,9 +498,15 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     CreateBranchRequest request = PaimonRESTUtils.fromJson(body, CreateBranchRequest.class);
-    wrapper.createBranch(identifier(database, table), request.branch(), request.fromTag());
+    Identifier target = identifier(database, table);
+    catalogs.writeVersion(
+        catalogName(rawPrefix),
+        target,
+        wrapper -> {
+          wrapper.createBranch(target, request.branch(), request.fromTag());
+          return null;
+        });
     return Response.ok().build();
   }
 
@@ -534,8 +535,15 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
-    wrapper.dropBranch(identifier(database, table), branch);
+    Identifier target = identifier(database, table);
+    String version = branch;
+    catalogs.writeVersion(
+        catalogName(rawPrefix),
+        target,
+        wrapper -> {
+          wrapper.dropBranch(target, version);
+          return null;
+        });
     return Response.ok().build();
   }
 
@@ -566,14 +574,21 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     // Paimon 1.x clients use toBranch. Paimon 2.1 no longer ships the request DTO.
     JsonNode request = PaimonRESTUtils.fromJson(body, JsonNode.class);
     String toBranch = request.path("toBranch").textValue();
     if (toBranch == null || toBranch.isEmpty()) {
       throw new BadRequestException("Missing branch rename destination.");
     }
-    wrapper.renameBranch(identifier(database, table), branch, toBranch);
+    Identifier target = identifier(database, table);
+    String version = branch;
+    catalogs.writeVersion(
+        catalogName(rawPrefix),
+        target,
+        wrapper -> {
+          wrapper.renameBranch(target, version, toBranch);
+          return null;
+        });
     return Response.ok().build();
   }
 
@@ -602,17 +617,7 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
-    Identifier target = identifier(database, table);
-    String targetBranch = branch;
-    catalogs.mutateTable(
-        Change.ALTER_TABLE,
-        catalogName(rawPrefix),
-        target,
-        () -> {
-          wrapper.fastForwardBranch(target, targetBranch);
-          return null;
-        });
+    catalogs.fastForwardBranch(catalogName(rawPrefix), identifier(database, table), branch);
     return Response.ok().build();
   }
 
@@ -723,13 +728,16 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     CreateTagRequest request = PaimonRESTUtils.fromJson(body, CreateTagRequest.class);
-    wrapper.createTag(
-        identifier(database, table),
-        request.tagName(),
-        request.snapshotId(),
-        request.timeRetained());
+    Identifier target = identifier(database, table);
+    catalogs.writeVersion(
+        catalogName(rawPrefix),
+        target,
+        wrapper -> {
+          wrapper.createTag(
+              target, request.tagName(), request.snapshotId(), request.timeRetained());
+          return null;
+        });
     return Response.ok().build();
   }
 
@@ -758,8 +766,15 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
-    wrapper.deleteTag(identifier(database, table), tag);
+    Identifier target = identifier(database, table);
+    String version = tag;
+    catalogs.writeVersion(
+        catalogName(rawPrefix),
+        target,
+        wrapper -> {
+          wrapper.deleteTag(target, version);
+          return null;
+        });
     return Response.ok().build();
   }
 
@@ -791,7 +806,6 @@ public class PaimonTableOperations {
         catalogName(rawPrefix),
         identifier(database, table),
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     RollbackTableRequest request = PaimonRESTUtils.fromJson(body, RollbackTableRequest.class);
     Identifier identifier = identifier(database, table);
     Instant instant = request.getInstant();
@@ -799,7 +813,7 @@ public class PaimonTableOperations {
         Change.ALTER_TABLE,
         catalogName(rawPrefix),
         identifier,
-        () -> {
+        wrapper -> {
           if (instant instanceof Instant.SnapshotInstant) {
             wrapper.rollbackTable(
                 identifier,
@@ -813,7 +827,6 @@ public class PaimonTableOperations {
                 "Unsupported rollback instant type: "
                     + (instant == null ? "null" : instant.getClass().getSimpleName()));
           }
-          return null;
         });
     return Response.ok().build();
   }

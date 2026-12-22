@@ -27,11 +27,13 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.GravitinoEnv;
@@ -53,15 +55,18 @@ import org.apache.gravitino.credential.OSSTokenCredential;
 import org.apache.gravitino.credential.PathBasedCredentialContext;
 import org.apache.gravitino.credential.S3TokenCredential;
 import org.apache.gravitino.credential.SupportsCredentials;
+import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.RESTException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.paimon.common.PaimonCatalogOptions;
 import org.apache.gravitino.secret.SupportsSecrets;
 import org.apache.gravitino.utils.MapUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.apache.paimon.rest.exceptions.NoSuchResourceException;
 import org.apache.paimon.rest.exceptions.NotAuthorizedException;
 import org.apache.paimon.rest.exceptions.NotImplementedException;
 import org.apache.paimon.rest.exceptions.ServiceUnavailableException;
@@ -115,12 +120,36 @@ public class DynamicPaimonConfigProvider implements PaimonConfigProvider {
 
   @Override
   public Optional<CatalogConfig> getCatalogConfig(String name) {
+    return withEnabledCatalog(name, this::resolve);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public void checkCatalogInUse(String name) {
+    withEnabledCatalog(name, catalog -> true)
+        .orElseThrow(() -> new NoSuchResourceException("catalog", name, "Catalog does not exist."));
+  }
+
+  private <T> Optional<T> withEnabledCatalog(String name, Function<Catalog, T> action) {
+    Function<Catalog, Optional<T>> checked =
+        catalog -> {
+          if (!"lakehouse-paimon".equals(catalog.provider())) {
+            return Optional.empty();
+          }
+          if (catalog instanceof BaseCatalog) {
+            ((BaseCatalog<?>) catalog).checkMetalakeAndCatalogInUse();
+          } else if (!Boolean.parseBoolean(
+              catalog.properties().getOrDefault(Catalog.PROPERTY_IN_USE, "true"))) {
+            throw new CatalogNotInUseException("The catalog %s is not in use", name);
+          }
+          return Optional.of(action.apply(catalog));
+        };
     try {
       if (auxiliary) {
         return catalogManager.doWithCatalog(
-            NameIdentifierUtil.ofCatalog(metalake, name), this::resolve);
+            NameIdentifierUtil.ofCatalog(metalake, name), checked::apply);
       }
-      return resolve(getClient().loadCatalog(name));
+      return checked.apply(getClient().loadCatalog(name));
     } catch (NoSuchCatalogException e) {
       return Optional.empty();
     } catch (org.apache.gravitino.exceptions.ForbiddenException e) {
@@ -144,10 +173,7 @@ public class DynamicPaimonConfigProvider implements PaimonConfigProvider {
     }
   }
 
-  private Optional<CatalogConfig> resolve(Catalog catalog) {
-    if (!"lakehouse-paimon".equals(catalog.provider())) {
-      return Optional.empty();
-    }
+  private CatalogConfig resolve(Catalog catalog) {
     Map<String, String> raw;
     Credential[] credentials;
     if (catalog instanceof BaseCatalog) {
@@ -208,6 +234,7 @@ public class DynamicPaimonConfigProvider implements PaimonConfigProvider {
           }
         });
     long expiry = 0;
+    boolean hasStorageSession = false;
     if (credentials != null) {
       List<Credential> ordered =
           Arrays.stream(credentials)
@@ -215,6 +242,9 @@ public class DynamicPaimonConfigProvider implements PaimonConfigProvider {
               .sorted(Comparator.comparingLong(Credential::expireTimeInMs))
               .collect(Collectors.toList());
       for (Credential credential : ordered) {
+        if (credential instanceof S3TokenCredential || credential instanceof OSSTokenCredential) {
+          hasStorageSession = true;
+        }
         options.putAll(
             PaimonCatalogOptions.fromProperties(
                     PaimonCatalogPropertiesConverter.toInnerProperties(
@@ -228,11 +258,33 @@ public class DynamicPaimonConfigProvider implements PaimonConfigProvider {
         }
       }
     }
+    if (hasStorageSession) {
+      // Neither service defaults nor catalog overrides may bypass scoped STS credentials.
+      options.keySet().removeIf(DynamicPaimonConfigProvider::isClientStorageCredential);
+    }
     if (options.values().stream().anyMatch(HiddenPropertyMaskUtils::isMaskedPlaceholder)) {
       throw new ServiceUnavailableException(
           "Paimon catalog contains an unresolved or inaccessible secret.");
     }
-    return Optional.of(new CatalogConfig(options, expiry));
+    CatalogEntity registration =
+        catalog instanceof BaseCatalog ? ((BaseCatalog<?>) catalog).entity() : null;
+    return new CatalogConfig(options, expiry, registration);
+  }
+
+  private static boolean isClientStorageCredential(String key) {
+    if (!key.startsWith("client.")) {
+      return false;
+    }
+    // Cover native, Hadoop (including per-bucket keys) and Gravitino spellings.
+    String option = key.substring("client.".length()).toLowerCase(Locale.ROOT);
+    String compact = option.replace(".", "").replace("-", "").replace("_", "");
+    return compact.endsWith("accesskey")
+        || compact.endsWith("accesskeyid")
+        || compact.endsWith("accesskeysecret")
+        || compact.endsWith("secretkey")
+        || compact.endsWith("secretaccesskey")
+        || compact.endsWith("sessiontoken")
+        || compact.endsWith("securitytoken");
   }
 
   private Credential[] storageCredentials(
@@ -249,6 +301,13 @@ public class DynamicPaimonConfigProvider implements PaimonConfigProvider {
             && location.getFragment() == null
             && location.normalize().equals(location),
         "STS credentials require an absolute warehouse URI");
+    // Hadoop probes the bare S3 key even when the registered URI ends in a slash.
+    // Normalize only the policy input. Preserve bucket roots and the original FileIO option.
+    if (providers.contains(S3TokenCredential.S3_TOKEN_CREDENTIAL_TYPE)
+        && location.getRawPath().length() > 1
+        && warehouse.endsWith("/")) {
+      warehouse = warehouse.substring(0, warehouse.length() - 1);
+    }
     PathBasedCredentialContext context =
         new PathBasedCredentialContext(
             PrincipalUtils.getCurrentUserName(), Set.of(warehouse), Set.of());

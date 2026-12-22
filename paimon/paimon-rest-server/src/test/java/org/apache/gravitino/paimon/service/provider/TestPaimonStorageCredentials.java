@@ -55,6 +55,7 @@ import org.apache.gravitino.paimon.service.provider.PaimonConfigProvider.Catalog
 import org.apache.gravitino.utils.ThrowableFunction;
 import org.apache.paimon.rest.exceptions.ServiceUnavailableException;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
@@ -69,9 +70,9 @@ import software.amazon.awssdk.services.sts.model.Credentials;
 /** Exercises built-in S3/OSS providers in both modes, replacing only cloud SDK calls. */
 public class TestPaimonStorageCredentials {
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void testS3GeneratorUsesWarehouseWritePolicyAndNeverReturnsSourceKeys(boolean auxiliary)
-      throws Exception {
+  @CsvSource({"false,warehouse", "true,warehouse", "false,warehouse/", "true,warehouse/"})
+  void testS3GeneratorUsesWarehouseWritePolicyAndNeverReturnsSourceKeys(
+      boolean auxiliary, String key) throws Exception {
     StsClient sts = mock(StsClient.class);
     StsClientBuilder builder = mock(StsClientBuilder.class, Answers.RETURNS_SELF);
     when(builder.build()).thenReturn(sts);
@@ -93,7 +94,7 @@ public class TestPaimonStorageCredentials {
                 "catalog-backend",
                 "filesystem",
                 "warehouse",
-                "s3://bucket/warehouse",
+                "s3://bucket/" + key,
                 "credential-providers",
                 "s3-token,s3-secret-key",
                 "s3-access-key-id",
@@ -108,9 +109,26 @@ public class TestPaimonStorageCredentials {
                 "7200",
                 "gravitino.bypass.data-token.enabled",
                 "true"));
+    properties.put("gravitino.bypass.client.fs.s3a.access.key", "catalog-id");
+    properties.put("client.s3.secret-key", "catalog-secret");
+    properties.put("client.s3.path.style.access", "true");
     try (MockedStatic<StsClient> clients = mockStatic(StsClient.class)) {
       clients.when(StsClient::builder).thenReturn(builder);
-      CatalogConfig config = resolve(properties, auxiliary);
+      CatalogConfig config =
+          resolve(
+              properties,
+              auxiliary,
+              Map.of(
+                  "client.s3-access-key-id", "service-id",
+                  "client.fs.s3a.secret.key", "service-secret",
+                  "client.s3.endpoint", "endpoint"));
+      assertEquals("endpoint", config.properties().get("client.s3.endpoint"));
+      assertEquals("true", config.properties().get("client.s3.path.style.access"));
+      assertFalse(config.properties().containsValue("service-id"));
+      assertFalse(config.properties().containsValue("service-secret"));
+      assertFalse(config.properties().containsValue("catalog-id"));
+      assertFalse(config.properties().containsValue("catalog-secret"));
+      assertEquals("s3://bucket/" + key, config.properties().get("warehouse"));
       assertEquals("session-id", config.properties().get("s3.access-key"));
       assertEquals("session-token", config.properties().get("s3.session-token"));
       assertEquals(expiry, config.expiresAtMillis());
@@ -164,7 +182,14 @@ public class TestPaimonStorageCredentials {
                   "cn-hangzhou",
                   "oss-token-expire-in-secs",
                   "7200"),
-              auxiliary);
+              auxiliary,
+              Map.of(
+                  "client.fs.oss.accessKeyId", "client-id",
+                  "client.oss-secret-access-key", "client-key",
+                  "client.fs.oss.securitytoken", "client-token"));
+      assertFalse(config.properties().containsValue("client-id"));
+      assertFalse(config.properties().containsValue("client-key"));
+      assertFalse(config.properties().containsValue("client-token"));
       assertEquals("session-id", config.properties().get("fs.oss.accessKeyId"));
       assertEquals("session-token", config.properties().get("fs.oss.securityToken"));
       assertEquals(expiry, config.expiresAtMillis());
@@ -246,6 +271,12 @@ public class TestPaimonStorageCredentials {
 
   private CatalogConfig resolve(Map<String, String> properties, boolean auxiliary)
       throws Exception {
+    return resolve(properties, auxiliary, Map.of());
+  }
+
+  private CatalogConfig resolve(
+      Map<String, String> properties, boolean auxiliary, Map<String, String> defaults)
+      throws Exception {
     if (!auxiliary) {
       GravitinoClient client = mock(GravitinoClient.class);
       Catalog catalog = mock(Catalog.class);
@@ -257,7 +288,9 @@ public class TestPaimonStorageCredentials {
       when(catalog.supportsCredentials()).thenReturn(credentials);
       when(credentials.getCredentials()).thenReturn(new Credential[0]);
       try (DynamicPaimonConfigProvider provider = new DynamicPaimonConfigProvider(client)) {
-        provider.initialize(Map.of("gravitino-uri", "http://localhost:1"));
+        Map<String, String> service = new HashMap<>(defaults);
+        service.put("gravitino-uri", "http://localhost:1");
+        provider.initialize(service);
         return provider.getCatalogConfig("sales").orElseThrow();
       }
     }
@@ -284,7 +317,7 @@ public class TestPaimonStorageCredentials {
       environments.when(GravitinoEnv::getInstance).thenReturn(env);
       when(catalog.catalogCredentialManager()).thenReturn(manager);
       try (DynamicPaimonConfigProvider provider = new DynamicPaimonConfigProvider(true)) {
-        provider.initialize(Map.of());
+        provider.initialize(defaults);
         return provider.getCatalogConfig("sales").orElseThrow();
       }
     }

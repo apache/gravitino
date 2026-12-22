@@ -26,8 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -52,6 +54,7 @@ import org.apache.gravitino.credential.CredentialOperationDispatcher;
 import org.apache.gravitino.credential.DlfSecretKeyCredential;
 import org.apache.gravitino.credential.S3TokenCredential;
 import org.apache.gravitino.credential.SupportsCredentials;
+import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.RESTException;
 import org.apache.gravitino.paimon.service.provider.PaimonConfigProvider.CatalogConfig;
@@ -173,6 +176,23 @@ public class TestDynamicPaimonConfigProvider {
   }
 
   @Test
+  void testDisabledStandaloneCatalogDoesNotResolveSecretsOrCredentials() throws Exception {
+    GravitinoClient client = mock(GravitinoClient.class);
+    Catalog catalog = mock(Catalog.class);
+    when(client.loadCatalog("sales")).thenReturn(catalog);
+    when(catalog.provider()).thenReturn("lakehouse-paimon");
+    when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "false"));
+    try (DynamicPaimonConfigProvider provider = new DynamicPaimonConfigProvider(client)) {
+      provider.initialize(
+          Map.of("gravitino-uri", "http://localhost:1", "gravitino-metalake", "ml"));
+      assertThrows(CatalogNotInUseException.class, () -> provider.getCatalogConfig("sales"));
+      assertThrows(CatalogNotInUseException.class, () -> provider.checkCatalogInUse("sales"));
+      verify(catalog, never()).supportsSecrets();
+      verify(catalog, never()).supportsCredentials();
+    }
+  }
+
+  @Test
   void testAuxiliaryLookupUsesLeaseAndRemovesListenerOnClose() throws Exception {
     GravitinoEnv env = mock(GravitinoEnv.class);
     CatalogManager manager = mock(CatalogManager.class);
@@ -206,6 +226,12 @@ public class TestDynamicPaimonConfigProvider {
       assertEquals(
           "filesystem",
           provider.getCatalogConfig("sales").orElseThrow().properties().get("metastore"));
+      doThrow(new CatalogNotInUseException("disabled"))
+          .when(catalog)
+          .checkMetalakeAndCatalogInUse();
+      assertThrows(CatalogNotInUseException.class, () -> provider.getCatalogConfig("sales"));
+      assertThrows(CatalogNotInUseException.class, () -> provider.checkCatalogInUse("sales"));
+      verify(credentials).getCredentials(any(), any());
       Consumer<String> invalidate = mock(Consumer.class);
       provider.addInvalidationListener(invalidate);
       listener.get().accept(NameIdentifier.of("other", "sales"));

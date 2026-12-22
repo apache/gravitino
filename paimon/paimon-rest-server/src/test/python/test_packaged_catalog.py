@@ -38,6 +38,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -240,6 +241,9 @@ class PackagedCatalogTests(unittest.TestCase):
                 "gravitino.paimon-rest.catalog-config-provider=dynamic-config-provider",
                 "gravitino.paimon-rest.gravitino-metalake=ml",
                 "gravitino.paimon-rest.token.admin=admin-token",
+                "gravitino.paimon-rest.client.s3.region=us-east-1",
+                "gravitino.paimon-rest.client.s3.access-key=global-id",
+                "gravitino.paimon-rest.client.fs.s3a.secret.key=global-secret",
                 "gravitino.paimon-rest.data-token.enabled=true"]) + "\n")
         cls.launch(cls.home, "gravitino.sh", cls.main + "/api/health/ready")
         cls.api("/api/metalakes", "POST", {"name": "ml", "properties": {}})
@@ -255,6 +259,9 @@ class PackagedCatalogTests(unittest.TestCase):
             f"gravitino.paimon-rest.gravitino-uri={cls.main}",
             "gravitino.paimon-rest.gravitino-metalake=ml",
             "gravitino.paimon-rest.gravitino-simple.user-name=admin",
+            "gravitino.paimon-rest.client.s3.region=us-east-1",
+            "gravitino.paimon-rest.client.s3.access-key=global-id",
+            "gravitino.paimon-rest.client.fs.s3a.secret.key=global-secret",
             "gravitino.paimon-rest.data-token.enabled=true",
             "gravitino.paimon-rest.token=admin-token"]) + "\n")
         cls.launch(standalone, "gravitino-paimon-rest-server.sh", cls.remote + "health/ready")
@@ -303,6 +310,22 @@ class PackagedCatalogTests(unittest.TestCase):
     def rest_call(self, path, method="GET", data=None, base=None):
         return request(base or self.rest, "v1/" + path, method, data, "admin-token")
 
+    def rest_success(self, path, method="GET", data=None, base=None):
+        status, body = self.rest_call(path, method, data, base)
+        self.assertEqual(200, status, (path, body))
+        return json.loads(body) if body.strip() else {}
+
+    def pending_commit(self, path):
+        loaded = self.rest_success(path)
+        # These tests exercise metadata publication without reading data files.
+        snapshot = {"version": 3, "uuid": str(uuid.uuid4()), "id": 1,
+                    "schemaId": loaded["schemaId"], "baseManifestList": "base",
+                    "baseManifestListSize": 0, "deltaManifestList": "delta",
+                    "deltaManifestListSize": 0, "commitUser": "fixture", "commitIdentifier": 0,
+                    "commitKind": "APPEND", "timeMillis": 0, "totalRecordCount": 0,
+                    "deltaRecordCount": 0, "properties": {}}
+        return {"tableId": loaded["id"], "snapshot": snapshot, "statistics": []}
+
     def create_table(self, database, table):
         self.api("/api/metalakes/ml/catalogs/default_catalog/schemas/" + database + "/tables",
                  "POST", {"name": table, "columns": [{"name": "id", "type": "integer",
@@ -314,9 +337,9 @@ class PackagedCatalogTests(unittest.TestCase):
             "destination": {"database": target_db, "object": target}})
 
     def test_01_register_sts_catalogs_via_main_api(self):
-        for scheme in ("s3", "oss"):
+        for scheme, suffix in (("s3", ""), ("s3", "/"), ("oss", "")):
             properties = {"catalog-backend": "filesystem",
-                          "warehouse": scheme + "://bucket/warehouse",
+                          "warehouse": scheme + "://bucket/warehouse" + suffix,
                           "credential-providers": scheme + "-token"}
             if scheme == "s3":
                 properties.update({"s3-access-key-id": "source-id",
@@ -327,20 +350,39 @@ class PackagedCatalogTests(unittest.TestCase):
                     "s3-endpoint": f"http://127.0.0.1:{self.sts.server_port}",
                     "gravitino.bypass.s3.path.style.access": "true"})
             self.api("/api/metalakes/ml/catalogs", "POST", {
-                "name": "sts_" + scheme, "type": "RELATIONAL",
+                "name": "sts_" + scheme + ("_slash" if suffix else ""), "type": "RELATIONAL",
                 "provider": "lakehouse-paimon", "properties": properties})
         for base in (self.rest, self.remote):
-            status, body = self.rest_call("config?warehouse=sts_s3", base=base)
-            self.assertEqual(200, status, body)
-            status, body = self.rest_call("sts_s3/databases/db/tables/t/token", base=base)
+            # A catalog without STS still honors explicit client defaults.
+            status, body = self.rest_call("config?warehouse=default_catalog", base=base)
             self.assertEqual(200, status, (base, body))
-            self.assertIn("session-token", body)
-            self.assertIn("session-key", body)
-            self.assertNotIn("source-key", body)
-        self.assertGreaterEqual(self.root_probes, 2)
+            defaults = json.loads(body)["defaults"]
+            self.assertEqual("global-id", defaults["s3.access-key"])
+            self.assertEqual("global-secret", defaults["s3.secret-key"])
+            for name in ("sts_s3", "sts_s3_slash"):
+                before = self.root_probes
+                status, body = self.rest_call("config?warehouse=" + name, base=base)
+                self.assertEqual(200, status, (base, name, body))
+                defaults = json.loads(body)["defaults"]
+                self.assertEqual("us-east-1", defaults["s3.region"])
+                self.assertEqual("true", defaults["data-token.enabled"])
+                for key in ("s3.access-key", "s3.secret-key", "s3.session-token"):
+                    self.assertNotIn(key, defaults)
+                self.assertNotIn("source-key", body)
+                self.assertNotIn("global-id", body)
+                self.assertNotIn("global-secret", body)
+                status, body = self.rest_call(name + "/databases/db/tables/t/token", base=base)
+                self.assertEqual(200, status, (base, name, body))
+                self.assertIn("session-token", body)
+                self.assertIn("session-key", body)
+                self.assertNotIn("global-secret", body)
+                self.assertNotIn("source-key", body)
+                self.assertGreater(self.root_probes, before, (base, name))
         self.assertTrue(all(token in self.policies_by_token for token in self.storage_tokens))
-        self.assertEqual(2, len(self.policies))
+        self.assertEqual(4, len(self.policies))
         for policy in self.policies:
+            self.assertTrue(policy_allows(policy, "s3:ListBucket", "arn:aws:s3:::bucket",
+                                          {"s3:prefix": "warehouse"}))
             policy_json = json.dumps(policy)
             self.assertIn("bucket/warehouse/*", policy_json)
             self.assertIn("s3:PutObject", policy_json)
@@ -507,6 +549,123 @@ class PackagedCatalogTests(unittest.TestCase):
             "updates": [{"@type": "updateComment", "newComment": "reload"}]})
         self.assertEqual(["keep"], self.api(tags + "new_id/tags")["names"])
 
+    def test_02_disabled_catalog_blocks_cached_and_cold_access(self):
+        catalog = "/api/metalakes/ml/catalogs/stopped"
+        warehouse = self.home / "stopped"
+        self.api("/api/metalakes/ml/catalogs", "POST", {
+            "name": "stopped", "type": "RELATIONAL", "provider": "lakehouse-paimon",
+            "properties": {"catalog-backend": "filesystem", "warehouse": warehouse.as_uri()}})
+        self.api(catalog + "/schemas", "POST", {"name": "db", "properties": {}})
+        self.api(catalog + "/schemas/db/tables", "POST", {
+            "name": "t", "columns": [{"name": "id", "type": "integer", "nullable": True}],
+            "properties": {}})
+        table = "stopped/databases/db/tables/t"
+        original = self.rest_success(table)["id"]
+        self.assertEqual(original, self.rest_success(table, base=self.remote)["id"])
+        self.api(catalog, "PATCH", {"inUse": False})
+        for base in (self.rest, self.remote):
+            for path, method, data in ((table, "GET", None),
+                                       (table + "/branches", "POST", {"branch": "blocked"}),
+                                       (table + "/token", "GET", None),
+                                       (table, "DELETE", None)):
+                status, body = self.rest_call(path, method, data, base)
+                self.assertEqual(409, status, (base, path, body))
+        self.assertTrue((warehouse / "db.db/t").is_dir())
+        self.api(catalog, "PATCH", {"inUse": True})
+        for base in (self.rest, self.remote):
+            self.assertEqual(original, self.rest_success(table, base=base)["id"])
+
+    def test_02_recreated_branch_rejects_pending_commit(self):
+        self.rest_success("default_catalog/databases", "POST", {"name": "recreate", "options": {}})
+        for operation in ("drop", "rename"):
+            with self.subTest(operation=operation):
+                self.create_table("recreate", operation)
+                table = "default_catalog/databases/recreate/tables/" + operation
+                branch = table + "%24branch_dev"
+                self.rest_success(table + "/branches", "POST", {"branch": "dev"})
+                self.rest_success(branch, "POST", {"changes": [
+                    {"action": "addColumn", "fieldNames": ["obsolete"], "dataType": "INT"}]})
+                pending = self.pending_commit(branch)
+                if operation == "drop":
+                    self.rest_success(table + "/branches/dev", "DELETE")
+                else:
+                    self.rest_success(table + "/branches/dev/rename", "POST", {"toBranch": "moved"})
+                self.rest_success(table + "/branches", "POST", {"branch": "dev"})
+                self.assertNotEqual(pending["tableId"], self.rest_success(branch)["id"])
+                status, body = self.rest_call(branch + "/commit", "POST", pending)
+                self.assertEqual(404, status, body)
+                self.assertFalse(self.rest_success(branch + "/snapshots")["snapshots"])
+
+    def test_02_fast_forward_preserves_column_tags(self):
+        status, body = self.rest_call("default_catalog/databases", "POST",
+                                      {"name": "forward", "options": {}})
+        self.assertEqual(200, status, body)
+        self.create_table("forward", "events")
+        table = "default_catalog/databases/forward/tables/events"
+        tags = "/api/metalakes/ml/objects/column/default_catalog.forward.events."
+        self.api("/api/metalakes/ml/tags", "POST", {"name": "lineage", "properties": {}})
+        self.api(tags + "id/tags", "POST", {"tagsToAdd": ["lineage"], "tagsToRemove": []})
+        status, body = self.rest_call(table + "/branches", "POST", {"branch": "staged"})
+        self.assertEqual(200, status, body)
+        branch = table + "%24branch_staged"
+        status, body = self.rest_call(branch, "POST", {
+            "changes": [{"action": "renameColumn", "fieldNames": ["id"], "newName": "event_id"}]})
+        self.assertEqual(200, status, body)
+        self.assertEqual(["lineage"], self.api(tags + "id/tags")["names"])
+        commit = self.rest_success(branch + "/commit", "POST", self.pending_commit(branch))
+        self.assertTrue(commit["success"])
+        # A branch-qualified target must keep the registered main column and its tag intact.
+        status, body = self.rest_call(table + "/branches", "POST", {"branch": "preview"})
+        self.assertEqual(200, status, body)
+        preview = table + "%24branch_preview"
+        status, body = self.rest_call(preview + "/branches/staged/forward", "POST")
+        self.assertEqual(200, status, body)
+        for path, expected in ((preview, "event_id"), (table, "id")):
+            status, body = self.rest_call(path)
+            self.assertEqual(200, status, body)
+            self.assertEqual(expected, json.loads(body)["schema"]["fields"][0]["name"])
+        self.assertEqual(["lineage"], self.api(tags + "id/tags")["names"])
+        status, body = self.rest_call(table + "/branches/staged/forward", "POST")
+        self.assertEqual(200, status, body)
+        self.assertEqual(["lineage"], self.api(tags + "event_id/tags")["names"])
+
+    def test_02_fast_forward_does_not_transfer_tags_to_independent_fields(self):
+        self.rest_success("default_catalog/databases", "POST", {"name": "diverge", "options": {}})
+        self.create_table("diverge", "events")
+        table = "default_catalog/databases/diverge/tables/events"
+        branch = table + "%24branch_dev"
+        self.rest_success(table + "/branches", "POST", {"branch": "dev"})
+        for path, name in ((table, "first"), (branch, "second")):
+            self.rest_success(path, "POST", {"changes": [
+                {"action": "addColumn", "fieldNames": [name], "dataType": "INT"}]})
+        # Both branches allocated the same field ID after forking.
+        self.assertEqual(self.rest_success(table)["schema"]["fields"][1]["id"],
+                         self.rest_success(branch)["schema"]["fields"][1]["id"])
+        tags = "/api/metalakes/ml/objects/column/default_catalog.diverge.events."
+        self.api("/api/metalakes/ml/tags", "POST", {"name": "first_only", "properties": {}})
+        self.api(tags + "first/tags", "POST", {"tagsToAdd": ["first_only"], "tagsToRemove": []})
+        self.assertEqual(["first_only"], self.api(tags + "first/tags")["names"])
+        commit = self.rest_success(branch + "/commit", "POST", self.pending_commit(branch))
+        self.assertTrue(commit["success"])
+        self.rest_success(table + "/branches/dev/forward", "POST")
+        self.assertEqual("second", self.rest_success(table)["schema"]["fields"][1]["name"])
+        self.assertNotIn("first_only", self.api(tags + "second/tags")["names"])
+
+    def test_02_uppercase_main_branch_keeps_main_tags(self):
+        self.rest_success("default_catalog/databases", "POST", {"name": "upper", "options": {}})
+        self.create_table("upper", "events")
+        table = "default_catalog/databases/upper/tables/events"
+        tags = "/api/metalakes/ml/objects/column/default_catalog.upper.events.id/tags"
+        self.api("/api/metalakes/ml/tags", "POST", {"name": "upper_keep", "properties": {}})
+        self.api(tags, "POST", {"tagsToAdd": ["upper_keep"], "tagsToRemove": []})
+        self.rest_success(table + "/branches", "POST", {"branch": "MAIN"})
+        branch = table + "%24branch_MAIN"
+        self.rest_success(branch, "POST", {"changes": [
+            {"action": "renameColumn", "fieldNames": ["id"], "newName": "branch_id"}]})
+        self.assertEqual("branch_id", self.rest_success(branch)["schema"]["fields"][0]["name"])
+        self.assertEqual("id", self.rest_success(table)["schema"]["fields"][0]["name"])
+        self.assertEqual(["upper_keep"], self.api(tags)["names"])
+
     def test_03_validate_columns_before_native_changes(self):
         self.assertEqual(200, self.rest_call("default_catalog/databases", "POST",
                                           {"name": "validation", "options": {}})[0])
@@ -576,6 +735,27 @@ class PackagedCatalogTests(unittest.TestCase):
         self.assertNotEqual(original["id"], json.loads(body)["id"])
         source_table = "/api/metalakes/ml/catalogs/default_catalog/schemas/identity/tables/source"
         self.api(source_table)
+        tables = source_table.rsplit("/", 1)[0]
+        status, body = request(self.main, tables, "POST", {
+            "name": "forged", "columns": [{"name": "id", "type": "integer", "nullable": True}],
+            "properties": {"rest.uuid": "untrusted-id"}})
+        self.assertEqual(400, status, body)
+        self.assertFalse((self.home / "warehouse/identity.db/forged").exists())
+        # The clone was created through REST and has a persisted UUID table option.
+        clone_id = json.loads(self.rest_call(path + "/clone")[1])["id"]
+        self.api(tables + "/clone", "PUT", {"updates": [
+            {"@type": "setProperty", "property": "fixture-key", "value": "ok"}]})
+        self.assertEqual("ok", json.loads(self.rest_call(path + "/clone")[1])[
+            "schema"]["options"]["fixture-key"])
+        for action in ("setProperty", "removeProperty"):
+            update = {"@type": action, "property": "rest.uuid"}
+            if action == "setProperty":
+                update["value"] = original["id"]
+            status, body = request(self.main, tables + "/clone", "PUT", {"updates": [update]})
+            self.assertEqual(400, status, body)
+            self.assertEqual(clone_id, json.loads(self.rest_call(path + "/clone")[1])["id"])
+        self.api(tables + "/clone", "PUT", {"updates": [
+            {"@type": "removeProperty", "property": "fixture-key"}]})
         for key in ("gravitino.identifier", "rest.uuid"):
             schema = copy.deepcopy(original["schema"])
             schema["options"][key] = "untrusted-id"
