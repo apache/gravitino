@@ -26,12 +26,18 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.event.BaseEvent;
+import org.apache.gravitino.listener.api.event.IcebergCancelPlanningEvent;
+import org.apache.gravitino.listener.api.event.IcebergCancelPlanningFailureEvent;
+import org.apache.gravitino.listener.api.event.IcebergCancelPlanningPreEvent;
 import org.apache.gravitino.listener.api.event.IcebergCreateTableEvent;
 import org.apache.gravitino.listener.api.event.IcebergCreateTableFailureEvent;
 import org.apache.gravitino.listener.api.event.IcebergCreateTablePreEvent;
 import org.apache.gravitino.listener.api.event.IcebergDropTableEvent;
 import org.apache.gravitino.listener.api.event.IcebergDropTableFailureEvent;
 import org.apache.gravitino.listener.api.event.IcebergDropTablePreEvent;
+import org.apache.gravitino.listener.api.event.IcebergFetchPlanningResultEvent;
+import org.apache.gravitino.listener.api.event.IcebergFetchPlanningResultFailureEvent;
+import org.apache.gravitino.listener.api.event.IcebergFetchPlanningResultPreEvent;
 import org.apache.gravitino.listener.api.event.IcebergFetchScanTasksEvent;
 import org.apache.gravitino.listener.api.event.IcebergFetchScanTasksFailureEvent;
 import org.apache.gravitino.listener.api.event.IcebergFetchScanTasksPreEvent;
@@ -50,6 +56,9 @@ import org.apache.gravitino.listener.api.event.IcebergPlanTableScanPreEvent;
 import org.apache.gravitino.listener.api.event.IcebergRenameTableEvent;
 import org.apache.gravitino.listener.api.event.IcebergRenameTableFailureEvent;
 import org.apache.gravitino.listener.api.event.IcebergRenameTablePreEvent;
+import org.apache.gravitino.listener.api.event.IcebergReportTableMetricsEvent;
+import org.apache.gravitino.listener.api.event.IcebergReportTableMetricsFailureEvent;
+import org.apache.gravitino.listener.api.event.IcebergReportTableMetricsPreEvent;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.gravitino.listener.api.event.IcebergTableExistsEvent;
 import org.apache.gravitino.listener.api.event.IcebergTableExistsFailureEvent;
@@ -60,11 +69,13 @@ import org.apache.gravitino.listener.api.event.IcebergUpdateTablePreEvent;
 import org.apache.gravitino.utils.RequestContext;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.metrics.MetricsReport;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
 import org.apache.iceberg.rest.requests.FetchScanTasksRequest;
 import org.apache.iceberg.rest.requests.PlanTableScanRequest;
 import org.apache.iceberg.rest.requests.RenameTableRequest;
 import org.apache.iceberg.rest.requests.UpdateTableRequest;
+import org.apache.iceberg.rest.responses.FetchPlanningResultResponse;
 import org.apache.iceberg.rest.responses.FetchScanTasksResponse;
 import org.apache.iceberg.rest.responses.ListTablesResponse;
 import org.apache.iceberg.rest.responses.LoadCredentialsResponse;
@@ -245,6 +256,25 @@ public class IcebergTableEventDispatcher implements IcebergTableOperationDispatc
   }
 
   @Override
+  public void checkTableMetricsReport(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, MetricsReport report) {
+    NameIdentifier gravitinoNameIdentifier =
+        IcebergRESTUtils.getGravitinoNameIdentifier(
+            metalakeName, context.catalogName(), tableIdentifier);
+    eventBus.dispatchEvent(new IcebergReportTableMetricsPreEvent(context, gravitinoNameIdentifier));
+    try {
+      // The delegate checks existence without a table-exists event of its own: the client
+      // reported metrics, it did not ask whether the table exists.
+      icebergTableOperationDispatcher.checkTableMetricsReport(context, tableIdentifier, report);
+    } catch (Exception e) {
+      eventBus.dispatchEvent(
+          new IcebergReportTableMetricsFailureEvent(context, gravitinoNameIdentifier, e));
+      throw e;
+    }
+    eventBus.dispatchEvent(new IcebergReportTableMetricsEvent(context, gravitinoNameIdentifier));
+  }
+
+  @Override
   public void renameTable(IcebergRequestContext context, RenameTableRequest renameTableRequest) {
     TableIdentifier sourceTable = renameTableRequest.source();
     NameIdentifier gravitinoNameIdentifier =
@@ -353,6 +383,44 @@ public class IcebergTableEventDispatcher implements IcebergTableOperationDispatc
     }
     eventBus.dispatchEvent(new IcebergFetchScanTasksEvent(context, gravitinoNameIdentifier));
     return fetchScanTasksResponse;
+  }
+
+  @Override
+  public FetchPlanningResultResponse fetchPlanningResult(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, String planId) {
+    NameIdentifier gravitinoNameIdentifier =
+        IcebergRESTUtils.getGravitinoNameIdentifier(
+            metalakeName, context.catalogName(), tableIdentifier);
+    eventBus.dispatchEvent(
+        new IcebergFetchPlanningResultPreEvent(context, gravitinoNameIdentifier));
+    FetchPlanningResultResponse response;
+    try {
+      response =
+          icebergTableOperationDispatcher.fetchPlanningResult(context, tableIdentifier, planId);
+    } catch (Exception e) {
+      eventBus.dispatchEvent(
+          new IcebergFetchPlanningResultFailureEvent(context, gravitinoNameIdentifier, e));
+      throw e;
+    }
+    eventBus.dispatchEvent(new IcebergFetchPlanningResultEvent(context, gravitinoNameIdentifier));
+    return response;
+  }
+
+  @Override
+  public void cancelPlanning(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, String planId) {
+    NameIdentifier gravitinoNameIdentifier =
+        IcebergRESTUtils.getGravitinoNameIdentifier(
+            metalakeName, context.catalogName(), tableIdentifier);
+    eventBus.dispatchEvent(new IcebergCancelPlanningPreEvent(context, gravitinoNameIdentifier));
+    try {
+      icebergTableOperationDispatcher.cancelPlanning(context, tableIdentifier, planId);
+    } catch (Exception e) {
+      eventBus.dispatchEvent(
+          new IcebergCancelPlanningFailureEvent(context, gravitinoNameIdentifier, e));
+      throw e;
+    }
+    eventBus.dispatchEvent(new IcebergCancelPlanningEvent(context, gravitinoNameIdentifier));
   }
 
   @Override

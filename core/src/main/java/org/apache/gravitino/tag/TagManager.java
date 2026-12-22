@@ -21,12 +21,14 @@ package org.apache.gravitino.tag;
 import static org.apache.gravitino.metalake.MetalakeManager.checkMetalake;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,13 +37,17 @@ import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.EntityStore;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationQuery;
 import org.apache.gravitino.RelationUpdate;
+import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.catalog.CapabilityHelpers;
+import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
@@ -51,8 +57,6 @@ import org.apache.gravitino.exceptions.PolicyAlreadyAssociatedException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.json.PolicyAssociationSelectorSerde;
-import org.apache.gravitino.lock.LockType;
-import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.GenericEntity;
 import org.apache.gravitino.meta.TagEntity;
@@ -63,6 +67,7 @@ import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.apache.gravitino.utils.RenameUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -70,12 +75,9 @@ public class TagManager implements TagDispatcher {
 
   private static final Logger LOG = LoggerFactory.getLogger(TagManager.class);
 
-  private final IdGenerator idGenerator;
-
-  private final EntityStore entityStore;
-
-  private static final Set<MetadataObject.Type> SUPPORTED_METADATA_OBJECT_TYPES_FOR_TAGS =
-      Sets.newHashSet(
+  /** Metadata object types that support tag assignments. */
+  public static final Set<MetadataObject.Type> SUPPORTED_METADATA_OBJECT_TYPES_FOR_TAGS =
+      ImmutableSet.of(
           MetadataObject.Type.CATALOG,
           MetadataObject.Type.SCHEMA,
           MetadataObject.Type.TABLE,
@@ -84,7 +86,13 @@ public class TagManager implements TagDispatcher {
           MetadataObject.Type.TOPIC,
           MetadataObject.Type.COLUMN,
           MetadataObject.Type.MODEL,
-          MetadataObject.Type.FUNCTION);
+          MetadataObject.Type.FUNCTION,
+          MetadataObject.Type.SEMANTIC_MODEL,
+          MetadataObject.Type.ONTOLOGY);
+
+  private final IdGenerator idGenerator;
+
+  private final EntityStore entityStore;
 
   public TagManager(IdGenerator idGenerator, EntityStore entityStore) {
     this.idGenerator = idGenerator;
@@ -97,20 +105,15 @@ public class TagManager implements TagDispatcher {
 
   public Tag[] listTagsInfo(String metalake) {
     checkMetalake(NameIdentifier.of(metalake), entityStore);
-    return TreeLockUtils.doWithTreeLock(
-        NameIdentifier.of(NamespaceUtil.ofTag(metalake).levels()),
-        LockType.READ,
-        () -> {
-          try {
-            return entityStore
-                .list(NamespaceUtil.ofTag(metalake), TagEntity.class, Entity.EntityType.TAG)
-                .stream()
-                .toArray(Tag[]::new);
-          } catch (IOException ioe) {
-            LOG.error("Failed to list tags under metalake {}", metalake, ioe);
-            throw new RuntimeException(ioe);
-          }
-        });
+    try {
+      return entityStore
+          .list(NamespaceUtil.ofTag(metalake), TagEntity.class, Entity.EntityType.TAG)
+          .stream()
+          .toArray(Tag[]::new);
+    } catch (IOException ioe) {
+      LOG.error("Failed to list tags under metalake {}", metalake, ioe);
+      throw new RuntimeException(ioe);
+    }
   }
 
   public Tag createTag(String metalake, String name, String comment, Map<String, String> properties)
@@ -125,112 +128,95 @@ public class TagManager implements TagDispatcher {
       Map<String, String> properties,
       TagValueConstraint valueConstraint)
       throws TagAlreadyExistsException {
+    if (valueConstraint != null) {
+      Arrays.stream(valueConstraint.allowedValues()).forEach(TagValue::validateValue);
+    }
+    NameIdentifierUtil.checkMetadataObjectName(
+        NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG);
     Map<String, String> tagProperties = properties == null ? Collections.emptyMap() : properties;
+    TagAssignmentMode.validateProperties(tagProperties);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
+    TagEntity tagEntity =
+        TagEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(name)
+            .withNamespace(NamespaceUtil.ofTag(metalake))
+            .withComment(comment)
+            .withProperties(tagProperties)
+            .withAllowedValues(allowedValuesForStorage(valueConstraint))
+            .withAuditInfo(
+                AuditInfo.builder()
+                    .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
+                    .withCreateTime(Instant.now())
+                    .build())
+            .build();
 
-    return TreeLockUtils.doWithTreeLock(
-        NameIdentifierUtil.ofTag(metalake, name),
-        LockType.WRITE,
-        () -> {
-          TagEntity tagEntity =
-              TagEntity.builder()
-                  .withId(idGenerator.nextId())
-                  .withName(name)
-                  .withNamespace(NamespaceUtil.ofTag(metalake))
-                  .withComment(comment)
-                  .withProperties(tagProperties)
-                  .withAllowedValues(allowedValuesForStorage(valueConstraint))
-                  .withAuditInfo(
-                      AuditInfo.builder()
-                          .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
-                          .withCreateTime(Instant.now())
-                          .build())
-                  .build();
-
-          try {
-            entityStore.put(tagEntity, false /* overwritten */);
-            return tagEntity;
-          } catch (EntityAlreadyExistsException e) {
-            throw new TagAlreadyExistsException(
-                "Tag with name %s under metalake %s already exists", name, metalake);
-          } catch (IOException ioe) {
-            LOG.error("Failed to create tag {} under metalake {}", name, metalake, ioe);
-            throw new RuntimeException(ioe);
-          }
-        });
+    try {
+      entityStore.put(tagEntity, false /* overwritten */);
+      return tagEntity;
+    } catch (EntityAlreadyExistsException e) {
+      throw new TagAlreadyExistsException(
+          "Tag with name %s under metalake %s already exists", name, metalake);
+    } catch (IOException ioe) {
+      LOG.error("Failed to create tag {} under metalake {}", name, metalake, ioe);
+      throw new RuntimeException(ioe);
+    }
   }
 
   public Tag getTag(String metalake, String name) throws NoSuchTagException {
     checkMetalake(NameIdentifier.of(metalake), entityStore);
-    return TreeLockUtils.doWithTreeLock(
-        NameIdentifierUtil.ofTag(metalake, name),
-        LockType.READ,
-        () -> getTagWithoutLock(metalake, name));
+    return loadTagEntity(metalake, name);
   }
 
   public Tag alterTag(String metalake, String name, TagChange... changes)
       throws NoSuchTagException, IllegalArgumentException {
     checkMetalake(NameIdentifier.of(metalake), entityStore);
-    return TreeLockUtils.doWithTreeLock(
-        NameIdentifierUtil.ofTag(metalake, name),
-        LockType.WRITE,
-        () -> {
-          try {
-            return entityStore.update(
-                NameIdentifierUtil.ofTag(metalake, name),
-                TagEntity.class,
-                Entity.EntityType.TAG,
-                tagEntity -> updateTagEntity(tagEntity, changes));
-          } catch (NoSuchEntityException e) {
-            throw new NoSuchTagException(
-                "Tag with name %s under metalake %s does not exist", name, metalake);
-          } catch (EntityAlreadyExistsException e) {
-            String newName =
-                Arrays.stream(changes)
-                    .filter(c -> c instanceof TagChange.RenameTag)
-                    .map(c -> ((TagChange.RenameTag) c).getNewName())
-                    .findFirst()
-                    .orElse(name);
-            throw new TagAlreadyExistsException(
-                e, "Tag with name %s under metalake %s already exists", newName, metalake);
-          } catch (OptimisticLockException ole) {
-            // The store now rejects a stale alter with this exception instead of an IOException,
-            // and the REST layer maps it to a conflict. Log it here so the operator-facing record
-            // still names the tag and the metalake.
-            LOG.warn(
-                "Failed to alter tag {} under metalake {} because it changed concurrently",
-                name,
-                metalake,
-                ole);
-            throw ole;
-          } catch (IOException ioe) {
-            LOG.error("Failed to alter tag {} under metalake {}", name, metalake, ioe);
-            throw new RuntimeException(ioe);
-          }
-        });
+    try {
+      return entityStore.update(
+          NameIdentifierUtil.ofTag(metalake, name),
+          TagEntity.class,
+          Entity.EntityType.TAG,
+          tagEntity -> updateTagEntity(tagEntity, changes));
+    } catch (NoSuchEntityException e) {
+      throw new NoSuchTagException(
+          "Tag with name %s under metalake %s does not exist", name, metalake);
+    } catch (EntityAlreadyExistsException e) {
+      String newName =
+          RenameUtils.getLastRenameName(
+              name, changes, TagChange.RenameTag.class, TagChange.RenameTag::getNewName);
+      throw new TagAlreadyExistsException(
+          e, "Tag with name %s under metalake %s already exists", newName, metalake);
+    } catch (OptimisticLockException ole) {
+      // The store now rejects a stale alter with this exception instead of an IOException,
+      // and the REST layer maps it to a conflict. Log it here so the operator-facing record
+      // still names the tag and the metalake.
+      LOG.warn(
+          "Failed to alter tag {} under metalake {} because of a concurrent operation",
+          name,
+          metalake,
+          ole);
+      throw ole;
+    } catch (IOException ioe) {
+      LOG.error("Failed to alter tag {} under metalake {}", name, metalake, ioe);
+      throw new RuntimeException(ioe);
+    }
   }
 
   public boolean deleteTag(String metalake, String name) {
     checkMetalake(NameIdentifier.of(metalake), entityStore);
-    return TreeLockUtils.doWithTreeLock(
-        NameIdentifierUtil.ofTag(metalake, name),
-        LockType.WRITE,
-        () -> {
-          try {
-            return entityStore.delete(
-                NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG);
-          } catch (OptimisticLockException ole) {
-            LOG.warn(
-                "Failed to delete tag {} under metalake {} because it changed concurrently",
-                name,
-                metalake,
-                ole);
-            throw ole;
-          } catch (IOException ioe) {
-            LOG.error("Failed to delete tag {} under metalake {}", name, metalake, ioe);
-            throw new RuntimeException(ioe);
-          }
-        });
+    try {
+      return entityStore.delete(NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG);
+    } catch (OptimisticLockException ole) {
+      LOG.warn(
+          "Failed to delete tag {} under metalake {} because of a concurrent operation",
+          name,
+          metalake,
+          ole);
+      throw ole;
+    } catch (IOException ioe) {
+      LOG.error("Failed to delete tag {} under metalake {}", name, metalake, ioe);
+      throw new RuntimeException(ioe);
+    }
   }
 
   public MetadataObject[] listMetadataObjectsForTag(String metalake, String name)
@@ -242,28 +228,20 @@ public class TagManager implements TagDispatcher {
   public RelationalEntity<?>[] listPolicyAssociationsForTag(String metalake, String name) {
     NameIdentifier tagIdentifier = NameIdentifierUtil.ofTag(metalake, name);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
-    return TreeLockUtils.doWithTreeLock(
-        tagIdentifier,
-        LockType.READ,
-        () -> {
-          getTagWithoutLock(metalake, name);
-          try {
-            return entityStore
-                .relationOperations()
-                .batchListEntitiesByRelation(
-                    SupportsRelationOperations.Type.POLICY_TAG_REL,
-                    Collections.singletonList(tagIdentifier),
-                    Entity.EntityType.TAG)
-                .toArray(new RelationalEntity<?>[0]);
-          } catch (IOException e) {
-            LOG.error(
-                "Failed to list policy associations for tag {} under metalake {}",
-                name,
-                metalake,
-                e);
-            throw new RuntimeException(e);
-          }
-        });
+    loadTagEntity(metalake, name);
+    try {
+      return entityStore
+          .relationOperations()
+          .batchListEntitiesByRelation(
+              SupportsRelationOperations.Type.POLICY_TAG_REL,
+              Collections.singletonList(tagIdentifier),
+              Entity.EntityType.TAG)
+          .toArray(new RelationalEntity<?>[0]);
+    } catch (IOException e) {
+      LOG.error(
+          "Failed to list policy associations for tag {} under metalake {}", name, metalake, e);
+      throw new RuntimeException(e);
+    }
   }
 
   @Override
@@ -272,41 +250,32 @@ public class TagManager implements TagDispatcher {
     NameIdentifier tagIdentifier = NameIdentifierUtil.ofTag(metalake, tagName);
     NameIdentifier policyIdentifier = NameIdentifierUtil.ofPolicy(metalake, policyName);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
-    TreeLockUtils.doWithTreeLock(
-        tagIdentifier,
-        LockType.WRITE,
-        () -> {
-          RelationUpdate update =
-              RelationUpdate.of(
-                  SupportsRelationOperations.Type.POLICY_TAG_REL,
-                  tagIdentifier,
-                  Entity.EntityType.TAG,
-                  new RelationEdgeTarget[] {
-                    RelationEdgeTarget.of(
-                        policyIdentifier,
-                        Entity.EntityType.POLICY,
-                        PolicyAssociationSelectorSerde.serialize(selector))
-                  },
-                  new RelationEdgeTarget[0]);
-          try {
-            return entityStore.relationOperations().updateEntityRelations(update);
-          } catch (EntityAlreadyExistsException e) {
-            throw new PolicyAlreadyAssociatedException(
-                e,
-                "Policy %s is already associated with tag %s under metalake %s",
-                policyName,
-                tagName,
-                metalake);
-          } catch (IOException e) {
-            LOG.error(
-                "Failed to add policy {} for tag {} under metalake {}",
-                policyName,
-                tagName,
-                metalake,
-                e);
-            throw new RuntimeException(e);
-          }
-        });
+    RelationUpdate update =
+        RelationUpdate.of(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            tagIdentifier,
+            Entity.EntityType.TAG,
+            new RelationEdgeTarget[] {
+              RelationEdgeTarget.of(
+                  policyIdentifier,
+                  Entity.EntityType.POLICY,
+                  PolicyAssociationSelectorSerde.serialize(selector))
+            },
+            new RelationEdgeTarget[0]);
+    try {
+      entityStore.relationOperations().updateEntityRelations(update);
+    } catch (EntityAlreadyExistsException e) {
+      throw new PolicyAlreadyAssociatedException(
+          e,
+          "Policy %s is already associated with tag %s under metalake %s",
+          policyName,
+          tagName,
+          metalake);
+    } catch (IOException e) {
+      LOG.error(
+          "Failed to add policy {} for tag {} under metalake {}", policyName, tagName, metalake, e);
+      throw new RuntimeException(e);
+    }
   }
 
   @Override
@@ -314,32 +283,26 @@ public class TagManager implements TagDispatcher {
     NameIdentifier tagIdentifier = NameIdentifierUtil.ofTag(metalake, tagName);
     NameIdentifier policyIdentifier = NameIdentifierUtil.ofPolicy(metalake, policyName);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
-    TreeLockUtils.doWithTreeLock(
-        tagIdentifier,
-        LockType.WRITE,
-        () -> {
-          RelationUpdate update =
-              RelationUpdate.of(
-                  SupportsRelationOperations.Type.POLICY_TAG_REL,
-                  tagIdentifier,
-                  Entity.EntityType.TAG,
-                  new RelationEdgeTarget[0],
-                  new RelationEdgeTarget[] {
-                    RelationEdgeTarget.of(policyIdentifier, Entity.EntityType.POLICY, null)
-                  });
-          try {
-            entityStore.relationOperations().updateEntityRelations(update);
-          } catch (IOException e) {
-            LOG.error(
-                "Failed to remove policy {} from tag {} under metalake {}",
-                policyName,
-                tagName,
-                metalake,
-                e);
-            throw new RuntimeException(e);
-          }
-          return null;
-        });
+    RelationUpdate update =
+        RelationUpdate.of(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            tagIdentifier,
+            Entity.EntityType.TAG,
+            new RelationEdgeTarget[0],
+            new RelationEdgeTarget[] {
+              RelationEdgeTarget.of(policyIdentifier, Entity.EntityType.POLICY, null)
+            });
+    try {
+      entityStore.relationOperations().updateEntityRelations(update);
+    } catch (IOException e) {
+      LOG.error(
+          "Failed to remove policy {} from tag {} under metalake {}",
+          policyName,
+          tagName,
+          metalake,
+          e);
+      throw new RuntimeException(e);
+    }
   }
 
   @Override
@@ -347,33 +310,27 @@ public class TagManager implements TagDispatcher {
       String metalake, String name, @Nullable String value) throws NoSuchTagException {
     NameIdentifier tagId = NameIdentifierUtil.ofTag(metalake, name);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
-    return TreeLockUtils.doWithTreeLock(
-        tagId,
-        LockType.READ,
-        () -> {
-          try {
-            if (!entityStore.exists(tagId, Entity.EntityType.TAG)) {
-              throw new NoSuchTagException(
-                  "Tag with name %s under metalake %s does not exist", name, metalake);
-            }
+    try {
+      if (!entityStore.exists(tagId, Entity.EntityType.TAG)) {
+        throw new NoSuchTagException(
+            "Tag with name %s under metalake %s does not exist", name, metalake);
+      }
 
-            List<GenericEntity> entities =
-                entityStore
-                    .relationOperations()
-                    .listEntitiesByRelation(
-                        RelationQuery.of(
-                            SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
-                            tagId,
-                            Entity.EntityType.TAG,
-                            true,
-                            value));
-            return MetadataObjectService.fromGenericEntities(entities)
-                .toArray(new MetadataObject[0]);
-          } catch (IOException e) {
-            LOG.error("Failed to list metadata objects for tag {}", name, e);
-            throw new RuntimeException(e);
-          }
-        });
+      List<GenericEntity> entities =
+          entityStore
+              .relationOperations()
+              .listEntitiesByRelation(
+                  RelationQuery.of(
+                      SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+                      tagId,
+                      Entity.EntityType.TAG,
+                      true,
+                      value));
+      return MetadataObjectService.fromGenericEntities(entities).toArray(new MetadataObject[0]);
+    } catch (IOException e) {
+      LOG.error("Failed to list metadata objects for tag {}", name, e);
+      throw new RuntimeException(e);
+    }
   }
 
   public String[] listTagsForMetadataObject(String metalake, MetadataObject metadataObject)
@@ -385,88 +342,84 @@ public class TagManager implements TagDispatcher {
 
   public Tag[] listTagsInfoForMetadataObject(String metalake, MetadataObject metadataObject)
       throws NoSuchMetadataObjectException {
-    NameIdentifier entityIdent = MetadataObjectUtil.toEntityIdent(metalake, metadataObject);
+    NameIdentifier entityIdent = checkAndNormalizeMetadataObject(metalake, metadataObject);
     Entity.EntityType entityType = MetadataObjectUtil.toEntityType(metadataObject);
 
-    MetadataObjectUtil.checkMetadataObject(metalake, metadataObject);
-
-    return TreeLockUtils.doWithTreeLock(
-        entityIdent,
-        LockType.READ,
-        () -> {
-          try {
-            checkMetalake(NameIdentifier.of(metalake), entityStore);
-            List<TagEntity> tags =
-                entityStore
-                    .relationOperations()
-                    .listEntitiesByRelation(
-                        SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
-                        entityIdent,
-                        entityType);
-            return tags.toArray(new Tag[0]);
-          } catch (NoSuchEntityException e) {
-            throw new NoSuchMetadataObjectException(
-                e, "Failed to list tags for metadata object %s due to not found", metadataObject);
-          } catch (IOException e) {
-            LOG.error("Failed to list tags for metadata object {}", metadataObject, e);
-            throw new RuntimeException(e);
-          }
-        });
+    try {
+      checkMetalake(NameIdentifier.of(metalake), entityStore);
+      List<TagEntity> tags =
+          entityStore
+              .relationOperations()
+              .listEntitiesByRelation(
+                  SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL, entityIdent, entityType);
+      return tags.toArray(new Tag[0]);
+    } catch (NoSuchEntityException e) {
+      throw new NoSuchMetadataObjectException(
+          e, "Failed to list tags for metadata object %s due to not found", metadataObject);
+    } catch (IOException e) {
+      LOG.error("Failed to list tags for metadata object {}", metadataObject, e);
+      throw new RuntimeException(e);
+    }
   }
 
   public Tag getTagForMetadataObject(String metalake, MetadataObject metadataObject, String name)
       throws NoSuchMetadataObjectException {
-    NameIdentifier entityIdent = MetadataObjectUtil.toEntityIdent(metalake, metadataObject);
+    NameIdentifier entityIdent = checkAndNormalizeMetadataObject(metalake, metadataObject);
     Entity.EntityType entityType = MetadataObjectUtil.toEntityType(metadataObject);
     NameIdentifier tagIdent = NameIdentifierUtil.ofTag(metalake, name);
 
-    MetadataObjectUtil.checkMetadataObject(metalake, metadataObject);
-
-    return TreeLockUtils.doWithTreeLock(
-        entityIdent,
-        LockType.READ,
-        () -> {
-          try {
-            checkMetalake(NameIdentifier.of(metalake), entityStore);
-            return entityStore
-                .relationOperations()
-                .<TagEntity>getEntityByRelation(
-                    SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
-                    entityIdent,
-                    entityType,
-                    tagIdent);
-          } catch (NoSuchEntityException e) {
-            // The store reports a missing tag and a missing metadata object with the same
-            // exception type, so the message is the only thing that tells them apart.
-            if (isMissingEntity(e, Entity.EntityType.TAG, name)) {
-              throw new NoSuchTagException(
-                  e, "Tag %s does not exist for metadata object %s", name, metadataObject);
-            } else {
-              throw new NoSuchMetadataObjectException(
-                  e, "Failed to get tag for metadata object %s due to not found", metadataObject);
-            }
-          } catch (IOException e) {
-            LOG.error("Failed to get tag for metadata object {}", metadataObject, e);
-            throw new RuntimeException(e);
-          }
-        });
+    try {
+      checkMetalake(NameIdentifier.of(metalake), entityStore);
+      return entityStore
+          .relationOperations()
+          .<TagEntity>getEntityByRelation(
+              SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+              entityIdent,
+              entityType,
+              tagIdent);
+    } catch (NoSuchEntityException e) {
+      // The store reports a missing tag and a missing metadata object with the same
+      // exception type, so the message is the only thing that tells them apart.
+      if (isMissingEntity(e, Entity.EntityType.TAG, name)) {
+        throw new NoSuchTagException(
+            e, "Tag %s does not exist for metadata object %s", name, metadataObject);
+      } else {
+        throw new NoSuchMetadataObjectException(
+            e, "Failed to get tag for metadata object %s due to not found", metadataObject);
+      }
+    } catch (IOException e) {
+      LOG.error("Failed to get tag for metadata object {}", metadataObject, e);
+      throw new RuntimeException(e);
+    }
   }
 
   public String[] associateTagsForMetadataObject(
       String metalake, MetadataObject metadataObject, String[] tagsToAdd, String[] tagsToRemove)
       throws NoSuchMetadataObjectException, TagAlreadyAssociatedException {
     return associateTagValuesForMetadataObject(
-        metalake,
-        metadataObject,
-        toNoValue(tagsToAdd),
-        toNoValue(tagsToRemove),
-        TagAssociationMode.TAG_NAMES);
+            metalake,
+            metadataObject,
+            toNoValue(tagsToAdd),
+            toNoValue(tagsToRemove),
+            TagAssociationMode.TAG_NAMES)
+        .tagNames();
   }
 
   @Override
   public String[] associateTagValuesForMetadataObject(
       String metalake, MetadataObject metadataObject, TagValue[] tagsToAdd, TagValue[] tagsToRemove)
       throws NoSuchMetadataObjectException, TagAlreadyAssociatedException {
+    return associateTagValuesForMetadataObject(
+            metalake, metadataObject, tagsToAdd, tagsToRemove, TagAssociationMode.TAG_VALUES)
+        .tagNames();
+  }
+
+  @Override
+  public TagAssociationResult associateTagValuesWithResult(
+      String metalake,
+      MetadataObject metadataObject,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove) {
     return associateTagValuesForMetadataObject(
         metalake, metadataObject, tagsToAdd, tagsToRemove, TagAssociationMode.TAG_VALUES);
   }
@@ -476,7 +429,7 @@ public class TagManager implements TagDispatcher {
     TAG_VALUES
   }
 
-  private String[] associateTagValuesForMetadataObject(
+  private TagAssociationResult associateTagValuesForMetadataObject(
       String metalake,
       MetadataObject metadataObject,
       TagValue[] tagsToAdd,
@@ -490,10 +443,8 @@ public class TagManager implements TagDispatcher {
     validateTagValuesToAdd(tagsToAdd);
     validateTagValuesToRemove(tagsToRemove);
 
-    NameIdentifier entityIdent = MetadataObjectUtil.toEntityIdent(metalake, metadataObject);
+    NameIdentifier entityIdent = checkAndNormalizeMetadataObject(metalake, metadataObject);
     Entity.EntityType entityType = MetadataObjectUtil.toEntityType(metadataObject);
-
-    MetadataObjectUtil.checkMetadataObject(metalake, metadataObject);
 
     Set<TagValue> tagsToAddSet =
         tagsToAdd == null ? new LinkedHashSet<>() : new LinkedHashSet<>(Arrays.asList(tagsToAdd));
@@ -508,56 +459,86 @@ public class TagManager implements TagDispatcher {
     TagValue[] tagValuesToAdd = tagsToAddSet.toArray(new TagValue[0]);
     TagValue[] tagValuesToRemove = tagsToRemoveSet.toArray(new TagValue[0]);
 
-    return TreeLockUtils.doWithTreeLock(
-        entityIdent,
-        LockType.READ,
-        () ->
-            TreeLockUtils.doWithTreeLock(
-                NameIdentifier.of(NamespaceUtil.ofTag(metalake).levels()),
-                LockType.WRITE,
-                () -> {
-                  try {
-                    List<TagEntity> tags;
-                    if (mode == TagAssociationMode.TAG_VALUES) {
-                      tags =
-                          entityStore
-                              .relationOperations()
-                              .updateEntityRelations(
-                                  RelationUpdate.of(
-                                      SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
-                                      entityIdent,
-                                      entityType,
-                                      toRelationEdgeTargets(metalake, tagValuesToAdd),
-                                      toRelationEdgeTargets(metalake, tagValuesToRemove)));
-                    } else {
-                      tags =
-                          entityStore
-                              .relationOperations()
-                              .updateEntityRelations(
-                                  SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
-                                  entityIdent,
-                                  entityType,
-                                  toNameIdentifiers(metalake, tagValuesToAdd),
-                                  toNameIdentifiers(metalake, tagValuesToRemove));
-                    }
-                    return tags.stream().map(Tag::name).distinct().toArray(String[]::new);
-                  } catch (NoSuchEntityException e) {
-                    throw new NoSuchMetadataObjectException(
-                        e,
-                        "Failed to associate tags for metadata object %s due to not found",
-                        metadataObject);
-                  } catch (EntityAlreadyExistsException e) {
-                    throw new TagAlreadyAssociatedException(
-                        e,
-                        "Failed to associate tags for metadata object due to some tag values %s already "
-                            + "associated to the metadata object %s",
-                        Arrays.toString(tagsToAdd),
-                        metadataObject);
-                  } catch (IOException e) {
-                    LOG.error("Failed to associate tags for metadata object {}", metadataObject, e);
-                    throw new RuntimeException(e);
-                  }
-                }));
+    try {
+      List<TagEntity> tags;
+      RelationUpdateResult<TagEntity> updateResult = null;
+      if (mode == TagAssociationMode.TAG_VALUES) {
+        updateResult =
+            entityStore
+                .relationOperations()
+                .<TagEntity>updateEntityRelationsWithResult(
+                    RelationUpdate.of(
+                        SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+                        entityIdent,
+                        entityType,
+                        toRelationEdgeTargets(metalake, tagValuesToAdd),
+                        toRelationEdgeTargets(metalake, tagValuesToRemove)));
+        tags = updateResult.entities();
+      } else {
+        tags =
+            entityStore
+                .relationOperations()
+                .updateEntityRelations(
+                    SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+                    entityIdent,
+                    entityType,
+                    toNameIdentifiers(metalake, tagValuesToAdd),
+                    toNameIdentifiers(metalake, tagValuesToRemove));
+      }
+      String[] names = tags.stream().map(Tag::name).distinct().toArray(String[]::new);
+      if (updateResult != null && updateResult.addedTargets().isPresent()) {
+        return new TagAssociationResult(
+            names,
+            tagValues(updateResult.addedTargets().orElseThrow()),
+            tagValues(updateResult.removedTargets().orElseThrow()));
+      }
+      return TagAssociationResult.withoutActualDeltas(names);
+    } catch (NoSuchEntityException e) {
+      // Tags that do not exist, including ones dropped or renamed while this change ran, are
+      // ignored by the store, so a missing entity here is the metadata object itself.
+      throw new NoSuchMetadataObjectException(
+          e, "Failed to associate tags for metadata object %s due to not found", metadataObject);
+    } catch (EntityAlreadyExistsException e) {
+      throw new TagAlreadyAssociatedException(
+          e,
+          "Failed to associate tags for metadata object due to some tag values %s already "
+              + "associated to the metadata object %s",
+          Arrays.toString(tagsToAdd),
+          metadataObject);
+    } catch (IOException e) {
+      LOG.error("Failed to associate tags for metadata object {}", metadataObject, e);
+      throw new RuntimeException(e);
+    }
+  }
+
+  private static TagValue[] tagValues(RelationEdgeTarget[] targets) {
+    return Arrays.stream(targets)
+        .map(
+            target ->
+                target
+                    .relationValue()
+                    .map(value -> TagValue.of(target.nameIdentifier().name(), value))
+                    .orElseGet(() -> TagValue.noValue(target.nameIdentifier().name())))
+        .toArray(TagValue[]::new);
+  }
+
+  private NameIdentifier checkAndNormalizeMetadataObject(
+      String metalake, MetadataObject metadataObject) {
+    NameIdentifier ident = MetadataObjectUtil.toEntityIdent(metalake, metadataObject);
+    // Existence checks use normalizing dispatchers and must see the original request. Applying
+    // normalization first would fold quoted names again after their quotes have been removed.
+    MetadataObjectUtil.checkMetadataObject(metalake, metadataObject);
+    if (!SUPPORTED_METADATA_OBJECT_TYPES_FOR_TAGS.contains(metadataObject.type())
+        || metadataObject.type() == MetadataObject.Type.CATALOG
+        || metadataObject.type() == MetadataObject.Type.ONTOLOGY) {
+      return ident;
+    }
+
+    return CapabilityHelpers.normalizeMetadataIdentifier(
+        ident,
+        Capability.Scope.valueOf(metadataObject.type().name()),
+        GravitinoEnv.getInstance().catalogManager(),
+        () -> entityStore);
   }
 
   private static String[] allowedValuesForStorage(TagValueConstraint valueConstraint) {
@@ -586,6 +567,7 @@ public class TagManager implements TagDispatcher {
     for (TagValue tagValue : tagValues) {
       Preconditions.checkNotNull(tagValue, "Tag value to add must not be null");
       boolean valued = tagValue.value().isPresent();
+      tagValue.value().ifPresent(TagValue::validateValue);
       Boolean previous = valuedByTagName.putIfAbsent(tagValue.name(), valued);
       Preconditions.checkArgument(
           previous == null || previous == valued,
@@ -636,18 +618,40 @@ public class TagManager implements TagDispatcher {
             : Maps.newHashMap(tagEntity.properties());
     String newName = tagEntity.name();
     String newComment = tagEntity.comment();
+    TagValueConstraint constraint = tagEntity.valueConstraint();
 
     for (TagChange change : changes) {
-      if (change instanceof TagChange.RenameTag) {
+      if (change instanceof TagChange.AddAllowedValues) {
+        Preconditions.checkArgument(
+            constraint.type() == TagValueConstraint.Type.ALLOWED_VALUES,
+            "Can only append allowed values to a tag with an allowed-values list");
+        Set<String> values = new LinkedHashSet<>(Arrays.asList(constraint.allowedValues()));
+        values.addAll(Arrays.asList(((TagChange.AddAllowedValues) change).getValues()));
+        constraint = TagValueConstraint.ofAllowedValues(values.toArray(new String[0]));
+      } else if (change instanceof TagChange.RenameTag) {
         newName = ((TagChange.RenameTag) change).getNewName();
+        NameIdentifierUtil.checkMetadataObjectName(
+            NameIdentifier.of(tagEntity.namespace(), newName), Entity.EntityType.TAG);
       } else if (change instanceof TagChange.UpdateTagComment) {
         newComment = ((TagChange.UpdateTagComment) change).getNewComment();
       } else if (change instanceof TagChange.SetProperty) {
         TagChange.SetProperty setProperty = (TagChange.SetProperty) change;
-        props.put(setProperty.getProperty(), setProperty.getValue());
+        if (Tag.PROPERTY_MULTI_VALUE.equals(setProperty.getProperty())) {
+          Map<String, String> previous = new LinkedHashMap<>(props);
+          props.put(setProperty.getProperty(), setProperty.getValue());
+          TagAssignmentMode.validateChange(previous, props);
+        } else {
+          props.put(setProperty.getProperty(), setProperty.getValue());
+        }
       } else if (change instanceof TagChange.RemoveProperty) {
         TagChange.RemoveProperty removeProperty = (TagChange.RemoveProperty) change;
-        props.remove(removeProperty.getProperty());
+        if (Tag.PROPERTY_MULTI_VALUE.equals(removeProperty.getProperty())) {
+          Map<String, String> previous = new LinkedHashMap<>(props);
+          props.remove(removeProperty.getProperty());
+          TagAssignmentMode.validateChange(previous, props);
+        } else {
+          props.remove(removeProperty.getProperty());
+        }
       } else {
         throw new IllegalArgumentException("Unsupported tag change: " + change);
       }
@@ -659,7 +663,7 @@ public class TagManager implements TagDispatcher {
         .withNamespace(tagEntity.namespace())
         .withComment(newComment)
         .withProperties(props)
-        .withAllowedValues(allowedValuesForStorage(tagEntity.valueConstraint()))
+        .withAllowedValues(allowedValuesForStorage(constraint))
         .withAuditInfo(
             AuditInfo.builder()
                 .withCreator(tagEntity.auditInfo().creator())
@@ -670,7 +674,7 @@ public class TagManager implements TagDispatcher {
         .build();
   }
 
-  private TagEntity getTagWithoutLock(String metalake, String name) {
+  private TagEntity loadTagEntity(String metalake, String name) {
     try {
       return entityStore.get(
           NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG, TagEntity.class);

@@ -31,6 +31,7 @@ public class JdbcColumn extends BaseColumn {
   public static class Builder extends BaseColumnBuilder<Builder, JdbcColumn> {
     /** Creates a new instance of {@link Builder}. */
     private Builder() {}
+
     /**
      * Internal method to build a JdbcColumn instance using the provided values.
      *
@@ -47,6 +48,8 @@ public class JdbcColumn extends BaseColumn {
       // DEFAULT_VALUE_NOT_SET if it is null in JSONSerde. But in case of the JdbcColumn is created
       // by other ways(e.g. integration test), we still need to handle the null case.
       jdbcColumn.defaultValue = defaultValue == null ? DEFAULT_VALUE_NOT_SET : defaultValue;
+      jdbcColumn.initialDefaultValue =
+          initialDefaultValue == null ? INITIAL_DEFAULT_VALUE_NOT_SET : initialDefaultValue;
       jdbcColumn.autoIncrement = autoIncrement;
       return jdbcColumn;
     }

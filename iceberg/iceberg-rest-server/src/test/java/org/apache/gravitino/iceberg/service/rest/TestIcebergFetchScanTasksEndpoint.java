@@ -76,7 +76,14 @@ public class TestIcebergFetchScanTasksEndpoint extends IcebergNamespaceTestBase 
             MockIcebergTableOperations.class,
             true,
             Collections.singletonList(eventListener),
-            ImmutableMap.of(IcebergConstants.SCAN_PLAN_TASK_BATCH_SIZE, "1"));
+            ImmutableMap.of(
+                IcebergConstants.SCAN_PLAN_TASK_BATCH_SIZE,
+                "1",
+                "catalog."
+                    + IcebergRestTestUtil.PREFIX
+                    + "."
+                    + IcebergConstants.SCAN_PLAN_TASK_BATCH_SIZE,
+                "1"));
     resourceConfig.register(MockIcebergNamespaceOperations.class);
 
     resourceConfig.register(
@@ -106,6 +113,14 @@ public class TestIcebergFetchScanTasksEndpoint extends IcebergNamespaceTestBase 
         plan.has("plan-tasks"), "Tasks beyond the first batch must be offered as plan tasks");
     Assertions.assertEquals(2, plan.get("plan-tasks").size());
 
+    String planPath = TABLE_NAME + "/plan/" + plan.get("plan-id").asText();
+    try (Response response = getTableClientBuilder(NAMESPACE, Optional.of(planPath)).get()) {
+      Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
+      JsonNode polledPlan = response.readEntity(JsonNode.class);
+      Assertions.assertEquals(plan.get("file-scan-tasks"), polledPlan.get("file-scan-tasks"));
+      Assertions.assertEquals(plan.get("plan-tasks"), polledPlan.get("plan-tasks"));
+    }
+
     List<String> dataFiles = new ArrayList<>(dataFilePaths(plan.get("file-scan-tasks")));
     eventListener.clearEvent();
     for (JsonNode planTask : plan.get("plan-tasks")) {
@@ -132,6 +147,13 @@ public class TestIcebergFetchScanTasksEndpoint extends IcebergNamespaceTestBase 
         dataFiles.stream().distinct().count(),
         "Every data file must be reachable across the plan and its plan tasks, but got: "
             + dataFiles);
+
+    try (Response response = getTableClientBuilder(NAMESPACE, Optional.of(planPath)).delete()) {
+      Assertions.assertEquals(Status.NO_CONTENT.getStatusCode(), response.getStatus());
+    }
+    try (Response response = getTableClientBuilder(NAMESPACE, Optional.of(planPath)).get()) {
+      Assertions.assertEquals(Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    }
   }
 
   @Test

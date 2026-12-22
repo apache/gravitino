@@ -40,14 +40,14 @@ Build locally from the repository root with the shared image build script:
 ```
 
 The script builds the connector runtime jars (`spark-connectors-dependency.sh`),
-stages the repository-root `LICENSE`/`NOTICE` into `licenses/`, injects
+stages each runtime jar's `LICENSE`/`NOTICE` into `licenses/`, injects
 `IMAGE_VERSION` from `gradle.properties`, and runs the multi-arch buildx build.
 
 This image contains open source software only. The Apache Gravitino connector
 code is licensed under the Apache License 2.0; the shaded runtime jar also
-bundles third-party open source components under their own licenses. See the
-`LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES.txt` files under `/licenses` in
-the image.
+bundles third-party open source components under their own licenses. Every
+bundled component is declared under `/licenses` in the image, in one directory
+per runtime variant.
 
 ## Server compatibility
 
@@ -61,16 +61,16 @@ version, or keep it lower.
 
 Each Spark version / Scala variant ships as its own directory under
 `/connectors` (named `spark-<major>_<scala>`). Across the project Spark 3.3 is
-Scala 2.12 only; Spark 3.4 and later add Scala 2.13; Spark 4.0 is Scala 2.13
-only. The exact set baked into an image depends on the Gravitino source branch
+Scala 2.12 only; Spark 3.4 and later add Scala 2.13; Spark 4.0 and later are
+Scala 2.13 only. The exact set baked into an image depends on the Gravitino source branch
 it was built from; list them with:
 
 ```bash
 docker run --rm apache/gravitino-spark-connector:{version}
 ```
 
-Each directory contains one shaded runtime JAR. `LICENSE` and `NOTICE` are in
-`/licenses` in the image.
+Each directory contains one shaded runtime JAR. Its `LICENSE` and `NOTICE` are
+under `/licenses/<jar name>` in the image.
 
 ## Install
 

@@ -312,6 +312,37 @@ public final class JettyServerConfig {
           .booleanConf()
           .createWithDefault(true);
 
+  /**
+   * The proxies whose {@code X-Forwarded-For} header is honored when resolving the client address
+   * for audit events. Empty by default, which means the header is ignored and the TCP peer address
+   * is recorded.
+   */
+  public static final ConfigEntry<List<String>> TRUSTED_PROXIES =
+      new ConfigBuilder("trustedProxies")
+          .doc(
+              "Comma separated list of IP addresses or CIDR blocks (IPv4 or IPv6) of reverse "
+                  + "proxies whose X-Forwarded-For header is trusted when resolving the client "
+                  + "address recorded in audit events. Host names are not allowed. When the "
+                  + "request comes from a trusted proxy, the right-most X-Forwarded-For entry "
+                  + "that is not a trusted proxy is used as the client address. Empty by "
+                  + "default, which means X-Forwarded-For is ignored and the address of the TCP "
+                  + "peer is used")
+          .version(ConfigConstants.VERSION_2_0_0)
+          .stringConf()
+          .toSequence()
+          .createWithDefault(Collections.emptyList());
+
+  /** Explicit request headers to include in logging context and audit events; empty by default. */
+  public static final ConfigEntry<List<String>> REQUEST_HEADER_ALLOWLIST =
+      new ConfigBuilder("requestHeaderAllowlist")
+          .doc(
+              "Comma separated HTTP header names to capture in request logging context and audit events. "
+                  + "Empty disables capture. Authentication and cookie headers are prohibited")
+          .version(ConfigConstants.VERSION_2_0_0)
+          .stringConf()
+          .toSequence()
+          .createWithDefault(Collections.emptyList());
+
   private final String host;
 
   private final int httpPort;
@@ -354,10 +385,13 @@ public final class JettyServerConfig {
   private final boolean allowCredentials;
   private final String exposedHeaders;
   private final boolean chainPreflight;
+  private final List<String> trustedProxies;
+  private final ClientAddressResolver clientAddressResolver;
 
+  private final RequestHeaderCapture requestHeaderCapture;
   private final Config internalConfig;
 
-  private JettyServerConfig(Map<String, String> configs) {
+  private JettyServerConfig(Map<String, String> configs, String keyPrefix) {
     this.internalConfig = new Config(false) {};
     internalConfig.loadFromMap(configs, t -> true);
 
@@ -432,18 +466,42 @@ public final class JettyServerConfig {
     this.allowCredentials = internalConfig.get(ALLOW_CREDENTIALS);
     this.exposedHeaders = internalConfig.get(EXPOSED_HEADERS);
     this.chainPreflight = internalConfig.get(CHAIN_PREFLIGHT);
+
+    try {
+      this.requestHeaderCapture =
+          new RequestHeaderCapture(internalConfig.get(REQUEST_HEADER_ALLOWLIST));
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(
+          keyPrefix + REQUEST_HEADER_ALLOWLIST.getKey() + ": " + e.getMessage(), e);
+    }
+    this.trustedProxies = Collections.unmodifiableList(internalConfig.get(TRUSTED_PROXIES));
+    try {
+      this.clientAddressResolver = new ClientAddressResolver(trustedProxies);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(
+          String.format("%s%s: %s", keyPrefix, TRUSTED_PROXIES.getKey(), e.getMessage()), e);
+    }
   }
 
   public static JettyServerConfig fromConfig(Config config, String prefix) {
-    Map<String, String> configs = config.getConfigsWithPrefix(prefix);
-    if (config instanceof OverwriteDefaultConfig) {
-      configs = overwriteJettyDefaultConfig(configs, (OverwriteDefaultConfig) config);
-    }
-    return new JettyServerConfig(configs);
+    return fromConfig(config, prefix, prefix);
   }
 
   public static JettyServerConfig fromConfig(Config config) {
     return fromConfig(config, "");
+  }
+
+  /**
+   * Creates the Jetty server configuration of an auxiliary service whose configuration keys have
+   * already had the service prefix removed, such as an Iceberg or Lance REST service configuration.
+   *
+   * @param config the service configuration, with keys relative to {@code servicePrefix}
+   * @param servicePrefix the prefix the keys have in the configuration file, for example {@code
+   *     gravitino.iceberg-rest.}; only used to name the full key in error messages
+   * @return the Jetty server configuration
+   */
+  public static JettyServerConfig fromServiceConfig(Config config, String servicePrefix) {
+    return fromConfig(config, "", servicePrefix);
   }
 
   public String getHost() {
@@ -589,6 +647,34 @@ public final class JettyServerConfig {
     return allowedHeaders;
   }
 
+  /**
+   * Returns the configured trusted proxies, each entry trimmed and blank entries dropped.
+   *
+   * @return the trusted proxy IP addresses and CIDR blocks; empty when none are configured
+   */
+  public List<String> getTrustedProxies() {
+    return trustedProxies;
+  }
+
+  /**
+   * Returns the validated policy for capturing request headers.
+   *
+   * @return the request header capture policy
+   */
+  public RequestHeaderCapture getRequestHeaderCapture() {
+    return requestHeaderCapture;
+  }
+
+  /**
+   * Returns the resolver that derives the client address of a request from the configured trusted
+   * proxies.
+   *
+   * @return the client address resolver for this server
+   */
+  public ClientAddressResolver getClientAddressResolver() {
+    return clientAddressResolver;
+  }
+
   private SSLContext getDefaultSSLContext() {
     try {
       return SSLContext.getDefault();
@@ -615,6 +701,14 @@ public final class JettyServerConfig {
       return Collections.emptySet();
     }
     return Sets.newHashSet(context.getServerSocketFactory().getSupportedCipherSuites());
+  }
+
+  private static JettyServerConfig fromConfig(Config config, String prefix, String keyPrefix) {
+    Map<String, String> configs = config.getConfigsWithPrefix(prefix);
+    if (config instanceof OverwriteDefaultConfig) {
+      configs = overwriteJettyDefaultConfig(configs, (OverwriteDefaultConfig) config);
+    }
+    return new JettyServerConfig(configs, keyPrefix);
   }
 
   private static Map<String, String> overwriteJettyDefaultConfig(

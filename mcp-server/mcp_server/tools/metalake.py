@@ -18,10 +18,11 @@
 from fastmcp import Context, FastMCP
 
 from mcp_server.core.setting import METALAKE_TOOL_TAG
+from mcp_server.tools.annotations import READ_ONLY
 
 
 def load_metalake_tools(mcp: FastMCP):
-    @mcp.tool(tags={METALAKE_TOOL_TAG})
+    @mcp.tool(tags={METALAKE_TOOL_TAG}, annotations=READ_ONLY)
     async def list_metalakes(ctx: Context) -> str:
         """
         Retrieve the list of metalakes the caller is allowed to access.
@@ -48,6 +49,10 @@ def load_metalake_tools(mcp: FastMCP):
                 "audit": {
                   "creator": "anonymous",
                   "createTime": "2025-08-20T07:33:41.233089Z"
+                },
+                "owner": {
+                  "name": "alice",
+                  "type": "user"
                 }
               }
             ]
@@ -57,6 +62,8 @@ def load_metalake_tools(mcp: FastMCP):
             comment: A human-readable description of the metalake.
             properties: Metalake properties.
             audit: Metadata about the metalake's creation and modification.
+            owner: The user or group owning the metalake, or null when
+                authorization is disabled or no owner is assigned.
         """
         # require_metalake=False: this is the tool an agent calls when it does
         # not know a metalake yet, so it must work with none configured.

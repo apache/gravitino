@@ -30,7 +30,9 @@ import static org.mockito.Mockito.when;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.JWSObject;
 import com.nimbusds.jose.JWSSigner;
+import com.nimbusds.jose.Payload;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
@@ -45,9 +47,13 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.UserPrincipal;
+import org.apache.gravitino.auth.PrincipalMapper;
 import org.apache.gravitino.exceptions.TokenExpiredException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
 import org.junit.jupiter.api.BeforeEach;
@@ -69,6 +75,69 @@ public class TestJwksTokenValidator {
     Config config = new Config(false) {};
     config.loadFromMap(properties, k -> true);
     return config;
+  }
+
+  @Test
+  void testVerifiedAttributesAndRequiredIssuer() throws Exception {
+    Map<String, String> properties = new HashMap<>();
+    properties.put("gravitino.authenticator.oauth.jwksUri", validJwksUri);
+    properties.put("gravitino.authenticator.oauth.userAttributes", "dept,roles");
+    properties.put("gravitino.authenticator.oauth.requestAttributes", "client_id");
+    assertThrows(
+        IllegalArgumentException.class, () -> validator.initialize(createConfig(properties)));
+    properties.put("gravitino.authenticator.oauth.authority", "https://issuer.test");
+    validator.initialize(createConfig(properties));
+    RSAKey rsa = new RSAKeyGenerator(2048).generate();
+    JWKSource<SecurityContext> source = (selector, context) -> List.of(rsa.toPublicJWK());
+    FieldUtils.writeField(validator, "jwkSource", source, true);
+    JWTClaimsSet.Builder claims =
+        new JWTClaimsSet.Builder()
+            .subject("alice")
+            .issuer("https://issuer.test")
+            .audience(serviceAudience)
+            .claim("dept", "HR")
+            .claim("roles", List.of("staff"))
+            .claim("azp", "ignored");
+    for (boolean grouped : new boolean[] {false, true}) {
+      claims.expirationTime(Date.from(Instant.now().plusSeconds(600)));
+      if (grouped) {
+        claims.claim("groups", List.of("staff")).claim("client_id", "portal");
+      }
+      String token = sign(rsa, claims.build());
+      UserPrincipal principal = (UserPrincipal) validator.validateToken(token, serviceAudience);
+      assertEquals(grouped ? 1 : 0, principal.getGroups().size());
+      assertEquals("HR", principal.userAttribute("dept").orElseThrow());
+      assertTrue(principal.userAttribute("roles").isEmpty());
+      assertEquals(grouped ? "portal" : null, principal.requestAttribute("client_id").orElse(null));
+      assertThrows(UnauthorizedException.class, () -> validator.validateToken(token, "wrong"));
+    }
+    String wrongIssuer = sign(rsa, claims.issuer("other").build());
+    assertThrows(
+        UnauthorizedException.class, () -> validator.validateToken(wrongIssuer, serviceAudience));
+  }
+
+  @Test
+  void testAttributesRequireNonNullExpiration() throws Exception {
+    RSAKey key = initializeWithSubjectAttribute();
+    for (String expiration : List.of("", ",\"exp\":null")) {
+      String token = signPayload(key, "\"alice\"", expiration);
+      assertThrows(
+          UnauthorizedException.class, () -> validator.validateToken(token, serviceAudience));
+    }
+  }
+
+  @Test
+  void testSubjectAttributeRetainsJsonType() throws Exception {
+    RSAKey key = initializeWithSubjectAttribute();
+    String expiration = ",\"exp\":" + Instant.now().plusSeconds(600).getEpochSecond();
+    for (String subject : List.of("\"123\"", "123")) {
+      String token = signPayload(key, subject, expiration);
+      UserPrincipal principal = (UserPrincipal) validator.validateToken(token, serviceAudience);
+      assertEquals("123", principal.getName());
+      assertEquals(
+          subject.equals("123") ? Optional.empty() : Optional.of("123"),
+          principal.userAttribute("sub"));
+    }
   }
 
   @Test
@@ -770,5 +839,91 @@ public class TestJwksTokenValidator {
               () -> validator.validateToken(tokenString, "test-service"));
       assertTrue(exception.getMessage().contains("expired"));
     }
+  }
+
+  @Test
+  public void testValidateTokenPreservesUnauthorizedExceptionFromPrincipalMapper()
+      throws Exception {
+    RSAKey rsaKey =
+        new RSAKeyGenerator(2048).keyID("test-key-id").algorithm(JWSAlgorithm.RS256).generate();
+
+    JWTClaimsSet claimsSet =
+        new JWTClaimsSet.Builder()
+            .subject("disabled-user")
+            .audience("test-service")
+            .issuer("https://test-issuer.com")
+            .expirationTime(Date.from(Instant.now().plusSeconds(3600)))
+            .issueTime(Date.from(Instant.now()))
+            .build();
+
+    SignedJWT signedJWT =
+        new SignedJWT(
+            new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("test-key-id").build(), claimsSet);
+    signedJWT.sign(new RSASSASigner(rsaKey));
+    String tokenString = signedJWT.serialize();
+
+    try (MockedStatic<JWKSourceBuilder> mockedBuilder = mockStatic(JWKSourceBuilder.class)) {
+      @SuppressWarnings("unchecked")
+      JWKSource<SecurityContext> mockJwkSource = mock(JWKSource.class);
+      @SuppressWarnings("unchecked")
+      JWKSourceBuilder<SecurityContext> mockBuilder = mock(JWKSourceBuilder.class);
+
+      mockedBuilder.when(() -> JWKSourceBuilder.create(any(URL.class))).thenReturn(mockBuilder);
+      when(mockBuilder.build()).thenReturn(mockJwkSource);
+      when(mockJwkSource.get(any(), any())).thenReturn(Arrays.asList(rsaKey));
+
+      Map<String, String> config = new HashMap<>();
+      config.put(
+          "gravitino.authenticator.oauth.jwksUri", "https://test-jwks.com/.well-known/jwks.json");
+      config.put("gravitino.authenticator.oauth.authority", "https://test-issuer.com");
+      config.put("gravitino.authenticator.oauth.principalMapper", "regex");
+      config.put("gravitino.authenticator.oauth.principalMapper.regex.pattern", "(.*)");
+      config.put("gravitino.authenticator.oauth.allowSkewSecs", "120");
+
+      validator.initialize(createConfig(config));
+
+      PrincipalMapper rejectingMapper = mock(PrincipalMapper.class);
+      when(rejectingMapper.map(any())).thenThrow(new UnauthorizedException("Invalid access token"));
+      FieldUtils.writeField(validator, "principalMapper", rejectingMapper, true);
+
+      UnauthorizedException exception =
+          assertThrows(
+              UnauthorizedException.class,
+              () -> validator.validateToken(tokenString, "test-service"));
+      assertEquals("Invalid access token", exception.getMessage());
+    }
+  }
+
+  private RSAKey initializeWithSubjectAttribute() throws Exception {
+    validator.initialize(
+        createConfig(
+            Map.of(
+                "gravitino.authenticator.oauth.jwksUri", validJwksUri,
+                "gravitino.authenticator.oauth.authority", "https://issuer.test",
+                "gravitino.authenticator.oauth.userAttributes", "sub")));
+    RSAKey key = new RSAKeyGenerator(2048).generate();
+    JWKSource<SecurityContext> source = (selector, context) -> List.of(key.toPublicJWK());
+    FieldUtils.writeField(validator, "jwkSource", source, true);
+    return key;
+  }
+
+  private String signPayload(RSAKey key, String subject, String expiration) throws Exception {
+    // Keep JSON null and numeric claims intact instead of normalizing them via JWTClaimsSet.
+    String json =
+        "{\"iss\":\"https://issuer.test\",\"aud\":\""
+            + serviceAudience
+            + "\",\"sub\":"
+            + subject
+            + expiration
+            + "}";
+    JWSObject jwt = new JWSObject(new JWSHeader(JWSAlgorithm.RS256), new Payload(json));
+    jwt.sign(new RSASSASigner(key));
+    return jwt.serialize();
+  }
+
+  private static String sign(RSAKey key, JWTClaimsSet claims) throws Exception {
+    SignedJWT jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.RS256), claims);
+    jwt.sign(new RSASSASigner(key));
+    return jwt.serialize();
   }
 }

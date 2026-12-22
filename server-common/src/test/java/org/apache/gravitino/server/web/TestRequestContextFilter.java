@@ -20,23 +20,32 @@
 package org.apache.gravitino.server.web;
 
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.ImmutableList;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import javax.servlet.DispatcherType;
 import javax.servlet.FilterChain;
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import org.apache.gravitino.listener.EventBus;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.utils.RequestContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 public class TestRequestContextFilter {
 
@@ -49,6 +58,102 @@ public class TestRequestContextFilter {
   @AfterEach
   public void cleanup() {
     RequestContext.clear();
+  }
+
+  @Test
+  public void testRollsBackSqlSessionLeftOpenByTheRequest() throws IOException, ServletException {
+    HttpServletRequest req = mock(HttpServletRequest.class);
+    when(req.getDispatcherType()).thenReturn(DispatcherType.REQUEST);
+    HttpServletResponse resp = mock(HttpServletResponse.class);
+    when(req.getHeader("X-Forwarded-For")).thenReturn(null);
+    when(req.getRemoteAddr()).thenReturn("192.168.1.1");
+    AtomicReference<Boolean> sawOpenSession = new AtomicReference<>(false);
+
+    try (MockedStatic<SqlSessions> sessions = mockStatic(SqlSessions.class)) {
+      sessions.when(SqlSessions::hasActiveSession).thenReturn(true, true, false);
+      sessions.when(SqlSessions::rollbackAndCloseSqlSession).thenAnswer(invocation -> null);
+      FilterChain chain =
+          (request, response) -> sawOpenSession.set(RequestContext.getRemoteAddress() != null);
+      filter.doFilter(req, resp, chain);
+      sessions.verify(SqlSessions::rollbackAndCloseSqlSession, times(1));
+    }
+
+    Assertions.assertEquals(Boolean.TRUE, sawOpenSession.get());
+    Assertions.assertNull(RequestContext.getRemoteAddress());
+  }
+
+  @Test
+  public void testRequestEndRollbackOutOfMemoryIsRecorded() throws Exception {
+    HttpServletRequest req = mock(HttpServletRequest.class);
+    when(req.getDispatcherType()).thenReturn(DispatcherType.REQUEST);
+    HttpServletResponse resp = mock(HttpServletResponse.class);
+    when(req.getHeader("X-Forwarded-For")).thenReturn(null);
+    when(req.getRemoteAddr()).thenReturn("192.168.1.1");
+    try (MockedStatic<SqlSessions> sessions = mockStatic(SqlSessions.class)) {
+      sessions.when(SqlSessions::hasActiveSession).thenReturn(true);
+      sessions
+          .when(SqlSessions::rollbackAndCloseSqlSession)
+          .thenThrow(new OutOfMemoryError("metaspace"));
+      filter.doFilter(req, resp, (request, response) -> {});
+    } finally {
+      Field outOfMemory = ServerHealth.class.getDeclaredField("outOfMemory");
+      outOfMemory.setAccessible(true);
+      try {
+        Assertions.assertTrue(ServerHealth.getInstance().hasOutOfMemoryError());
+      } finally {
+        outOfMemory.setBoolean(ServerHealth.getInstance(), false);
+      }
+    }
+    Assertions.assertNull(RequestContext.getRemoteAddress());
+  }
+
+  /** The outer request cleans up a session first opened during a nested dispatch. */
+  @Test
+  public void testNestedDispatchLeavesCleanupToOuterRequest() throws Exception {
+    HttpServletRequest outer = mock(HttpServletRequest.class);
+    HttpServletRequest inner = mock(HttpServletRequest.class);
+    when(outer.getDispatcherType()).thenReturn(DispatcherType.REQUEST);
+    when(inner.getDispatcherType()).thenReturn(DispatcherType.INCLUDE);
+    HttpServletResponse response = mock(HttpServletResponse.class);
+    AtomicBoolean active = new AtomicBoolean();
+    try (MockedStatic<SqlSessions> sessions = mockStatic(SqlSessions.class)) {
+      sessions.when(SqlSessions::hasActiveSession).thenAnswer(invocation -> active.get());
+      sessions
+          .when(SqlSessions::rollbackAndCloseSqlSession)
+          .thenAnswer(invocation -> active.getAndSet(false));
+      filter.doFilter(
+          outer,
+          response,
+          (request, resp) -> {
+            filterWithEventBus.doFilter(inner, resp, (nested, ignored) -> active.set(true));
+            Assertions.assertTrue(active.get());
+          });
+      Assertions.assertFalse(active.get());
+      sessions.verify(SqlSessions::rollbackAndCloseSqlSession);
+    }
+  }
+
+  /** A forward can be the first dispatch that matches the filter mapping. */
+  @Test
+  public void testFirstFilteredForwardCleansOnlyItsOwnLeakedSession() throws Exception {
+    HttpServletRequest req = mock(HttpServletRequest.class);
+    when(req.getDispatcherType()).thenReturn(DispatcherType.FORWARD);
+    HttpServletResponse resp = mock(HttpServletResponse.class);
+    AtomicBoolean active = new AtomicBoolean(true);
+    try (MockedStatic<SqlSessions> sessions = mockStatic(SqlSessions.class)) {
+      sessions.when(SqlSessions::hasActiveSession).thenAnswer(invocation -> active.get());
+      sessions
+          .when(SqlSessions::rollbackAndCloseSqlSession)
+          .thenAnswer(invocation -> active.getAndSet(false));
+      filter.doFilter(req, resp, (request, response) -> {});
+      Assertions.assertTrue(active.get());
+      sessions.verify(SqlSessions::rollbackAndCloseSqlSession, never());
+
+      active.set(false);
+      filter.doFilter(req, resp, (request, response) -> active.set(true));
+      Assertions.assertFalse(active.get());
+      sessions.verify(SqlSessions::rollbackAndCloseSqlSession);
+    }
   }
 
   @Test
@@ -67,31 +172,46 @@ public class TestRequestContextFilter {
   }
 
   @Test
-  public void testXForwardedForSingleEntry() throws IOException, ServletException {
-    HttpServletRequest req = mock(HttpServletRequest.class);
+  public void testXForwardedForIgnoredByDefault() throws IOException, ServletException {
+    HttpServletRequest req = mockRequestWithForwardedFor("10.0.0.1", "203.0.113.5");
     HttpServletResponse resp = mock(HttpServletResponse.class);
-    when(req.getHeader("X-Forwarded-For")).thenReturn("203.0.113.5");
-    when(req.getRemoteAddr()).thenReturn("10.0.0.1");
 
     AtomicReference<String> captured = new AtomicReference<>();
     FilterChain chain = (request, response) -> captured.set(RequestContext.getRemoteAddress());
 
     filter.doFilter(req, resp, chain);
 
-    Assertions.assertEquals("203.0.113.5", captured.get());
+    Assertions.assertEquals("10.0.0.1", captured.get());
   }
 
   @Test
-  public void testXForwardedForMultipleEntriesUsesFirst() throws IOException, ServletException {
-    HttpServletRequest req = mock(HttpServletRequest.class);
+  public void testXForwardedForIgnoredFromUntrustedPeer() throws IOException, ServletException {
+    RequestContextFilter trustingFilter =
+        new RequestContextFilter(null, new ClientAddressResolver(ImmutableList.of("10.0.0.0/8")));
+    HttpServletRequest req = mockRequestWithForwardedFor("198.51.100.9", "203.0.113.5");
     HttpServletResponse resp = mock(HttpServletResponse.class);
-    when(req.getHeader("X-Forwarded-For")).thenReturn("203.0.113.5, 10.1.1.1, 10.2.2.2");
-    when(req.getRemoteAddr()).thenReturn("10.0.0.1");
 
     AtomicReference<String> captured = new AtomicReference<>();
     FilterChain chain = (request, response) -> captured.set(RequestContext.getRemoteAddress());
 
-    filter.doFilter(req, resp, chain);
+    trustingFilter.doFilter(req, resp, chain);
+
+    Assertions.assertEquals("198.51.100.9", captured.get());
+  }
+
+  @Test
+  public void testXForwardedForFromTrustedProxyUsesRightMostUntrusted()
+      throws IOException, ServletException {
+    RequestContextFilter trustingFilter =
+        new RequestContextFilter(null, new ClientAddressResolver(ImmutableList.of("10.0.0.0/8")));
+    HttpServletRequest req =
+        mockRequestWithForwardedFor("10.0.0.1", "198.51.100.7, 203.0.113.5, 10.1.1.1, 10.2.2.2");
+    HttpServletResponse resp = mock(HttpServletResponse.class);
+
+    AtomicReference<String> captured = new AtomicReference<>();
+    FilterChain chain = (request, response) -> captured.set(RequestContext.getRemoteAddress());
+
+    trustingFilter.doFilter(req, resp, chain);
 
     Assertions.assertEquals("203.0.113.5", captured.get());
   }
@@ -315,5 +435,15 @@ public class TestRequestContextFilter {
 
     Assertions.assertTrue(capturedParams.get().isEmpty());
     Assertions.assertEquals("1.2.3.4", capturedAddress.get());
+  }
+
+  private static HttpServletRequest mockRequestWithForwardedFor(
+      String remoteAddr, String xForwardedFor) {
+    HttpServletRequest req = mock(HttpServletRequest.class);
+    when(req.getHeader("X-Forwarded-For")).thenReturn(xForwardedFor);
+    when(req.getHeaders("X-Forwarded-For"))
+        .thenReturn(Collections.enumeration(Collections.singletonList(xForwardedFor)));
+    when(req.getRemoteAddr()).thenReturn(remoteAddr);
+    return req;
   }
 }

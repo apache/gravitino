@@ -29,6 +29,7 @@ import javax.ws.rs.core.Response;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
 import org.apache.gravitino.iceberg.service.IcebergCatalogWrapperManager;
+import org.apache.gravitino.iceberg.service.idempotency.IcebergIdempotencyManager;
 import org.apache.gravitino.iceberg.service.provider.IcebergConfigProvider;
 import org.apache.iceberg.rest.Endpoint;
 import org.apache.iceberg.rest.responses.ConfigResponse;
@@ -80,7 +81,9 @@ public class TestIcebergConfigEndpointGating extends IcebergTestBase {
     when(wrapper.getCatalogConfigToClient()).thenReturn(Collections.emptyMap());
     IcebergCatalogWrapperManager manager = mock(IcebergCatalogWrapperManager.class);
     when(manager.getCatalogWrapper(anyString())).thenReturn(wrapper);
-    try (Response response = new IcebergConfigOperations(manager).getConfig("")) {
+    IcebergIdempotencyManager idempotencyManager = mock(IcebergIdempotencyManager.class);
+    try (Response response =
+        new IcebergConfigOperations(manager, idempotencyManager).getConfig("")) {
       ConfigResponse config = (ConfigResponse) response.getEntity();
       Assertions.assertEquals(
           plan, config.endpoints().contains(Endpoint.V1_SUBMIT_TABLE_SCAN_PLAN));

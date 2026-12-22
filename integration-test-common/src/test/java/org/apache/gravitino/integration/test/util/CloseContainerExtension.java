@@ -32,25 +32,22 @@ import org.slf4j.LoggerFactory;
 public class CloseContainerExtension implements BeforeAllCallback {
   @Override
   public void beforeAll(ExtensionContext extensionContext) {
-    // Ensure that the container suite is initialized before closing it
-    if (ContainerSuite.initialized()) {
-      synchronized (CloseContainerExtension.class) {
-        extensionContext
-            .getRoot()
-            .getStore(ExtensionContext.Namespace.GLOBAL)
-            .getOrComputeIfAbsent(CloseableContainer.class);
-      }
-    }
+    // Store.getOrComputeIfAbsent is atomic, so concurrent classes register the closer once.
+    extensionContext
+        .getRoot()
+        .getStore(ExtensionContext.Namespace.GLOBAL)
+        .getOrComputeIfAbsent(CloseableContainer.class);
   }
 
   private static class CloseableContainer implements ExtensionContext.Store.CloseableResource {
     private static final Logger LOGGER = LoggerFactory.getLogger(CloseableContainer.class);
     private static final ContainerSuite CONTAINER_SUITE = ContainerSuite.getInstance();
 
+    // Log instead of failing: a container teardown error must not fail an otherwise green run.
     @Override
     public void close() {
       try {
-        CONTAINER_SUITE.close();
+        CONTAINER_SUITE.closeAtEndOfTestTask();
         LOGGER.info("Containers were closed successfully");
       } catch (Exception e) {
         LOGGER.warn("Containers were not closed as expected", e);

@@ -30,9 +30,11 @@ public class SemanticModelMetaPostgreSQLProvider extends SemanticModelMetaBaseSQ
   @Override
   public String softDeleteSemanticModelMetasBySemanticModelId(
       @Param("semanticModelId") Long semanticModelId,
-      @Param("currentVersion") Integer currentVersion) {
+      @Param("semanticModelName") String semanticModelName,
+      @Param("schemaId") Long schemaId) {
     return softDeleteBy(
-        "semantic_model_id = #{semanticModelId} AND current_version = #{currentVersion}");
+        "semantic_model_id = #{semanticModelId} AND semantic_model_name = #{semanticModelName}"
+            + " AND schema_id = #{schemaId}");
   }
 
   @Override

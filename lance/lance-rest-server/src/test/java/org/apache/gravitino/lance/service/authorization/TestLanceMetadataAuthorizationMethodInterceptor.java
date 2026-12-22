@@ -40,6 +40,7 @@ import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.lance.service.LanceExceptionMapper;
 import org.apache.gravitino.lance.service.authorization.annotations.LanceRootNamespace;
 import org.apache.gravitino.lance.service.rest.LanceNamespaceOperations;
@@ -160,6 +161,62 @@ class TestLanceMetadataAuthorizationMethodInterceptor {
     MethodInvocation invocation = invocation(rootMethod, "$", null, null);
     assertEquals(PROCEEDED, interceptor.invoke(invocation));
     verify(authorizer, never()).authorize(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void testRootDelimiterListSkipsPrivilegeExpression() throws Throwable {
+    Method listMethod =
+        LanceNamespaceOperations.class.getMethod(
+            "listNamespaces", String.class, String.class, String.class, Integer.class);
+    for (String delimiter : new String[] {"$", ".", "::"}) {
+      assertEquals(
+          PROCEEDED, interceptor.invoke(invocation(listMethod, delimiter, delimiter, null, null)));
+    }
+    assertEquals(PROCEEDED, interceptor.invoke(invocation(listMethod, "$", null, null, null)));
+    verify(authorizer, never()).authorize(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void testRootDelimiterListStillValidatesUser() throws Throwable {
+    authorizationUtils
+        .when(() -> AuthorizationUtils.checkCurrentUser(any(), any(), any()))
+        .thenThrow(new ForbiddenException("User is not registered"));
+    Method listMethod =
+        LanceNamespaceOperations.class.getMethod(
+            "listNamespaces", String.class, String.class, String.class, Integer.class);
+    MethodInvocation invocation = invocation(listMethod, "$", "$", null, null);
+    assertErrorResponse(interceptor.invoke(invocation), Response.Status.FORBIDDEN);
+    verify(invocation, never()).proceed();
+  }
+
+  @Test
+  void testCatalogListingStillRequiresPrivileges() throws Throwable {
+    Method listMethod =
+        LanceNamespaceOperations.class.getMethod(
+            "listNamespaces", String.class, String.class, String.class, Integer.class);
+    MethodInvocation invocation = invocation(listMethod, CATALOG, "$", null, null);
+    assertErrorResponse(interceptor.invoke(invocation), Response.Status.FORBIDDEN);
+    verify(invocation, never()).proceed();
+
+    allow(Privilege.Name.USE_CATALOG);
+    assertEquals(PROCEEDED, interceptor.invoke(invocation));
+  }
+
+  @Test
+  void testRootDelimiterIsNotAcceptedForOtherNamespaceOperations() throws Throwable {
+    for (String operation : new String[] {"describeNamespace", "namespaceExists"}) {
+      MethodInvocation invocation = invocation(namespaceMethod(operation), "$", "$");
+      assertErrorResponse(interceptor.invoke(invocation), Response.Status.BAD_REQUEST);
+      verify(invocation, never()).proceed();
+    }
+    Method listMethod =
+        LanceNamespaceOperations.class.getMethod(
+            "listNamespaces", String.class, String.class, String.class, Integer.class);
+    for (String namespaceId : new String[] {"", "$$"}) {
+      MethodInvocation invocation = invocation(listMethod, namespaceId, "$", null, null);
+      assertErrorResponse(interceptor.invoke(invocation), Response.Status.BAD_REQUEST);
+      verify(invocation, never()).proceed();
+    }
   }
 
   @Test
@@ -372,6 +429,29 @@ class TestLanceMetadataAuthorizationMethodInterceptor {
     assertErrorResponse(
         interceptor.invoke(registerTableInvocation(tableId(), "OVERWRITE")),
         Response.Status.FORBIDDEN);
+  }
+
+  @Test
+  void testTableOverwriteIsRecognizedWhateverSpacingTheClientSends() throws Throwable {
+    allow(Privilege.Name.USE_CATALOG, Privilege.Name.USE_SCHEMA, Privilege.Name.CREATE_TABLE);
+
+    // Create-table and register-table read their mode through CommonUtil.normalizeToken, so each
+    // of these reaches the catalog as OVERWRITE. Authorization must read it the same way, or
+    // CREATE_TABLE alone would be enough to replace a table owned by somebody else.
+    for (String mode : new String[] {" overwrite", "overwrite ", " OverWrite ", "\toverwrite\n"}) {
+      MethodInvocation create = createTableInvocation(tableId(), mode);
+      assertErrorResponse(
+          interceptor.invoke(create),
+          Response.Status.FORBIDDEN,
+          "create-table mode '" + mode + "' must be authorized as an overwrite");
+      verify(create, never()).proceed();
+      MethodInvocation register = registerTableInvocation(tableId(), mode);
+      assertErrorResponse(
+          interceptor.invoke(register),
+          Response.Status.FORBIDDEN,
+          "register-table mode '" + mode + "' must be authorized as an overwrite");
+      verify(register, never()).proceed();
+    }
   }
 
   @Test

@@ -66,8 +66,6 @@ public interface MetadataObject {
     ROLE,
     /** A model is mapped to the model artifact in ML. */
     MODEL,
-    /** A model version is a checkpoint / snapshot linked to a registered model. */
-    MODEL_VERSION,
     /** A tag is used to help manage other metadata object. */
     TAG,
     /**
@@ -79,7 +77,22 @@ public interface MetadataObject {
     /** A job template represents a reusable template for creating jobs in Gravitino. */
     JOB_TEMPLATE,
     /** A function represents a user-defined function registered in Gravitino. */
-    FUNCTION;
+    FUNCTION,
+    /**
+     * A domain groups metadata objects from any catalog under a business name. A leaf object, such
+     * as a table, belongs to a domain when its effective tags, its own or those inherited from its
+     * schema and catalog, match the domain's backing tag. A domain cannot be tagged itself.
+     */
+    DOMAIN,
+    /** A metalake-wide vocabulary of concepts and relationships. */
+    ONTOLOGY,
+    /**
+     * A glossary term defines a business word in a metalake, and can be bound to the metadata
+     * objects and metrics behind it.
+     */
+    GLOSSARY_TERM,
+    /** A metalake-scoped Knowledge Base Article. */
+    KNOWLEDGE_BASE_ARTICLE;
   }
 
   /**

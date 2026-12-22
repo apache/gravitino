@@ -18,8 +18,10 @@
  */
 package org.apache.gravitino.catalog.fileset;
 
+import static org.apache.gravitino.catalog.hadoop.fs.Constants.CONFIG_RESOURCES;
 import static org.apache.gravitino.catalog.hadoop.fs.HDFSFileSystemProvider.SCHEME_HDFS;
 import static org.apache.gravitino.file.Fileset.LOCATION_NAME_UNKNOWN;
+import static org.apache.gravitino.file.Fileset.PROPERTY_ALLOW_EXISTING_LOCATION_AS_MANAGED;
 import static org.apache.gravitino.file.Fileset.PROPERTY_CATALOG_PLACEHOLDER;
 import static org.apache.gravitino.file.Fileset.PROPERTY_DEFAULT_LOCATION_NAME;
 import static org.apache.gravitino.file.Fileset.PROPERTY_FILESET_PLACEHOLDER;
@@ -54,13 +56,22 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -86,6 +97,7 @@ import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.hadoop.fs.FileSystemProvider;
 import org.apache.gravitino.catalog.hadoop.fs.FileSystemUtils;
 import org.apache.gravitino.catalog.hadoop.fs.GravitinoFileSystemCredentialsProvider;
+import org.apache.gravitino.catalog.hadoop.fs.HDFSFileSystemProxy;
 import org.apache.gravitino.catalog.hadoop.fs.InMemoryFileSystemCredentialsProvider;
 import org.apache.gravitino.catalog.hadoop.fs.SupportsCredentialVending;
 import org.apache.gravitino.connector.CatalogInfo;
@@ -99,7 +111,6 @@ import org.apache.gravitino.credential.CredentialConstants;
 import org.apache.gravitino.credential.CredentialUtils;
 import org.apache.gravitino.credential.PathBasedCredentialContext;
 import org.apache.gravitino.dto.file.FileInfoDTO;
-import org.apache.gravitino.exceptions.AlreadyExistsException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.FilesetAlreadyExistsException;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
@@ -108,6 +119,7 @@ import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchFilesetException;
 import org.apache.gravitino.exceptions.NoSuchLocationNameException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.file.FileInfo;
@@ -121,13 +133,14 @@ import org.apache.gravitino.metrics.MetricsSystem;
 import org.apache.gravitino.metrics.source.FilesetCatalogMetricsSource;
 import org.apache.gravitino.secret.SecretAlterChanges;
 import org.apache.gravitino.secret.SecretManager;
-import org.apache.gravitino.secret.SecretMaterial;
-import org.apache.gravitino.secret.SecretMaterialsHolder;
+import org.apache.gravitino.secret.SecretVersionChanges;
+import org.apache.gravitino.secret.SecretVersionChangesHolder;
 import org.apache.gravitino.utils.ExceptionMessages;
 import org.apache.gravitino.utils.FilesetUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.apache.gravitino.utils.RenameUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
@@ -179,7 +192,30 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   // BaseGVFSOperations
   @VisibleForTesting Cache<FileSystemCacheKey, FileSystem> fileSystemCache;
 
-  private final ThreadPoolExecutor fileSystemExecutor =
+  // Resolving the HDFS login settings parses XML, so the settings are cached by the whole
+  // configuration. Like the file systems, they expire an hour after their last use, so a lookup
+  // whose file system is cached does not read the config.resources files again, up to 1000
+  // configurations. A file system created under cached settings reads them to check those settings
+  // before it logs in. The keys may hold resolved secrets, so expired ones are removed on a
+  // schedule rather than at the next lookup.
+  // TODO: Share the settings across filesets that resolve to the same login, instead of caching one
+  // entry per fileset configuration, see #15669.
+  @VisibleForTesting
+  final Cache<Map<String, String>, HdfsLogin> hdfsLoginSettingsCache =
+      Caffeine.newBuilder()
+          .maximumSize(1000)
+          .expireAfterAccess(1, TimeUnit.HOURS)
+          .scheduler(Scheduler.systemScheduler())
+          .build();
+
+  // Concurrent misses for the same configuration share one in-flight resolution. Entries are
+  // removed when the resolution finishes, fails, or loses its last waiter.
+  @VisibleForTesting
+  final ConcurrentMap<Map<String, String>, InFlightHdfsLogin> inFlightHdfsLoginResolutions =
+      new ConcurrentHashMap<>();
+
+  @VisibleForTesting
+  final ThreadPoolExecutor fileSystemExecutor =
       new ThreadPoolExecutor(
           Math.max(2, Math.min(Runtime.getRuntime().availableProcessors() * 2, 16)),
           Math.max(2, Math.min(Runtime.getRuntime().availableProcessors() * 2, 32)),
@@ -189,6 +225,26 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           new ThreadFactoryBuilder()
               .setDaemon(true)
               .setNameFormat("fileset-filesystem-getter-pool-%d")
+              .build(),
+          new ThreadPoolExecutor.AbortPolicy()) {
+        {
+          allowCoreThreadTimeOut(true);
+        }
+      };
+
+  // A pool of its own, so that resolving login settings, which only reads files, does not wait
+  // behind file system creations and logins that may hang.
+  @VisibleForTesting
+  final ThreadPoolExecutor loginSettingsExecutor =
+      new ThreadPoolExecutor(
+          Math.max(2, Math.min(Runtime.getRuntime().availableProcessors(), 4)),
+          Math.max(2, Math.min(Runtime.getRuntime().availableProcessors(), 4)),
+          5L,
+          TimeUnit.SECONDS,
+          new ArrayBlockingQueue<>(1000),
+          new ThreadFactoryBuilder()
+              .setDaemon(true)
+              .setNameFormat("fileset-login-settings-pool-%d")
               .build(),
           new ThreadPoolExecutor.AbortPolicy()) {
         {
@@ -221,8 +277,10 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
      * When the path is a path without scheme such as 'file','hdfs', etc., then the scheme and
      * authority are both null
      *
-     * <p>NOTE: The filesystem cache key includes the schema, authority, and current user. Changes
-     * to the configuration of the fileset will not affect the cached filesystem.
+     * <p>NOTE: The filesystem cache key includes the scheme, authority and current user. For HDFS,
+     * the authority also carries the encoded login settings and {@code config.resources} paths of
+     * the configuration, see {@link HDFSFileSystemProxy#loginSettingsToAuthority}. Changes to other
+     * configuration of the fileset will not affect the cached filesystem.
      */
     @Nullable private final String scheme;
 
@@ -255,6 +313,57 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       result = 31 * result + (authority == null ? 0 : authority.hashCode());
       result = 31 * result + currentUser.hashCode();
       return result;
+    }
+  }
+
+  /**
+   * The login settings of a configuration and the Hadoop configuration they were resolved from,
+   * which at most one file system logs in with, or null for settings found in the cache.
+   */
+  static class HdfsLogin {
+    @Nullable final Configuration configuration;
+    final Map<String, String> settings;
+    // The settings serialized once, to build the authority of a cache key on every lookup.
+    final String encodedSettings;
+    // Ensures concurrent callers that share one resolution never hand the same mutable
+    // Configuration instance to two concurrent FileSystem creations.
+    private final AtomicBoolean configurationTaken = new AtomicBoolean();
+
+    HdfsLogin(@Nullable Configuration configuration, Map<String, String> settings) {
+      this.configuration = configuration;
+      this.settings = settings;
+      this.encodedSettings = HDFSFileSystemProxy.encodeLoginSettings(settings);
+    }
+
+    @Nullable
+    Configuration takeConfiguration() {
+      return configuration != null && configurationTaken.compareAndSet(false, true)
+          ? configuration
+          : null;
+    }
+  }
+
+  static final class InFlightHdfsLogin {
+    final CompletableFuture<HdfsLogin> result = new CompletableFuture<>();
+    final FutureTask<Void> task;
+    // Updated only inside inFlightHdfsLoginResolutions computations for this key.
+    @VisibleForTesting final AtomicInteger waiters = new AtomicInteger(1);
+
+    InFlightHdfsLogin(
+        Map<String, String> conf,
+        ConcurrentMap<Map<String, String>, InFlightHdfsLogin> inFlightMap,
+        Consumer<InFlightHdfsLogin> resolver) {
+      this.task =
+          new FutureTask<Void>(() -> resolver.accept(this), null) {
+            @Override
+            protected void done() {
+              if (isCancelled()) {
+                inFlightMap.computeIfPresent(
+                    conf, (key, current) -> current == InFlightHdfsLogin.this ? null : current);
+                result.completeExceptionally(new CancellationException());
+              }
+            }
+          };
     }
   }
 
@@ -326,10 +435,13 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               .removalListener(
                   (key, value, cause) -> {
                     FileSystemCacheKey cacheKey = (FileSystemCacheKey) key;
+                    // The encoded login settings after the last separator may hold a keytab URI,
+                    // so only what comes before them is logged.
                     LOG.debug(
-                        "Removing FileSystem from cache: scheme={}, authority={}, user={}, cause={}",
+                        "Removing FileSystem from cache: scheme={}, authority={}, user={}, "
+                            + "cause={}",
                         cacheKey == null ? null : cacheKey.scheme,
-                        cacheKey == null ? null : cacheKey.authority,
+                        cacheKey == null ? null : withoutLoginSettings(cacheKey.authority),
                         cacheKey == null ? null : cacheKey.currentUser,
                         cause);
                     try {
@@ -350,7 +462,18 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       this.fileSystemCache = cacheBuilder.build();
     }
 
-    this.catalogStorageLocations = getAndCheckCatalogStorageLocations(config);
+    try {
+      this.catalogStorageLocations = getAndCheckCatalogStorageLocations(config);
+    } catch (RuntimeException | Error e) {
+      // A catalog keeps no operations whose initialization failed, so nothing else closes the file
+      // systems created to check the locations.
+      try {
+        close();
+      } catch (Throwable closeFailure) {
+        e.addSuppressed(closeFailure);
+      }
+      throw e;
+    }
 
     // Metrics System could be null in UT.
     if (metricsSystem != null) {
@@ -463,6 +586,11 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           if (StringUtils.isBlank(name)) {
             throw new IllegalArgumentException("Location name must not be blank");
           }
+          EntityFieldLimits.checkMaxLength(
+              name,
+              EntityFieldLimits.MAX_STORAGE_LOCATION_NAME_LENGTH,
+              "storage location name",
+              Entity.EntityType.FILESET);
           if (StringUtils.isBlank(path)) {
             throw new IllegalArgumentException(
                 "Storage location must not be blank for location name: " + name);
@@ -520,6 +648,17 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     Map<String, Path> filesetPaths =
         calculateFilesetPaths(
             schemaIdent.name(), ident.name(), storageLocations, schemaPaths, properties);
+    // The names inherited from the catalog or schema locations are only known now, check them
+    // before any directory is created.
+    filesetPaths
+        .keySet()
+        .forEach(
+            name ->
+                EntityFieldLimits.checkMaxLength(
+                    name,
+                    EntityFieldLimits.MAX_STORAGE_LOCATION_NAME_LENGTH,
+                    "storage location name",
+                    Entity.EntityType.FILESET));
     properties = setDefaultLocationIfAbsent(properties, filesetPaths);
 
     ImmutableMap.Builder<String, Path> filesetPathsBuilder = ImmutableMap.builder();
@@ -542,10 +681,18 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           });
     } else {
       try {
-        // formalize the path to avoid path without scheme, uri, authority, etc.
+        boolean allowExistingLocationAsManaged =
+            (boolean)
+                propertiesMetadata
+                    .filesetPropertiesMetadata()
+                    .getOrDefault(properties, PROPERTY_ALLOW_EXISTING_LOCATION_AS_MANAGED);
+        Map<String, Map<String, String>> fileSystemConfigurations = Maps.newHashMap();
+        // Formalize and validate every location before creating any directories. Otherwise,
+        // creating a child location can make another location in the request non-empty.
         for (Map.Entry<String, Path> entry : filesetPaths.entrySet()) {
           Map<String, String> fsConf =
               mergeUpLevelConfigurations(ident, properties, entry.getValue());
+          fileSystemConfigurations.put(entry.getKey(), fsConf);
           FileSystem tmpFs = getFileSystemWithCache(entry.getValue(), fsConf);
           Path formalizePath =
               entry.getValue().makeQualified(tmpFs.getUri(), tmpFs.getWorkingDirectory());
@@ -553,14 +700,39 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           filesetPathsBuilder.put(entry.getKey(), formalizePath);
           FileSystem fs = getFileSystemWithCache(formalizePath, fsConf);
 
-          if (fs.exists(formalizePath) && fs.getFileStatus(formalizePath).isFile()) {
-            throw new IllegalArgumentException(
-                "Fileset location cannot be a file: "
-                    + formalizePath
-                    + ", location name: "
-                    + entry.getKey());
+          if (fs.exists(formalizePath)) {
+            if (fs.getFileStatus(formalizePath).isFile()) {
+              throw new IllegalArgumentException(
+                  "Fileset location cannot be a file: "
+                      + formalizePath
+                      + ", location name: "
+                      + entry.getKey());
+            }
+            // A managed fileset takes its data with it on drop, so silently adopting a location
+            // that already holds files would put data Gravitino never created at risk.
+            if (type == Fileset.Type.MANAGED
+                && !allowExistingLocationAsManaged
+                && fs.listStatusIterator(formalizePath).hasNext()) {
+              throw new IllegalArgumentException(
+                  "Location "
+                      + formalizePath
+                      + " for managed fileset "
+                      + ident
+                      + " already exists and is not empty, location name: "
+                      + entry.getKey()
+                      + ". Register it as an "
+                      + Fileset.Type.EXTERNAL
+                      + " fileset with this location set explicitly, or set "
+                      + PROPERTY_ALLOW_EXISTING_LOCATION_AS_MANAGED
+                      + "=true to manage it anyway");
+            }
           }
+        }
 
+        for (Map.Entry<String, Path> entry : filesetPathsBuilder.build().entrySet()) {
+          Path formalizePath = entry.getValue();
+          FileSystem fs =
+              getFileSystemWithCache(formalizePath, fileSystemConfigurations.get(entry.getKey()));
           if (!fs.exists(formalizePath)) {
             if (!fs.mkdirs(formalizePath)) {
               throw new RuntimeException(
@@ -686,7 +858,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
   @Override
   public Fileset alterFileset(NameIdentifier ident, FilesetChange... changes)
-      throws NoSuchFilesetException, IllegalArgumentException {
+      throws NoSuchFilesetException, FilesetAlreadyExistsException, IllegalArgumentException {
     try {
       if (!store.exists(ident, Entity.EntityType.FILESET)) {
         throw new NoSuchFilesetException(FILESET_DOES_NOT_EXIST_MSG, ident);
@@ -695,7 +867,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       throw ExceptionMessages.wrap("Failed to load fileset " + ident, ioe);
     }
 
-    SecretMaterialsHolder writtenSecretMaterials = new SecretMaterialsHolder();
+    SecretVersionChangesHolder stagedSecrets = new SecretVersionChangesHolder();
     boolean alterCommitted = false;
     try {
       FilesetEntity updatedFilesetEntity =
@@ -708,13 +880,14 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                     existing.properties() == null
                         ? new HashMap<>()
                         : new HashMap<>(existing.properties());
-                Pair<FilesetChange[], List<SecretMaterial>> secretResult =
+                Pair<FilesetChange[], SecretVersionChanges> secretResult =
                     SecretAlterChanges.prepareFilesetChanges(
                         secretManager, currentProperties, existing.id(), changes);
-                writtenSecretMaterials.set(secretResult.getRight());
+                stagedSecrets.set(secretResult.getRight());
                 return updateFilesetEntity(ident, existing, secretResult.getLeft());
               });
       alterCommitted = true;
+      secretManager.commitSecrets(stagedSecrets.get());
       return FilesetImpl.builder()
           .withName(updatedFilesetEntity.name())
           .withComment(updatedFilesetEntity.comment())
@@ -727,51 +900,33 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       throw ExceptionMessages.wrap("Failed to update fileset " + ident, ioe);
     } catch (NoSuchEntityException nsee) {
       throw new NoSuchFilesetException(nsee, FILESET_DOES_NOT_EXIST_MSG, ident);
-    } catch (AlreadyExistsException aee) {
-      // This is happened when renaming a fileset to an existing fileset name.
-      throw ExceptionMessages.wrap(
-          "Fileset with the same name " + ident.name() + " already exists", aee);
+    } catch (EntityAlreadyExistsException e) {
+      String newName =
+          RenameUtils.getLastRenameName(
+              ident.name(),
+              changes,
+              FilesetChange.RenameFileset.class,
+              FilesetChange.RenameFileset::getNewName);
+      throw new FilesetAlreadyExistsException(
+          e, "Fileset %s already exists", NameIdentifier.of(ident.namespace(), newName));
     } finally {
       if (!alterCommitted) {
-        secretManager.rollbackSecrets(writtenSecretMaterials.get());
+        secretManager.rollbackSecrets(stagedSecrets.get());
       }
     }
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Does not delete the fileset's write-through secrets: {@code
+   * FilesetOperationDispatcher.dropFileset}, which every server drop goes through, deletes them
+   * after this method returns. A cascading {@link #dropSchema} deletes them for the filesets it
+   * drops itself, because a catalog force drop reaches it without the dispatcher.
+   */
   @Override
   public boolean dropFileset(NameIdentifier ident) {
-    try {
-      // The relational store runs this cleanup after the metadata CAS wins but before committing
-      // its transaction. The callback therefore sees the exact deleted snapshot, and an I/O
-      // failure can still restore the metadata so the caller may fix permissions and retry.
-      //
-      // The price is that the recursive storage delete runs inside that transaction, holding the
-      // fileset rows and a pooled connection for as long as the filesystem takes. Dropping a
-      // fileset with a very large tree is therefore a slow write for that fileset, and enough
-      // concurrent drops can hold up the connection pool.
-      Optional<FilesetEntity> deletedFileset =
-          store.deleteAndGet(
-              ident,
-              Entity.EntityType.FILESET,
-              FilesetEntity.class,
-              filesetEntity -> {
-                if (!disableFSOps && filesetEntity.filesetType() == Fileset.Type.MANAGED) {
-                  try {
-                    deleteManagedFilesetStorage(ident, filesetEntity);
-                  } catch (IOException ioe) {
-                    throw new UncheckedIOException(ioe);
-                  }
-                }
-              });
-      return deletedFileset.isPresent();
-    } catch (NoSuchEntityException ne) {
-      LOG.warn("Fileset {} does not exist", ident);
-      return false;
-    } catch (UncheckedIOException uioe) {
-      throw ExceptionMessages.wrap("Failed to delete fileset " + ident, uioe.getCause());
-    } catch (IOException ioe) {
-      throw ExceptionMessages.wrap("Failed to delete fileset " + ident, ioe);
-    }
+    return dropFilesetAndGet(ident).isPresent();
   }
 
   /**
@@ -920,135 +1075,47 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         throw new NonEmptySchemaException("Schema %s is not empty", ident);
       }
 
-      SchemaEntity schemaEntity = store.get(ident, Entity.EntityType.SCHEMA, SchemaEntity.class);
-      Map<String, String> properties =
-          Optional.ofNullable(schemaEntity.properties()).orElse(Collections.emptyMap());
-      Map<String, Path> schemaPaths = getAndCheckSchemaPaths(ident.name(), properties);
-
-      boolean dropped = super.dropSchema(ident, cascade);
-      if (disableFSOps) {
-        // No FS cleanup; still remove fileset write-through secrets when cascade deleted them.
-        // Schema secrets are cleaned by SchemaOperationDispatcher.
-        if (dropped && cascade) {
-          for (FilesetEntity fileset : filesets) {
-            secretManager.deleteSecretsFromProperties(fileset.properties());
-          }
-        }
-        return dropped;
-      }
-
-      // If the schema entity is failed to be deleted, we should not delete the storage location
-      // and return false immediately.
-      if (!dropped) {
-        return false;
-      }
-
-      // Delete all the managed filesets no matter whether the storage location is under the
-      // schema path or not.
-      // The reason why we delete the managed fileset's storage location one by one is because we
-      // may mis-delete the storage location of the external fileset if it happens to be under
-      // the schema path.
-      ClassLoader cl = Thread.currentThread().getContextClassLoader();
-      filesets.parallelStream()
-          .filter(f -> f.filesetType() == Fileset.Type.MANAGED)
-          .forEach(
-              f -> {
-                ClassLoader oldCl = Thread.currentThread().getContextClassLoader();
-                try {
-                  // parallelStream uses forkjoin thread pool, which has a different classloader
-                  // than the catalog thread. We need to set the context classloader to the
-                  // catalog's classloader to avoid classloading issues.
-                  Thread.currentThread().setContextClassLoader(cl);
-                  f.storageLocations()
-                      .forEach(
-                          (locationName, location) -> {
-                            try {
-                              Path filesetPath = new Path(location);
-                              Map<String, String> fsConf =
-                                  mergeUpLevelConfigurations(ident, f.properties(), filesetPath);
-                              FileSystem fs = getFileSystemWithCache(filesetPath, fsConf);
-                              if (fs.exists(filesetPath)) {
-                                if (!fs.delete(filesetPath, true)) {
-                                  LOG.warn(
-                                      "Failed to delete fileset {} location: {} with location name: {}",
-                                      f.name(),
-                                      filesetPath,
-                                      locationName);
-                                }
-                              }
-                            } catch (IOException ioe) {
-                              LOG.warn(
-                                  "Failed to delete fileset {} location: {} with location name: {}",
-                                  f.name(),
-                                  location,
-                                  locationName,
-                                  ioe);
-                            }
-                          });
-                } finally {
-                  Thread.currentThread().setContextClassLoader(oldCl);
-                }
-              });
-
-      // Delete the schema path if it exists and is empty.
-      if (!schemaPaths.isEmpty()) {
-        AtomicReference<RuntimeException> exception = new AtomicReference<>();
-        schemaPaths.forEach(
-            (locationName, schemaPath) -> {
-              try {
-                Map<String, String> fsConf =
-                    mergeUpLevelConfigurations(ident, schemaEntity.properties(), schemaPath);
-                FileSystem fs = getFileSystemWithCache(schemaPath, fsConf);
-                if (fs.exists(schemaPath)) {
-                  FileStatus[] statuses = fs.listStatus(schemaPath);
-                  if (statuses.length == 0) {
-                    if (fs.delete(schemaPath, true)) {
-                      LOG.info(
-                          "Deleted schema {} location {} with location name {}",
-                          ident,
-                          schemaPath,
-                          locationName);
-                    } else {
-                      LOG.warn(
-                          "Failed to delete schema {} because it has files/folders under location {} with location name {}",
-                          ident,
-                          schemaPath,
-                          locationName);
-                    }
-                  }
-                }
-              } catch (IOException ioe) {
-                LOG.warn(
-                    "Failed to delete schema {} location {} with location name {}",
-                    ident,
-                    schemaPath,
-                    locationName,
-                    ioe);
-                exception.set(
-                    new RuntimeException("Failed to delete schema " + ident + " location", ioe));
-              }
-            });
-        if (exception.get() != null) {
-          throw exception.get();
-        }
-      }
-
-      // Cascade store.delete removes fileset entities without
-      // FilesetOperationDispatcher.dropFileset;
-      // clean fileset secrets after FS ops (still need plaintext for mergeUpLevelConfigurations).
-      // Schema secrets are cleaned by SchemaOperationDispatcher.
+      // Catalog force-drop reaches this method without SchemaOperationDispatcher's fileset
+      // cleanup. Drop each fileset before its schema so a storage failure preserves the failed
+      // fileset and its parent for retry. Stop at the first failure; earlier drops stay committed.
       if (cascade) {
         for (FilesetEntity fileset : filesets) {
-          secretManager.deleteSecretsFromProperties(fileset.properties());
+          dropFilesetAndGet(fileset.nameIdentifier())
+              .ifPresent(
+                  deleted -> secretManager.deleteSecretsFromProperties(deleted.properties()));
         }
       }
 
-      LOG.info("Deleted schema {}", ident);
-      return true;
+      // Only functions may be deleted with the schema; remaining filesets still reject the drop.
+      // Keep function and schema metadata in one transaction until directory cleanup succeeds.
+      boolean dropped =
+          store
+              .deleteSchemaAndGet(
+                  ident,
+                  cascade,
+                  schemaEntity -> {
+                    if (!disableFSOps) {
+                      try {
+                        deleteEmptySchemaLocations(ident, schemaEntity);
+                      } catch (IOException ioe) {
+                        throw new UncheckedIOException(ioe);
+                      }
+                    }
+                  })
+              .isPresent();
+      if (dropped) {
+        LOG.info("Deleted schema {}", ident);
+      }
+      return dropped;
 
+    } catch (NonEmptyEntityException neee) {
+      throw new NonEmptySchemaException(neee, "Schema %s is not empty", ident);
     } catch (NoSuchEntityException ne) {
       LOG.warn("Schema {} does not exist", ident);
       return false;
+    } catch (UncheckedIOException uioe) {
+      throw ExceptionMessages.wrap(
+          "Failed to delete schema " + ident + " location", uioe.getCause());
     } catch (IOException ioe) {
       throw ExceptionMessages.wrap("Failed to delete schema " + ident + " location", ioe);
     }
@@ -1097,8 +1164,15 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     }
 
     if (!fileSystemExecutor.isShutdown()) {
-      fileSystemExecutor.shutdownNow();
+      cancel(fileSystemExecutor.shutdownNow());
     }
+    if (!loginSettingsExecutor.isShutdown()) {
+      cancel(loginSettingsExecutor.shutdownNow());
+    }
+    // The keys hold merged configurations, which may carry resolved secrets. Cleared after the pool
+    // is shut down: runHdfsLoginResolution skips or removes what it puts once it sees the pool shut
+    // down.
+    hdfsLoginSettingsCache.invalidateAll();
 
     if (fileSystemCache != null) {
       fileSystemCache
@@ -1107,7 +1181,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               (k, v) -> {
                 try {
                   v.close();
-                } catch (IOException e) {
+                } catch (IOException | RuntimeException e) {
+                  // Goes on with the others, which would otherwise keep their logins open.
                   LOG.warn("Failed to close FileSystem instance in cache", e);
                 }
               });
@@ -1118,6 +1193,64 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     MetricsSystem metricsSystem = GravitinoEnv.getInstance().metricsSystem();
     if (metricsSystem != null) {
       metricsSystem.unregister(catalogMetricsSource);
+    }
+  }
+
+  private void deleteEmptySchemaLocations(NameIdentifier ident, SchemaEntity schemaEntity)
+      throws IOException {
+    Map<String, String> properties =
+        Optional.ofNullable(schemaEntity.properties()).orElse(Collections.emptyMap());
+    Map<String, Path> schemaPaths = getAndCheckSchemaPaths(ident.name(), properties);
+    for (Map.Entry<String, Path> entry : schemaPaths.entrySet()) {
+      String locationName = entry.getKey();
+      Path schemaPath = entry.getValue();
+      Map<String, String> fsConf = mergeUpLevelConfigurations(ident, properties, schemaPath);
+      FileSystem fs = getFileSystemWithCache(schemaPath, fsConf);
+      // Filesystem changes cannot be rolled back with metadata. A retry may find a location gone.
+      if (!fs.exists(schemaPath) || fs.listStatus(schemaPath).length != 0) {
+        continue;
+      }
+      if (!fs.delete(schemaPath, true) && fs.exists(schemaPath)) {
+        throw new IOException(
+            String.format(
+                "Failed to delete schema %s location %s with location name %s",
+                ident, schemaPath, locationName));
+      }
+      LOG.info(
+          "Deleted schema {} location {} with location name {}", ident, schemaPath, locationName);
+    }
+  }
+
+  private Optional<FilesetEntity> dropFilesetAndGet(NameIdentifier ident) {
+    try {
+      // The relational store runs this cleanup after the metadata CAS wins but before committing
+      // its transaction. The callback therefore sees the exact deleted snapshot, and an I/O
+      // failure can still restore the metadata so the caller may fix permissions and retry.
+      //
+      // The price is that the recursive storage delete runs inside that transaction, holding the
+      // fileset rows and a pooled connection for as long as the filesystem takes. Dropping a
+      // fileset with a very large tree is therefore a slow write for that fileset, and enough
+      // concurrent drops can hold up the connection pool.
+      return store.deleteAndGet(
+          ident,
+          Entity.EntityType.FILESET,
+          FilesetEntity.class,
+          filesetEntity -> {
+            if (!disableFSOps && filesetEntity.filesetType() == Fileset.Type.MANAGED) {
+              try {
+                deleteManagedFilesetStorage(ident, filesetEntity);
+              } catch (IOException ioe) {
+                throw new UncheckedIOException(ioe);
+              }
+            }
+          });
+    } catch (NoSuchEntityException ne) {
+      LOG.warn("Fileset {} does not exist", ident);
+      return Optional.empty();
+    } catch (UncheckedIOException uioe) {
+      throw ExceptionMessages.wrap("Failed to delete fileset " + ident, uioe.getCause());
+    } catch (IOException ioe) {
+      throw ExceptionMessages.wrap("Failed to delete fileset " + ident, ioe);
     }
   }
 
@@ -1208,8 +1341,15 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                           + locationName);
                 }
               } catch (IOException e) {
-                throw ExceptionMessages.wrap(
-                    "Failed to check if fileset catalog location exists: " + v, e);
+                // REST responses can include the cause chain. Keep backend diagnostics in the log.
+                LOG.warn(
+                    "Failed to check {} for Fileset catalog {}.{}",
+                    k,
+                    catalogInfo.namespace(),
+                    catalogInfo.name(),
+                    e);
+                throw new ConnectionFailedException(
+                    "Failed to check Fileset catalog storage at %s (%s)", k, failureCategory(e));
               }
             }
 
@@ -1287,6 +1427,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
             : Maps.newHashMap(filesetEntity.properties());
     String newName = ident.name();
     String newComment = filesetEntity.comment();
+    Fileset.Type newType = filesetEntity.filesetType();
 
     for (FilesetChange change : changes) {
       if (change instanceof FilesetChange.SetProperty) {
@@ -1299,6 +1440,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         newName = ((FilesetChange.RenameFileset) change).getNewName();
       } else if (change instanceof FilesetChange.UpdateFilesetComment) {
         newComment = ((FilesetChange.UpdateFilesetComment) change).getNewComment();
+      } else if (change instanceof FilesetChange.UpdateFilesetType) {
+        newType = ((FilesetChange.UpdateFilesetType) change).getNewType();
       } else if (change instanceof FilesetChange.RemoveComment) {
         newComment = null;
       } else {
@@ -1312,7 +1455,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         .withNamespace(ident.namespace())
         .withId(filesetEntity.id())
         .withComment(newComment)
-        .withFilesetType(filesetEntity.filesetType())
+        .withFilesetType(newType)
         .withStorageLocations(filesetEntity.storageLocations())
         .withProperties(props)
         .withAuditInfo(
@@ -1464,19 +1607,280 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   @VisibleForTesting
   FileSystem getFileSystemWithCache(Path path, Map<String, String> conf) {
     String scheme = path.toUri().getScheme();
-    FileSystemProvider provider = fileSystemProvidersMap.get(scheme);
+    // A path without a scheme uses the default provider, so that the authority is built by the
+    // provider of the file system that is used, whatever it is.
+    FileSystemProvider provider =
+        scheme != null ? fileSystemProvidersMap.get(scheme) : defaultFileSystemProvider;
+    // Only an HDFS file system logs in with the settings of the configuration, see
+    // createFileSystem.
+    // TODO: Let a FileSystemProvider tell whether it logs in with settings of the configuration,
+    // instead of checking for HDFS here.
+    String fsScheme = scheme != null ? scheme : defaultFileSystemProvider.scheme();
+    if (!SCHEME_HDFS.equals(fsScheme)) {
+      // Without login settings, so that every authority ends with a separator, see
+      // HDFSFileSystemProxy#loginSettingsToAuthority.
+      String authority =
+          HDFSFileSystemProxy.loginSettingsToAuthority(fullAuthority(provider, path, conf), "");
+      return cachedFileSystem(path, conf, new FileSystemCacheKey(scheme, authority), null);
+    }
+
+    // A file system is cached only under the settings of the configuration it is created with.
+    HdfsLogin login = hdfsLoginSettings(path, conf);
+    FileSystem fs =
+        cachedFileSystem(path, conf, hdfsCacheKey(scheme, provider, path, login), login);
+    if (fs == null) {
+      // The config.resources files no longer resolve to these settings. Newer settings that
+      // another lookup cached meanwhile are kept.
+      Map<String, String> stale = login.settings;
+      hdfsLoginSettingsCache
+          .asMap()
+          .computeIfPresent(conf, (k, cached) -> cached.settings.equals(stale) ? null : cached);
+      login = hdfsLoginSettings(path, conf);
+      fs = cachedFileSystem(path, conf, hdfsCacheKey(scheme, provider, path, login), login);
+    }
+    if (fs == null) {
+      throw new GravitinoRuntimeException(
+          "The login settings in config.resources changed while getting FileSystem for fileset:"
+              + " path: %s",
+          path);
+    }
+    return fs;
+  }
+
+  private static String fullAuthority(
+      @Nullable FileSystemProvider provider, Path path, Map<String, String> conf) {
+    return provider != null ? provider.getFullAuthority(path, conf) : path.toUri().getAuthority();
+  }
+
+  // The authority is built from the resolved settings, not from the properties alone, and ends
+  // with the encoded settings, so the key is (scheme, authority, user) whatever the login is.
+  private static FileSystemCacheKey hdfsCacheKey(
+      @Nullable String scheme, @Nullable FileSystemProvider provider, Path path, HdfsLogin login) {
     String authority =
-        provider != null ? provider.getFullAuthority(path, conf) : path.toUri().getAuthority();
+        HDFSFileSystemProxy.loginSettingsToAuthority(
+            fullAuthority(provider, path, login.settings), login.encodedSettings);
+    return new FileSystemCacheKey(scheme, authority);
+  }
+
+  // Drops the encoded login settings that every authority of a key ends with.
+  private static String withoutLoginSettings(@Nullable String authority) {
+    if (authority == null) {
+      return null;
+    }
+    int separator = authority.lastIndexOf(HDFSFileSystemProxy.LOGIN_SETTINGS_SEPARATOR);
+    return separator < 0 ? authority : authority.substring(0, separator);
+  }
+
+  // Returns null if the configuration no longer resolves to the cached login settings of the
+  // login. A null result caches nothing; the cache statistics count it as a failed load.
+  @Nullable
+  private FileSystem cachedFileSystem(
+      Path path, Map<String, String> conf, FileSystemCacheKey key, @Nullable HdfsLogin login) {
     return fileSystemCache.get(
-        new FileSystemCacheKey(scheme, authority),
+        key,
         cacheKey -> {
+          fileSystemProvider(path);
           try {
-            return getFileSystem(path, conf);
-          } catch (IOException e) {
+            // Create the file system for the user it is cached under, within the connection
+            // timeout as before.
+            return executeFileSystemTask(
+                fileSystemExecutor,
+                () -> createFileSystemIfLoginMatches(path, conf, cacheKey.currentUser, login),
+                connectionTimeoutSeconds(conf));
+          } catch (TimeoutException
+              | InterruptedException
+              | RejectedExecutionException
+              | ExecutionException e) {
             throw new GravitinoRuntimeException(
-                e, "Failed to get FileSystem for fileset: path: %s, conf: %s", path, conf);
+                fileSystemFailure(path, conf, e),
+                "Failed to get FileSystem for fileset: path: %s",
+                path);
           }
         });
+  }
+
+  // Reading the config.resources files may hang, so on a miss the settings are resolved on a pool
+  // within the connection timeout, outside the cache, whose loads hold a lock that lookups of other
+  // configurations may wait on. Concurrent misses for the same configuration share one in-flight
+  // resolution.
+  private HdfsLogin hdfsLoginSettings(Path path, Map<String, String> conf) {
+    // A hit uses the caller's map as it is. A miss resolves a copy, which it keeps as the cache
+    // key.
+    HdfsLogin cached = hdfsLoginSettingsCache.getIfPresent(conf);
+    if (cached != null) {
+      return cached;
+    }
+    int timeoutSeconds = connectionTimeoutSeconds(conf);
+    if (timeoutSeconds <= 0) {
+      // Waiting would time out at once, and the task could start with nobody to take its result.
+      throw loginSettingsTimeout(path, timeoutSeconds, new TimeoutException());
+    }
+    Map<String, String> keptConf = Collections.unmodifiableMap(new HashMap<>(conf));
+    AtomicReference<HdfsLogin> hit = new AtomicReference<>();
+    AtomicBoolean owner = new AtomicBoolean();
+    InFlightHdfsLogin inFlight =
+        inFlightHdfsLoginResolutions.compute(
+            keptConf,
+            (key, current) -> {
+              if (current != null) {
+                current.waiters.incrementAndGet();
+                return current;
+              }
+              HdfsLogin existing = hdfsLoginSettingsCache.getIfPresent(key);
+              if (existing != null) {
+                hit.set(existing);
+                return null;
+              }
+              owner.set(true);
+              return new InFlightHdfsLogin(
+                  key,
+                  inFlightHdfsLoginResolutions,
+                  resolution -> runHdfsLoginResolution(key, resolution));
+            });
+    if (hit.get() != null) {
+      return hit.get();
+    }
+    if (owner.get()) {
+      try {
+        loginSettingsExecutor.execute(inFlight.task);
+      } catch (Throwable t) {
+        inFlightHdfsLoginResolutions.computeIfPresent(
+            keptConf, (key, current) -> current == inFlight ? null : current);
+        inFlight.result.completeExceptionally(t);
+        if (t instanceof RejectedExecutionException) {
+          throw loginSettingsRejected(path, (RejectedExecutionException) t);
+        }
+        throw t;
+      }
+    }
+    boolean completedNormally = false;
+    try {
+      HdfsLogin login = inFlight.result.get(timeoutSeconds, TimeUnit.SECONDS);
+      completedNormally = true;
+      return login;
+    } catch (TimeoutException e) {
+      throw loginSettingsTimeout(path, timeoutSeconds, e);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw ExceptionMessages.wrap(
+          "Interrupted when resolving the login settings for path: " + path, e);
+    } catch (CancellationException e) {
+      // close() dropped the task before it started.
+      throw loginSettingsRejected(
+          path, new RejectedExecutionException("The fileset catalog is closed", e));
+    } catch (ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof CancellationException) {
+        cause = new RejectedExecutionException("The fileset catalog is closed", cause);
+      }
+      if (cause instanceof RejectedExecutionException) {
+        throw loginSettingsRejected(path, (RejectedExecutionException) cause);
+      }
+      throw new GravitinoRuntimeException(
+          cause, "Failed to resolve the login settings for path: %s", path);
+    } finally {
+      if (!completedNormally) {
+        leaveInFlightHdfsLoginResolution(keptConf, inFlight);
+      }
+    }
+  }
+
+  private void runHdfsLoginResolution(Map<String, String> conf, InFlightHdfsLogin inFlight) {
+    try {
+      HdfsLogin login = resolveHdfsLogin(conf);
+      // Publish only while this resolution is still the active in-flight one. A timed-out or
+      // abandoned resolution was already removed from the map and must not overwrite newer
+      // settings (or repopulate an evicted or expired entry).
+      inFlightHdfsLoginResolutions.computeIfPresent(
+          conf,
+          (key, current) -> {
+            if (current != inFlight) {
+              return current;
+            }
+            if (!loginSettingsExecutor.isShutdown()) {
+              hdfsLoginSettingsCache.put(key, new HdfsLogin(null, login.settings));
+              if (loginSettingsExecutor.isShutdown()) {
+                // close() may have cleared the cache before this resolution cached its settings.
+                hdfsLoginSettingsCache.invalidate(key);
+              }
+            }
+            return null;
+          });
+      inFlight.result.complete(login);
+    } catch (Throwable t) {
+      inFlightHdfsLoginResolutions.computeIfPresent(
+          conf, (key, current) -> current == inFlight ? null : current);
+      inFlight.result.completeExceptionally(t);
+    }
+  }
+
+  private void leaveInFlightHdfsLoginResolution(
+      Map<String, String> conf, InFlightHdfsLogin inFlight) {
+    AtomicBoolean cancel = new AtomicBoolean();
+    inFlightHdfsLoginResolutions.computeIfPresent(
+        conf,
+        (key, current) -> {
+          if (current != inFlight) {
+            return current;
+          }
+          if (current.waiters.decrementAndGet() > 0) {
+            return current;
+          }
+          cancel.set(true);
+          return null;
+        });
+    if (cancel.get()) {
+      // The last waiter left, so cancel the task and remove it from the queue if it has not
+      // started. Removing the entry above already prevents a task that started from publishing
+      // stale settings after it finishes.
+      inFlight.task.cancel(true);
+      loginSettingsExecutor.remove(inFlight.task);
+    }
+  }
+
+  private GravitinoRuntimeException loginSettingsRejected(Path path, RejectedExecutionException e) {
+    return new GravitinoRuntimeException(
+        e,
+        loginSettingsExecutor.isShutdown()
+            ? "Failed to resolve the login settings for path: %s, the fileset catalog is closed"
+            : "Failed to start resolving the login settings for path: %s, the queue is full",
+        path);
+  }
+
+  private GravitinoRuntimeException loginSettingsTimeout(
+      Path path, int timeoutSeconds, TimeoutException e) {
+    LOG.warn(
+        "Timeout when resolving the login settings for path: {} within {} seconds",
+        path,
+        timeoutSeconds,
+        e);
+    return new GravitinoRuntimeException(
+        e,
+        "Failed to resolve the login settings for path: %s within %s seconds, please check the "
+            + "config.resources files or increase the file system connection timeout time by "
+            + "setting catalog property: %s",
+        path,
+        timeoutSeconds,
+        FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
+  }
+
+  // Builds the Hadoop configuration from the config.resources files, and resolves its login
+  // settings. Reading the files and expanding Hadoop variables can fail; the callers report the
+  // path.
+  @VisibleForTesting
+  HdfsLogin resolveHdfsLogin(Map<String, String> conf) {
+    Configuration hadoopConf = loadHdfsConfiguration(conf);
+    Map<String, String> settings =
+        new HashMap<>(HDFSFileSystemProxy.loginSettings(conf, hadoopConf));
+    // Other settings in these files, such as HA name services, may decide which cluster is reached.
+    // The same settings given as properties are not in the key, as before.
+    settings.put(CONFIG_RESOURCES, conf.getOrDefault(CONFIG_RESOURCES, ""));
+    return new HdfsLogin(hadoopConf, Collections.unmodifiableMap(settings));
+  }
+
+  @VisibleForTesting
+  Configuration loadHdfsConfiguration(Map<String, String> conf) {
+    return HDFSFileSystemProxy.hadoopConfiguration(conf);
   }
 
   private String buildGVFSFilePath(
@@ -1488,6 +1892,49 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   }
 
   FileSystem getFileSystem(Path path, Map<String, String> config) throws IOException {
+    // Read the user here: a pool thread keeps the Subject of the request that started it.
+    String user = PrincipalUtils.getCurrentUserName();
+    fileSystemProvider(path);
+    try {
+      return executeFileSystemTask(
+          fileSystemExecutor,
+          () -> createFileSystemIfLoginMatches(path, config, user, null),
+          connectionTimeoutSeconds(config));
+    } catch (TimeoutException
+        | InterruptedException
+        | RejectedExecutionException
+        | ExecutionException e) {
+      throw fileSystemFailure(path, config, e);
+    }
+  }
+
+  // Creates the file system on this thread. With no login, it always creates one. An HDFS one logs
+  // in with the configuration of the login; for settings found in the cache, the configuration is
+  // resolved again, and null is returned if it no longer has those settings.
+  @VisibleForTesting
+  @Nullable
+  FileSystem createFileSystemIfLoginMatches(
+      Path path, Map<String, String> config, String user, @Nullable HdfsLogin login)
+      throws IOException {
+    FileSystemProvider provider = fileSystemProvider(path);
+    String scheme =
+        path.toUri().getScheme() != null
+            ? path.toUri().getScheme()
+            : defaultFileSystemProvider.scheme();
+    Configuration loginConf = login != null ? login.takeConfiguration() : null;
+    if (login != null && loginConf == null) {
+      // Resolved here, so that reading the config.resources files is under the timeout too. The
+      // file system logs in with the configuration that was checked.
+      HdfsLogin current = resolveHdfsLogin(config);
+      if (!current.settings.equals(login.settings)) {
+        return null;
+      }
+      loginConf = current.takeConfiguration();
+    }
+    return createFileSystem(path, config, scheme, provider, user, loginConf);
+  }
+
+  private FileSystemProvider fileSystemProvider(Path path) {
     if (path == null) {
       throw new IllegalArgumentException("Path should not be null");
     }
@@ -1504,18 +1951,18 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               "Unsupported scheme: %s, path: %s, all supported schemes: %s and providers: %s",
               scheme, path, fileSystemProvidersMap.keySet(), fileSystemProvidersMap.values()));
     }
+    return provider;
+  }
 
-    int timeoutSeconds =
-        (int)
-            propertiesMetadata
-                .catalogPropertiesMetadata()
-                .getOrDefault(
-                    config, FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
-
-    try {
-      return executeFileSystemTask(
-          () -> createFileSystem(path, config, scheme, provider), timeoutSeconds);
-    } catch (TimeoutException e) {
+  // Returns the failure to report for a file system that was not created, or throws it.
+  private IOException fileSystemFailure(Path path, Map<String, String> config, Exception e) {
+    String scheme =
+        path.toUri().getScheme() != null
+            ? path.toUri().getScheme()
+            : defaultFileSystemProvider.scheme();
+    FileSystemProvider provider = fileSystemProvidersMap.get(scheme);
+    int timeoutSeconds = connectionTimeoutSeconds(config);
+    if (e instanceof TimeoutException) {
       LOG.warn(
           "Timeout when getting FileSystem for path: {}, scheme: {}, provider: {} within {} seconds",
           path,
@@ -1524,7 +1971,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           timeoutSeconds,
           e);
 
-      throw new IOException(
+      return new IOException(
           String.format(
               "Failed to get FileSystem for path: %s, scheme: %s, provider: %s within %s "
                   + "seconds, please check the configuration or increase the "
@@ -1535,29 +1982,72 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               timeoutSeconds,
               FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS),
           e);
-    } catch (InterruptedException e) {
+    }
+    if (e instanceof InterruptedException) {
       LOG.warn(
           "Interrupted when getting FileSystem for path: {}, possibly the server is"
               + " shutting down or catalog is been dropped",
           path);
       throw ExceptionMessages.wrap("Interrupted when getting FileSystem for path: " + path, e);
-    } catch (ExecutionException e) {
-      Throwable cause = e.getCause();
-      if (cause instanceof IOException) {
-        throw (IOException) cause;
+    }
+    if (e instanceof RejectedExecutionException) {
+      return new IOException(
+          fileSystemExecutor.isShutdown()
+              ? "Failed to get FileSystem for path: " + path + ", the fileset catalog is closed"
+              : "Failed to start creating FileSystem for path: " + path + ", the queue is full",
+          e);
+    }
+    Throwable cause = e.getCause();
+    if (cause instanceof IOException) {
+      return (IOException) cause;
+    }
+    return new IOException("Failed to create FileSystem", cause);
+  }
+
+  private int connectionTimeoutSeconds(Map<String, String> conf) {
+    return (int)
+        propertiesMetadata
+            .catalogPropertiesMetadata()
+            .getOrDefault(
+                conf, FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
+  }
+
+  // The lookups waiting for queued tasks fail now, rather than when they time out.
+  private static void cancel(List<Runnable> queued) {
+    for (Runnable task : queued) {
+      if (task instanceof Future) {
+        ((Future<?>) task).cancel(false);
       }
-      throw new IOException("Failed to create FileSystem", cause);
     }
   }
 
-  private <T> T executeFileSystemTask(Callable<T> task, int timeoutSeconds)
+  @Nullable
+  private <T> T executeFileSystemTask(
+      ThreadPoolExecutor executor, Callable<T> task, int timeoutSeconds)
       throws InterruptedException, ExecutionException, TimeoutException {
-    Future<T> future = fileSystemExecutor.submit(task);
+    if (timeoutSeconds <= 0) {
+      // Waiting would time out at once, and the task could start with nobody to take its result.
+      throw new TimeoutException();
+    }
+    Future<T> future;
+    try {
+      future = executor.submit(task);
+    } catch (RejectedExecutionException e) {
+      if (executor.isShutdown()) {
+        throw new RejectedExecutionException("The fileset catalog is closed", e);
+      }
+      throw e;
+    }
     try {
       return future.get(timeoutSeconds, TimeUnit.SECONDS);
     } catch (TimeoutException e) {
       future.cancel(true);
+      // A task that has not started leaves the queue, so that it takes no place of another one.
+      executor.remove((Runnable) future);
       throw e;
+    } catch (CancellationException e) {
+      // close() dropped the task before it started.
+      throw new RejectedExecutionException("The fileset catalog is closed", e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw e;
@@ -1618,20 +2108,16 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           String.format("Fileset connection testing does not support scheme %s", scheme));
     }
 
+    // Read the user here: a pool thread keeps the Subject of the request that started it.
+    String user = PrincipalUtils.getCurrentUserName();
     String credentialHandle = null;
     try {
       credentialHandle = addVendedCredential(path, scheme, fileSystemProvider, probeConf);
-      int timeoutSeconds =
-          (int)
-              propertiesMetadata
-                  .catalogPropertiesMetadata()
-                  .getOrDefault(
-                      probeConf,
-                      FilesetCatalogPropertiesMetadata.FILESYSTEM_CONNECTION_TIMEOUT_SECONDS);
       executeFileSystemTask(
+          fileSystemExecutor,
           () -> {
             try (FileSystem fileSystem =
-                createFileSystem(path, probeConf, scheme, fileSystemProvider)) {
+                createProbeFileSystem(path, probeConf, scheme, fileSystemProvider, user)) {
               Path qualifiedPath =
                   path.makeQualified(fileSystem.getUri(), fileSystem.getWorkingDirectory());
               try {
@@ -1649,7 +2135,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               return null;
             }
           },
-          timeoutSeconds);
+          connectionTimeoutSeconds(probeConf));
     } catch (TimeoutException e) {
       throw new IOException("Filesystem connection probe timed out", e);
     } catch (InterruptedException e) {
@@ -1734,14 +2220,33 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         credentialManagerSupplier.get(), "Catalog credential manager must not be null");
   }
 
-  private FileSystem createFileSystem(
-      Path path, Map<String, String> config, String scheme, FileSystemProvider provider)
+  @VisibleForTesting
+  FileSystem createFileSystem(
+      Path path,
+      Map<String, String> config,
+      String scheme,
+      FileSystemProvider provider,
+      String user,
+      @Nullable Configuration hadoopConf)
       throws IOException {
     if (scheme.equals(SCHEME_HDFS)) {
-      return new ImpersonationHDFSFileSystemProxy(path, config, PrincipalUtils::getCurrentUserName)
-          .getProxy();
+      return new ImpersonationHDFSFileSystemProxy(path, config, hadoopConf, () -> user).getProxy();
     }
     return provider.getFileSystem(path, config);
+  }
+
+  private FileSystem createProbeFileSystem(
+      Path path,
+      Map<String, String> config,
+      String scheme,
+      FileSystemProvider provider,
+      String user)
+      throws IOException {
+    try {
+      return createFileSystem(path, config, scheme, provider, user, null);
+    } catch (Exception e) {
+      throw new ProbeInitializationException(e);
+    }
   }
 
   private String displayLocationName(String locationName) {
@@ -1760,6 +2265,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   }
 
   private String failureCategory(Throwable throwable) {
+    boolean initializationFailure = throwable instanceof ProbeInitializationException;
     Throwable current = throwable;
     while (current != null) {
       String simpleName = current.getClass().getSimpleName().toLowerCase(Locale.ROOT);
@@ -1774,6 +2280,10 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       if (current instanceof TimeoutException || message.contains("timed out")) {
         return "timeout";
       }
+      // A queued probe that close() cancelled, or one submitted after close().
+      if (message.contains("the fileset catalog is closed")) {
+        return "catalog closed";
+      }
       if (simpleName.contains("accessdenied")
           || simpleName.contains("forbidden")
           || message.contains("permission denied")
@@ -1781,7 +2291,9 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         return "access denied";
       }
       if (simpleName.contains("filenotfound") || simpleName.contains("notfound")) {
-        return "location not found";
+        return initializationFailure
+            ? "filesystem initialization failed; check credentials and configuration"
+            : "location not found";
       }
       if (current instanceof ConnectionFailedException) {
         return "credential generation failed";
@@ -1796,11 +2308,16 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
   private String getFileLocation(Fileset fileset, String subPath, String locationName) {
     Preconditions.checkArgument(subPath != null, "subPath must not be null");
-    String processedSubPath;
-    if (!subPath.trim().isEmpty() && !subPath.trim().startsWith(SLASH)) {
-      processedSubPath = SLASH + subPath.trim();
-    } else {
-      processedSubPath = subPath.trim();
+    String processedSubPath = subPath.trim();
+    // Validate before constructing a Hadoop Path, which normalizes away parent directory segments.
+    Preconditions.checkArgument(
+        subPath.indexOf('\0') < 0, "subPath must not contain null characters");
+    for (String segment : processedSubPath.split(SLASH)) {
+      Preconditions.checkArgument(
+          !"..".equals(segment), "subPath must not contain parent directory segments");
+    }
+    if (!processedSubPath.isEmpty() && !processedSubPath.startsWith(SLASH)) {
+      processedSubPath = SLASH + processedSubPath;
     }
 
     String targetLocationName;
@@ -1819,6 +2336,20 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           "Location name %s does not exist in fileset %s", targetLocationName, fileset.name());
     }
 
+    String storageLocation = fileset.storageLocations().get(targetLocationName);
+    String fileLocation =
+        processedSubPath.isEmpty()
+            ? storageLocation
+            : removeTrailingSlash(storageLocation) + processedSubPath;
+
+    // Compare normalized Path ancestors, including scheme and authority, rather than string
+    // prefixes. Keep the original spelling in the response for existing clients.
+    Path storagePath = normalizeLocationPath(storageLocation);
+    Path filePath = normalizeLocationPath(fileLocation);
+    Preconditions.checkArgument(
+        isWithinStorageLocation(storagePath, filePath),
+        "subPath must stay within the fileset storage location");
+
     // do checks for some data operations.
     if (hasCallerContext()) {
       Map<String, String> contextMap = CallerContext.CallerContextHolder.get().context();
@@ -1834,10 +2365,9 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         FilesetDataOperation dataOperation = FilesetDataOperation.valueOf(operation);
         switch (dataOperation) {
           case RENAME:
-            // if the sub path is blank, it cannot be renamed otherwise the metadata in the
-            // Gravitino server may be inconsistent.
-            if (StringUtils.isBlank(processedSubPath)
-                || (processedSubPath.startsWith(SLASH) && processedSubPath.length() == 1)) {
+            // Include aliases such as /./ so the fileset root cannot be renamed independently of
+            // its metadata.
+            if (filePath.equals(storagePath)) {
               throw new GravitinoRuntimeException(
                   "subPath cannot be blank when need to rename a file or a directory.");
             }
@@ -1848,18 +2378,24 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       }
     }
 
-    String fileLocation;
-    // If the processed sub path is blank, we pass the storage location directly
-    if (StringUtils.isBlank(processedSubPath)) {
-      fileLocation = fileset.storageLocations().get(targetLocationName);
-    } else {
-      // the processed sub path always starts with "/" if it is not blank,
-      // so we can safely remove the tailing slash if the storage location ends with "/".
-      String storageLocation =
-          removeTrailingSlash(fileset.storageLocations().get(targetLocationName));
-      fileLocation = String.format("%s%s", storageLocation, processedSubPath);
-    }
     return fileLocation;
+  }
+
+  private Path normalizeLocationPath(String location) {
+    // Represent authority-only locations (for example s3a://bucket) as filesystem roots. Hadoop
+    // removes trailing slashes before normalizing dot segments, so parse again to remove a trailing
+    // slash introduced by normalization of an alias such as /directory/./.
+    Path path = new Path(ensureTrailingSlash(location));
+    return new Path(path.toString());
+  }
+
+  private static boolean isWithinStorageLocation(Path storagePath, Path filePath) {
+    for (Path current = filePath; current != null; current = current.getParent()) {
+      if (storagePath.equals(current)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @VisibleForTesting
@@ -1965,6 +2501,13 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         targetLocationName,
         fileset.name());
     return targetLocation;
+  }
+
+  private static final class ProbeInitializationException extends IOException {
+
+    private ProbeInitializationException(Throwable cause) {
+      super("Failed to initialize filesystem for connection test", cause);
+    }
   }
 
   private static final class InvalidProbeLocationException extends IllegalArgumentException {

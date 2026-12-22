@@ -86,10 +86,10 @@ final class FederatedScanTasksResponse implements RESTResponse {
               PartitionSpecParser.toJson(task.spec()),
               ResidualEvaluator.unpartitioned(residual)));
     }
-    return FetchScanTasksResponse.builder()
+    return IcebergRESTUtils.withScanResponseSpecs(
+            FetchScanTasksResponse.builder(), IcebergRESTUtils.scanResponseSpecs(parsed))
         .withFileScanTasks(tasks)
         .withPlanTasks(parsed.planTasks())
-        .withSpecsById(parsed.specsById())
         .build();
   }
 }

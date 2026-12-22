@@ -56,7 +56,16 @@ class TestGravitinoLanceModeParsing {
   void testNormalizeTokenPreservesSpecialCharacters() {
     Assertions.assertEquals("CREATE", CommonUtil.normalizeToken(" create "));
     Assertions.assertEquals("EXIST_OK", CommonUtil.normalizeToken("exist_ok"));
+    Assertions.assertEquals("OVERWRITE", CommonUtil.normalizeToken(" OverWrite "));
     Assertions.assertEquals("#CREATE$", CommonUtil.normalizeToken("#create$"));
+  }
+
+  @Test
+  void testNormalizeTokenMapsPascalCaseExistOk() {
+    Assertions.assertEquals("EXIST_OK", CommonUtil.normalizeToken("ExistOk"));
+    Assertions.assertEquals("EXIST_OK", CommonUtil.normalizeToken(" ExistOk "));
+    Assertions.assertEquals("EXIST_OK", CommonUtil.normalizeToken("existOk"));
+    Assertions.assertEquals("EXIST_OK", CommonUtil.normalizeToken("EXISTOK"));
   }
 
   @Test
@@ -64,6 +73,9 @@ class TestGravitinoLanceModeParsing {
     Assertions.assertEquals(
         TestMode.EXIST_OK,
         CommonUtil.parseEnumToken(TestMode.class, "exist_ok", "Unknown mode: ", "table"));
+    Assertions.assertEquals(
+        TestMode.EXIST_OK,
+        CommonUtil.parseEnumToken(TestMode.class, "ExistOk", "Unknown mode: ", "table"));
 
     InvalidInputException exception =
         Assertions.assertThrows(
@@ -111,12 +123,16 @@ class TestGravitinoLanceModeParsing {
     GravitinoLanceTableOperations operations = newTableOperations(tableCatalog);
 
     operations.createTable("catalog.schema.table", " exist_ok ", ".", null, Map.of(), null);
+    operations.createTable("catalog.schema.table", "ExistOk", ".", null, Map.of(), null);
 
     ArgumentCaptor<Map<String, String>> propertiesCaptor = propertiesCaptor();
-    Mockito.verify(tableCatalog)
+    Mockito.verify(tableCatalog, Mockito.times(2))
         .createTable(
             any(NameIdentifier.class), any(Column[].class), isNull(), propertiesCaptor.capture());
-    Assertions.assertEquals("EXIST_OK", propertiesCaptor.getValue().get(LANCE_CREATION_MODE));
+    Assertions.assertEquals(
+        "EXIST_OK", propertiesCaptor.getAllValues().get(0).get(LANCE_CREATION_MODE));
+    Assertions.assertEquals(
+        "EXIST_OK", propertiesCaptor.getAllValues().get(1).get(LANCE_CREATION_MODE));
   }
 
   @Test
@@ -167,6 +183,37 @@ class TestGravitinoLanceModeParsing {
                     Map.of(LANCE_LOCATION, "/tmp/table")));
     Assertions.assertTrue(
         exception.getMessage().contains("Unknown register table mode: #register$"));
+  }
+
+  @Test
+  void testClientPropertyCannotOverrideAuthorizedMode() {
+    // The REST interceptor authorizes an overwrite from the request mode alone. A caller-supplied
+    // lance.creation-mode table property must therefore never reach the catalog in place of that
+    // mode, or CREATE_TABLE plus a property would be enough to replace an existing table.
+    TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
+    Table table = Mockito.mock(Table.class);
+    when(table.properties()).thenReturn(Map.of(LANCE_LOCATION, "/tmp/table"));
+    when(tableCatalog.createTable(
+            any(NameIdentifier.class), any(Column[].class), isNull(), anyMap()))
+        .thenReturn(table);
+    GravitinoLanceTableOperations operations = newTableOperations(tableCatalog);
+    Map<String, String> smuggled = Map.of(LANCE_CREATION_MODE, "OVERWRITE");
+
+    operations.createTable("catalog.schema.table", "create", ".", null, smuggled, null);
+    operations.declareTable("catalog.schema.table", ".", null, smuggled);
+    operations.registerTable(
+        "catalog.schema.table",
+        "create",
+        ".",
+        Map.of(LANCE_LOCATION, "/tmp/table", LANCE_CREATION_MODE, "OVERWRITE"));
+
+    ArgumentCaptor<Map<String, String>> propertiesCaptor = propertiesCaptor();
+    Mockito.verify(tableCatalog, Mockito.times(3))
+        .createTable(
+            any(NameIdentifier.class), any(Column[].class), isNull(), propertiesCaptor.capture());
+    for (Map<String, String> properties : propertiesCaptor.getAllValues()) {
+      Assertions.assertEquals("CREATE", properties.get(LANCE_CREATION_MODE));
+    }
   }
 
   @Test

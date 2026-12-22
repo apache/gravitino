@@ -31,6 +31,7 @@ public class IcebergColumn extends BaseColumn {
   public static class Builder extends BaseColumnBuilder<Builder, IcebergColumn> {
     /** Creates a new instance of {@link Builder}. */
     private Builder() {}
+
     /**
      * Internal method to build a IcebergColumn instance using the provided values.
      *
@@ -44,6 +45,8 @@ public class IcebergColumn extends BaseColumn {
       icebergColumn.dataType = dataType;
       icebergColumn.nullable = nullable;
       icebergColumn.defaultValue = defaultValue == null ? DEFAULT_VALUE_NOT_SET : defaultValue;
+      icebergColumn.initialDefaultValue =
+          initialDefaultValue == null ? INITIAL_DEFAULT_VALUE_NOT_SET : initialDefaultValue;
       return icebergColumn;
     }
   }

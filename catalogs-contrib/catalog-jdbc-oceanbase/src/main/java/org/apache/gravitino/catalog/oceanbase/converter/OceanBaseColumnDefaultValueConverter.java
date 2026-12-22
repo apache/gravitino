@@ -87,8 +87,7 @@ public class OceanBaseColumnDefaultValueConverter extends JdbcColumnDefaultValue
       case OceanBaseTypeConverter.NUMBER:
       case OceanBaseTypeConverter.NUMERIC:
       case OceanBaseTypeConverter.DECIMAL:
-        return Literals.decimalLiteral(
-            Decimal.of(columnDefaultValue, type.getColumnSize(), type.getScale()));
+        return decimalDefault(type, columnDefaultValue);
       case JdbcTypeConverter.DATE:
         return Literals.dateLiteral(LocalDate.parse(columnDefaultValue, DATE_FORMATTER));
       case JdbcTypeConverter.TIME:

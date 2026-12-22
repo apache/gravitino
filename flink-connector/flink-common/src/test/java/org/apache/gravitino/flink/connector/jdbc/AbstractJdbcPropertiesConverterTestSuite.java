@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableMap;
 import java.util.HashMap;
 import java.util.Map;
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.table.catalog.ObjectPath;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -84,6 +85,24 @@ public abstract class AbstractJdbcPropertiesConverterTestSuite {
   }
 
   @Test
+  public void testToJdbcCatalogPropertiesWithBypassBaseUrl() {
+    String bypassBaseUrl = "jdbc:mysql://127.0.0.1:13306/";
+    Map<String, String> catalogPropertiesWithBypassUrl = new HashMap<>(catalogProperties);
+    catalogPropertiesWithBypassUrl.put("flink.bypass.base-url", bypassBaseUrl);
+    Map<String, String> properties =
+        getConverter(catalogPropertiesWithBypassUrl)
+            .toFlinkCatalogProperties(catalogPropertiesWithBypassUrl);
+    Assertions.assertEquals(bypassBaseUrl, properties.get(JdbcPropertiesConstants.FLINK_JDBC_URL));
+
+    // jdbc-url is not parsed for the base-url when flink.bypass.base-url is set.
+    catalogPropertiesWithBypassUrl.put(JdbcPropertiesConstants.GRAVITINO_JDBC_URL, "jdbc:invalid");
+    properties =
+        getConverter(catalogPropertiesWithBypassUrl)
+            .toFlinkCatalogProperties(catalogPropertiesWithBypassUrl);
+    Assertions.assertEquals(bypassBaseUrl, properties.get(JdbcPropertiesConstants.FLINK_JDBC_URL));
+  }
+
+  @Test
   public void testToJdbcCatalogPropertiesUsingDomainUrl() {
     Map<String, String> catalogPropertiesWithDomainUrl = new HashMap<>(catalogProperties);
     catalogPropertiesWithDomainUrl.put(
@@ -97,6 +116,18 @@ public abstract class AbstractJdbcPropertiesConverterTestSuite {
         flinkUrlWithDomain, properties.get(JdbcPropertiesConstants.FLINK_JDBC_URL));
     Assertions.assertEquals(
         defaultDatabase, properties.get(JdbcPropertiesConstants.FLINK_JDBC_DEFAULT_DATABASE));
+  }
+
+  @Test
+  void testToJdbcCatalogPropertiesUsingUrlWithIpv6Host() {
+    assertBaseUrl(
+        "jdbc:postgresql://[2001:db8::1]:5432/myDatabase", "jdbc:postgresql://[2001:db8::1]:5432/");
+    assertBaseUrl("jdbc:postgresql://[::1]/myDatabase", "jdbc:postgresql://[::1]/");
+    assertBaseUrl(
+        "jdbc:postgresql://[::ffff:192.0.2.1]:5432/myDatabase?ssl=true",
+        "jdbc:postgresql://[::ffff:192.0.2.1]:5432/");
+    assertBaseUrl(
+        "jdbc:postgresql://[fe80::1%25en0]/myDatabase", "jdbc:postgresql://[fe80::1%25en0]/");
   }
 
   @Test
@@ -167,5 +198,39 @@ public abstract class AbstractJdbcPropertiesConverterTestSuite {
                     .toFlinkCatalogProperties(catalogPropertiesWithoutUrl));
 
     Assertions.assertTrue(ex.getMessage().contains(JdbcPropertiesConstants.GRAVITINO_JDBC_URL));
+  }
+
+  @Test
+  public void testInjectedTableOptionsDoNotBecomeGravitinoTableProperties() {
+    Map<String, String> catalogPropertiesWithDatabase = new HashMap<>(catalogProperties);
+    catalogPropertiesWithDatabase.put(JdbcPropertiesConstants.GRAVITINO_JDBC_DATABASE, "db");
+    JdbcPropertiesConverter converter = getConverter(catalogPropertiesWithDatabase);
+    Map<String, String> flinkTableOptions =
+        new HashMap<>(
+            converter.toFlinkTableProperties(
+                converter.toFlinkCatalogProperties(catalogPropertiesWithDatabase),
+                ImmutableMap.of(),
+                new ObjectPath("db", "source_table")));
+    // CREATE TABLE ... LIKE copies the scan options alongside the user's own options.
+    flinkTableOptions.put("engine", "InnoDB");
+
+    Map<String, String> gravitinoProperties =
+        converter.toGravitinoTableProperties(flinkTableOptions);
+
+    Assertions.assertEquals(ImmutableMap.of("engine", "InnoDB"), gravitinoProperties);
+    Assertions.assertEquals(
+        password, flinkTableOptions.get(JdbcPropertiesConstants.FLINK_JDBC_PASSWORD));
+  }
+
+  /** Checks the base-url that the converter derives from a jdbc-url. */
+  private void assertBaseUrl(String jdbcUrl, String baseUrl) {
+    Map<String, String> catalogPropertiesWithUrl = new HashMap<>(catalogProperties);
+    catalogPropertiesWithUrl.put(JdbcPropertiesConstants.GRAVITINO_JDBC_URL, jdbcUrl);
+    Assertions.assertEquals(
+        baseUrl,
+        getConverter(catalogPropertiesWithUrl)
+            .toFlinkCatalogProperties(catalogPropertiesWithUrl)
+            .get(JdbcPropertiesConstants.FLINK_JDBC_URL),
+        jdbcUrl);
   }
 }

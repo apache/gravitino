@@ -28,6 +28,7 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,6 +38,7 @@ import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityStore;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.exceptions.IllegalRoleException;
@@ -50,6 +52,8 @@ import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.GroupEntity;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.meta.UserEntity;
+import org.apache.gravitino.storage.relational.RelationalEntityStore;
+import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -406,6 +410,92 @@ class PermissionManager {
     }
   }
 
+  /**
+   * Applies explicit per-role privilege changes on one resource using a relational batch.
+   *
+   * @param metalake the metalake name
+   * @param object the affected resource
+   * @param privileges the privileges keyed by role name
+   * @param grant whether to grant or revoke
+   * @return item-level failures keyed by role
+   */
+  static PrivilegeBatchResult batchChangePrivileges(
+      String metalake,
+      MetadataObject object,
+      Map<String, Set<Privilege>> privileges,
+      boolean grant) {
+    Map<String, Role> committed = new LinkedHashMap<>();
+    Map<String, AuthorizationPluginCallbackWrapper> callbacks = new LinkedHashMap<>();
+    Map<String, Function<RoleEntity, RoleEntity>> changes = new LinkedHashMap<>();
+    privileges.forEach(
+        (name, requested) ->
+            changes.put(
+                name,
+                role -> {
+                  AuthorizationPluginCallbackWrapper callback =
+                      new AuthorizationPluginCallbackWrapper();
+                  List<SecurableObject> next =
+                      generateNewSecurableObjects(
+                          role.securableObjects(),
+                          object,
+                          current -> {
+                            if (grant) {
+                              return current == null
+                                  ? createNewSecurableObject(
+                                      metalake, object, requested, role, callback)
+                                  : updateGrantedSecurableObject(
+                                      metalake, requested, role, current, callback);
+                            }
+                            return current == null
+                                ? null
+                                : updateRevokedSecurableObject(
+                                    metalake, requested, role, current, callback);
+                          });
+                  if (Sets.newHashSet(next).equals(Sets.newHashSet(role.securableObjects()))) {
+                    committed.put(name, role);
+                    return role;
+                  }
+                  AuditInfo audit =
+                      AuditInfo.builder()
+                          .withCreator(role.auditInfo().creator())
+                          .withCreateTime(role.auditInfo().createTime())
+                          .withLastModifier(PrincipalUtils.getCurrentPrincipal().getName())
+                          .withLastModifiedTime(Instant.now())
+                          .build();
+                  callbacks.put(name, callback);
+                  RoleEntity updated =
+                      RoleEntity.builder()
+                          .withId(role.id())
+                          .withName(role.name())
+                          .withNamespace(role.namespace())
+                          .withProperties(role.properties())
+                          .withAuditInfo(audit)
+                          .withSecurableObjects(next)
+                          .build();
+                  committed.put(name, updated);
+                  return updated;
+                }));
+    Map<String, Exception> failures =
+        ((RelationalEntityStore) GravitinoEnv.getInstance().entityStore())
+            .updateResourcePrivileges(
+                metalake,
+                MetadataObjectUtil.toEntityIdent(metalake, object),
+                MetadataObjectUtil.toEntityType(object),
+                changes);
+    failures.keySet().forEach(committed::remove);
+    callbacks.forEach(
+        (name, callback) -> {
+          if (!failures.containsKey(name)) {
+            try {
+              callback.execute();
+            } catch (Exception error) {
+              failures.put(name, new PrivilegeNotificationException(error));
+            }
+          }
+        });
+    return new PrivilegeBatchResult(committed, failures);
+  }
+
   Role grantPrivilegesToRole(
       String metalake, String role, MetadataObject object, Set<Privilege> privileges) {
     try {
@@ -426,7 +516,6 @@ class PermissionManager {
                           if (targetObject == null) {
                             return createNewSecurableObject(
                                 metalake,
-                                role,
                                 object,
                                 privileges,
                                 roleEntity,
@@ -434,8 +523,6 @@ class PermissionManager {
                           } else {
                             return updateGrantedSecurableObject(
                                 metalake,
-                                role,
-                                object,
                                 privileges,
                                 roleEntity,
                                 targetObject,
@@ -475,21 +562,26 @@ class PermissionManager {
 
   private static SecurableObject updateGrantedSecurableObject(
       String metalake,
-      String role,
-      MetadataObject object,
       Set<Privilege> privileges,
       RoleEntity roleEntity,
       SecurableObject targetObject,
       AuthorizationPluginCallbackWrapper authorizationPluginCallbackWrapper) {
-    // Removed duplicated privileges by set
-    Set<Privilege> updatePrivileges = Sets.newHashSet();
-    updatePrivileges.addAll(targetObject.privileges());
-    // If old object contains all the privileges to grant, the object doesn't
-    // need to update.
-    if (updatePrivileges.containsAll(privileges)) {
+    Set<Privilege> updatePrivileges = Sets.newHashSet(targetObject.privileges());
+    Set<Privilege> existingCanonicalPrivileges =
+        targetObject.privileges().stream()
+            .map(p -> AuthorizationUtils.replaceLegacyPrivilege(p.name(), p.condition()))
+            .collect(Collectors.toSet());
+    Set<Privilege> canonicalPrivileges = Sets.newHashSet(existingCanonicalPrivileges);
+    for (Privilege privilege : privileges) {
+      if (canonicalPrivileges.add(
+          AuthorizationUtils.replaceLegacyPrivilege(privilege.name(), privilege.condition()))) {
+        updatePrivileges.add(privilege);
+      }
+    }
+    // Preserve the stored spelling when an equivalent privilege is already held.
+    if (canonicalPrivileges.equals(existingCanonicalPrivileges)) {
       return targetObject;
     } else {
-      updatePrivileges.addAll(privileges);
       AuthorizationUtils.checkDuplicatedNamePrivilege(updatePrivileges);
 
       SecurableObject newSecurableObject =
@@ -500,14 +592,8 @@ class PermissionManager {
       // We will execute the callback after we execute the SQL transaction.
       authorizationPluginCallbackWrapper.setCallback(
           () ->
-              AuthorizationUtils.callAuthorizationPluginForMetadataObject(
-                  metalake,
-                  object,
-                  authorizationPlugin -> {
-                    authorizationPlugin.onRoleUpdated(
-                        roleEntity,
-                        RoleChange.updateSecurableObject(role, targetObject, newSecurableObject));
-                  }));
+              AuthorizationUtils.notifyRolePrivilegesUpdated(
+                  metalake, roleEntity, targetObject, newSecurableObject));
 
       return newSecurableObject;
     }
@@ -545,8 +631,6 @@ class PermissionManager {
                             // time.
                             return updateRevokedSecurableObject(
                                 metalake,
-                                role,
-                                object,
                                 privileges,
                                 roleEntity,
                                 targetObject,
@@ -635,15 +719,8 @@ class PermissionManager {
                     () -> {
                       authzPluginCreatedObjects.forEach(
                           object -> {
-                            AuthorizationUtils.callAuthorizationPluginForMetadataObject(
-                                metalake,
-                                object,
-                                authorizationPlugin -> {
-                                  authorizationPlugin.onRoleUpdated(
-                                      roleEntity,
-                                      RoleChange.addSecurableObject(
-                                          role, updatedObjectMap.get(object)));
-                                });
+                            AuthorizationUtils.notifyRolePrivilegesUpdated(
+                                metalake, roleEntity, null, updatedObjectMap.get(object));
                           });
                       authzPluginUpdateObjects.forEach(
                           object -> {
@@ -656,28 +733,14 @@ class PermissionManager {
                                 && !existingObject
                                     .privileges()
                                     .equals(newSecurableObject.privileges())) {
-                              AuthorizationUtils.callAuthorizationPluginForMetadataObject(
-                                  metalake,
-                                  object,
-                                  authorizationPlugin -> {
-                                    authorizationPlugin.onRoleUpdated(
-                                        roleEntity,
-                                        RoleChange.updateSecurableObject(
-                                            role, existingObject, newSecurableObject));
-                                  });
+                              AuthorizationUtils.notifyRolePrivilegesUpdated(
+                                  metalake, roleEntity, existingObject, newSecurableObject);
                             }
                           });
                       authzPluginDeletedObjects.forEach(
                           object -> {
-                            AuthorizationUtils.callAuthorizationPluginForMetadataObject(
-                                metalake,
-                                object,
-                                authorizationPlugin -> {
-                                  authorizationPlugin.onRoleUpdated(
-                                      roleEntity,
-                                      RoleChange.removeSecurableObject(
-                                          role, originObjectMap.get(object)));
-                                });
+                            AuthorizationUtils.notifyRolePrivilegesUpdated(
+                                metalake, roleEntity, originObjectMap.get(object), null);
                           });
                     });
 
@@ -714,7 +777,6 @@ class PermissionManager {
 
   private static SecurableObject createNewSecurableObject(
       String metalake,
-      String role,
       MetadataObject object,
       Set<Privilege> privileges,
       RoleEntity roleEntity,
@@ -729,13 +791,8 @@ class PermissionManager {
     // We will execute the callback after we execute the SQL transaction.
     authorizationPluginCallbackWrapper.setCallback(
         () ->
-            AuthorizationUtils.callAuthorizationPluginForMetadataObject(
-                metalake,
-                object,
-                authorizationPlugin -> {
-                  authorizationPlugin.onRoleUpdated(
-                      roleEntity, RoleChange.addSecurableObject(role, securableObject));
-                }));
+            AuthorizationUtils.notifyRolePrivilegesUpdated(
+                metalake, roleEntity, null, securableObject));
 
     return securableObject;
   }
@@ -743,8 +800,6 @@ class PermissionManager {
   @SuppressWarnings("deprecation")
   private static SecurableObject updateRevokedSecurableObject(
       String metalake,
-      String role,
-      MetadataObject object,
       Set<Privilege> privileges,
       RoleEntity roleEntity,
       SecurableObject targetObject,
@@ -789,14 +844,8 @@ class PermissionManager {
       // We will execute the callback after we execute the SQL transaction.
       authorizationCallbackWrapper.setCallback(
           () ->
-              AuthorizationUtils.callAuthorizationPluginForMetadataObject(
-                  metalake,
-                  object,
-                  authorizationPlugin -> {
-                    authorizationPlugin.onRoleUpdated(
-                        roleEntity,
-                        RoleChange.updateSecurableObject(role, targetObject, newSecurableObject));
-                  }));
+              AuthorizationUtils.notifyRolePrivilegesUpdated(
+                  metalake, roleEntity, targetObject, newSecurableObject));
 
       return newSecurableObject;
     } else {
@@ -805,13 +854,8 @@ class PermissionManager {
       // We will execute the callback after we execute the SQL transaction.
       authorizationCallbackWrapper.setCallback(
           () ->
-              AuthorizationUtils.callAuthorizationPluginForMetadataObject(
-                  metalake,
-                  object,
-                  authorizationPlugin -> {
-                    authorizationPlugin.onRoleUpdated(
-                        roleEntity, RoleChange.removeSecurableObject(role, targetObject));
-                  }));
+              AuthorizationUtils.notifyRolePrivilegesUpdated(
+                  metalake, roleEntity, targetObject, null));
       // If we return null, the newly generated objects won't contain this object, the storage will
       // delete this object.
       return null;
@@ -819,10 +863,11 @@ class PermissionManager {
   }
 
   // This method will generate all the securable objects after granting or revoking privileges
-  private List<SecurableObject> generateNewSecurableObjects(
+  private static List<SecurableObject> generateNewSecurableObjects(
       List<SecurableObject> securableObjects,
       MetadataObject targetObject,
       Function<SecurableObject, SecurableObject> objectUpdater) {
+    SecurableObjects.checkGrantScope(targetObject.type());
 
     // Find a matched securable object to update privileges
     List<SecurableObject> updateSecurableObjects = Lists.newArrayList(securableObjects);

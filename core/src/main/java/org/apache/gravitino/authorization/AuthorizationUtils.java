@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
@@ -68,6 +70,11 @@ public class AuthorizationUtils {
   static final String GROUP_DOES_NOT_EXIST_MSG = "Group %s does not exist in the metalake %s";
   static final String ROLE_DOES_NOT_EXIST_MSG = "Role %s does not exist in the metalake %s";
 
+  /** Message for deleting a role that an access control policy names; takes role and metalake. */
+  public static final String ROLE_IN_USE_MSG =
+      "Role %s in metalake %s is referenced by access control policies; remove it from those"
+          + " policies before deleting it";
+
   /**
    * Bidirectional map of deprecated privilege names to their new equivalents. This map is used for
    * backward compatibility when handling legacy privilege names.
@@ -96,8 +103,15 @@ public class AuthorizationUtils {
           MetadataObject.Type.JOB,
           MetadataObject.Type.JOB_TEMPLATE,
           MetadataObject.Type.TAG,
+          MetadataObject.Type.DOMAIN,
+          MetadataObject.Type.ONTOLOGY,
+          MetadataObject.Type.GLOSSARY_TERM,
+          MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
           MetadataObject.Type.POLICY,
-          MetadataObject.Type.VIEW);
+          MetadataObject.Type.VIEW,
+          // Semantic models live only in Gravitino, underlying connectors know nothing about
+          // them, so there is no privilege to push down to an authorization plugin.
+          MetadataObject.Type.SEMANTIC_MODEL);
 
   private static final Set<Privilege.Name> FILESET_PRIVILEGES =
       Sets.immutableEnumSet(
@@ -117,6 +131,26 @@ public class AuthorizationUtils {
           Privilege.Name.REGISTER_MODEL,
           Privilege.Name.USE_MODEL,
           Privilege.Name.LINK_MODEL_VERSION);
+
+  private static final Set<Privilege.Name> SEMANTIC_MODEL_PRIVILEGES =
+      Sets.immutableEnumSet(
+          Privilege.Name.CREATE_SEMANTIC_MODEL,
+          Privilege.Name.USE_SEMANTIC_MODEL,
+          Privilege.Name.MODIFY_SEMANTIC_MODEL);
+
+  private static final Set<Privilege.Name> SKIP_APPLY_PRIVILEGES =
+      Sets.immutableEnumSet(
+          Privilege.Name.CREATE_SEMANTIC_MODEL,
+          Privilege.Name.USE_SEMANTIC_MODEL,
+          Privilege.Name.MODIFY_SEMANTIC_MODEL,
+          Privilege.Name.MANAGE_DOMAIN,
+          Privilege.Name.USE_DOMAIN,
+          Privilege.Name.CREATE_ONTOLOGY,
+          Privilege.Name.USE_ONTOLOGY,
+          Privilege.Name.MODIFY_ONTOLOGY,
+          Privilege.Name.VIEW_DEFINITION,
+          Privilege.Name.CREATE_DEFINITION,
+          Privilege.Name.MANAGE_DEFINITIONS);
 
   private AuthorizationUtils() {}
 
@@ -218,6 +252,12 @@ public class AuthorizationUtils {
     Set<String> catalogsAlreadySet = Sets.newHashSet();
     CatalogManager catalogManager = GravitinoEnv.getInstance().catalogManager();
     for (SecurableObject securableObject : securableObjects) {
+      List<Privilege> privileges = connectorPrivileges(securableObject);
+      if (privileges.isEmpty()) {
+        continue;
+      }
+      securableObject =
+          SecurableObjects.parse(securableObject.fullName(), securableObject.type(), privileges);
       if (needApplyAuthorizationPluginAllCatalogs(securableObject)) {
         NameIdentifier[] catalogs = catalogManager.listCatalogs(Namespace.of(metalake));
         for (NameIdentifier catalog : catalogs) {
@@ -249,7 +289,8 @@ public class AuthorizationUtils {
     if (securableObject.type() == MetadataObject.Type.METALAKE) {
       List<Privilege> privileges = securableObject.privileges();
       for (Privilege privilege : privileges) {
-        if (privilege.canBindTo(MetadataObject.Type.CATALOG)) {
+        if (!SKIP_APPLY_PRIVILEGES.contains(privilege.name())
+            && privilege.canBindTo(MetadataObject.Type.CATALOG)) {
           return true;
         }
       }
@@ -329,6 +370,10 @@ public class AuthorizationUtils {
         if (MODEL_PRIVILEGES.contains(privilege.name())) {
           checkCatalogType(catalogIdent, Catalog.Type.MODEL, privilege);
         }
+
+        if (SEMANTIC_MODEL_PRIVILEGES.contains(privilege.name())) {
+          checkCatalogType(catalogIdent, Catalog.Type.RELATIONAL, privilege);
+        }
       } catch (NoSuchCatalogException ne) {
         throw new NoSuchMetadataObjectException(
             "Securable object %s doesn't exist", object.fullName());
@@ -342,7 +387,7 @@ public class AuthorizationUtils {
     // authorization plugin.
     if (GravitinoEnv.getInstance().internalAccessControlDispatcher() != null) {
       notifyEntityNameIdMappingChange(ident, type);
-      MetadataObject metadataObject = NameIdentifierUtil.toMetadataObject(ident, type);
+      MetadataObject metadataObject = NameIdentifierUtil.toMetadataObjectForRead(ident, type);
       String metalake =
           type == Entity.EntityType.METALAKE ? ident.name() : ident.namespace().level(0);
 
@@ -403,7 +448,7 @@ public class AuthorizationUtils {
     // authorization plugin.
     if (GravitinoEnv.getInstance().internalAccessControlDispatcher() != null) {
       notifyEntityNameIdMappingChange(ident, type);
-      MetadataObject oldMetadataObject = NameIdentifierUtil.toMetadataObject(ident, type);
+      MetadataObject oldMetadataObject = NameIdentifierUtil.toMetadataObjectForRead(ident, type);
       MetadataObject newMetadataObject = NameIdentifierUtil.toMetadataObject(newIdent, type);
 
       MetadataObjectChange renameChange =
@@ -451,6 +496,12 @@ public class AuthorizationUtils {
     List<SecurableObject> securableObjects = role.securableObjects();
     List<SecurableObject> filteredSecurableObjects = Lists.newArrayList();
     for (SecurableObject securableObject : securableObjects) {
+      List<Privilege> privileges = connectorPrivileges(securableObject);
+      if (privileges.isEmpty()) {
+        continue;
+      }
+      securableObject =
+          SecurableObjects.parse(securableObject.fullName(), securableObject.type(), privileges);
       NameIdentifier identifier = MetadataObjectUtil.toEntityIdent(metalakeName, securableObject);
       if (securableObject.type() == MetadataObject.Type.METALAKE) {
         filteredSecurableObjects.add(securableObject);
@@ -471,6 +522,65 @@ public class AuthorizationUtils {
         .withSecurableObjects(filteredSecurableObjects)
         .withProperties(role.properties())
         .build();
+  }
+
+  // Compare connector-visible states so Gravitino-only changes stay out of callbacks and role
+  // snapshots.
+  static void notifyRolePrivilegesUpdated(
+      String metalake,
+      RoleEntity role,
+      @Nullable SecurableObject before,
+      @Nullable SecurableObject after) {
+    SecurableObject previous = connectorSecurableObject(before);
+    SecurableObject next = connectorSecurableObject(after);
+    if (previous == null && next == null) {
+      return;
+    }
+    RoleChange change;
+    if (previous == null) {
+      change = RoleChange.addSecurableObject(role.name(), next);
+    } else if (next == null) {
+      change = RoleChange.removeSecurableObject(role.name(), previous);
+    } else {
+      if (Sets.newHashSet(previous.privileges()).equals(Sets.newHashSet(next.privileges()))) {
+        return;
+      }
+      change = RoleChange.updateSecurableObject(role.name(), previous, next);
+    }
+    // Include the previous privileges when selecting catalogs, so removing the last inherited
+    // connector privilege still reaches the plugin that received it.
+    SecurableObject target = next == null ? previous : next;
+    Set<Privilege> affectedPrivileges = Sets.newHashSet(target.privileges());
+    if (previous != null) {
+      affectedPrivileges.addAll(previous.privileges());
+    }
+    callAuthorizationPluginForSecurableObjects(
+        metalake,
+        List.of(
+            SecurableObjects.parse(
+                target.fullName(), target.type(), Lists.newArrayList(affectedPrivileges))),
+        (plugin, catalog) ->
+            plugin.onRoleUpdated(filterSecurableObjects(role, metalake, catalog), change));
+  }
+
+  @Nullable
+  private static SecurableObject connectorSecurableObject(@Nullable SecurableObject object) {
+    if (object == null) {
+      return null;
+    }
+    List<Privilege> privileges = connectorPrivileges(object);
+    return privileges.isEmpty()
+        ? null
+        : SecurableObjects.parse(object.fullName(), object.type(), privileges);
+  }
+
+  private static List<Privilege> connectorPrivileges(SecurableObject object) {
+    if (object.type() != MetadataObject.Type.METALAKE && SKIP_APPLY_TYPES.contains(object.type())) {
+      return List.of();
+    }
+    return object.privileges().stream()
+        .filter(privilege -> !SKIP_APPLY_PRIVILEGES.contains(privilege.name()))
+        .collect(Collectors.toList());
   }
 
   private static boolean needApplyAuthorizationPluginAllCatalogs(MetadataObject.Type type) {

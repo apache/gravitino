@@ -19,10 +19,17 @@
 package org.apache.gravitino.catalog.oceanbase.operation;
 
 import java.util.Collections;
+import java.util.List;
+import java.util.stream.Stream;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
+import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcExceptionConverter;
+import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
+import org.apache.gravitino.catalog.jdbc.utils.ConnectionCountingDataSource;
+import org.apache.gravitino.catalog.oceanbase.converter.OceanBaseColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.oceanbase.converter.OceanBaseTypeConverter;
+import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
@@ -30,6 +37,10 @@ import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Types;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestOceanBaseTableOperationsSqlGeneration {
 
@@ -38,6 +49,11 @@ public class TestOceanBaseTableOperationsSqlGeneration {
       super.exceptionMapper = new JdbcExceptionConverter();
       super.typeConverter = new OceanBaseTypeConverter();
       super.columnDefaultValueConverter = new JdbcColumnDefaultValueConverter();
+    }
+
+    private TestableOceanBaseTableOperations(ConnectionCountingDataSource connections) {
+      this();
+      dataSource = connections.dataSource();
     }
 
     public String createTableSql(String tableName, JdbcColumn[] columns) {
@@ -50,6 +66,131 @@ public class TestOceanBaseTableOperationsSqlGeneration {
           Distributions.NONE,
           Indexes.EMPTY_INDEXES);
     }
+  }
+
+  @Test
+  void testInvalidTypeInLaterChangeDoesNotExecuteEarlierStatements() {
+    for (TableChange invalid :
+        List.of(
+            TableChange.addColumn(new String[] {"flag"}, Types.BooleanType.get()),
+            TableChange.updateColumnType(new String[] {"col1"}, Types.VarCharType.of(0)))) {
+      ConnectionCountingDataSource connections = new ConnectionCountingDataSource();
+      TestableOceanBaseTableOperations ops =
+          operationsWithTable(column("old comment"), connections);
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              ops.alterTable(
+                  "database", "test_table", TableChange.updateComment("changed"), invalid));
+      Assertions.assertTrue(
+          connections.executedSql().isEmpty(), connections.executedSql().toString());
+    }
+  }
+
+  @Test
+  void testBinaryColumnDeclarations() {
+    TestableOceanBaseTableOperations ops = operationsWithTable();
+    JdbcColumn column =
+        JdbcColumn.builder().withName("payload").withType(Types.BinaryType.get()).build();
+    String create = ops.createTableSql("test_table", new JdbcColumn[] {column});
+    String alter =
+        ops.generateAlterTableSql(
+            "database",
+            "test_table",
+            TableChange.addColumn(new String[] {"payload"}, Types.BinaryType.get()));
+    Assertions.assertTrue(create.contains("`payload` longblob"), create);
+    Assertions.assertTrue(alter.contains("`payload` longblob"), alter);
+  }
+
+  @ParameterizedTest
+  @MethodSource("comments")
+  void testCreateEscapesTableAndColumnComments(String comment, String escaped) {
+    TestableOceanBaseTableOperations ops = new TestableOceanBaseTableOperations();
+    String sql =
+        ops.generateCreateTableSql(
+            "test_table",
+            new JdbcColumn[] {column(comment)},
+            comment,
+            Collections.emptyMap(),
+            Transforms.EMPTY_TRANSFORM,
+            Distributions.NONE,
+            Indexes.EMPTY_INDEXES);
+
+    Assertions.assertTrue(sql.contains("COMMENT '" + escaped + "' "), sql);
+    Assertions.assertTrue(sql.endsWith("COMMENT='" + escaped + "';"), sql);
+  }
+
+  @ParameterizedTest
+  @MethodSource("comments")
+  void testUpdateTableCommentEscapesLiteral(String comment, String escaped) {
+    TestableOceanBaseTableOperations ops = operationsWithTable();
+    String sql =
+        ops.generateAlterTableSql("database", "test_table", TableChange.updateComment(comment));
+
+    Assertions.assertEquals("ALTER TABLE `test_table`\nCOMMENT '" + escaped + "';", sql);
+  }
+
+  @Test
+  void testClearTableCommentWithNull() {
+    TestableOceanBaseTableOperations ops = operationsWithTable();
+    String sql =
+        ops.generateAlterTableSql("database", "test_table", TableChange.updateComment(null));
+
+    Assertions.assertEquals("ALTER TABLE `test_table`\nCOMMENT '';", sql);
+  }
+
+  @ParameterizedTest
+  @MethodSource("comments")
+  void testAddColumnEscapesComment(String comment, String escaped) {
+    TestableOceanBaseTableOperations ops = operationsWithTable();
+    String sql =
+        ops.generateAlterTableSql(
+            "database",
+            "test_table",
+            TableChange.addColumn(new String[] {"new_col"}, Types.IntegerType.get(), comment));
+
+    Assertions.assertTrue(sql.contains("COMMENT '" + escaped + "' "), sql);
+  }
+
+  @ParameterizedTest
+  @MethodSource("comments")
+  void testModifyColumnEscapesComment(String comment, String escaped) {
+    TestableOceanBaseTableOperations ops = operationsWithTable();
+    String sql =
+        ops.generateAlterTableSql(
+            "database",
+            "test_table",
+            TableChange.updateColumnComment(new String[] {"col1"}, comment));
+
+    Assertions.assertTrue(sql.contains("MODIFY COLUMN `col1`"), sql);
+    Assertions.assertTrue(sql.contains("COMMENT '" + escaped + "' "), sql);
+  }
+
+  @Test
+  void testPurgeIsRejectedWithoutExecutingSql() {
+    ConnectionCountingDataSource connections = new ConnectionCountingDataSource();
+    TestableOceanBaseTableOperations ops = new TestableOceanBaseTableOperations(connections);
+
+    UnsupportedOperationException exception =
+        Assertions.assertThrows(
+            UnsupportedOperationException.class, () -> ops.purge("database", "test_table"));
+
+    Assertions.assertEquals(
+        "OceanBase does not support purge table in Gravitino, please use drop table",
+        exception.getMessage());
+    Assertions.assertTrue(connections.executedSql().isEmpty());
+    Assertions.assertEquals(0, connections.borrowed());
+  }
+
+  @Test
+  void testDropStillExecutesDropTable() {
+    ConnectionCountingDataSource connections = new ConnectionCountingDataSource();
+    TestableOceanBaseTableOperations ops = new TestableOceanBaseTableOperations(connections);
+
+    Assertions.assertTrue(ops.drop("database", "test_table"));
+
+    Assertions.assertEquals(List.of("DROP TABLE `test_table`"), connections.executedSql());
+    Assertions.assertEquals(0, connections.borrowed());
   }
 
   @Test
@@ -88,5 +229,114 @@ public class TestOceanBaseTableOperationsSqlGeneration {
     Assertions.assertTrue(
         sql.contains("DEFAULT " + converter.fromGravitino(col1.defaultValue())),
         "Should contain DEFAULT value but was: " + sql);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"0", "-123.4500", "0001.2300", "12345678901234567890123456789012345.6789"})
+  void testAlterPreservesWideDecimalDefault(String value) {
+    TestableOceanBaseTableOperations ops = operationsWithTable(wideDecimal(value));
+    String[] name = {"amount"};
+    String definition = " decimal(39,4) NOT NULL DEFAULT " + value + " ";
+    Assertions.assertEquals(
+        "ALTER TABLE `test_table`\nCHANGE COLUMN `amount` `total`" + definition + ";",
+        ops.generateAlterTableSql(
+            "database", "test_table", TableChange.renameColumn(name, "total")));
+    Assertions.assertEquals(
+        "ALTER TABLE `test_table`\nMODIFY COLUMN `amount`" + definition + "FIRST;",
+        ops.generateAlterTableSql(
+            "database",
+            "test_table",
+            TableChange.updateColumnPosition(name, TableChange.ColumnPosition.first())));
+    Assertions.assertEquals(
+        "ALTER TABLE `test_table`\nMODIFY COLUMN `amount`" + definition + "COMMENT 'price' ;",
+        ops.generateAlterTableSql(
+            "database", "test_table", TableChange.updateColumnComment(name, "price")));
+  }
+
+  @Test
+  void testAlterRejectsNonNumericWideDecimalDefault() {
+    TestableOceanBaseTableOperations ops = operationsWithTable(wideDecimal("0 + 1"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            ops.generateAlterTableSql(
+                "database",
+                "test_table",
+                TableChange.renameColumn(new String[] {"amount"}, "total")));
+  }
+
+  @Test
+  void testUnparsedDecimalDefaultIsOnlyRestatedForExistingColumns() {
+    JdbcColumn column = wideDecimal("0");
+    TestableOceanBaseTableOperations ops = operationsWithTable(column);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> ops.createTableSql("test_table", new JdbcColumn[] {column}));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            ops.generateAlterTableSql(
+                "database",
+                "test_table",
+                TableChange.updateColumnDefaultValue(
+                    new String[] {"amount"}, column.defaultValue())));
+  }
+
+  private static JdbcColumn wideDecimal(String value) {
+    JdbcTypeConverter.JdbcTypeBean type = new JdbcTypeConverter.JdbcTypeBean("decimal");
+    type.setColumnSize(39);
+    type.setScale(4);
+    return JdbcColumn.builder()
+        .withName("amount")
+        .withType(new OceanBaseTypeConverter().toGravitino(type))
+        .withNullable(false)
+        .withDefaultValue(
+            new OceanBaseColumnDefaultValueConverter().toGravitino(type, value, false, false))
+        .build();
+  }
+
+  private static JdbcColumn column(String comment) {
+    return JdbcColumn.builder()
+        .withName("col1")
+        .withType(Types.IntegerType.get())
+        .withNullable(true)
+        .withComment(comment)
+        .build();
+  }
+
+  private static TestableOceanBaseTableOperations operationsWithTable() {
+    return operationsWithTable(column("old comment"));
+  }
+
+  private static TestableOceanBaseTableOperations operationsWithTable(JdbcColumn column) {
+    return operationsWithTable(column, new ConnectionCountingDataSource());
+  }
+
+  private static TestableOceanBaseTableOperations operationsWithTable(
+      JdbcColumn column, ConnectionCountingDataSource connections) {
+    JdbcTable table =
+        JdbcTable.builder()
+            .withName("test_table")
+            .withComment("old comment")
+            .withColumns(new JdbcColumn[] {column})
+            .build();
+    return new TestableOceanBaseTableOperations(connections) {
+      /** Returns the table fixture without accessing a database. */
+      @Override
+      public JdbcTable load(String databaseName, String tableName) {
+        Assertions.assertEquals("database", databaseName);
+        Assertions.assertEquals("test_table", tableName);
+        return table;
+      }
+    };
+  }
+
+  private static Stream<Arguments> comments() {
+    return Stream.of(
+        Arguments.of("customer's id", "customer''s id"),
+        Arguments.of("C:\\new\\trailing\\", "C:\\\\new\\\\trailing\\\\"),
+        Arguments.of("backslash\\'quote; --", "backslash\\\\''quote; --"),
+        Arguments.of("line1\n中文 \"double\"", "line1\n中文 \"double\""));
   }
 }

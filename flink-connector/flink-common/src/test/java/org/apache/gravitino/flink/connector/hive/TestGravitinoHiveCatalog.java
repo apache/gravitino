@@ -30,13 +30,16 @@ import org.apache.flink.table.catalog.ObjectPath;
 import org.apache.flink.table.catalog.ResolvedCatalogTable;
 import org.apache.flink.table.catalog.ResolvedSchema;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
+import org.apache.flink.table.catalog.exceptions.TableNotExistException;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 import org.apache.gravitino.flink.connector.utils.CatalogCompat;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableCatalog;
+import org.apache.gravitino.rel.ViewCatalog;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -61,6 +64,23 @@ public abstract class TestGravitinoHiveCatalog {
             CatalogException.class, () -> catalog.getTable(new ObjectPath("db", "tbl")));
 
     Assertions.assertSame(forbiddenException, catalogException.getCause());
+  }
+
+  @Test
+  public void testGetTableThrowsTableNotExistWhenSchemaDoesNotExist() {
+    Catalog gravitinoCatalog = Mockito.mock(Catalog.class);
+    TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
+    ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
+    Mockito.when(gravitinoCatalog.asTableCatalog()).thenReturn(tableCatalog);
+    Mockito.when(gravitinoCatalog.asViewCatalog()).thenReturn(viewCatalog);
+    Mockito.when(tableCatalog.loadTable(Mockito.any()))
+        .thenThrow(new NoSuchSchemaException("schema does not exist"));
+    Mockito.when(viewCatalog.loadView(Mockito.any()))
+        .thenThrow(new NoSuchSchemaException("schema does not exist"));
+    TestableGravitinoHiveCatalog catalog =
+        new TestableGravitinoHiveCatalog(catalogCompat(), gravitinoCatalog);
+    Assertions.assertThrows(
+        TableNotExistException.class, () -> catalog.getTable(new ObjectPath("db", "tbl")));
   }
 
   @Test

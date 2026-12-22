@@ -17,17 +17,20 @@
 
 package org.apache.gravitino.hook;
 
+import java.util.Arrays;
 import java.util.Map;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.RelationalEntity;
+import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.authorization.OwnerDispatcher;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.tag.Tag;
+import org.apache.gravitino.tag.TagAssociationResult;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagDispatcher;
 import org.apache.gravitino.tag.TagValue;
@@ -90,12 +93,23 @@ public class TagHookDispatcher implements TagDispatcher {
   @Override
   public Tag alterTag(String metalake, String name, TagChange... changes)
       throws IllegalArgumentException, TagAlreadyExistsException {
-    return dispatcher.alterTag(metalake, name, changes);
+    Tag alteredTag = dispatcher.alterTag(metalake, name, changes);
+    if (Arrays.stream(changes).anyMatch(change -> change instanceof TagChange.RenameTag)) {
+      AuthorizationUtils.notifyEntityNameIdMappingChange(
+          NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG);
+    }
+    return alteredTag;
   }
 
   @Override
   public boolean deleteTag(String metalake, String name) {
-    return dispatcher.deleteTag(metalake, name);
+    boolean deleted = dispatcher.deleteTag(metalake, name);
+    if (deleted) {
+      // A tag created later under the same name gets a new id, so drop the cached mapping.
+      AuthorizationUtils.notifyEntityNameIdMappingChange(
+          NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG);
+    }
+    return deleted;
   }
 
   @Override
@@ -148,6 +162,16 @@ public class TagHookDispatcher implements TagDispatcher {
       TagValue[] tagsToAdd,
       TagValue[] tagsToRemove) {
     return dispatcher.associateTagValuesForMetadataObject(
+        metalake, metadataObject, tagsToAdd, tagsToRemove);
+  }
+
+  @Override
+  public TagAssociationResult associateTagValuesWithResult(
+      String metalake,
+      MetadataObject metadataObject,
+      TagValue[] tagsToAdd,
+      TagValue[] tagsToRemove) {
+    return dispatcher.associateTagValuesWithResult(
         metalake, metadataObject, tagsToAdd, tagsToRemove);
   }
 
