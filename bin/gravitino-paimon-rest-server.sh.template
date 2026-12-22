@@ -64,7 +64,7 @@ running() {
   read -r pid < "${pid_file}"
   [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" 2>/dev/null || return 1
   command_line="$(ps -p "${pid}" -o command= || true)"
-  [[ "${command_line}" == *"${server}"* && "${command_line}" == *"${GRAVITINO_HOME}"* ]]
+  [[ "${command_line}" == *"${server}"* && "${command_line}" == *"${GRAVITINO_HOME%/}/"* ]]
 }
 
 case "${1:-}" in

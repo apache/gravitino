@@ -107,5 +107,14 @@ public class TestPaimonCatalogOptions {
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> PaimonCatalogOptions.fromProperties(Map.of("jdbc-driver", "missing.Driver")));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> PaimonCatalogOptions.fromProperties(Map.of("jdbc-driver", "java.lang.String")));
+  }
+
+  @Test
+  void testValidDriverIsLoadedAndStripped() {
+    Options options = PaimonCatalogOptions.fromProperties(Map.of("jdbc-driver", "org.sqlite.JDBC"));
+    Assertions.assertNull(options.get("jdbc-driver"));
   }
 }

@@ -149,7 +149,9 @@ public class PaimonAuthenticationFilter extends AuthenticationFilter {
       HttpServletRequest httpRequest = (HttpServletRequest) request;
       HttpServletResponse httpResponse = (HttpServletResponse) response;
       String authorization = httpRequest.getHeader(AUTHORIZATION_HEADER);
-      if (authorization == null || !authorization.startsWith(BEARER_PREFIX)) {
+      if (authorization == null
+          || authorization.length() < BEARER_PREFIX.length()
+          || !authorization.regionMatches(true, 0, BEARER_PREFIX, 0, BEARER_PREFIX.length())) {
         sendAuthErrorResponse(httpResponse, new NotAuthorizedException("Missing bearer token"));
         return;
       }
@@ -176,7 +178,7 @@ public class PaimonAuthenticationFilter extends AuthenticationFilter {
       } catch (IOException | ServletException e) {
         // Failures of the downstream processing are not authentication problems.
         throw e;
-      } catch (UnauthorizedException | IllegalActiveRolesException e) {
+      } catch (UnauthorizedException | ForbiddenException | IllegalActiveRolesException e) {
         sendAuthErrorResponse(httpResponse, e);
       } catch (Exception e) {
         // Downstream errors are not authentication problems and their messages may contain

@@ -40,6 +40,8 @@ import org.apache.paimon.rest.RESTApi;
 import org.apache.paimon.rest.RESTUtil;
 import org.apache.paimon.rest.ResourcePaths;
 import org.apache.paimon.rest.exceptions.NotImplementedException;
+import org.apache.paimon.rest.requests.AlterDatabaseRequest;
+import org.apache.paimon.rest.requests.RegisterTableRequest;
 import org.apache.paimon.rest.responses.ErrorResponse;
 import org.apache.paimon.rest.responses.GetTableResponse;
 import org.apache.paimon.rest.responses.GetTableTokenResponse;
@@ -347,12 +349,31 @@ public class TestPaimonRESTProtocol {
     }
   }
 
-  @Test
-  void testNamedJdbcCatalogPersistsInJdbcBackend() throws Exception {
-    try (Catalog client = client("sales")) {
-      client.createDatabase("sales_db", false);
-      Assertions.assertTrue(client.listDatabases().contains("sales_db"));
+  @ParameterizedTest
+  @CsvSource({"default_catalog,filesystem,501", "sales,sales,200"})
+  void testBackendDatabaseAndRegistrationCapabilities(String prefix, String warehouse, int status)
+      throws Exception {
+    String database = "capabilities";
+    String route = "v1/" + prefix + "/databases/" + database;
+    try (Catalog catalog = client(prefix)) {
+      catalog.createDatabase(database, false);
+      catalog.createTable(
+          Identifier.create(database, "original"),
+          Schema.newBuilder().column("id", DataTypes.INT()).build(),
+          false);
     }
+    String changes =
+        RESTApi.toJson(new AlterDatabaseRequest(List.of(), Map.of("comment", "updated")));
+    HttpResponse<String> altered = request("POST", route, changes);
+    Assertions.assertEquals(status, altered.statusCode(), altered.body());
+    String location =
+        directory.resolve(warehouse).resolve(database + ".db/original").toUri().toString();
+    String registration =
+        RESTApi.toJson(new RegisterTableRequest(Identifier.create(database, "external"), location));
+    assertError(request("POST", route + "/register", registration), 501);
+  }
+
+  private static Catalog nativeJdbcCatalog() {
     Options nativeOptions =
         Options.fromMap(
             Map.of(
@@ -362,8 +383,45 @@ public class TestPaimonRESTProtocol {
                 "jdbc:sqlite:" + directory.resolve("catalog.db"),
                 "warehouse",
                 directory.resolve("sales").toUri().toString()));
-    try (Catalog nativeCatalog =
-        CatalogFactory.createCatalog(CatalogContext.create(nativeOptions))) {
+    return CatalogFactory.createCatalog(CatalogContext.create(nativeOptions));
+  }
+
+  @Test
+  void testReservedDatabaseIdentityIsNotCopiedOrMutable() throws Exception {
+    String path = "v1/sales/databases";
+    String id = "gravitino.v1.uid123";
+    try (Catalog backend = nativeJdbcCatalog()) {
+      backend.createDatabase(
+          "original", false, Map.of("gravitino.identifier", id, "comment", "visible"));
+      HttpResponse<String> result = request("GET", path + "/original", "");
+      Assertions.assertEquals(200, result.statusCode(), result.body());
+      Assertions.assertFalse(result.body().contains("gravitino.identifier"));
+      Assertions.assertTrue(result.body().contains("visible"));
+      assertError(
+          request(
+              "POST",
+              path,
+              "{\"name\":\"copy\",\"options\":{\"gravitino.identifier\":\"spoofed\"}}"),
+          400);
+      assertError(
+          request(
+              "POST", path + "/original", "{\"updates\":{\"gravitino.identifier\":\"spoofed\"}}"),
+          400);
+      assertError(
+          request("POST", path + "/original", "{\"removals\":[\"gravitino.identifier\"]}"), 400);
+      Assertions.assertFalse(backend.listDatabases().contains("copy"));
+      Assertions.assertEquals(
+          id, backend.getDatabase("original").options().get("gravitino.identifier"));
+    }
+  }
+
+  @Test
+  void testNamedJdbcCatalogPersistsInJdbcBackend() throws Exception {
+    try (Catalog client = client("sales")) {
+      client.createDatabase("sales_db", false);
+      Assertions.assertTrue(client.listDatabases().contains("sales_db"));
+    }
+    try (Catalog nativeCatalog = nativeJdbcCatalog()) {
       Assertions.assertTrue(nativeCatalog.listDatabases().contains("sales_db"));
     }
     try (Catalog defaultCatalog = client(null)) {
@@ -396,6 +454,46 @@ public class TestPaimonRESTProtocol {
             + "\"path\":\"file:///tmp/t2\"}";
     assertError(
         request("POST", "v1/default_catalog/databases/proto_db/register", mismatchedRegister), 400);
+
+    assertError(request("POST", "v1/default_catalog/databases/proto_db/tables", "{}"), 400);
+    assertError(request("POST", "v1/default_catalog/databases", "{\"name\":\" \"}"), 400);
+    Assertions.assertEquals(
+        200,
+        request("POST", "v1/default_catalog/databases", "{\"name\":\"proto_null_opts\"}")
+            .statusCode());
+    assertError(
+        request(
+            "POST", "v1/default_catalog/tables/rename", "{\"source\":{\"database\":\"proto_db\"}}"),
+        400);
+    assertError(
+        request(
+            "POST",
+            "v1/default_catalog/tables/rename",
+            "{\"source\":{\"database\":\"proto_db\",\"object\":\"t1$branch_b\"},"
+                + "\"destination\":{\"database\":\"proto_db\",\"object\":\"t2\"}}"),
+        400);
+    assertError(request("POST", "v1/default_catalog/databases/proto_db/tables/t1", "{}"), 400);
+    assertError(
+        request("POST", "v1/default_catalog/databases/proto_db/tables/t1/commit", "{}"), 400);
+    assertError(
+        request("POST", "v1/default_catalog/databases/proto_db/tables/t1/rollback", "{}"), 400);
+    assertError(
+        request(
+            "POST",
+            "v1/default_catalog/databases/proto_db/tables/t1/rollback",
+            "{\"instant\":{\"type\":\"tag\",\"tagName\":\" \"}}"),
+        400);
+    assertError(
+        request("POST", "v1/default_catalog/databases/proto_db/tables/t1/branches", "{}"), 400);
+    assertError(
+        request(
+            "POST",
+            "v1/default_catalog/databases/proto_db/tables/t1/branches/b1/rename",
+            "{\"toBranch\":\"   \"}"),
+        400);
+    assertError(request("POST", "v1/default_catalog/databases/proto_db/tables/t1/tags", "{}"), 400);
+    assertError(request("GET", "v1/default_catalog/databases/proto_db/semantic-views", ""), 501);
+    assertError(request("GET", "v1/default_catalog/databases/proto_db/tables/t1/labels", ""), 501);
   }
 
   private static Catalog client(String warehouse) {

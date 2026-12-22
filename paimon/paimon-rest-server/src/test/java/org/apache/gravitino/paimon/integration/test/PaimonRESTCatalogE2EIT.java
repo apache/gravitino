@@ -33,19 +33,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.apache.gravitino.paimon.RESTService;
+import org.apache.paimon.CoreOptions;
 import org.apache.paimon.Snapshot;
 import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.catalog.CatalogContext;
 import org.apache.paimon.catalog.CatalogFactory;
 import org.apache.paimon.catalog.Identifier;
+import org.apache.paimon.data.BinaryRow;
 import org.apache.paimon.data.BinaryString;
 import org.apache.paimon.data.GenericRow;
 import org.apache.paimon.data.InternalRow;
+import org.apache.paimon.manifest.ManifestEntry;
 import org.apache.paimon.options.Options;
 import org.apache.paimon.reader.RecordReader;
 import org.apache.paimon.rest.RESTApi;
 import org.apache.paimon.rest.RESTUtil;
+import org.apache.paimon.rest.exceptions.AlreadyExistsException;
 import org.apache.paimon.rest.exceptions.BadRequestException;
+import org.apache.paimon.rest.responses.GetTableResponse;
 import org.apache.paimon.rest.responses.GetVersionSnapshotResponse;
 import org.apache.paimon.schema.Schema;
 import org.apache.paimon.schema.SchemaChange;
@@ -55,12 +60,14 @@ import org.apache.paimon.table.Instant;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.table.TableSnapshot;
 import org.apache.paimon.table.sink.CommitMessage;
+import org.apache.paimon.table.sink.CommitMessageSerializer;
 import org.apache.paimon.table.sink.TableCommitImpl;
 import org.apache.paimon.table.sink.TableWriteImpl;
 import org.apache.paimon.table.source.ReadBuilder;
 import org.apache.paimon.table.source.TableScan;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataTypes;
+import org.apache.paimon.utils.TimeUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -175,7 +182,9 @@ public class PaimonRESTCatalogE2EIT {
     for (SchemaChange protectedChange :
         List.of(
             SchemaChange.setOption("rest.uuid", "forged"),
-            SchemaChange.removeOption("rest.uuid"))) {
+            SchemaChange.removeOption("rest.uuid"),
+            SchemaChange.setOption("rest.writer-suffix", "forged"),
+            SchemaChange.removeOption("rest.writer-suffix"))) {
       HttpResponse<String> rejected =
           requestTable(
               database,
@@ -256,7 +265,7 @@ public class PaimonRESTCatalogE2EIT {
     restCatalog.createTag(tableId, name + "_tag", firstSnapshotId, null, false);
     Assertions.assertTrue(
         restCatalog.listTagsPaged(tableId, null, null, null).getElements().contains(name + "_tag"));
-    Assertions.assertNotNull(restCatalog.getTag(tableId, name + "_tag"));
+    Assertions.assertNull(restCatalog.getTag(tableId, name + "_tag").tagTimeRetained());
     HttpResponse<String> tagged =
         requestTable(
             database, name, "/snapshots/" + RESTUtil.encodeString(name + "_tag"), "GET", "");
@@ -334,6 +343,183 @@ public class PaimonRESTCatalogE2EIT {
   }
 
   @Test
+  void testSwitchToBranchRequiresReloadBeforeCommitting() throws Exception {
+    String database = "db_" + System.nanoTime();
+    restCatalog.createDatabase(database, false);
+    Identifier main = Identifier.create(database, TABLE);
+    restCatalog.createTable(main, newTableSchema(), false);
+    FileStoreTable table = (FileStoreTable) restCatalog.getTable(main);
+    restCatalog.createBranch(main, "dev", null, false);
+    Identifier dev = new Identifier(database, TABLE, "dev");
+    FileStoreTable switched = table.switchToBranch("dev");
+    FileStoreTable loaded = (FileStoreTable) restCatalog.getTable(dev);
+    Assertions.assertEquals(
+        table.catalogEnvironment().uuid(), switched.catalogEnvironment().uuid());
+    Assertions.assertNotEquals(
+        loaded.catalogEnvironment().uuid(), switched.catalogEnvironment().uuid());
+    writeRows(loaded, GenericRow.of(1, BinaryString.fromString("dev")));
+    Snapshot snapshot = restCatalog.loadSnapshot(dev).orElseThrow().snapshot();
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                restCatalog.commitSnapshot(
+                    dev, switched.catalogEnvironment().uuid(), null, snapshot, List.of()));
+    Assertions.assertTrue(error.getMessage().contains("branch-qualified"), error.getMessage());
+    Assertions.assertEquals(1, readAllRows(loaded).size());
+    Assertions.assertTrue(readAllRows(table).isEmpty());
+  }
+
+  @Test
+  void testRecoveredFilesCannotCrossRecreatedBranch() throws Exception {
+    String database = "branch_recovery";
+    restCatalog.createDatabase(database, false);
+    Identifier main = Identifier.create(database, TABLE);
+    restCatalog.createTable(
+        main,
+        Schema.newBuilder()
+            .column("id", DataTypes.INT())
+            .option(CoreOptions.DATA_FILE_PREFIX.key(), "custom-")
+            .option(CoreOptions.COMMIT_MAX_RETRIES.key(), "0")
+            .build(),
+        false);
+    for (String operation : List.of("drop", "rename")) {
+      Identifier branch = new Identifier(database, TABLE, operation);
+      restCatalog.createBranch(main, operation, null, false);
+      restCatalog.alterTable(branch, SchemaChange.addColumn("amount", DataTypes.INT()), false);
+      FileStoreTable old = (FileStoreTable) restCatalog.getTable(branch);
+      String user = UUID.randomUUID().toString();
+      List<byte[]> saved;
+      try (TableWriteImpl<?> write = old.newWrite(user)) {
+        write.write(GenericRow.of(1, 999));
+        saved = CommitMessageSerializer.serializeAll(write.prepareCommit());
+      }
+      if (operation.equals("drop")) {
+        restCatalog.dropBranch(main, operation);
+      } else {
+        HttpResponse<String> renamed =
+            requestTable(
+                database, TABLE, "/branches/rename/rename", "POST", "{\"toBranch\":\"archived\"}");
+        Assertions.assertEquals(200, renamed.statusCode(), renamed.body());
+      }
+      restCatalog.createBranch(main, operation, null, false);
+      restCatalog.alterTable(branch, SchemaChange.addColumn("amount", DataTypes.STRING()), false);
+      restCatalog.invalidateTable(branch);
+      FileStoreTable current = (FileStoreTable) restCatalog.getTable(branch);
+      Assertions.assertEquals(old.schema().id(), current.schema().id());
+      Assertions.assertNotEquals(
+          old.catalogEnvironment().uuid(), current.catalogEnvironment().uuid());
+      Assertions.assertTrue(
+          current.options().get(CoreOptions.DATA_FILE_PREFIX.key()).startsWith("custom-"));
+      writeRows(current, GenericRow.of(2, BinaryString.fromString("two")));
+      assertStaleFilesRejected(current, user, saved);
+      Assertions.assertEquals(1L, restCatalog.loadSnapshot(branch).orElseThrow().snapshot().id());
+      List<InternalRow> rows = readAllRows(current);
+      Assertions.assertEquals(1, rows.size());
+      Assertions.assertEquals("two", rows.get(0).getString(1).toString());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"2 h", "1500 ms"})
+  void testTagRetentionRoundTrip(String duration) throws Exception {
+    String database = "retention_" + System.nanoTime();
+    restCatalog.createDatabase(database, false);
+    Identifier id = Identifier.create(database, TABLE);
+    restCatalog.createTable(id, newTableSchema(), false);
+    FileStoreTable table = (FileStoreTable) restCatalog.getTable(id);
+    long first = writeRows(table, GenericRow.of(1, BinaryString.fromString("row")));
+    restCatalog.createTag(id, "first", first, duration, false);
+
+    String retention = restCatalog.getTag(id, "first").tagTimeRetained();
+    Assertions.assertEquals(TimeUtils.parseDuration(duration), TimeUtils.parseDuration(retention));
+    restCatalog.createTag(id, "copy", first, retention, false);
+    Assertions.assertEquals(retention, restCatalog.getTag(id, "copy").tagTimeRetained());
+  }
+
+  @Test
+  void testRecoveredFilesCannotCrossRecreatedMainTable() throws Exception {
+    String database = "restore_db";
+    restCatalog.createDatabase(database, false);
+    Identifier id = Identifier.create(database, TABLE);
+    Schema schema = newTableSchema();
+    schema.options().put(CoreOptions.COMMIT_MAX_RETRIES.key(), "0");
+    restCatalog.createTable(id, schema, false);
+    FileStoreTable old = (FileStoreTable) restCatalog.getTable(id);
+    String user = UUID.randomUUID().toString();
+    List<byte[]> saved;
+    try (TableWriteImpl<?> write = old.newWrite(user)) {
+      write.write(GenericRow.of(1, BinaryString.fromString("old")));
+      saved = CommitMessageSerializer.serializeAll(write.prepareCommit());
+    }
+
+    restCatalog.dropTable(id, false);
+    restCatalog.createTable(id, schema, false);
+    restCatalog.invalidateTable(id);
+    FileStoreTable current = (FileStoreTable) restCatalog.getTable(id);
+    Assertions.assertNotEquals(
+        old.catalogEnvironment().uuid(), current.catalogEnvironment().uuid());
+
+    assertStaleFilesRejected(current, user, saved);
+    Assertions.assertTrue(restCatalog.loadSnapshot(id).isEmpty());
+    Assertions.assertTrue(readAllRows(current).isEmpty());
+    writeRows(current, GenericRow.of(2, BinaryString.fromString("new")));
+    List<InternalRow> rows = readAllRows(current);
+    Assertions.assertEquals(1, rows.size());
+    Assertions.assertEquals("new", rows.get(0).getString(1).toString());
+  }
+
+  @Test
+  void testCompactionCanPromoteExistingNativeFile() throws Exception {
+    String database = "native_compaction";
+    Identifier id = Identifier.create(database, TABLE);
+    Options options = Options.fromMap(Map.of("warehouse", warehouse));
+    try (Catalog nativeCatalog = CatalogFactory.createCatalog(CatalogContext.create(options))) {
+      nativeCatalog.createDatabase(database, false);
+      nativeCatalog.createTable(
+          id,
+          Schema.newBuilder()
+              .column("id", DataTypes.INT().notNull())
+              .primaryKey("id")
+              .option("bucket", "1")
+              .option(CoreOptions.COMMIT_MAX_RETRIES.key(), "0")
+              .build(),
+          false);
+      writeRows((FileStoreTable) nativeCatalog.getTable(id), GenericRow.of(1));
+    }
+
+    FileStoreTable table = (FileStoreTable) restCatalog.getTable(id);
+    ManifestEntry before = table.store().newScan().plan().files().get(0);
+    Assertions.assertFalse(
+        before.fileName().startsWith(table.options().get(CoreOptions.DATA_FILE_PREFIX.key())));
+    String user = UUID.randomUUID().toString();
+    try (TableWriteImpl<?> writer = table.newWrite(user);
+        TableCommitImpl commit = table.newCommit(user)) {
+      writer.compact(BinaryRow.EMPTY_ROW, 0, true);
+      commit.commit(writer.prepareCommit());
+    }
+    Snapshot head = restCatalog.loadSnapshot(id).orElseThrow().snapshot();
+    Assertions.assertEquals(Snapshot.CommitKind.COMPACT, head.commitKind());
+    ManifestEntry after = table.store().newScan().withSnapshot(head).plan().files().get(0);
+    Assertions.assertEquals(before.fileName(), after.fileName());
+    Assertions.assertTrue(after.level() > before.level());
+    Assertions.assertEquals(1, readAllRows(table).size());
+
+    // Replaying that promotion would remove a level which is no longer in the current snapshot.
+    ObjectNode replay = (ObjectNode) RESTApi.OBJECT_MAPPER.readTree(head.toJson());
+    replay.put("id", head.id() + 1);
+    replay.put("uuid", UUID.randomUUID().toString());
+    Snapshot stale = Snapshot.fromJson(replay.toString());
+    Assertions.assertThrows(
+        AlreadyExistsException.class,
+        () ->
+            restCatalog.commitSnapshot(
+                id, table.catalogEnvironment().uuid(), head.uuid(), stale, List.of()));
+    Assertions.assertEquals(
+        head.uuid(), restCatalog.loadSnapshot(id).orElseThrow().snapshot().uuid());
+  }
+
+  @Test
   void testCommitRejectsStaleSnapshotUuidAfterRollback() throws Exception {
     String database = "snapshot_uuid";
     restCatalog.createDatabase(database, false);
@@ -372,6 +558,153 @@ public class PaimonRESTCatalogE2EIT {
     Assertions.assertEquals(next.operation(), stored.operation());
     Assertions.assertEquals(next.writerVersion(), stored.writerVersion());
     Assertions.assertEquals(next.uuid(), table.snapshotManager().snapshot(next.id()).uuid());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"data-", "custom-", "custom-123e4567-e89b-12d3-a456-426614174000-"})
+  void testCopiedSchemaPreservesUserPrefix(String prefix) throws Exception {
+    String db = "copy_options_" + System.nanoTime();
+    restCatalog.createDatabase(db, false);
+    Identifier id = Identifier.create(db, TABLE);
+    Schema schema = newTableSchema();
+    schema.options().put(CoreOptions.DATA_FILE_PREFIX.key(), prefix);
+    restCatalog.createTable(id, schema, false);
+    GetTableResponse loaded =
+        RESTApi.fromJson(requestTable(db, TABLE, "", "GET", "").body(), GetTableResponse.class);
+    Identifier other = Identifier.create(db, "copy");
+    restCatalog.createTable(other, loaded.getSchema(), false);
+    Identifier overridden = Identifier.create(db, "override");
+    loaded.getSchema().options().put(CoreOptions.DATA_FILE_PREFIX.key(), "replacement-");
+    restCatalog.createTable(overridden, loaded.getSchema(), false);
+    try (Catalog backend =
+        CatalogFactory.createCatalog(
+            CatalogContext.create(Options.fromMap(Map.of("warehouse", warehouse))))) {
+      String key = CoreOptions.DATA_FILE_PREFIX.key();
+      Assertions.assertEquals(prefix, backend.getTable(other).options().get(key));
+      Assertions.assertFalse(backend.getTable(other).options().containsKey("rest.writer-suffix"));
+      Assertions.assertEquals("replacement-", backend.getTable(overridden).options().get(key));
+    }
+  }
+
+  @Test
+  void testWriteRepeatedlyCopiedSchemas() throws Exception {
+    String db = "copy_write";
+    restCatalog.createDatabase(db, false);
+    Schema schema = newTableSchema();
+    schema.options().put(CoreOptions.COMMIT_MAX_RETRIES.key(), "0");
+    for (int n = 0; n < 7; n++) {
+      Identifier id = Identifier.create(db, "copy" + n);
+      restCatalog.createTable(id, schema, false);
+      FileStoreTable loaded = (FileStoreTable) restCatalog.getTable(id);
+      Assertions.assertEquals(
+          1L, writeRows(loaded, GenericRow.of(1, BinaryString.fromString("write"))));
+      schema =
+          RESTApi.fromJson(
+                  requestTable(db, id.getObjectName(), "", "GET", "").body(),
+                  GetTableResponse.class)
+              .getSchema();
+      Assertions.assertEquals(
+          CoreOptions.DATA_FILE_PREFIX.defaultValue() + schema.options().get("rest.writer-suffix"),
+          schema.options().get(CoreOptions.DATA_FILE_PREFIX.key()));
+    }
+  }
+
+  @Test
+  void testFastForwardRejectsDivergentSchemas() throws Exception {
+    String db = "divergent";
+    restCatalog.createDatabase(db, false);
+    Identifier main = Identifier.create(db, TABLE);
+    restCatalog.createTable(main, newTableSchema(), false);
+    restCatalog.createBranch(main, "dev", null, false);
+    Identifier dev = new Identifier(db, TABLE, "dev");
+    restCatalog.alterTable(main, SchemaChange.addColumn("first", DataTypes.INT()), false);
+    restCatalog.alterTable(dev, SchemaChange.addColumn("second", DataTypes.INT()), false);
+    writeRows(
+        (FileStoreTable) restCatalog.getTable(dev),
+        GenericRow.of(1, BinaryString.fromString("dev"), 3));
+    HttpResponse<String> result = requestTable(db, TABLE, "/branches/dev/forward", "POST", "");
+    restCatalog.invalidateTable(main);
+    FileStoreTable reloaded = (FileStoreTable) restCatalog.getTable(main);
+    Assertions.assertEquals(409, result.statusCode(), result.body());
+    Assertions.assertTrue(result.body().contains("conflicting definitions"), result.body());
+    Assertions.assertEquals(List.of("id", "name", "first"), reloaded.rowType().getFieldNames());
+    Assertions.assertTrue(restCatalog.loadSnapshot(main).isEmpty());
+  }
+
+  @Test
+  void testAlterOptionMustNotRedirectMainToDev() throws Exception {
+    String db = "branch_option";
+    restCatalog.createDatabase(db, false);
+    Identifier main = Identifier.create(db, TABLE);
+    restCatalog.createTable(main, newTableSchema(), false);
+    restCatalog.createBranch(main, "dev", null, false);
+    Identifier dev = new Identifier(db, TABLE, "dev");
+    FileStoreTable branch = (FileStoreTable) restCatalog.getTable(dev);
+    writeRows(branch, GenericRow.of(1, BinaryString.fromString("dev-only")));
+    Assertions.assertTrue(restCatalog.loadSnapshot(main).isEmpty());
+    for (Identifier target : List.of(main, dev)) {
+      for (SchemaChange change :
+          List.of(
+              SchemaChange.setOption(CoreOptions.BRANCH.key(), "dev"),
+              SchemaChange.removeOption(CoreOptions.BRANCH.key()))) {
+        HttpResponse<String> rejected =
+            requestTable(
+                db,
+                target.getObjectName(),
+                "",
+                "POST",
+                RESTApi.OBJECT_MAPPER.writeValueAsString(
+                    Map.of(
+                        "changes",
+                        List.of(SchemaChange.addColumn("partial", DataTypes.INT()), change))));
+        Assertions.assertEquals(400, rejected.statusCode(), rejected.body());
+      }
+      Assertions.assertFalse(
+          restCatalog.getTable(target).rowType().getFieldNames().contains("partial"));
+    }
+    Assertions.assertTrue(restCatalog.loadSnapshot(main).isEmpty());
+    Assertions.assertEquals(1, readAllRows(branch).size());
+  }
+
+  @Test
+  void testCloneBranchSchemaCreatesWritableMain() throws Exception {
+    String db = "cloned_branch";
+    restCatalog.createDatabase(db, false);
+    Identifier id = Identifier.create(db, TABLE);
+    Schema schema = newTableSchema();
+    schema.options().put(CoreOptions.COMMIT_MAX_RETRIES.key(), "0");
+    restCatalog.createTable(id, schema, false);
+    restCatalog.createBranch(id, "dev", null, false);
+    Identifier dev = new Identifier(db, TABLE, "dev");
+    restCatalog.alterTable(dev, SchemaChange.addColumn("amount", DataTypes.INT()), false);
+    HttpResponse<String> response = requestTable(db, dev.getObjectName(), "", "GET", "");
+    Assertions.assertEquals(200, response.statusCode(), response.body());
+    GetTableResponse loaded = RESTApi.fromJson(response.body(), GetTableResponse.class);
+    Assertions.assertEquals("dev", loaded.getSchema().options().get(CoreOptions.BRANCH.key()));
+    Identifier copy = Identifier.create(db, "copy");
+    restCatalog.createTable(copy, loaded.getSchema(), false);
+    FileStoreTable clone = (FileStoreTable) restCatalog.getTable(copy);
+    Assertions.assertEquals(
+        1L, writeRows(clone, GenericRow.of(1, BinaryString.fromString("one"), 2)));
+    Assertions.assertEquals(2, readAllRows(clone).get(0).getInt(2));
+    Assertions.assertTrue(restCatalog.loadSnapshot(dev).isEmpty());
+    Assertions.assertEquals("main", clone.coreOptions().branch(), clone.options().toString());
+  }
+
+  private static void assertStaleFilesRejected(
+      FileStoreTable current, String user, List<byte[]> saved) throws Exception {
+    // Restore the old messages using a freshly loaded table, as Flink's multi-table sink does.
+    List<CommitMessage> restored = CommitMessageSerializer.deserializeAll(saved);
+    try (TableCommitImpl commit = current.newCommit(user)) {
+      RuntimeException failure =
+          Assertions.assertThrows(RuntimeException.class, () -> commit.commit(restored));
+      Throwable cause = failure;
+      while (cause.getCause() != null) {
+        cause = cause.getCause();
+      }
+      Assertions.assertTrue(
+          cause.getMessage().contains("current table or branch"), cause.toString());
+    }
   }
 
   private HttpResponse<String> requestTable(

@@ -269,6 +269,54 @@ public class TestPaimonStorageCredentials {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testMixedCaseS3TokenStripsProviderAndBypassCredentials(boolean auxiliary) throws Exception {
+    StsClient sts = mock(StsClient.class);
+    StsClientBuilder builder = mock(StsClientBuilder.class, Answers.RETURNS_SELF);
+    when(builder.build()).thenReturn(sts);
+    long expiry = Instant.now().plusSeconds(7200).toEpochMilli();
+    when(sts.assumeRole(any(AssumeRoleRequest.class)))
+        .thenReturn(
+            AssumeRoleResponse.builder()
+                .credentials(
+                    Credentials.builder()
+                        .accessKeyId("session-id")
+                        .secretAccessKey("session-key")
+                        .sessionToken("session-token")
+                        .expiration(Instant.ofEpochMilli(expiry))
+                        .build())
+                .build());
+    Map<String, String> properties = new HashMap<>();
+    properties.put("catalog-backend", "filesystem");
+    properties.put("warehouse", "s3://bucket/warehouse");
+    properties.put("credential-providers", "s3-token,S3-Token");
+    properties.put("s3-access-key-id", "source-id");
+    properties.put("s3-secret-access-key", "source-key");
+    properties.put("s3-region", "us-east-1");
+    properties.put("s3-role-arn", "arn:aws:iam::123456789012:role/vending");
+    properties.put("s3-token-expire-in-secs", "7200");
+    properties.put("gravitino.bypass.fs.s3a.access.key", "bypass-id");
+    properties.put("gravitino.bypass.fs.s3a.secret.key", "bypass-key");
+    properties.put("client.fs.s3a.aws.credentials.provider", "com.example.StaticProvider");
+    properties.put("client.fs.azure.account.key.myacct", "azure-key");
+    properties.put("client.s3.path.style.access", "true");
+    try (MockedStatic<StsClient> clients = mockStatic(StsClient.class)) {
+      clients.when(StsClient::builder).thenReturn(builder);
+      CatalogConfig config = resolve(properties, auxiliary);
+      verify(sts).assumeRole(any(AssumeRoleRequest.class));
+      assertEquals("session-id", config.properties().get("s3.access-key"));
+      assertEquals("session-token", config.properties().get("s3.session-token"));
+      assertEquals("true", config.properties().get("client.s3.path.style.access"));
+      assertFalse(config.properties().containsValue("source-id"));
+      assertFalse(config.properties().containsValue("bypass-id"));
+      assertFalse(config.properties().containsValue("bypass-key"));
+      assertFalse(config.properties().containsKey("client.fs.s3a.aws.credentials.provider"));
+      assertFalse(config.properties().containsKey("client.fs.azure.account.key.myacct"));
+      assertEquals(expiry, config.expiresAtMillis());
+    }
+  }
+
   private CatalogConfig resolve(Map<String, String> properties, boolean auxiliary)
       throws Exception {
     return resolve(properties, auxiliary, Map.of());

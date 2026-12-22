@@ -51,6 +51,9 @@ public class PaimonTablePropertiesMetadata extends BasePropertiesMetadata {
     List<PropertyEntry<?>> propertyEntries =
         ImmutableList.of(
             stringReservedPropertyEntry("rest.uuid", "The Paimon REST table identity", true),
+            stringReservedPropertyEntry(
+                "rest.writer-suffix", "The Paimon REST writer suffix", true),
+            stringReservedPropertyEntry("branch", "The runtime Paimon branch", true),
             stringReservedPropertyEntry(COMMENT, "The table comment", true),
             stringReservedPropertyEntry(OWNER, "The table owner", false),
             stringReservedPropertyEntry(BUCKET_KEY, "The table bucket key", false),

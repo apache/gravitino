@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.paimon.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,17 +32,22 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.Map;
+import javax.ws.rs.core.Response;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.paimon.common.PaimonCatalogException;
 import org.apache.gravitino.paimon.common.PaimonCatalogWrapper;
 import org.apache.gravitino.paimon.service.PaimonCatalogWrapperManager.CatalogLease;
+import org.apache.gravitino.paimon.service.rest.PaimonConfigOperations;
 import org.apache.gravitino.paimon.service.rest.PaimonTableRenameOperations;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.paimon.catalog.Identifier;
+import org.apache.paimon.options.Options;
+import org.apache.paimon.rest.exceptions.BadRequestException;
 import org.apache.paimon.rest.exceptions.ForbiddenException;
 import org.glassfish.jersey.server.CloseableService;
 import org.junit.jupiter.api.Test;
@@ -232,5 +238,69 @@ public class TestPaimonAuthorization {
       // Cross-schema failure occurs before loading/initializing the backend catalog.
       verify(manager, times(1)).acquire("sales");
     }
+  }
+
+  @Test
+  void testConfigAllowsPathStyleAccessAndTreatsBlankWarehouseAsDefault() {
+    PaimonCatalogRequest request = mock(PaimonCatalogRequest.class);
+    PaimonCatalogWrapper wrapper = mock(PaimonCatalogWrapper.class);
+    when(request.getCatalogWrapper("default_catalog")).thenReturn(wrapper);
+    when(wrapper.catalogOptions())
+        .thenReturn(
+            Options.fromMap(
+                Map.of(
+                    "warehouse",
+                    "s3://bucket/w",
+                    "client.fs.s3a.path.style.access",
+                    "true",
+                    "client.token.provider",
+                    "bear",
+                    "client.data-token.enabled",
+                    "true")));
+    PaimonConfigOperations operations = new PaimonConfigOperations(request);
+    try (Response response = operations.getConfig("   ")) {
+      assertEquals(200, response.getStatus());
+      verify(request, never()).requireCredentials(anyString());
+    }
+    when(wrapper.catalogOptions())
+        .thenReturn(Options.fromMap(Map.of("client.fs.s3a.access.key", "ak")));
+    try (Response response = operations.getConfig("")) {
+      assertEquals(200, response.getStatus());
+      verify(request).requireCredentials("default_catalog");
+    }
+  }
+
+  @Test
+  void testBranchCreateDropAndRenameAreRejectedBeforeMetadataHooks() {
+    PaimonCatalogWrapper wrapper = mock(PaimonCatalogWrapper.class);
+    CatalogLease lease = mock(CatalogLease.class);
+    when(lease.wrapper()).thenReturn(wrapper);
+    PaimonCatalogWrapperManager manager = mock(PaimonCatalogWrapperManager.class);
+    when(manager.acquire("sales")).thenReturn(lease);
+    CloseableService closeables = mock(CloseableService.class);
+    when(closeables.add(any())).thenReturn(true);
+    PaimonCatalogRequest request =
+        new PaimonCatalogRequest(
+            manager,
+            () -> closeables,
+            new PaimonAuthorization(false, "ml"),
+            new PaimonMetadataHooks(false, "ml"));
+    Identifier branchTable = new Identifier("db", "t", "feature");
+    assertThrows(
+        BadRequestException.class,
+        () ->
+            request.mutateTable(
+                PaimonMetadataHooks.Change.CREATE_TABLE, "sales", branchTable, ignored -> {}));
+    assertThrows(
+        BadRequestException.class,
+        () ->
+            request.mutateTable(
+                PaimonMetadataHooks.Change.DROP_TABLE, "sales", branchTable, ignored -> {}));
+    assertThrows(
+        BadRequestException.class,
+        () -> request.renameTable("sales", branchTable, Identifier.create("db", "t2")));
+    assertThrows(
+        BadRequestException.class,
+        () -> request.renameTable("sales", Identifier.create("db", "t1"), branchTable));
   }
 }

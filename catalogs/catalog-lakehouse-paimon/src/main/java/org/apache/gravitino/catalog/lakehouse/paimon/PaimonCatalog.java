@@ -81,8 +81,8 @@ public class PaimonCatalog extends BaseCatalog<PaimonCatalog> {
         CredentialUtils.getCredentialProvidersByOrder(() -> properties).stream()
             .filter(
                 type ->
-                    !type.equals(S3TokenCredential.S3_TOKEN_CREDENTIAL_TYPE)
-                        && !type.equals(OSSTokenCredential.OSS_TOKEN_CREDENTIAL_TYPE))
+                    !type.equalsIgnoreCase(S3TokenCredential.S3_TOKEN_CREDENTIAL_TYPE)
+                        && !type.equalsIgnoreCase(OSSTokenCredential.OSS_TOKEN_CREDENTIAL_TYPE))
             .collect(Collectors.joining(",")));
     super.validateCredentialProviders(nativeProviders);
   }
@@ -150,7 +150,7 @@ public class PaimonCatalog extends BaseCatalog<PaimonCatalog> {
   public Map<String, String> propertiesWithCredentialProviders() {
     Map<String, String> props = super.propertiesWithCredentialProviders();
     // Paimon's Hadoop FileIO probes the warehouse root as well as its descendants.
-    props.put(CredentialConstants.S3_CREDENTIAL_LIST_LOCATION_PREFIX, "true");
+    props.putIfAbsent(CredentialConstants.S3_CREDENTIAL_LIST_LOCATION_PREFIX, "true");
     detectJdbcAndDlfProviders(props, type -> ensureCredentialProviderListed(props, type));
     return props;
   }
