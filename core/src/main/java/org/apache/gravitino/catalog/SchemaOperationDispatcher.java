@@ -19,6 +19,7 @@
 package org.apache.gravitino.catalog;
 
 import static org.apache.gravitino.Entity.EntityType.FILESET;
+import static org.apache.gravitino.Entity.EntityType.FUNCTION;
 import static org.apache.gravitino.Entity.EntityType.SCHEMA;
 import static org.apache.gravitino.catalog.PropertiesMetadataHelpers.validatePropertyForCreate;
 import static org.apache.gravitino.utils.NameIdentifierUtil.getCatalogIdentifier;
@@ -56,6 +57,7 @@ import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.FilesetEntity;
+import org.apache.gravitino.meta.FunctionEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.secret.SecretAlterChanges;
 import org.apache.gravitino.secret.SecretBinding;
@@ -632,6 +634,10 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
             schemaProperties = new HashMap<>(schemaEntity.properties());
           }
 
+          if (!cascade) {
+            checkNoGravitinoOnlyObjects(ident, catalogIdent);
+          }
+
           boolean droppedFromCatalog =
               doWithCatalog(
                   catalogIdent,
@@ -677,6 +683,35 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
           }
           return droppedFromCatalog || droppedFromStore;
         });
+  }
+
+  /**
+   * Refuses a non-cascading drop when the schema holds functions or Semantic Models. They exist
+   * only in Gravitino, so an external catalog cannot see them and would drop the schema anyway. A
+   * schema already missing from the external system is left to the regular drop path.
+   */
+  private void checkNoGravitinoOnlyObjects(NameIdentifier ident, NameIdentifier catalogIdent) {
+    Namespace schemaNs =
+        Namespace.of(ident.namespace().level(0), ident.namespace().level(1), ident.name());
+    boolean hasObjects;
+    try {
+      hasObjects =
+          !store.list(schemaNs, FunctionEntity.class, FUNCTION).isEmpty()
+              || !store.listSemanticModelIdentifiers(schemaNs).isEmpty();
+    } catch (NoSuchEntityException e) {
+      return;
+    } catch (IOException e) {
+      throw new RuntimeException("Failed to list functions or semantic models under " + ident, e);
+    }
+
+    if (hasObjects
+        && doWithCatalog(
+            catalogIdent,
+            c -> c.doWithSchemaOps(s -> s.schemaExists(ident)),
+            RuntimeException.class)) {
+      throw new NonEmptySchemaException(
+          "Schema %s contains functions or semantic models, drop them first or use cascade", ident);
+    }
   }
 
   /**

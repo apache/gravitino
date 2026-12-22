@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.catalog;
 
+import static org.apache.gravitino.Entity.EntityType.FUNCTION;
 import static org.apache.gravitino.Entity.EntityType.SCHEMA;
 import static org.apache.gravitino.StringIdentifier.ID_KEY;
 import static org.apache.gravitino.TestBasePropertiesMetadata.COMMENT_KEY;
@@ -65,10 +66,12 @@ import org.apache.gravitino.connector.TestCatalogOperations;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.FunctionEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretConstants;
@@ -1250,5 +1253,57 @@ public class TestSchemaOperationDispatcher extends TestOperationDispatcher {
                 AuditInfo.builder().withCreator("tester").withCreateTime(Instant.now()).build())
             .build();
     entityStore.put(entity, true);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"function", "semanticModel"})
+  void testNonCascadingDropRefusedWhenSchemaHasGravitinoOnlyObjects(String kind) throws Exception {
+    reset(entityStore);
+    NameIdentifier ident = NameIdentifier.of(metalake, catalog, "schema_with_gravitino_objects");
+    Namespace schemaNs = Namespace.of(metalake, catalog, ident.name());
+    dispatcher.createSchema(ident, "comment", ImmutableMap.of("k1", "v1", "k2", "v2"));
+    boolean function = "function".equals(kind);
+    doReturn(function ? List.of(mock(FunctionEntity.class)) : List.of())
+        .when(entityStore)
+        .list(schemaNs, FunctionEntity.class, FUNCTION);
+    doReturn(function ? List.of() : List.of(NameIdentifier.of(metalake, catalog, "model")))
+        .when(entityStore)
+        .listSemanticModelIdentifiers(schemaNs);
+
+    try {
+      Assertions.assertThrows(
+          NonEmptySchemaException.class, () -> dispatcher.dropSchema(ident, false));
+      boolean existsInSource =
+          catalogManager.doWithCatalogWrapper(
+              NameIdentifier.of(metalake, catalog),
+              wrapper -> wrapper.doWithSchemaOps(ops -> ops.schemaExists(ident)));
+      Assertions.assertTrue(existsInSource);
+      Assertions.assertTrue(entityStore.exists(ident, SCHEMA));
+    } finally {
+      reset(entityStore);
+      dispatcher.dropSchema(ident, true);
+    }
+  }
+
+  @Test
+  void testNonCascadingDropOfSchemaMissingFromSourcePreservesMetadata() throws Exception {
+    reset(entityStore);
+    NameIdentifier ident = NameIdentifier.of(metalake, catalog, "missing_with_gravitino_objects");
+    Namespace schemaNs = Namespace.of(metalake, catalog, ident.name());
+    dispatcher.createSchema(ident, "comment", ImmutableMap.of("k1", "v1", "k2", "v2"));
+    catalogManager.doWithCatalogWrapper(
+        NameIdentifier.of(metalake, catalog),
+        wrapper -> wrapper.doWithSchemaOps(ops -> ops.dropSchema(ident, true)));
+    doReturn(List.of(mock(FunctionEntity.class)))
+        .when(entityStore)
+        .list(schemaNs, FunctionEntity.class, FUNCTION);
+
+    try {
+      Assertions.assertFalse(dispatcher.dropSchema(ident, false));
+      Assertions.assertTrue(entityStore.exists(ident, SCHEMA));
+    } finally {
+      reset(entityStore);
+      dispatcher.dropSchema(ident, true);
+    }
   }
 }
