@@ -65,7 +65,6 @@ final class SparkFunctionOverloads implements UnboundFunction {
               List<DataType> signature =
                   Arrays.stream(definition.parameters(), 0, count)
                       .map(param -> converter.toSparkType(param.dataType()))
-                      .map(CharVarcharUtils::replaceCharVarcharWithString)
                       .collect(Collectors.toList());
               signatures.put(signature, className);
             } catch (UnsupportedOperationException ignored) {
@@ -131,7 +130,9 @@ final class SparkFunctionOverloads implements UnboundFunction {
       return false;
     }
     for (int i = 0; i < signature.size(); i++) {
-      if (!signature.get(i).sameType(inputType.fields()[i].dataType())) {
+      // Use the active session at bind time. Spark 4 can preserve CHAR/VARCHAR in expressions.
+      DataType expected = CharVarcharUtils.replaceCharVarcharWithStringForCast(signature.get(i));
+      if (!expected.sameType(inputType.fields()[i].dataType())) {
         return false;
       }
     }

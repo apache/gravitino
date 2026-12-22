@@ -260,6 +260,47 @@ public class TestBaseCatalogFunctions {
   }
 
   @Test
+  void testCharacterOverloadsFollowSparkCastTypes() throws Exception {
+    try (SparkSession spark =
+        SparkSession.builder()
+            .master("local[1]")
+            .appName("spark-character-overloads")
+            .config("spark.ui.enabled", "false")
+            .getOrCreate()) {
+      UnboundFunction function =
+          new SparkFunctionOverloads(
+              "f",
+              Map.of(
+                  definition(CharacterFunction.class, Types.VarCharType.of(20)),
+                      CharacterFunction.class.getName(),
+                  definition(IncrementFunction.class, Types.IntegerType.get()),
+                      IncrementFunction.class.getName()));
+      String key = "spark.sql.preserveCharVarcharTypeInfo";
+      spark.conf().set(key, "true");
+      StructType input = spark.sql("SELECT CAST('abc' AS VARCHAR(20))").schema();
+      DataType expected =
+          spark.version().startsWith("4.")
+              ? new SparkTypeConverter().toSparkType(Types.VarCharType.of(20))
+              : DataTypes.StringType;
+      assertEquals(expected, input.fields()[0].dataType());
+      assertArrayEquals(new DataType[] {expected}, function.bind(input).inputTypes());
+      spark.conf().set(key, "false");
+      StructType plain = spark.sql("SELECT CAST('abc' AS VARCHAR(20))").schema();
+      assertArrayEquals(new DataType[] {DataTypes.StringType}, function.bind(plain).inputTypes());
+    }
+  }
+
+  /** Reports the expression type that Spark passed to the selected character overload. */
+  public static class CharacterFunction extends TestSparkFunction {
+    @Override
+    public BoundFunction bind(StructType inputType) {
+      BoundFunction bound = mock(BoundFunction.class);
+      when(bound.inputTypes()).thenReturn(new DataType[] {inputType.fields()[0].dataType()});
+      return bound;
+    }
+  }
+
+  @Test
   void testOverloadWithTrailingDefault() {
     FunctionDefinition optional =
         FunctionDefinitions.of(
