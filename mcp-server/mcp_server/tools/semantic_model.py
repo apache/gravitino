@@ -18,16 +18,15 @@
 from typing import Literal, Optional
 
 from fastmcp import Context, FastMCP
-from mcp.types import ToolAnnotations
 from pydantic import StrictInt
+
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
 
 
 def load_semantic_model_tools(mcp: FastMCP):
     @mcp.tool(
         tags={"semantic_model"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def list_of_semantic_models(
         ctx: Context, catalog_name: str, schema_name: str
@@ -52,9 +51,7 @@ def load_semantic_model_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"semantic_model"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def list_metrics(
         ctx: Context, catalog_name: str, schema_name: str
@@ -81,9 +78,7 @@ def load_semantic_model_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"semantic_model"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def list_metric_infos(
         ctx: Context, catalog_name: str, schema_name: str
@@ -111,9 +106,7 @@ def load_semantic_model_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"semantic_model"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def load_semantic_model(
         ctx: Context,
@@ -142,9 +135,7 @@ def load_semantic_model_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"semantic_model"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def list_semantic_model_revisions(
         ctx: Context,
@@ -164,9 +155,7 @@ def load_semantic_model_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"semantic_model"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def list_semantic_model_datasets(
         ctx: Context,
@@ -206,7 +195,7 @@ def load_semantic_model_tools(mcp: FastMCP):
             source_type, catalog_name, schema_name, source_name
         )
 
-    @mcp.tool(tags={"semantic_model"})
+    @mcp.tool(tags={"semantic_model"}, annotations=ADDITIVE)
     # pylint: disable=too-many-positional-arguments
     async def create_semantic_model(
         ctx: Context,
@@ -244,7 +233,7 @@ def load_semantic_model_tools(mcp: FastMCP):
             catalog_name, schema_name, name, definition, comment, properties
         )
 
-    @mcp.tool(tags={"semantic_model"})
+    @mcp.tool(tags={"semantic_model"}, annotations=DESTRUCTIVE)
     async def alter_semantic_model(
         ctx: Context,
         catalog_name: str,
@@ -262,7 +251,9 @@ def load_semantic_model_tools(mcp: FastMCP):
             schema_name: Name of the schema.
             semantic_model_name: Current name of the Semantic Model.
             updates: Native REST operations selected by @type:
-                rename (newName), updateComment (newComment, null to clear),
+                rename (newName, plus optional newSchemaName to move the model
+                to another schema in the same catalog), updateComment
+                (newComment, null to clear),
                 setProperty (property, value), removeProperty (property),
                 or replaceDefinition (definition). Example:
                 [{"@type": "setProperty", "property": "domain",
@@ -284,7 +275,7 @@ def load_semantic_model_tools(mcp: FastMCP):
             expected_revision=expected_revision,
         )
 
-    @mcp.tool(tags={"semantic_model"})
+    @mcp.tool(tags={"semantic_model"}, annotations=DESTRUCTIVE)
     async def drop_semantic_model(
         ctx: Context,
         catalog_name: str,

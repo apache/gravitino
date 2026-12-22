@@ -183,6 +183,46 @@ expiry failures raise `GravitinoRuntimeException`. A later call can retry acquis
 concurrent callers may make sequential attempts after failure. Renewal obtains another
 access token using client credentials; it does not use a refresh-token grant.
 
+#### Read restriction attributes
+
+To use [attributes in row filters and column masks](../policies.md#function-contract),
+configure identical allowlists on all policy writers and enforcing servers. Both lists are
+empty by default. The built-in static-key and JWKS validators require an explicit `authority`
+matching the token issuer and a token expiration when either list is enabled.
+
+```properties
+gravitino.authenticator.oauth.authority=https://issuer.example.com
+gravitino.authenticator.oauth.userAttributes=country,department
+gravitino.authenticator.oauth.requestAttributes=client_id
+```
+
+With OAuth enabled, the public `/configs` endpoint returns both allowlists as JSON arrays.
+Policy authors can look up the allowed claim names without a token. The lists are empty by
+default and contain no user or request values.
+
+```bash
+curl -s http://localhost:8090/configs | jq '{
+  user: .["gravitino.authenticator.oauth.userAttributes"],
+  request: .["gravitino.authenticator.oauth.requestAttributes"]
+}'
+```
+
+Each entry is the exact, case-sensitive name
+of a top-level JWT claim. For example, `user_attribute('department')` reads `department`.
+If the issuer uses `dept`, add `dept` to `userAttributes` and use `user_attribute('dept')`.
+Gravitino rejects blank entries, duplicates within a list and `alias=claim` entries at startup.
+
+The request list accepts `client_id` and `azp`. Only allow `azp` if your issuer documents
+it as the access-token client ID. Use `request_attribute('azp')` in that case.
+Neither claim falls back to the other. The token audience (`aud`) is reserved for service
+validation. To distinguish tools behind a gateway, use separate client registrations
+and forward each client identity.
+
+Only allow issuer-controlled strings that readers may see. A resolved row filter can
+contain the claim value. Never trust user-editable fields for access decisions.
+Upgrade all servers before enabling these policies. Replace dependent policies
+before removing a claim from an allowlist or loads that need it will fail.
+
 #### OAuth2 Client Authentication Method
 
 By default, the Java OAuth2 token provider uses `client_secret_post`, which sends the client credentials in the request body. To use HTTP Basic authentication, configure the provider with `OAuth2ClientAuthenticationMethod.CLIENT_SECRET_BASIC`:
@@ -422,10 +462,12 @@ Gravitino server and Gravitino Iceberg REST server share the same configuration 
 | `gravitino.authenticator.oauth.tokenPath`                        | The path for token of the default OAuth server. Required when using StaticSignKeyValidator, not required for JWKS-based validators.                                                                                                                                     | (none)                                                              | Yes if using `StaticSignKeyValidator`                                                           |
 | `gravitino.authenticator.oauth.provider`                         | OAuth provider type (default, oidc). Determines the Web UI authentication flow. Use 'oidc' for Web UI OIDC login, 'default' for legacy login or API-only authentication.                                                                                                | `default`                                                           | No                                                                                              |
 | `gravitino.authenticator.oauth.clientId`                         | OAuth client ID for Web UI authentication.                                                                                                                                                                                                                              | (none)                                                              | Yes if provider is `oidc`                                                                       |
-| `gravitino.authenticator.oauth.authority`                        | OAuth authority/issuer URL for OIDC providers for web UI authentication. (e.g., Azure AD tenant URL).                                                                                                                                                                   | (none)                                                              | Yes if provider is `oidc`                                                                       |
+| `gravitino.authenticator.oauth.authority`                        | OAuth issuer for token validation and OIDC web UI login.                                                                                                                                                                                                                | (none)                                                              | Yes for OIDC or policy attributes                                                               |
 | `gravitino.authenticator.oauth.scope`                            | OAuth scopes for Web UI authentication (space-separated).                                                                                                                                                                                                               | (none)                                                              | Yes if provider is `oidc`                                                                       |
 | `gravitino.authenticator.oauth.jwksUri`                          | JWKS URI for server-side OAuth token validation. Required when using JWKS-based validation.                                                                                                                                                                             | (none)                                                              | Yes if `tokenValidatorClass` is `org.apache.gravitino.server.authentication.JwksTokenValidator` |
 | `gravitino.authenticator.oauth.principalFields`                  | JWT claim field(s) to use as principal identity. Comma-separated list for fallback in order (e.g., 'preferred_username,email,sub').                                                                                                                                     | `sub`                                                               | No                                                                                              |
+| `gravitino.authenticator.oauth.userAttributes`                   | Comma-separated claim names allowed in `user_attribute`.                                                                                                                                                                                                                | (none)                                                              | No                                                                                              |
+| `gravitino.authenticator.oauth.requestAttributes`                | Allowed request claim names (`client_id`, `azp`).                                                                                                                                                                                                                       | (none)                                                              | No                                                                                              |
 | `gravitino.authenticator.oauth.groupsFields`                     | JWT claim field(s) to use as group membership. Comma-separated list for fallback in order (e.g., 'groups,roles').                                                                                                                                                       | `groups`                                                            | No                                                                                              |
 | `gravitino.authenticator.oauth.tokenValidatorClass`              | Fully qualified class name of the OAuth token validator implementation. Use `org.apache.gravitino.server.authentication.JwksTokenValidator` for JWKS-based validation or `org.apache.gravitino.server.authentication.StaticSignKeyValidator` for static key validation. | `org.apache.gravitino.server.authentication.StaticSignKeyValidator` | No                                                                                              |
 | `gravitino.authenticator.oauth.principalMapper`                  | Principal mapper type for OAuth. Use 'regex' for regex-based mapping, or provide a fully qualified class name implementing `org.apache.gravitino.auth.PrincipalMapper`.                                                                                                 | `regex`                                                             | No                                                                                              |

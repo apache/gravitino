@@ -360,6 +360,41 @@ class TestSemanticModelCatalog(unittest.TestCase):
         updates = mock_put.call_args.kwargs["json"].to_dict()["updates"]
         self.assertIsNone(updates[0]["newComment"])
 
+    def test_alter_semantic_model_moves_to_target_schema(self):
+        identifier = NameIdentifier.of(self.schema_name, self.model_name)
+
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.put",
+            return_value=self._mock_semantic_model_response(),
+        ) as mock_put, patch(
+            "gravitino.client.semantic_model_catalog_operations.GenericSemanticModel"
+        ) as mock_model:
+            self.catalog.as_semantic_model_catalog().alter_semantic_model(
+                identifier, SemanticModelChange.rename(self.model_name, "curated")
+            )
+
+        updates = mock_put.call_args.kwargs["json"].to_dict()["updates"]
+        self.assertEqual(
+            {"@type": "rename", "newName": self.model_name, "newSchemaName": "curated"},
+            updates[0],
+        )
+        result_namespace = mock_model.call_args.args[2]
+        self.assertEqual("curated", result_namespace.level(2))
+
+    def test_alter_semantic_model_rename_omits_target_schema(self):
+        identifier = NameIdentifier.of(self.schema_name, self.model_name)
+
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.put",
+            return_value=self._mock_semantic_model_response(),
+        ) as mock_put:
+            self.catalog.as_semantic_model_catalog().alter_semantic_model(
+                identifier, SemanticModelChange.rename("renamed")
+            )
+
+        updates = mock_put.call_args.kwargs["json"].to_dict()["updates"]
+        self.assertEqual({"@type": "rename", "newName": "renamed"}, updates[0])
+
     def test_alter_semantic_model_rejects_no_changes(self):
         with self.assertRaisesRegex(
             IllegalArgumentException, "updates cannot be empty"

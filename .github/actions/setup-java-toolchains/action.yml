@@ -18,10 +18,9 @@ runs:
         java-version: 24
         distribution: temurin
 
-    - uses: actions/setup-java@v4
+    - uses: ./.github/actions/setup-java-with-cache
       with:
         java-version: ${{ inputs.java-version }}
-        distribution: temurin
         cache: ${{ inputs.cache }}
 
     - name: Register JDK 24 with Gradle toolchain

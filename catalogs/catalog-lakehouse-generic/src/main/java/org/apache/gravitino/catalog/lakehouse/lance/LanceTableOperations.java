@@ -23,9 +23,11 @@ import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_CREAT
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_REGISTER;
 import static org.apache.gravitino.rel.Column.DEFAULT_VALUE_NOT_SET;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
+import java.io.Closeable;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -37,9 +39,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.commons.lang3.StringUtils;
@@ -49,6 +53,7 @@ import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.ManagedTableOperations;
+import org.apache.gravitino.catalog.lakehouse.generic.GenericCatalogPropertiesMetadata;
 import org.apache.gravitino.connector.GenericColumn;
 import org.apache.gravitino.connector.GenericTable;
 import org.apache.gravitino.connector.SupportsSchemas;
@@ -76,6 +81,7 @@ import org.apache.gravitino.utils.ExceptionMessages;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.lance.Dataset;
 import org.lance.ReadOptions;
+import org.lance.Session;
 import org.lance.WriteDatasetBuilder;
 import org.lance.WriteParams;
 import org.lance.index.DistanceType;
@@ -87,7 +93,7 @@ import org.lance.schema.ColumnAlteration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class LanceTableOperations extends ManagedTableOperations {
+public class LanceTableOperations extends ManagedTableOperations implements Closeable {
   private static final Logger LOG = LoggerFactory.getLogger(LanceTableOperations.class);
 
   /**
@@ -149,7 +155,15 @@ public class LanceTableOperations extends ManagedTableOperations {
 
   private final IdGenerator idGenerator;
 
+  private final ReentrantReadWriteLock sessionLock = new ReentrantReadWriteLock();
+
+  private final Object sessionInitLock = new Object();
+
   private volatile Map<String, String> catalogProperties = Map.of();
+
+  private volatile Session lanceSession;
+
+  private volatile boolean isClosed = false;
 
   public LanceTableOperations(
       EntityStore store, ManagedSchemaOperations schemaOps, IdGenerator idGenerator) {
@@ -174,7 +188,8 @@ public class LanceTableOperations extends ManagedTableOperations {
   }
 
   /**
-   * Sets the catalog properties used to resolve Lance storage defaults at runtime.
+   * Sets the catalog properties used to resolve Lance storage defaults and session cache settings
+   * at runtime. Cache size properties take effect upon the initial creation of the Lance session.
    *
    * @param catalogProperties the catalog properties
    */
@@ -187,6 +202,24 @@ public class LanceTableOperations extends ManagedTableOperations {
         catalogProperties == null
             ? Map.of()
             : Collections.unmodifiableMap(Maps.newHashMap(catalogProperties));
+  }
+
+  /** Closes the Lance session cache and releases associated native memory. */
+  @Override
+  public void close() {
+    sessionLock.writeLock().lock();
+    try {
+      isClosed = true;
+      if (lanceSession != null && !lanceSession.isClosed()) {
+        try {
+          lanceSession.close();
+        } catch (Exception e) {
+          LOG.warn("Failed to close Lance session", e);
+        }
+      }
+    } finally {
+      sessionLock.writeLock().unlock();
+    }
   }
 
   @Override
@@ -250,16 +283,6 @@ public class LanceTableOperations extends ManagedTableOperations {
       validateExistingDatasetLocation(ident, location, properties);
     }
 
-    // Handle OVERWRITE mode - drop existing table if present
-    if (mode == CreationMode.OVERWRITE) {
-      if (register) {
-        dropExternalTableForRegistration(ident);
-      } else {
-        purgeTable(ident);
-      }
-    }
-
-    // Now create the table (for all modes after handling above)
     return createTableInternal(
         ident,
         columns,
@@ -269,6 +292,7 @@ public class LanceTableOperations extends ManagedTableOperations {
         distribution,
         sortOrders,
         indexes,
+        mode,
         register,
         location);
   }
@@ -415,8 +439,7 @@ public class LanceTableOperations extends ManagedTableOperations {
     }
   }
 
-  // Package-private for testing
-  Table createTableInternal(
+  private Table createTableInternal(
       NameIdentifier ident,
       Column[] columns,
       String comment,
@@ -425,24 +448,26 @@ public class LanceTableOperations extends ManagedTableOperations {
       Distribution distribution,
       SortOrder[] sortOrders,
       Index[] indexes,
+      CreationMode mode,
       boolean register,
       String location)
       throws NoSuchSchemaException, TableAlreadyExistsException {
 
     if (register) {
       properties = LancePropertiesUtils.normalizeTableProperties(properties);
+      if (mode == CreationMode.OVERWRITE) {
+        dropExternalTableForRegistration(ident);
+      }
       // Currently, register operation does not read the schema from the underlying Lance dataset.
       // So we can't get the version of the dataset here.
       return super.createTable(
           ident, columns, comment, properties, partitions, distribution, sortOrders, indexes);
     }
 
-    // Check whether it's a metadata-only declare table operation.
-    boolean declaredOnly =
-        Optional.ofNullable(properties.get(LanceConstants.LANCE_TABLE_DECLARED))
-            .map(Boolean::parseBoolean)
-            .orElse(false);
-    if (declaredOnly) {
+    if (isDeclaredOnly(properties)) {
+      if (mode == CreationMode.OVERWRITE) {
+        purgeTable(ident);
+      }
       // For declare table, we just create the table metadata in Gravitino without creating the
       // underlying Lance dataset.
       return super.createTable(
@@ -451,10 +476,17 @@ public class LanceTableOperations extends ManagedTableOperations {
 
     Map<String, String> storageProps =
         LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
-    try (Dataset ignored = createDataset(location, columns, storageProps)) {
-      // Only create the table metadata in Gravitino after the Lance dataset is successfully
-      // created.
-      long datasetVersion = ignored.version();
+    // Prepare the schema, file format and storage options before removing the current table.
+    // The native write and metadata registration are still separate operations.
+    WriteDatasetBuilder builder = prepareDataset(location, columns, storageProps);
+    if (mode == CreationMode.OVERWRITE) {
+      purgeTable(ident);
+    }
+
+    // Only registration conflicts should trigger cleanup of a dataset we created.
+    Dataset dataset = writeDataset(location, builder);
+    try (dataset) {
+      long datasetVersion = dataset.version();
       Map<String, String> updatedProperties =
           ImmutableMap.<String, String>builder()
               .putAll(properties)
@@ -469,7 +501,7 @@ public class LanceTableOperations extends ManagedTableOperations {
           distribution,
           sortOrders,
           indexes);
-    } catch (NoSuchSchemaException e) {
+    } catch (NoSuchSchemaException | IllegalArgumentException e) {
       throw e;
     } catch (TableAlreadyExistsException | OptimisticLockException e) {
       // Metadata registration failed after creating the dataset. Attempt to remove it so a retry
@@ -485,8 +517,18 @@ public class LanceTableOperations extends ManagedTableOperations {
         e.addSuppressed(dropFailure);
       }
       throw e;
+    } catch (Exception e) {
+      throw ExceptionMessages.wrap("Failed to create Lance dataset at location " + location, e);
+    }
+  }
+
+  @VisibleForTesting
+  Dataset writeDataset(String location, WriteDatasetBuilder builder) {
+    try {
+      return builder.execute();
     } catch (IllegalArgumentException e) {
-      if (e.getMessage().contains("Dataset already exists")) {
+      // Only the native writer signals a dataset conflict through this message.
+      if (e.getMessage() != null && e.getMessage().contains("Dataset already exists")) {
         throw new TableAlreadyExistsException(
             e, "Lance dataset already exists at location %s", location);
       }
@@ -500,7 +542,13 @@ public class LanceTableOperations extends ManagedTableOperations {
    * Creates an empty Lance dataset for the columns. The Lance file format version is chosen from
    * the blob columns, because blob v2 and legacy blob each require a different version.
    */
+  @VisibleForTesting
   Dataset createDataset(String location, Column[] columns, Map<String, String> storageOptions) {
+    return writeDataset(location, prepareDataset(location, columns, storageOptions));
+  }
+
+  private WriteDatasetBuilder prepareDataset(
+      String location, Column[] columns, Map<String, String> storageOptions) {
     Schema schema = convertColumnsToArrowSchema(columns);
     WriteDatasetBuilder builder =
         Dataset.write()
@@ -510,18 +558,33 @@ public class LanceTableOperations extends ManagedTableOperations {
             .storageOptions(storageOptions);
     LanceDataTypeConverter.requiredFileFormatVersion(schema.getFields())
         .ifPresent(builder::dataStorageVersion);
-    return builder.execute();
+    return builder;
   }
 
   private Schema convertColumnsToArrowSchema(Column[] columns) {
-    List<Field> fields =
-        Arrays.stream(columns)
-            .map(
-                col ->
-                    LanceDataTypeConverter.CONVERTER.toArrowField(
-                        col.name(), col.dataType(), col.nullable()))
-            .collect(Collectors.toList());
+    List<Field> fields = new ArrayList<>(columns.length);
+    for (Column column : columns) {
+      try {
+        Field field =
+            LanceDataTypeConverter.CONVERTER.toArrowField(
+                column.name(), column.dataType(), column.nullable());
+        validateLanceField(field);
+        fields.add(field);
+      } catch (UnsupportedOperationException e) {
+        throw new IllegalArgumentException(
+            "Unsupported Lance type for column " + column.name() + ": " + e.getMessage(), e);
+      }
+    }
     return new Schema(fields);
+  }
+
+  private static void validateLanceField(Field field) {
+    // Arrow can represent year-month intervals, but Lance rejects them on write.
+    if (field.getType() instanceof ArrowType.Interval) {
+      throw new IllegalArgumentException(
+          "Lance does not support interval_year for field " + field.getName());
+    }
+    field.getChildren().forEach(LanceTableOperations::validateLanceField);
   }
 
   private Table loadTableInternal(NameIdentifier ident, boolean forAlter) {
@@ -1016,10 +1079,52 @@ public class LanceTableOperations extends ManagedTableOperations {
     // Do not pass an explicit allocator: OpenDatasetBuilder then sets selfManagedAllocator=true
     // so Dataset.close() will release the off-heap memory. Passing new RootAllocator() sets
     // selfManagedAllocator=false and leaks the allocator on every call.
-    return Dataset.open()
-        .uri(location)
-        .readOptions(new ReadOptions.Builder().setStorageOptions(storageOptions).build())
-        .build();
+    // Hold the read lock across session lookup and Dataset.open() so close() cannot free the
+    // native session handle before Dataset.open() retains its own reference.
+    sessionLock.readLock().lock();
+    try {
+      return Dataset.open()
+          .uri(location)
+          .readOptions(
+              new ReadOptions.Builder()
+                  .setSession(getOrCreateSession())
+                  .setStorageOptions(storageOptions)
+                  .build())
+          .build();
+    } finally {
+      sessionLock.readLock().unlock();
+    }
+  }
+
+  /**
+   * Returns whether this table operations instance has been closed.
+   *
+   * @return true if closed, false otherwise
+   */
+  @VisibleForTesting
+  public boolean isClosed() {
+    return isClosed;
+  }
+
+  /**
+   * Returns the catalog-scoped Lance session, instantiating it lazily if not already present.
+   *
+   * @return the shared {@link Session} instance
+   * @throws IllegalStateException if this table operations instance has been closed
+   */
+  @VisibleForTesting
+  public Session session() {
+    sessionLock.readLock().lock();
+    try {
+      return getOrCreateSession();
+    } finally {
+      sessionLock.readLock().unlock();
+    }
+  }
+
+  @VisibleForTesting
+  Session getLanceSession() {
+    return lanceSession;
   }
 
   private IndexParams getIndexParamsByIndexType(IndexType indexType) {
@@ -1095,5 +1200,50 @@ public class LanceTableOperations extends ManagedTableOperations {
       // Cleanup failures are server errors, even if close throws IllegalArgumentException.
       throw ExceptionMessages.wrap("Failed to close validated dataset for table " + ident, e);
     }
+  }
+
+  private Session getOrCreateSession() {
+    if (isClosed) {
+      throw new IllegalStateException("LanceTableOperations is closed");
+    }
+    if (lanceSession == null) {
+      synchronized (sessionInitLock) {
+        if (isClosed) {
+          throw new IllegalStateException("LanceTableOperations is closed");
+        }
+        if (lanceSession == null) {
+          lanceSession = createSession();
+        }
+      }
+    }
+    return lanceSession;
+  }
+
+  private Session createSession() {
+    long metadataCacheSizeBytes =
+        parseCacheSizeBytes(
+            LanceConstants.LANCE_SESSION_METADATA_CACHE_SIZE_BYTES,
+            Session.DEFAULT_METADATA_CACHE_SIZE_BYTES);
+    long indexCacheSizeBytes =
+        parseCacheSizeBytes(
+            LanceConstants.LANCE_SESSION_INDEX_CACHE_SIZE_BYTES,
+            GenericCatalogPropertiesMetadata.DEFAULT_LANCE_SESSION_INDEX_CACHE_SIZE_BYTES);
+
+    LOG.info(
+        "Initializing Lance session cache with metadataCacheSizeBytes={}, indexCacheSizeBytes={}",
+        metadataCacheSizeBytes,
+        indexCacheSizeBytes);
+    return Session.builder()
+        .metadataCacheSizeBytes(metadataCacheSizeBytes)
+        .indexCacheSizeBytes(indexCacheSizeBytes)
+        .build();
+  }
+
+  private long parseCacheSizeBytes(String propertyKey, long defaultValue) {
+    String propValue = catalogProperties.get(propertyKey);
+    if (StringUtils.isBlank(propValue)) {
+      return defaultValue;
+    }
+    return GenericCatalogPropertiesMetadata.parseNonNegativeLong(propertyKey, propValue);
   }
 }

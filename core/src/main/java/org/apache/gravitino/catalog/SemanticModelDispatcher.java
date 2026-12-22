@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog;
 import com.google.common.base.Preconditions;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
@@ -92,12 +93,31 @@ public interface SemanticModelDispatcher {
    */
   SemanticModel loadSemanticModel(NameIdentifier ident) throws NoSuchSemanticModelException;
 
-  /** Loads a selected revision. */
-  SemanticModel loadSemanticModelRevision(
-      NameIdentifier ident, SemanticModelRevisionSelector selector);
+  /** Loads a selected revision for an internal caller. */
+  default SemanticModel loadSemanticModelRevision(
+      NameIdentifier ident, SemanticModelRevisionSelector selector) {
+    return loadSemanticModelRevision(ident, selector, ignored -> {});
+  }
 
-  /** Lists retained revision metadata for a model. */
+  /** Loads a selected revision and checks its visibility before returning it. */
+  SemanticModel loadSemanticModelRevision(
+      NameIdentifier ident,
+      SemanticModelRevisionSelector selector,
+      Consumer<SemanticModelRevision> checkVisibility);
+
+  /** Lists retained revision metadata for a model. The caller applies visibility rules. */
   SemanticModelRevision[] listSemanticModelRevisions(NameIdentifier ident);
+
+  /**
+   * Publishes the latest revision using the supplied principal.
+   *
+   * <p>The extension entry point must verify that the authenticated principal can modify the target
+   * model before calling this method. Run the publication under that principal's authenticated
+   * subject and pass the same name for auditing. Metric term authorization and binding audits use
+   * the current subject, so asynchronous callers must propagate it to the publishing thread. A
+   * failed binding change rolls back the publication.
+   */
+  SemanticModel publishSemanticModelRevision(NameIdentifier ident, int revision, String principal);
 
   /**
    * Returns whether a Semantic Model exists.
@@ -133,7 +153,8 @@ public interface SemanticModelDispatcher {
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException;
 
   /**
@@ -202,12 +223,16 @@ public interface SemanticModelDispatcher {
    * @throws IllegalSemanticModelException If the model cannot be represented as an Ossie document.
    */
   default OssieDocument exportOssieDocument(NameIdentifier ident, OssieFormat format) {
-    return exportSemanticModel(ident, SemanticModelRevisionSelector.ACTIVE, format).document();
+    return exportSemanticModel(ident, SemanticModelRevisionSelector.ACTIVE, format, ignored -> {})
+        .document();
   }
 
-  /** Exports a selected revision. */
+  /** Exports the same snapshot checked by the caller's visibility rule. */
   SemanticModelExport exportSemanticModel(
-      NameIdentifier ident, SemanticModelRevisionSelector selector, OssieFormat format);
+      NameIdentifier ident,
+      SemanticModelRevisionSelector selector,
+      OssieFormat format,
+      Consumer<SemanticModelRevision> checkVisibility);
 
   /** An exported document and the exact revision used to serialize it. */
   record SemanticModelExport(OssieDocument document, int revision) {}

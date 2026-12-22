@@ -19,9 +19,11 @@
 package org.apache.gravitino.maintenance.storage.mapper.provider.base;
 
 import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TABLE_NAME;
+import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TERMINAL_JOB_RUN_STATUSES;
 
 import java.util.List;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
+import org.apache.gravitino.storage.relational.mapper.JobMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.ibatis.annotations.Param;
 
@@ -99,6 +101,53 @@ public class TableMaintenanceActionBaseSQLProvider {
         + " AND created_at <= ("
         + now
         + ") - #{claimTimeoutMs}";
+  }
+
+  /**
+   * Closes an open row whose bound Gravitino job is gone (terminal, soft-deleted, or missing from
+   * {@code job_run_meta}) for at least {@code claimTimeoutMs}, by setting {@code finished_at} to
+   * the database clock. See {@link #boundToTerminalJob()} for the exact rule. Spark normally closes
+   * the row through the finish callback; a cancelled or crashed driver never reaches it, so without
+   * this the soft slot stays occupied forever. No metrics pointers are written. The row is
+   * retained, and callers then {@code INSERT} a new in-flight row.
+   *
+   * @param tableId table entity id
+   * @param policyId policy entity id
+   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
+   * @return UPDATE statement
+   */
+  public String reclaimTerminalJobAction(
+      @Param("tableId") long tableId,
+      @Param("policyId") long policyId,
+      @Param("claimTimeoutMs") long claimTimeoutMs) {
+    return "UPDATE "
+        + TABLE_NAME
+        + " SET finished_at = "
+        + currentTimeMillisExpr()
+        + " WHERE table_id = #{tableId} AND policy_id = #{policyId}"
+        + " AND finished_at = 0 AND "
+        + boundToTerminalJob();
+  }
+
+  /**
+   * Returns the open row for {@code (table_id, policy_id)} only while its bound job can still call
+   * back, i.e. the job has not reached a terminal state or reached one less than {@code
+   * claimTimeoutMs} ago. This is the read-only counterpart of {@link #reclaimTerminalJobAction}.
+   *
+   * @param tableId table entity id
+   * @param policyId policy entity id
+   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
+   * @return SELECT statement
+   */
+  public String selectActiveBoundByTableAndPolicy(
+      @Param("tableId") long tableId,
+      @Param("policyId") long policyId,
+      @Param("claimTimeoutMs") long claimTimeoutMs) {
+    return selectColumns()
+        + " WHERE table_id = #{tableId} AND policy_id = #{policyId}"
+        + " AND job_id IS NOT NULL AND finished_at = 0 AND NOT ("
+        + boundToTerminalJob()
+        + ")";
   }
 
   /**
@@ -240,21 +289,21 @@ public class TableMaintenanceActionBaseSQLProvider {
   }
 
   /**
-   * Releases the soft slot for one bound action row. Does not write metrics pointers; S0/S1 use
-   * {@link #updateBeforeMetrics} / {@link #updateAfterMetrics}.
+   * Releases the soft slot for one bound action row, setting {@code finished_at} to the database
+   * clock. Does not write metrics pointers; S0/S1 use {@link #updateBeforeMetrics} / {@link
+   * #updateAfterMetrics}.
    *
    * <p>Only one in-flight row exists per {@code (table_id, policy_id)} ({@code finished_at = 0}),
    * so finish timestamps do not contend across concurrent submitters.
    *
    * @param actionId action row id
-   * @param finishedAt finish time millis; must be {@code > 0}
    * @return UPDATE statement
    */
-  public String markFinished(
-      @Param("actionId") long actionId, @Param("finishedAt") long finishedAt) {
+  public String markFinished(@Param("actionId") long actionId) {
     return "UPDATE "
         + TABLE_NAME
-        + " SET finished_at = #{finishedAt}"
+        + " SET finished_at = "
+        + currentTimeMillisExpr()
         + " WHERE action_id = #{actionId} AND job_id IS NOT NULL AND finished_at = 0";
   }
 
@@ -304,17 +353,66 @@ public class TableMaintenanceActionBaseSQLProvider {
   }
 
   /**
-   * Returns {@code MAX(finished_at)} among completed rows for {@code (table_id, policy_id)}.
+   * Counts completed rows for {@code (table_id, policy_id)} that finished within the last {@code
+   * minIntervalMs}, measured on the database clock. A non-zero count means the cooldown is active.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
+   * @param minIntervalMs cooldown length in milliseconds
    * @return SELECT statement
    */
-  public String selectMaxFinishedAt(
-      @Param("tableId") long tableId, @Param("policyId") long policyId) {
-    return "SELECT MAX(finished_at) FROM "
+  public String selectFinishedWithinCooldown(
+      @Param("tableId") long tableId,
+      @Param("policyId") long policyId,
+      @Param("minIntervalMs") long minIntervalMs) {
+    return "SELECT COUNT(*) FROM "
         + TABLE_NAME
-        + " WHERE table_id = #{tableId} AND policy_id = #{policyId} AND finished_at > 0";
+        + " WHERE table_id = #{tableId} AND policy_id = #{policyId}"
+        + " AND finished_at > 0 AND finished_at > ("
+        + currentTimeMillisExpr()
+        + ") - #{minIntervalMs}";
+  }
+
+  /**
+   * Predicate on {@code table_maintenance_action.job_id}: the bound job is gone for good, so its
+   * driver can no longer call back, and the grace period since then has passed on the database
+   * clock. The job counts as gone when it is:
+   *
+   * <ul>
+   *   <li>terminal ({@code CANCELLED}, {@code FAILED}, {@code SUCCEEDED}) and finished at least
+   *       {@code claimTimeoutMs} ago; a terminal job without a finish time counts as finished long
+   *       ago;
+   *   <li>soft-deleted, for example by a template or metalake drop, and deleted at least {@code
+   *       claimTimeoutMs} ago; a running driver of such a job may outlive the grace period;
+   *   <li>missing from {@code job_run_meta} altogether; there is no timestamp to start the grace
+   *       from, so it counts as gone at once.
+   * </ul>
+   *
+   * <p>An unbound claim ({@code job_id IS NULL}) never matches. The SQL uses the {@code
+   * claimTimeoutMs} parameter, so callers must bind it.
+   *
+   * @return predicate on {@code job_id}
+   */
+  private String boundToTerminalJob() {
+    String now = currentTimeMillisExpr();
+    return "(job_id IS NOT NULL AND ("
+        + "job_id IN (SELECT job_run_id FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " WHERE deleted_at = 0 AND job_run_status IN ("
+        + TERMINAL_JOB_RUN_STATUSES
+        + ") AND COALESCE(job_finished_at, 0) <= ("
+        + now
+        + ") - #{claimTimeoutMs})"
+        + " OR job_id IN (SELECT job_run_id FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " WHERE deleted_at > 0 AND deleted_at <= ("
+        + now
+        + ") - #{claimTimeoutMs})"
+        + " OR NOT EXISTS (SELECT 1 FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " jr WHERE jr.job_run_id = "
+        + TABLE_NAME
+        + ".job_id)))";
   }
 
   private static String selectColumns() {

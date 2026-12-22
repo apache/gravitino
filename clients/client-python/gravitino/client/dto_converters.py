@@ -351,6 +351,9 @@ class DTOConverters:
         Returns:
             TagUpdateRequestBase: the TagUpdateRequestBase corresponding to the change.
         """
+        if isinstance(change, TagChange.AddAllowedValues):
+            return TagUpdateRequest.AddAllowedValuesRequest(list(change.values))
+
         if isinstance(change, TagChange.RenameTag):
             return TagUpdateRequest.RenameTagRequest(change.new_name)
 
@@ -443,6 +446,7 @@ class DTOConverters:
                 _older_than_days=content.older_than_days(),
                 _location=content.location(),
                 _dry_run=content.dry_run(),
+                _prefix_listing=content.prefix_listing(),
                 _time_trigger=spec.time_trigger(),
                 _commit_trigger=spec.commit_trigger(),
                 _min_interval_ms=spec.min_interval_ms(),

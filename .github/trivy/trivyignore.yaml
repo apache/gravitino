@@ -34,123 +34,71 @@ vulnerabilities:
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   - id: CVE-2026-68494
     purls:
-      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.3
-    expired_at: 2027-02-07
-    statement: "Pre-existing finding, tracked in apache/gravitino#14712."
-  - id: CVE-2026-68494
-    purls:
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.12.7
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.14.2
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.14.3
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.15.2
-      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.18.3
-      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.18.4.1
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   - id: CVE-2026-89407
     purls:
-      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.3
-    expired_at: 2027-02-07
-    statement: "Pre-existing finding, tracked in apache/gravitino#14712."
-  - id: CVE-2026-89407
-    purls:
-      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.18.3
-      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.18.4.1
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.22.0
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.22.2
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
-  - id: CVE-2026-89425
-    purls:
-      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.3
-    expired_at: 2027-02-07
-    statement: "Pre-existing finding, tracked in apache/gravitino#14712."
   - id: CVE-2026-89425
     purls:
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.12.7
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.14.2
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.14.3
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.15.2
-      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.18.3
-      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.18.4.1
       - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.22.0
+      - pkg:maven/com.fasterxml.jackson.core/jackson-core@2.22.2
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   # com.fasterxml.jackson.core/jackson-databind
   - id: CVE-2026-54512
     purls:
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.3
-    expired_at: 2027-02-07
-    statement: "Pre-existing finding, tracked in apache/gravitino#14712."
-  - id: CVE-2026-54512
-    purls:
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.7.1
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.2
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.3
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.2
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.3
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.4
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
-  - id: CVE-2026-54513
-    purls:
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.3
-    expired_at: 2027-02-07
-    statement: "Pre-existing finding, tracked in apache/gravitino#14712."
   - id: CVE-2026-54513
     purls:
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.7.1
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.2
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.3
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.2
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.3
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.4
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
-  - id: CVE-2026-68497
-    purls:
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.3
-    expired_at: 2027-02-07
-    statement: "Pre-existing finding, tracked in apache/gravitino#14712."
   - id: CVE-2026-68497
     purls:
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.2
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.3
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.2
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.3
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.4
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.22.0
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
-  - id: CVE-2026-91776
-    purls:
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.3
-    expired_at: 2027-02-07
-    statement: "Pre-existing finding, tracked in apache/gravitino#14712."
   - id: CVE-2026-91776
     purls:
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.7.1
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.2
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.3
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.2
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.3
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.4
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.22.0
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.22.2
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
-  - id: CVE-2026-91777
-    purls:
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.3
-    expired_at: 2027-02-07
-    statement: "Pre-existing finding, tracked in apache/gravitino#14712."
   - id: CVE-2026-91777
     purls:
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.7.1
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.2
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.14.3
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.2
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.3
-      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.4
       - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.22.0
+      - pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.22.2
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   # com.google.guava/guava
@@ -209,7 +157,6 @@ vulnerabilities:
   # io.netty/netty-codec, io.netty/netty-codec-compression
   - id: CVE-2026-59901
     purls:
-      - pkg:maven/io.netty/netty-codec-compression@4.2.13.Final
       - pkg:maven/io.netty/netty-codec@4.1.110.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
@@ -233,19 +180,16 @@ vulnerabilities:
   - id: CVE-2026-55831
     purls:
       - pkg:maven/io.netty/netty-codec-http@4.1.110.Final
-      - pkg:maven/io.netty/netty-codec-http@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   - id: CVE-2026-55833
     purls:
       - pkg:maven/io.netty/netty-codec-http@4.1.110.Final
-      - pkg:maven/io.netty/netty-codec-http@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   - id: CVE-2026-56745
     purls:
       - pkg:maven/io.netty/netty-codec-http@4.1.110.Final
-      - pkg:maven/io.netty/netty-codec-http@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   # io.netty/netty-codec-http, io.netty/netty-codec-http2
@@ -269,7 +213,6 @@ vulnerabilities:
   - id: CVE-2026-56819
     purls:
       - pkg:maven/io.netty/netty-codec-http2@4.1.110.Final
-      - pkg:maven/io.netty/netty-codec-http2@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   # io.netty/netty-handler
@@ -281,38 +224,32 @@ vulnerabilities:
   - id: CVE-2026-44249
     purls:
       - pkg:maven/io.netty/netty-handler@4.1.110.Final
-      - pkg:maven/io.netty/netty-handler@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   - id: CVE-2026-45416
     purls:
       - pkg:maven/io.netty/netty-handler@4.1.110.Final
-      - pkg:maven/io.netty/netty-handler@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   - id: CVE-2026-50010
     purls:
       - pkg:maven/io.netty/netty-handler@4.1.110.Final
-      - pkg:maven/io.netty/netty-handler@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   - id: CVE-2026-75595
     purls:
       - pkg:maven/io.netty/netty-handler@4.1.110.Final
-      - pkg:maven/io.netty/netty-handler@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   # io.netty/netty-resolver-dns
   - id: CVE-2026-45674
     purls:
       - pkg:maven/io.netty/netty-resolver-dns@4.1.109.Final
-      - pkg:maven/io.netty/netty-resolver-dns@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   - id: CVE-2026-47691
     purls:
       - pkg:maven/io.netty/netty-resolver-dns@4.1.109.Final
-      - pkg:maven/io.netty/netty-resolver-dns@4.2.13.Final
     expired_at: 2027-02-07
     statement: "Pre-existing finding, tracked in apache/gravitino#14777."
   # npm/axios

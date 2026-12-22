@@ -31,12 +31,13 @@ reactor-netty-core = "1.2.1"
 # JUnit Jupiter 5.x ships with JUnit Platform 1.x of the same minor; bump them together.
 junit = "5.8.1"
 junit-platform = "1.8.1"
-jackson = "2.15.2"
-# Modules that resolve a newer Jackson line than the project pin above (through Iceberg, Arrow or
-# fabric8) are kept on the latest patch of that line with their own BOM. Do not collapse them into
-# one version: each line is audited separately in dev/release/maven/dependencies.txt.
+jackson = "2.22.4"
+# jackson-annotations stopped publishing patch releases with 2.20; 2.22 is the version that belongs
+# to every 2.22.x release of the other Jackson artifacts.
+jacksonAnnotations = "2.22"
+# fabric8-kubernetes 7.2.0 needs Jackson 2.18 (7.3 and later need 2.19 or later). k8s-job-executor
+# bundles and relocates this line, so the rest of Gravitino can use the version above.
 jackson218 = "2.18.12"
-jackson221 = "2.21.8"
 snakeyaml = "2.0"
 gson = "2.11.0"
 guava = "33.8.0-jre"
@@ -72,26 +73,25 @@ httpclient5 = "5.4.4"
 httpcore5 = "5.4.4"
 micrometer-core = "1.15.12"
 mockserver = "5.15.0"
-# 7.3.x moves to Jackson 2.19, which isn't audited in dev/release/maven/dependencies.txt yet.
 fabric8-kubernetes = "7.2.0"
 commons-configuration2 = "2.10.1"
 commons-csv = "1.12.0"
 commons-lang3 = "3.14.0"
 commons-lang = "2.6"
 commons-logging = "1.3.5"
-commons-io = "2.18.0"
+commons-io = "2.22.0"
 commons-collections4 = "4.4"
 commons-collections3 = "3.2.2"
 commons-beanutils = "1.11.0"
 commons-configuration1 = "1.6"
 commons-dbcp2 = "2.11.0"
 caffeine = "2.9.3"
-iceberg = '1.11.0'
-datastrato-iceberg = "1.13.0"
+iceberg = '1.12.0'
+datastrato-iceberg = "experimental-1.13.1"
 experimental-iceberg-git-commit = "e6118db078e09d960600c3c302e0f220457cb388"
-iceberg4spark35 = "1.11.0"
-iceberg4spark40 = "1.11.0"
-iceberg4spark41 = "1.11.0"
+iceberg4spark35 = "1.12.0"
+iceberg4spark40 = "1.12.0"
+iceberg4spark41 = "1.12.0"
 paimon = '1.2.0'
 # spark34 is pinned by modules other than the Spark connector for their own tests, so it stays
 # after the connector dropped 3.4; it says nothing about connector support.
@@ -116,6 +116,7 @@ nimbus-jose-jwt = "10.9"
 jline = "3.21.0"
 okhttp3 = "4.11.0"
 opencsv = "2.3"
+owaspHtmlSanitizer = "20261110.1"
 metrics = "4.2.25"
 prometheus = "0.16.0"
 clickhouse = "0.7.1"
@@ -155,8 +156,8 @@ flinkHive21 = "3.0.0-1.20"
 # ships an up-to-date bundled copy.
 openlineageSqlJava = "1.52.0"
 iceberg4flink119 = "1.10.2"
-iceberg4flink120 = "1.11.0"
-iceberg4flink21 = "1.11.0"
+iceberg4flink120 = "1.12.0"
+iceberg4flink21 = "1.12.0"
 iceberg4flink22 = "1.12.0"
 paimon4flink119 = "1.2.0"
 paimon4flink120 = "1.2.0"
@@ -171,7 +172,9 @@ ranger = "2.8.0"
 zookeeper = "3.8.8"
 javax-jaxb-api = "2.3.1"
 javax-ws-rs-api = "2.1.1"
-spotless-plugin = '6.11.0'
+# Spotless 8.1 drops ktlint 0.x (see the ktlint pin in build.gradle.kts), and 8.10 makes the
+# google-java-format used by removeUnusedImports() depend on the JDK that runs Gradle.
+spotless-plugin = '8.0.0'
 gradle-extensions-plugin = '1.74'
 publish-plugin = '1.2.0'
 rat-plugin = '0.8.0'
@@ -179,8 +182,10 @@ shadow-plugin = "8.1.1"
 kerby = "2.1.2"
 # Transitive of kerb-admin; raised above the 3.8.8.Final that kerb-admin brings in.
 xnio = "3.8.17.Final"
-# Netty is a transitive dependency of the AWS SDK (Glue catalog); the BOM keeps all modules on one patch.
-netty = "4.1.140.Final"
+# Netty is a transitive dependency of the AWS SDK (Glue catalog), Hadoop/Hive (Hive metastore libs) and
+# lance-core (Arrow); the BOM and constraints keep all modules on one patch. The verifyNettyVersions task
+# fails the build when a module that ships Netty resolves another version.
+netty = "4.1.142.Final"
 node-plugin = "7.0.1"
 commons-cli = "1.2"
 commons-cli-new = "1.9.0"
@@ -199,8 +204,12 @@ datanucleus-rdbms = "4.1.19"
 datanucleus-jdo = "3.2.0-m3"
 hudi = "0.15.0"
 google-auth = "1.28.0"
+# Iceberg 1.12.0 and its GCP bundle use google-auth 1.52.0 with google-http-client 2.2.0. Both must be
+# the same version on the Iceberg REST server class path, as google-cloud-storage 2.73.0 calls
+# methods that google-http-client 1.45.0 (from google-auth 1.28.0) does not have.
+google-auth-iceberg = "1.52.0"
 aliyun-credentials = "0.3.12"
-# Iceberg 1.11.0 expects OSS.deleteObject(String, String) to return VoidResult.
+# Iceberg 1.12.0 expects OSS.deleteObject(String, String) to return VoidResult.
 # SDK 3.10.2 returns void and fails to link on delete.
 aliyun-sdk-oss = "3.13.0"
 tencentcloud-sdk-sts = "3.1.1239"
@@ -230,6 +239,7 @@ aws-sts = { group = "software.amazon.awssdk", name = "sts", version.ref = "awssd
 aws-kms = { group = "software.amazon.awssdk", name = "kms", version.ref = "awssdk" }
 aws-s3-transfer-manager = { group = "software.amazon.awssdk", name = "s3-transfer-manager", version.ref = "awssdk" }
 aws-apache-client = { group = "software.amazon.awssdk", name = "apache-client", version.ref = "awssdk" }
+aws-apache5-client = { group = "software.amazon.awssdk", name = "apache5-client", version.ref = "awssdk" }
 aws-netty-nio-client = { group = "software.amazon.awssdk", name = "netty-nio-client", version.ref = "awssdk" }
 aws-s3-encryption-client = { group = "software.amazon.encryption.s3", name = "amazon-s3-encryption-client-java", version.ref = "amazon-s3-encryption-client" }
 aws-v1-core = { group = "com.amazonaws", name = "aws-java-sdk-core", version.ref = "awssdk-v1" }
@@ -237,11 +247,11 @@ azure-identity = { group = "com.azure", name = "azure-identity", version.ref = "
 azure-storage-file-datalake = { group = "com.azure", name = "azure-storage-file-datalake", version.ref = "azure-storage-file-datalake"}
 reactor-netty-http = {group = "io.projectreactor.netty", name = "reactor-netty-http", version.ref = "reactor-netty-http"}
 reactor-netty-core = {group = "io.projectreactor.netty", name = "reactor-netty-core", version.ref = "reactor-netty-core"}
+jackson-bom = { group = "com.fasterxml.jackson", name = "jackson-bom", version.ref = "jackson" }
 jackson-bom-v218 = { group = "com.fasterxml.jackson", name = "jackson-bom", version.ref = "jackson218" }
-jackson-bom-v221 = { group = "com.fasterxml.jackson", name = "jackson-bom", version.ref = "jackson221" }
 json-schema-validator = { group = "com.networknt", name = "json-schema-validator", version = "1.5.9" }
 jackson-databind = { group = "com.fasterxml.jackson.core", name = "jackson-databind", version.ref = "jackson" }
-jackson-annotations = { group = "com.fasterxml.jackson.core", name = "jackson-annotations", version.ref = "jackson" }
+jackson-annotations = { group = "com.fasterxml.jackson.core", name = "jackson-annotations", version.ref = "jacksonAnnotations" }
 jackson-datatype-jdk8 = { group = "com.fasterxml.jackson.datatype", name = "jackson-datatype-jdk8", version.ref = "jackson" }
 jackson-datatype-jsr310 = { group = "com.fasterxml.jackson.datatype", name = "jackson-datatype-jsr310", version.ref = "jackson" }
 jackson-dataformat-yaml = { group = "com.fasterxml.jackson.dataformat", name = "jackson-dataformat-yaml", version.ref = "jackson" }
@@ -251,6 +261,8 @@ guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 kerby-core = { group = "org.apache.kerby", name = "kerb-core", version.ref = "kerby"}
 netty-bom = { group = "io.netty", name = "netty-bom", version.ref = "netty" }
+netty-buffer = { group = "io.netty", name = "netty-buffer", version.ref = "netty" }
+netty-common = { group = "io.netty", name = "netty-common", version.ref = "netty" }
 xnio-api = { group = "org.jboss.xnio", name = "xnio-api", version.ref = "xnio" }
 kerby-simplekdc = { group = "org.apache.kerby", name = "kerb-simplekdc", version.ref = "kerby"}
 lombok = { group = "org.projectlombok", name = "lombok", version.ref = "lombok" }
@@ -378,6 +390,7 @@ metrics-caffeine = { group = "io.dropwizard.metrics", name = "metrics-caffeine",
 jline-terminal = { group = "org.jline", name = "jline-terminal", version.ref = "jline" }
 okhttp3-loginterceptor = { group = "com.squareup.okhttp3", name = "logging-interceptor", version.ref = "okhttp3" }
 opencsv = {group = "net.sf.opencsv", name = "opencsv", version.ref = "opencsv"}
+owasp-html-sanitizer = { group = "com.googlecode.owasp-java-html-sanitizer", name = "owasp-java-html-sanitizer", version.ref = "owaspHtmlSanitizer" }
 metrics-servlets = { group = "io.dropwizard.metrics", name = "metrics-servlets", version.ref = "metrics" }
 prometheus-client = { group = "io.prometheus", name = "simpleclient", version.ref = "prometheus" }
 prometheus-dropwizard = { group = "io.prometheus", name = "simpleclient_dropwizard", version.ref = "prometheus" }
@@ -425,6 +438,7 @@ jettison = { group = "org.codehaus.jettison", name = "jettison", version.ref = "
 org-json = { group = "org.json", name = "json", version.ref = "org-json" }
 
 google-auth-http = { group = "com.google.auth", name = "google-auth-library-oauth2-http", version.ref = "google-auth" }
+google-auth-iceberg-http = { group = "com.google.auth", name = "google-auth-library-oauth2-http", version.ref = "google-auth-iceberg" }
 google-auth-credentials = { group = "com.google.auth", name = "google-auth-library-credentials", version.ref = "google-auth" }
 
 aliyun-credentials-sdk = { group='com.aliyun', name='credentials-java', version.ref='aliyun-credentials' }

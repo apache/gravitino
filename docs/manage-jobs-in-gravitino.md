@@ -151,8 +151,9 @@ default value.
   rejected when the template is registered or updated.
 - If any required parameter has no value, the run request fails with an error that lists all the
   missing parameters. No job is created and no file is downloaded.
-- Keys in the job configuration that the template does not use are ignored, and the server logs a
-  warning.
+- Keys in the job configuration that the template does not use are rejected, with an error that
+  names the unknown keys and the template's parameters. No job is created and no file is
+  downloaded.
 - A placeholder name can contain ASCII letters, digits, `_`, `.`, and `-`. Text such as
   `{{ name }}`, with spaces, is not a placeholder and is passed through as is.
 - Only `{{` needs escaping. A placeholder always starts with `{{`, so `}}` on its own is plain
@@ -200,7 +201,11 @@ deleted = client.delete_job_template("nightly_export")
 </TabItem>
 </Tabs>
 
-A template cannot be deleted while jobs from it are queued or running.
+A template cannot be deleted while jobs from it are queued, running or being cancelled. Before
+deleting a template, Gravitino checks the current status of its active jobs with the job executor,
+so a job that has just finished or been cancelled doesn't keep its template in use. A local job
+running on another Gravitino server can only be checked by that server, so it keeps the template in
+use until that server pulls its status.
 
 ### Alter a Template
 
@@ -343,8 +348,10 @@ A job carries three timestamps:
 - `finishedAt`: when the job finished.
 
 Gravitino pulls job statuses from the job executor every `gravitino.job.statusPullIntervalInMs`,
-so a job's status can lag behind by up to this interval. The timestamps usually don't lag: the local
-and Kubernetes job executors report when each job actually started and finished, even for a job that
+so a job's status can lag behind by up to this interval. Cancelling a job checks its current status
+with the job executor after the cancellation, so a job the job executor has already ended is
+reported with the status it ended with at once. The timestamps usually don't lag: the local and
+Kubernetes job executors report when each job actually started and finished, even for a job that
 starts and finishes between two pulls. A job executor that doesn't report these times gets the time
 Gravitino first observes the job running or finished instead. In that case, a job that finishes
 between two pulls has no `startedAt`.

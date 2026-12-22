@@ -36,7 +36,14 @@ import org.apache.gravitino.exceptions.TagAlreadyExistsException;
  *
  * <p>A domain in {@link Domain.Status#DRAFT} status is returned only to the users who can manage
  * it, including through its parent or the metalake (see {@link Domain}). For other users it is
- * omitted from lists, and getting it throws {@link NoSuchDomainException}.
+ * omitted from lists, and getting it throws {@link NoSuchDomainException}. A published domain that
+ * the caller cannot use is also omitted from lists, but getting it throws {@link
+ * ForbiddenException}.
+ *
+ * <p>The built-in {@link Domain#GENERAL} domain is created published, and every user of the
+ * metalake can use it unless {@code USE_DOMAIN} is denied to them and they own neither it nor the
+ * metalake. It cannot be renamed, deleted, unpublished or given sub-domains; see {@link
+ * Domain#GENERAL} for all of its rules.
  */
 @Evolving
 public interface DomainOperations {
@@ -62,9 +69,13 @@ public interface DomainOperations {
    *
    * @param name The name of the domain.
    * @return The domain.
-   * @throws NoSuchDomainException If the domain does not exist or is not visible to the caller.
+   * @throws NoSuchDomainException If the domain does not exist, or is a draft that the caller
+   *     cannot manage, including a built-in General domain left as a draft by an earlier release.
+   * @throws ForbiddenException If the domain is published and the caller cannot use it, such as the
+   *     built-in General domain when {@code USE_DOMAIN} is denied to a caller who owns neither it
+   *     nor the metalake.
    */
-  Domain getDomain(String name) throws NoSuchDomainException;
+  Domain getDomain(String name) throws NoSuchDomainException, ForbiddenException;
 
   /**
    * Creates a top-level domain in {@link Domain.Status#DRAFT} status. Use {@link
@@ -72,8 +83,9 @@ public interface DomainOperations {
    *
    * <p>The backing tag is always given explicitly. With {@code createBackingTag} set, a new tag
    * without values is created with the given name and owned by the caller; otherwise the given
-   * existing tag is bound, whatever values it allows. An existing tag is never adopted implicitly.
-   * A tag backs at most one domain.
+   * existing tag is bound, which must accept an assignment without a value: a tag with an
+   * allowed-values list cannot back a domain. An existing tag is never adopted implicitly. A tag
+   * backs at most one domain.
    *
    * <p>The domain and a new backing tag are created together: if the creation fails, neither is
    * created, and an existing tag to bind is left unchanged.
@@ -91,7 +103,8 @@ public interface DomainOperations {
    * @throws BackingTagAlreadyBoundException If the existing tag already backs another domain.
    * @throws ForbiddenException If the caller does not own the existing backing tag or the metalake,
    *     or may not create tags.
-   * @throws IllegalArgumentException If the backing tag is null or blank.
+   * @throws IllegalArgumentException If the backing tag is null or blank, or the existing backing
+   *     tag has an allowed-values list.
    */
   Domain createDomain(
       String name,
@@ -99,8 +112,12 @@ public interface DomainOperations {
       @Nullable Map<String, String> properties,
       String backingTag,
       boolean createBackingTag)
-      throws DomainAlreadyExistsException, NoSuchTagException, TagAlreadyExistsException,
-          BackingTagAlreadyBoundException, ForbiddenException, IllegalArgumentException;
+      throws DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          ForbiddenException,
+          IllegalArgumentException;
 
   /**
    * Alters a domain. Renaming a domain does not rename its backing tag.
@@ -111,7 +128,8 @@ public interface DomainOperations {
    * @throws NoSuchDomainException If the domain does not exist or is not visible to the caller.
    * @throws DomainAlreadyExistsException If the domain is renamed and a domain with the new name
    *     already exists.
-   * @throws IllegalArgumentException If the changes cannot be applied to the domain.
+   * @throws IllegalArgumentException If the changes cannot be applied to the domain, for example
+   *     renaming the built-in General domain.
    */
   Domain alterDomain(String name, DomainChange... changes)
       throws NoSuchDomainException, DomainAlreadyExistsException, IllegalArgumentException;
@@ -124,8 +142,9 @@ public interface DomainOperations {
    * @param name The name of the domain.
    * @return True if the domain is deleted, false if it does not exist or is a draft hidden from the
    *     caller. A hidden draft is not deleted, so false does not mean the domain is absent.
-   * @throws IllegalArgumentException If the domain is published.
-   * @throws NonEmptyDomainException If the domain is a draft with sub-domains.
+   * @throws IllegalArgumentException If the domain is published or is the built-in General domain.
+   * @throws NonEmptyDomainException If the draft has sub-domains, glossary terms or Knowledge Base
+   *     Articles.
    */
   boolean deleteDomain(String name) throws IllegalArgumentException, NonEmptyDomainException;
 }

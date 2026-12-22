@@ -19,15 +19,19 @@
 package org.apache.gravitino.catalog;
 
 import com.google.common.base.Preconditions;
+import com.google.common.base.Suppliers;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.ServiceLoader;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
@@ -47,18 +51,26 @@ import org.apache.gravitino.semantic.SemanticModel.Status;
 import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
+import org.apache.gravitino.semantic.SemanticModelPublicationPolicy;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** EntityStore-backed operations for Gravitino-managed Semantic Models. */
 public class ManagedSemanticModelOperations {
 
+  private static final Logger LOG = LoggerFactory.getLogger(ManagedSemanticModelOperations.class);
+  private static final Supplier<SemanticModelPublicationPolicy> PUBLICATION_POLICY_SUPPLIER =
+      Suppliers.memoize(ManagedSemanticModelOperations::loadPublicationPolicy);
+
   private final EntityStore store;
   private final IdGenerator idGenerator;
   private final BiConsumer<NameIdentifier, SemanticModelDefinition> writeValidator;
+  private final SemanticModelPublicationPolicy publicationPolicy;
 
   /**
    * Creates managed Semantic Model operations.
@@ -71,12 +83,22 @@ public class ManagedSemanticModelOperations {
       EntityStore store,
       IdGenerator idGenerator,
       BiConsumer<NameIdentifier, SemanticModelDefinition> writeValidator) {
+    this(store, idGenerator, writeValidator, PUBLICATION_POLICY_SUPPLIER.get());
+  }
+
+  ManagedSemanticModelOperations(
+      EntityStore store,
+      IdGenerator idGenerator,
+      BiConsumer<NameIdentifier, SemanticModelDefinition> writeValidator,
+      SemanticModelPublicationPolicy publicationPolicy) {
     Preconditions.checkArgument(store != null, "EntityStore must not be null");
     Preconditions.checkArgument(idGenerator != null, "IdGenerator must not be null");
     Preconditions.checkArgument(writeValidator != null, "Write validator must not be null");
+    Preconditions.checkArgument(publicationPolicy != null, "Publication policy must not be null");
     this.store = store;
     this.idGenerator = idGenerator;
     this.writeValidator = writeValidator;
+    this.publicationPolicy = publicationPolicy;
   }
 
   /**
@@ -195,6 +217,18 @@ public class ManagedSemanticModelOperations {
     }
   }
 
+  /** Publishes the latest revision on behalf of the supplied principal. */
+  public SemanticModel publishSemanticModelRevision(
+      NameIdentifier ident, int revision, String principal) {
+    try {
+      return store.publishSemanticModelRevision(ident, revision, principal);
+    } catch (NoSuchEntityException e) {
+      throw new NoSuchSemanticModelException(e, "Semantic Model %s does not exist", ident);
+    } catch (IOException e) {
+      throw new RuntimeException("Failed to publish Semantic Model revision for " + ident, e);
+    }
+  }
+
   /**
    * Creates a model with its validated source associations.
    *
@@ -214,7 +248,8 @@ public class ManagedSemanticModelOperations {
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     Preconditions.checkArgument(properties != null, "Properties must not be null");
 
@@ -225,6 +260,7 @@ public class ManagedSemanticModelOperations {
 
     Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
     String writer = PrincipalUtils.getCurrentUserName();
+    boolean publish = publicationPolicy.publishOnSave(ident);
     SemanticModelEntity entity =
         SemanticModelEntity.builder()
             .withId(idGenerator.nextId())
@@ -234,7 +270,11 @@ public class ManagedSemanticModelOperations {
             .withDefinition(definition)
             .withSourceUpdate(sourceUpdate)
             .withProperties(properties)
-            .withRevision(1, Status.PUBLISHED, writer, now)
+            .withRevision(
+                1,
+                publish ? Status.PUBLISHED : Status.DRAFT,
+                publish ? writer : null,
+                publish ? now : null)
             .withAuditInfo(AuditInfo.builder().withCreator(writer).withCreateTime(now).build())
             .build();
 
@@ -258,12 +298,14 @@ public class ManagedSemanticModelOperations {
    * @param changes The ordered changes to apply.
    * @return The updated model.
    * @throws NoSuchSemanticModelException If the model does not exist.
-   * @throws SemanticModelAlreadyExistsException If a rename conflicts with an existing model.
+   * @throws SemanticModelAlreadyExistsException If a rename or move conflicts with an existing
+   *     model.
    * @throws IllegalSemanticModelException If the changes or resulting definition are invalid.
    */
   public SemanticModel alterSemanticModel(
       NameIdentifier ident, SemanticModelSourceUpdate sourceUpdate, SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     return alterSemanticModel(ident, sourceUpdate, null, changes);
   }
@@ -296,7 +338,13 @@ public class ManagedSemanticModelOperations {
                   "Semantic Model %s is at revision %s, expected %s",
                   ident, oldEntity.revision(), expectedRevision);
             }
-            SemanticModelEntity candidate = applyChanges(oldEntity, sourceUpdate, rename, changes);
+            SemanticModelEntity candidate =
+                applyChanges(
+                    oldEntity,
+                    sourceUpdate,
+                    rename,
+                    !rename && publicationPolicy.publishOnSave(ident),
+                    changes);
             if (validateForWrite) {
               NameIdentifier candidateIdent =
                   NameIdentifier.of(candidate.namespace(), candidate.name());
@@ -371,15 +419,25 @@ public class ManagedSemanticModelOperations {
       SemanticModelEntity oldEntity,
       SemanticModelSourceUpdate sourceUpdate,
       boolean rename,
+      boolean publish,
       SemanticModelChange[] changes) {
     String newName = oldEntity.name();
+    Namespace newNamespace = oldEntity.namespace();
     String newComment = oldEntity.comment();
     Map<String, String> newProperties = new HashMap<>(oldEntity.properties());
     SemanticModelDefinition newDefinition = oldEntity.definition();
 
     for (SemanticModelChange change : changes) {
       if (change instanceof SemanticModelChange.RenameSemanticModel) {
-        newName = ((SemanticModelChange.RenameSemanticModel) change).getNewName();
+        SemanticModelChange.RenameSemanticModel renameChange =
+            (SemanticModelChange.RenameSemanticModel) change;
+        newName = renameChange.getNewName();
+        Namespace current = oldEntity.namespace();
+        newNamespace =
+            renameChange
+                .getNewSchemaName()
+                .map(schema -> Namespace.of(current.level(0), current.level(1), schema))
+                .orElse(current);
       } else if (change instanceof SemanticModelChange.UpdateComment) {
         newComment = ((SemanticModelChange.UpdateComment) change).getNewComment();
       } else if (change instanceof SemanticModelChange.SetProperty) {
@@ -399,7 +457,7 @@ public class ManagedSemanticModelOperations {
         SemanticModelEntity.builder()
             .withId(oldEntity.id())
             .withName(newName)
-            .withNamespace(oldEntity.namespace())
+            .withNamespace(newNamespace)
             .withComment(newComment)
             .withDefinition(newDefinition)
             .withSourceUpdate(sourceUpdate)
@@ -419,8 +477,24 @@ public class ManagedSemanticModelOperations {
           oldEntity.publishedAt());
     } else {
       builder.withRevision(
-          Math.incrementExact(oldEntity.revision()), Status.PUBLISHED, writer, now);
+          Math.incrementExact(oldEntity.revision()),
+          publish ? Status.PUBLISHED : Status.DRAFT,
+          publish ? writer : null,
+          publish ? now : null);
     }
     return builder.build();
+  }
+
+  private static SemanticModelPublicationPolicy loadPublicationPolicy() {
+    Iterator<SemanticModelPublicationPolicy> policies =
+        ServiceLoader.load(SemanticModelPublicationPolicy.class).iterator();
+    if (!policies.hasNext()) {
+      return ident -> true;
+    }
+    SemanticModelPublicationPolicy policy = policies.next();
+    Preconditions.checkState(
+        !policies.hasNext(), "Multiple Semantic Model publication policies are registered");
+    LOG.info("Loaded Semantic Model publication policy {}", policy.getClass().getName());
+    return policy;
   }
 }

@@ -34,6 +34,7 @@ import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.SupportsDomainOperations;
+import org.apache.gravitino.SupportsOntologyIdLookup;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.SupportsTableIdLookup;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
@@ -45,7 +46,11 @@ import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 
 /** Interface defining the operations for a Relation Backend. */
 public interface RelationalBackend
-    extends Closeable, SupportsRelationOperations, SupportsDomainOperations, SupportsTableIdLookup {
+    extends Closeable,
+        SupportsRelationOperations,
+        SupportsDomainOperations,
+        SupportsTableIdLookup,
+        SupportsOntologyIdLookup {
 
   /**
    * Resolves a table ID, retaining full reads for backends without a lightweight implementation.
@@ -60,6 +65,21 @@ public interface RelationalBackend
     return get(identifier, Entity.EntityType.TABLE).id();
   }
 
+  /**
+   * Resolves a Semantic Model ID from its identity, whether or not it has an active revision.
+   *
+   * <p>The default reads the active revision. A backend that supports deferred publication must
+   * override it so that a model with only drafts still resolves.
+   *
+   * @param identifier the full Semantic Model identifier
+   * @return the stable Semantic Model ID
+   * @throws NoSuchEntityException if the Semantic Model or its namespace does not exist
+   * @throws IOException if the lookup fails
+   */
+  default long getSemanticModelId(NameIdentifier identifier) throws IOException {
+    return this.<SemanticModelEntity>get(identifier, Entity.EntityType.SEMANTIC_MODEL).id();
+  }
+
   /** Loads a retained Semantic Model snapshot or the latest saved revision. */
   default SemanticModelEntity loadSemanticModelRevision(
       NameIdentifier ident, SemanticModelRevisionSelector selector) throws IOException {
@@ -70,6 +90,12 @@ public interface RelationalBackend
   default SemanticModelRevision[] listSemanticModelRevisions(NameIdentifier ident)
       throws IOException {
     throw new UnsupportedOperationException("Listing Semantic Model revisions is not supported");
+  }
+
+  /** Publishes the latest Semantic Model revision. */
+  default SemanticModelEntity publishSemanticModelRevision(
+      NameIdentifier ident, int revision, String principal) throws IOException {
+    throw new UnsupportedOperationException("Publishing Semantic Model revisions is not supported");
   }
 
   /** Lists model identities for governance, irrespective of publication state. */
@@ -89,6 +115,20 @@ public interface RelationalBackend
       Function<SemanticModelEntity, SemanticModelEntity> updater)
       throws IOException {
     return update(ident, Entity.EntityType.SEMANTIC_MODEL, updater);
+  }
+
+  /**
+   * Resolves an ontology ID, retaining full reads for backends without a lightweight
+   * implementation.
+   *
+   * @param identifier the ontology identifier
+   * @return the active ontology ID
+   * @throws NoSuchEntityException if the ontology does not exist
+   * @throws IOException if the lookup fails
+   */
+  @Override
+  default long getOntologyId(NameIdentifier identifier) throws IOException {
+    return get(identifier, Entity.EntityType.ONTOLOGY).id();
   }
 
   /**

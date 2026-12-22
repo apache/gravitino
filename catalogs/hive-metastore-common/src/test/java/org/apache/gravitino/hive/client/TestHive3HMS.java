@@ -21,6 +21,7 @@ package org.apache.gravitino.hive.client;
 
 import com.google.common.collect.ImmutableMap;
 import org.apache.gravitino.integration.test.container.HiveContainer;
+import org.apache.gravitino.integration.test.util.ContainerGroup;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestInstance;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.TestInstance;
  * Hive3 version of {@link TestHive2HMS}. Hive3 default catalog is "hive" and uses Hive3 container.
  */
 @Tag("gravitino-docker-test")
+@ContainerGroup(2)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class TestHive3HMS extends TestHive2HMS {
 
@@ -51,6 +53,6 @@ public class TestHive3HMS extends TestHive2HMS {
             "hdfs://%s:%d/tmp/gravitino_test",
             hiveContainer.getContainerIpAddress(), HiveContainer.HDFS_DEFAULTFS_PORT);
 
-    hiveClient = new HiveClientFactory(createHiveProperties(), testPrefix).createHiveClient();
+    hiveClient = connectHiveClient();
   }
 }

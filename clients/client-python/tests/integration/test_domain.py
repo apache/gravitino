@@ -58,6 +58,9 @@ from gravitino.exceptions.base import (
 from tests.integration.integration_test_env import IntegrationTestEnv
 from tests.integration.domain_api_edges_mixin import DomainApiEdgesMixin
 
+# The built-in domain that every metalake has.
+GENERAL = "General"
+
 
 class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
     """Domain SDK tests using the standard Python integration server lifecycle."""
@@ -178,8 +181,11 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
     def test_lifecycle_and_snapshots(self):
         name = "Finance_US_East"
         draft = self._domain(name)
-        self.assertEqual([name], self.lake.list_domains())
-        self.assertEqual(name, self.lake.list_domains_info()[0].name())
+        expected_names = [GENERAL, name]
+        self.assertCountEqual(expected_names, self.lake.list_domains())
+        self.assertCountEqual(
+            expected_names, [domain.name() for domain in self.lake.list_domains_info()]
+        )
         self.assertEqual(name, self.lake.get_domain(name).name())
 
         # Mutations return new snapshots; the original draft retains its loaded state.
@@ -225,6 +231,109 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         self.assertTrue(self.lake.delete_domain(name))
         self.assertFalse(self.lake.delete_domain(name))
 
+    def test_general_domain_rules(self):
+        # Every metalake has a published General domain without a backing tag.
+        general = self.lake.get_domain(GENERAL)
+        self.assertEqual(Domain.Status.PUBLISHED, general.status())
+        self.assertIsNone(general.parent())
+        self.assertIsNone(general.backing_tag())
+        self.assertIn(GENERAL, self.lake.list_domains())
+
+        # It cannot be unpublished; publishing it again changes nothing.
+        self.assertEqual(Domain.Status.PUBLISHED, general.publish().status())
+        with self.assertRaises(IllegalArgumentException):
+            general.unpublish()
+        self.assertEqual(
+            Domain.Status.PUBLISHED, self.lake.get_domain(GENERAL).status()
+        )
+
+        # It cannot be renamed or deleted.
+        with self.assertRaises(IllegalArgumentException):
+            self.lake.alter_domain(GENERAL, DomainChange.rename("Renamed_General"))
+        with self.assertRaises(IllegalArgumentException):
+            self.lake.delete_domain(GENERAL)
+
+        # It stays top-level and has no subdomains.
+        finance = self._domain("Finance_General_Rules")
+        with self.assertRaises(IllegalArgumentException):
+            general.attach_to_parent(finance.name())
+        with self.assertRaises(IllegalArgumentException):
+            general.create_subdomain("Desk_Under_General", None, {}, "desk tag", True)
+        with self.assertRaises(NoSuchDomainException):
+            self.lake.get_domain("Desk_Under_General")
+        with self.assertRaises(IllegalArgumentException):
+            finance.attach_to_parent(GENERAL)
+        self.assertIsNone(self.lake.get_domain(finance.name()).parent())
+        finance.publish()
+        with self.assertRaises(IllegalArgumentException):
+            finance.attach_to_parent(GENERAL)
+        self.assertEqual([], general.list_subdomains())
+        self.assertEqual([], general.list_subdomains_info())
+
+        # Its comment and properties can change, and a backing tag can be set.
+        altered = self.lake.alter_domain(
+            GENERAL,
+            DomainChange.update_comment("Shared definitions"),
+            DomainChange.set_property("team", "governance"),
+        )
+        self.assertEqual("Shared definitions", altered.comment())
+        self.assertEqual({"team": "governance"}, altered.properties())
+        self.assertEqual(Domain.Status.PUBLISHED, altered.status())
+        self.lake.create_tag("general backing", None, {})
+        self.assertEqual(
+            "general backing",
+            general.update_backing_tag("general backing").backing_tag(),
+        )
+        self.assertIsNone(general.update_backing_tag(None).backing_tag())
+
+    def test_authorization_general_owner_and_visibility(self):
+        if not self.authorization:
+            self.skipTest("Requires an authorization-enabled server")
+        general = MetadataObjects.parse(GENERAL, MetadataObject.Type.DOMAIN)
+        # The metalake creator owns both the metalake and General.
+        metalake_owner = self.lake.get_owner(
+            MetadataObjects.parse(self.name, MetadataObject.Type.METALAKE)
+        )
+        owner = self.lake.get_owner(general)
+        self.assertEqual(metalake_owner.name(), owner.name())
+        self.assertEqual(Owner.Type.USER, owner.type())
+
+        plain = self._client("plain")
+        denied = self._client("denied")
+        steward = self._client("steward")
+        self._grant("denied", [self._scope(GENERAL, [Privileges.deny("USE_DOMAIN")])])
+
+        # Everyone can use General without a grant, but not manage it.
+        self.assertEqual([GENERAL], plain.list_domains())
+        self.assertEqual([GENERAL], [d.name() for d in plain.list_domains_info()])
+        self.assertEqual(Domain.Status.PUBLISHED, plain.get_domain(GENERAL).status())
+        with self.assertRaises(ForbiddenException):
+            plain.alter_domain(GENERAL, DomainChange.update_comment("plain"))
+        with self.assertRaises(ForbiddenException):
+            plain.get_domain(GENERAL).create_subdomain(
+                "Plain_Child", None, {}, "plain child", True
+            )
+
+        # An explicit usage deny on General still applies.
+        self.assertEqual([], denied.list_domains())
+        with self.assertRaises(ForbiddenException):
+            denied.get_domain(GENERAL)
+
+        # The owner can be transferred; the new owner manages General.
+        with self.assertRaises(ForbiddenException):
+            steward.alter_domain(GENERAL, DomainChange.update_comment("steward"))
+        self.lake.set_owner(general, "steward", Owner.Type.USER)
+        self.assertEqual("steward", self.lake.get_owner(general).name())
+        self.assertEqual(
+            "steward",
+            steward.alter_domain(
+                GENERAL, DomainChange.update_comment("steward")
+            ).comment(),
+        )
+        # Owning General does not lift its rules.
+        with self.assertRaises(IllegalArgumentException):
+            steward.get_domain(GENERAL).unpublish()
+
     def test_hierarchy_and_backing_tag_errors(self):
         parent = self._domain("Parent_with_spaces")
         other = self._domain("Other_parent_name")
@@ -252,8 +361,12 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         self.assertIsNone(child.detach_from_parent().parent())
         self.assertEqual(parent.name(), child.parent())
 
-        # A tag with allowed values can back a domain, and backs at most one domain.
-        self.lake.create_tag("new tag", None, {}, ["finance", "risk"])
+        # A tag with allowed values cannot back a domain; a tag that accepts an
+        # assignment without a value can, and backs at most one domain.
+        self.lake.create_tag("valued tag", None, {}, ["finance", "risk"])
+        with self.assertRaises(IllegalArgumentException):
+            child.update_backing_tag("valued tag")
+        self.lake.create_tag("new tag", None, {})
         self.assertEqual("new tag", child.update_backing_tag("new tag").backing_tag())
         with self.assertRaises(BackingTagAlreadyBoundException):
             self.lake.create_domain("conflict", None, None, "new tag", False)
@@ -297,7 +410,7 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
 
     def test_members_relations_and_filters(self):
         catalog, table, hidden, view, semantic, fileset, model = self._catalogs()
-        self.lake.create_tag("department", None, {}, ["finance", "risk"])
+        self.lake.create_tag("department", None, {})
         self.lake.create_tag("risk", None, {})
         finance = self.lake.create_domain(
             "Finance_US_East", None, {}, "department", False
@@ -307,17 +420,15 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
             "Trading_US_with_spaces", None, {}, "trading", True
         )
 
-        # The schema grants Finance membership whatever its value; different tags accumulate,
-        # so the hidden table is in both Finance and Risk.
+        # The schema grants Finance membership; different tags accumulate, so the hidden
+        # table is in both Finance and Risk.
         catalog.as_schemas().load_schema("schema").supports_tags().assign_tags(
-            [{"name": "department", "value": "risk"}]
+            ["department"]
         )
         table.supports_tags().assign_tags(["trading"])
         hidden.supports_tags().assign_tags(["risk"])
-        fileset.supports_tags().assign_tags(
-            [{"name": "department", "value": "finance"}]
-        )
-        model.supports_tags().assign_tags([{"name": "department", "value": "risk"}])
+        fileset.supports_tags().assign_tags(["department"])
+        model.supports_tags().assign_tags(["department"])
 
         # The same table has both inherited and subdomain relations, with no precedence.
         members = {
@@ -451,20 +562,23 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
             "manager", [self._scope(parent.name(), [Privileges.allow("MANAGE_DOMAIN")])]
         )
 
-        # USE_DOMAIN cannot reveal drafts; inherited MANAGE_DOMAIN can.
-        self.assertEqual([], reader.list_domains())
+        # USE_DOMAIN cannot reveal drafts; inherited MANAGE_DOMAIN can. Everyone can
+        # use the built-in General domain without a grant.
+        self.assertEqual([GENERAL], reader.list_domains())
         with self.assertRaises(NoSuchDomainException):
             reader.get_domain(parent.name())
         self.assertEqual(child.name(), manager.get_domain(child.name()).name())
 
         # Publication reveals one level at a time to the reader.
         manager.get_domain(parent.name()).publish()
-        self.assertEqual([parent.name()], reader.list_domains())
+        self.assertEqual({GENERAL, parent.name()}, set(reader.list_domains()))
         with self.assertRaises(NoSuchDomainException):
             reader.get_domain(child.name())
         manager.get_domain(child.name()).publish()
-        self.assertEqual({parent.name(), child.name()}, set(reader.list_domains()))
-        self.assertEqual([], outsider.list_domains())
+        self.assertEqual(
+            {GENERAL, parent.name(), child.name()}, set(reader.list_domains())
+        )
+        self.assertEqual([GENERAL], outsider.list_domains())
         with self.assertRaises(ForbiddenException):
             outsider.get_domain(parent.name())
         with self.assertRaises(ForbiddenException):
@@ -474,7 +588,7 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         self._grant(
             "reader", [self._scope(child.name(), [Privileges.deny("USE_DOMAIN")])]
         )
-        self.assertEqual([parent.name()], reader.list_domains())
+        self.assertEqual({GENERAL, parent.name()}, set(reader.list_domains()))
         with self.assertRaises(ForbiddenException):
             reader.get_domain(child.name())
 
@@ -603,7 +717,7 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         self.assertEqual([], reader.get_domain(parent.name()).list_subdomains())
         self.assertEqual([], reader.get_domain(parent.name()).list_subdomains_info())
         self.assertEqual(
-            [parent.name()], [d.name() for d in reader.list_domains_info()]
+            {GENERAL, parent.name()}, {d.name() for d in reader.list_domains_info()}
         )
         self.assertEqual(
             [],
@@ -763,10 +877,20 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
                 )
                 self.assertIsNone(relation.source().parent())
 
-    def test_membership_ignores_assignment_values(self):
+    def test_membership_matches_only_assignments_without_value(self):
         catalog, table = self._relational_table()
-        # An existing tag with an allowed-values list backs a domain without a value.
-        self.lake.create_tag("department", None, {}, ["finance", "risk"])
+        # An existing tag with an allowed-values list cannot back a domain.
+        self.lake.create_tag("allowed-values-tag", None, {}, ["finance", "risk"])
+        with self.assertRaises(IllegalArgumentException):
+            self.lake.create_domain("Finance", None, {}, "allowed-values-tag", False)
+        parent = self._domain("Parent")
+        with self.assertRaises(IllegalArgumentException):
+            parent.create_subdomain("Valued", None, {}, "allowed-values-tag", False)
+        with self.assertRaises(NoSuchDomainException):
+            self.lake.get_domain("Valued")
+
+        # An existing tag that accepts an assignment without a value can.
+        self.lake.create_tag("department", None, {})
         finance = self.lake.create_domain("Finance", None, {}, "department", False)
         self.assertEqual(
             "department", self.lake.get_domain(finance.name()).backing_tag()
@@ -786,20 +910,30 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         )
         direct = (DomainRelation.Type.DIRECT, None, None)
 
-        # Any value on an inherited or direct assignment matches.
+        # An assignment with a value does not make the object a member.
         catalog.supports_tags().assign_tags([{"name": "department", "value": "risk"}])
+        self._assert_table_relations(finance, table, set())
+
+        # An inherited assignment without a value does.
+        catalog.supports_tags().assign_tags(
+            ["department"], [{"name": "department", "value": "risk"}]
+        )
         self._assert_table_relations(finance, table, {inherited_catalog})
+
+        # A nearer assignment with a value overrides it.
         table.supports_tags().assign_tags([{"name": "department", "value": "finance"}])
+        self._assert_table_relations(finance, table, set())
+
+        # A direct assignment without a value matches.
+        table.supports_tags().assign_tags(
+            ["department"], [{"name": "department", "value": "finance"}]
+        )
         self._assert_table_relations(finance, table, {direct})
 
         # Removing the direct assignment reveals the inherited one, then no membership.
-        table.supports_tags().assign_tags(
-            tags_to_remove=[{"name": "department", "value": "finance"}]
-        )
+        table.supports_tags().assign_tags(tags_to_remove=["department"])
         self._assert_table_relations(finance, table, {inherited_catalog})
-        catalog.supports_tags().assign_tags(
-            tags_to_remove=[{"name": "department", "value": "risk"}]
-        )
+        catalog.supports_tags().assign_tags(tags_to_remove=["department"])
         self._assert_table_relations(finance, table, set())
 
     def test_multiple_subdomain_relations_and_backing_tag_identity(self):
@@ -912,16 +1046,16 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
         other = self._domain("Other")
         child = parent.create_subdomain("Child", None, {}, "child-tag", True)
 
-        self.lake.create_tag("existing-valued-tag", None, {}, ["finance"])
+        self.lake.create_tag("existing-valueless-tag", None, {}, [])
         bound = parent.create_subdomain(
             "Bound",
             "existing tag",
             {"key": "value"},
-            "existing-valued-tag",
+            "existing-valueless-tag",
             False,
         )
         self.assertEqual(parent.name(), bound.parent())
-        self.assertEqual("existing-valued-tag", bound.backing_tag())
+        self.assertEqual("existing-valueless-tag", bound.backing_tag())
         self.assertEqual({"key": "value"}, bound.properties())
         with self.assertRaises(DomainAlreadyExistsException):
             self.lake.alter_domain(other.name(), DomainChange.rename(parent.name()))

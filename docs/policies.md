@@ -35,16 +35,16 @@ policy. A table with only `data_domain=risk` does not.
 
 ### Policy Types and Content
 
-| Type                                 | Rules                                    | Consumer                  |
-| ------------------------------------ | ---------------------------------------- | ------------------------- |
-| `system_iceberg_compaction`          | Compaction thresholds and scheduling     | Table maintenance service |
-| `system_iceberg_rewrite_manifests`   | Manifest count threshold and target spec | Table maintenance service |
-| `system_iceberg_snapshot_expiration` | Snapshot retention age and retain-last   | Table maintenance service |
-| `system_iceberg_orphan_file_removal` | Orphan-file cleanup options              | Table maintenance service |
-| `system_row_filter`                  | Row-filter expression                    | Experimental Iceberg REST |
-| `system_column_mask`                 | Column-mask expression                   | Experimental Iceberg REST |
-| `system_access_control`              | Privileges and applicable roles          | Not enforced yet          |
-| `custom`                             | A free-form map that you define          | A system that you provide |
+| Type                                 | Rules                                    | Consumer                     |
+| ------------------------------------ | ---------------------------------------- | ---------------------------- |
+| `system_iceberg_compaction`          | Compaction thresholds and scheduling     | Table maintenance service    |
+| `system_iceberg_rewrite_manifests`   | Manifest count threshold and target spec | Table maintenance service    |
+| `system_iceberg_snapshot_expiration` | Snapshot retention age and retain-last   | Table maintenance service    |
+| `system_iceberg_orphan_file_removal` | Orphan-file cleanup options              | Table maintenance service    |
+| `system_row_filter`                  | Row-filter expression                    | Experimental Iceberg REST    |
+| `system_column_mask`                 | Column-mask expression                   | Experimental Iceberg REST    |
+| `system_access_control`              | Privileges and applicable roles          | Built-in authorizer (opt-in) |
+| `custom`                             | A free-form map that you define          | A system that you provide    |
 
 Iceberg maintenance policy fields are documented in
 [Iceberg compaction policy](./iceberg-compaction-policy.md),
@@ -58,6 +58,9 @@ Row-filter and column-mask policies can be associated with tags and returned as 
 by the experimental Iceberg REST service. Compatible readers enforce those restrictions. The
 stable service does not load the experimental provider by default. Access-control policy
 enforcement remains separate.
+
+For access-control policy configuration and examples, see
+[Tag-Based Access Control](#tag-based-access-control).
 
 ### Read-Restriction Expressions
 
@@ -245,7 +248,29 @@ An unknown group, unavailable subject or failed lookup is an error; an existing 
 the subject returns FALSE. Group names must be non-empty string literals. Nested group expansion
 is unsupported.
 
-User attributes and implicit string-to-number conversions are unsupported.
+`user_attribute('country')` and `request_attribute('client_id')` return
+non-null STRING values from [configured OAuth claims](security/how-to-authenticate.md#read-restriction-attributes).
+With OAuth enabled, `GET /configs` lists the permitted names under
+`gravitino.authenticator.oauth.userAttributes` and `gravitino.authenticator.oauth.requestAttributes`.
+Use the exact claim name as a nonblank string literal. Names and values are case-sensitive. Gravitino checks
+every name against its list when creating or replacing policy content, even in unselected CASE branches.
+At table load, only evaluated calls require values. Missing, blank, malformed, non-string or
+oversized values (over 4096 UTF-8 bytes) fail the load. Implicit string-to-number conversions
+are unsupported.
+
+```sql
+(country STRING) RETURNS BOOLEAN -> country = user_attribute('country')
+```
+
+```sql
+(value STRING) RETURNS STRING -> CASE
+  WHEN user_attribute('department') = 'HR' AND request_attribute('client_id') = 'hr-portal'
+  THEN value ELSE mask_to_fixed_value(value) END
+```
+
+The experimental Iceberg REST server evaluates the mask condition for each request. A missing
+client ID fails this load. A different authenticated client receives the fixed mask. Isolate
+table caches by authenticated session and reload tables after changing credentials.
 
 The predicate `is_nan(value)` accepts FLOAT or DOUBLE and preserves null input. Date parts
 `year`, `month`, and `day` accept DATE or TIMESTAMP, return INTEGER and preserve null input.
@@ -343,19 +368,20 @@ checks and response ETags.
 Each association connects one policy to one tag and stores a selector. The selector determines
 whether that association contributes the policy to an object's lookup result.
 
-| Selector     | When it matches                                                        |
-| ------------ | ---------------------------------------------------------------------- |
-| `ALL_VALUES` | The effective tag is present, including an assignment without a value. |
-| `TAG_VALUE`  | One of the effective tag assignment values equals the specified value. |
+| Selector     | When it matches                                                             |
+| ------------ | --------------------------------------------------------------------------- |
+| `ALL_VALUES` | The effective tag is present, including an assignment without a value.      |
+| `TAG_VALUE`  | One of the effective tag assignment values equals the specified value.      |
+| `TAG_VALUES` | Any effective assignment value equals any listed value (case-sensitive OR). |
 
 A policy may be associated with multiple tags. Association listings show those direct relations
 and their selectors, even if no object currently matches them. An object policy lookup returns each
 matching policy once.
 
-When adding a `TAG_VALUE` association, Gravitino validates its value against the tag's constraint
-in the same storage transaction as the association write. `NO_VALUE` tags reject `TAG_VALUE`;
-`ALLOWED_VALUES` tags accept only an exact, case-sensitive match. Invalid values
-return HTTP 400. `ALL_VALUES` is valid for every constraint.
+When adding a `TAG_VALUE` or `TAG_VALUES` association, Gravitino validates every value against the
+tag's constraint in the same storage transaction as the association write. `NO_VALUE` tags reject
+both named selector types; `ALLOWED_VALUES` tags accept only an exact, case-sensitive match.
+Invalid values return HTTP 400. `ALL_VALUES` is valid for every constraint.
 
 Tag value constraints are fixed at creation; the tag alteration API does not change them. This
 validation applies when creating associations and does not rewrite existing associations.
@@ -397,6 +423,92 @@ Disabling a policy preserves the policy and its tag associations, but excludes i
 policy lookup. Policy and association listings still show it. Enabling it makes matching object
 lookups include it again.
 
+## Tag-Based Access Control
+
+An enabled `system_access_control` policy grants its listed privileges to callers whose active
+roles include any of its `applicableRoles`. Associate the policy with a tag: every object whose
+effective tag matches the association selector receives those grants, in addition to its RBAC
+grants. A policy does not assign a role to a user; the user must already hold an applicable role,
+directly or through a group.
+
+### Enable Tag-Based Authorization
+
+Tag-based authorization is off by default. With the built-in authorizer, add the following to
+`conf/gravitino.conf` and restart the server. Configure service administrators as described in the
+[Access Control quick start](./security/access-control.md#quick-start).
+
+```properties
+gravitino.authorization.enable = true
+gravitino.authorization.tagBasedAuthorization.enabled = true
+```
+
+When the tag-based flag is `false`, access-control policies and their associations can still be
+managed, but they confer no privileges. The flag controls the built-in authorizer; a custom
+authorizer must implement tag-based evaluation itself.
+
+Tag-based grants supplement RBAC allows. An explicit RBAC deny still wins, including denies in
+roles excluded by active-role narrowing. Tags cannot confer ownership or administrative privileges
+such as `MANAGE_GRANTS`, or traversal privileges such as `USE_CATALOG` and `USE_SCHEMA`. Grant
+traversal privileges separately: a table's `SELECT_TABLE` policy alone does not authorize loading
+the table. Tags assigned to a column do not grant privileges on its table.
+
+### Example: Allow Analysts to Read Certified Tables
+
+Assume the metalake `test`, the role `analyst`, the tag `certified`, and the table
+`lakehouse.finance.orders` already exist. The `certified` tag must have the `NO_VALUE` constraint,
+since this example assigns it without a value. Set `"allowedValues": []` when
+[creating the tag](./manage-tags-in-gravitino.md#create-a-tag-with-a-value-constraint).
+Use an administrator identity with the permissions
+described in [Managing Access-Control Policies](./security/access-control.md#managing-access-control-policies).
+Supply the authentication headers required by your deployment with these requests.
+
+Create the policy:
+
+```shell
+curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" -d '{
+  "name": "certified_read",
+  "policyType": "system_access_control",
+  "enabled": true,
+  "content": {
+    "privileges": ["SELECT_TABLE"],
+    "applicableRoles": ["analyst"]
+  }
+}' http://localhost:8090/api/metalakes/test/policies
+```
+
+Associate it with the tag and assign the tag to the table:
+
+```shell
+curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{"selector": {"type": "ALL_VALUES"}}' \
+  http://localhost:8090/api/metalakes/test/tags/certified/policies/certified_read
+
+curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{"tagsToAdd": ["certified"]}' \
+  http://localhost:8090/api/metalakes/test/objects/table/lakehouse.finance.orders/tags
+```
+
+A caller holding the active role `analyst` now receives `SELECT_TABLE` on the table, subject to
+RBAC denies and the usual traversal checks. Assigning `certified` to a schema or catalog also
+covers descendants through tag inheritance. Use a `TAG_VALUE` selector to restrict the association
+to one effective assignment value; the [nearest assignment of the same tag](#effective-tags-and-inheritance)
+determines which values match. Disabling the policy removes its grants without deleting the tag
+or association, and leaves independent RBAC grants in place.
+
+Both content lists must be non-empty. Permitted privileges are `SELECT_TABLE`, `MODIFY_TABLE`,
+`PROBE_TABLE_LIKE`, `SELECT_VIEW`, `READ_FILESET`, `WRITE_FILESET`, `CONSUME_TOPIC`, `PRODUCE_TOPIC`,
+`USE_MODEL`, `EXECUTE_FUNCTION`, `USE_SEMANTIC_MODEL`, and `USE_ONTOLOGY`. Applicable roles must exist
+in the same metalake. A referenced role cannot be deleted until it is removed from every
+access-control policy that names it, including disabled policies.
+
+Before associating an access-control policy with an existing tag, review where that tag is already
+assigned and where it is inherited: the association can grant access to all matching objects at
+once. Restrict who may apply sensitive tags; see
+[Managing Access-Control Policies](./security/access-control.md#managing-access-control-policies).
+
 ## Managing Policies
 
 The UI supports policy lifecycle operations such as creating custom policies, editing their
@@ -424,7 +536,15 @@ old servers do not recognize the internal name prefix and can expose or modify t
 Historical direct object policy associations must be converted with the offline migration tool
 before starting the new server. See [Migration Guide](./migration-guide.md#offline-policy-binding-migration).
 
-To add or remove an association, a user must own the metalake or have the required access to both
-the tag and the policy (`APPLY_TAG` and `APPLY_POLICY`, or ownership of each). Object policy
-reads also respect the caller's access to the returned policies. `VIEW_TAG` and `VIEW_POLICY`
-grant read-only access to tags and policies; `APPLY_TAG` and `APPLY_POLICY` also allow reads.
+When authorization is enabled, a metalake owner can bind or unbind a policy-to-tag association.
+Other callers need ownership or `APPLY_TAG` on the tag or metalake, and ownership or `APPLY_POLICY`
+on the policy or metalake, to unbind any policy or to bind a policy other than an access-control
+policy.
+
+Binding an access-control policy additionally requires metalake `MANAGE_GRANTS`; the tag-side
+check accepts ownership, `VIEW_TAG`, or `APPLY_TAG` on the tag or metalake. The policy-side check
+still requires ownership or `APPLY_POLICY` on the policy or metalake. See
+[Managing Access-Control Policies](./security/access-control.md#managing-access-control-policies).
+
+Object policy reads also respect the caller's access to the returned policies. `VIEW_TAG` and
+`VIEW_POLICY` allow reading tags and policies; `APPLY_TAG` and `APPLY_POLICY` also allow reads.

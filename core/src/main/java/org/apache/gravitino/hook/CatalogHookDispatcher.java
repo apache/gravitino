@@ -196,6 +196,20 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
   }
 
   @Override
+  public void testConnection(
+      NameIdentifier ident,
+      Catalog.Type type,
+      String provider,
+      String comment,
+      Map<String, String> properties,
+      Map<String, SecretBinding> secretBindings,
+      Map<String, SecretReference> secretReferences)
+      throws Exception {
+    dispatcher.testConnection(
+        ident, type, provider, comment, properties, secretBindings, secretReferences);
+  }
+
+  @Override
   public void testConnection(NameIdentifier ident) throws Exception {
     dispatcher.testConnection(ident);
   }

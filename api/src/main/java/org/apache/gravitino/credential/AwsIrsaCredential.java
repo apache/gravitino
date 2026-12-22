@@ -28,10 +28,13 @@ import org.apache.commons.lang3.StringUtils;
 public class AwsIrsaCredential implements Credential {
   /** The credential type for AWS IRSA credentials. */
   public static final String AWS_IRSA_CREDENTIAL_TYPE = "aws-irsa";
+
   /** The key for AWS access key ID in credential info. */
   public static final String ACCESS_KEY_ID = "access-key-id";
+
   /** The key for AWS secret access key in credential info. */
   public static final String SECRET_ACCESS_KEY = "secret-access-key";
+
   /** The key for AWS session token in credential info. */
   public static final String SESSION_TOKEN = "session-token";
 

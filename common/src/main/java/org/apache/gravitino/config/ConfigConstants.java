@@ -26,6 +26,7 @@ public final class ConfigConstants {
 
   /** HTTP Server port, reused by Gravitino server and Iceberg REST server */
   public static final String WEBSERVER_HTTP_PORT = "httpPort";
+
   /** HTTPS Server port, reused by Gravitino server and Iceberg REST server */
   public static final String WEBSERVER_HTTPS_PORT = "httpsPort";
 
@@ -94,6 +95,9 @@ public final class ConfigConstants {
 
   /** The version number for the 2.0.0 release. */
   public static final String VERSION_2_0_0 = "2.0.0";
+
+  /** The version number for the 2.1.0 release. */
+  public static final String VERSION_2_1_0 = "2.1.0";
 
   /** The current version of backend storage initialization script. */
   public static final String CURRENT_SCRIPT_VERSION = VERSION_2_0_0;

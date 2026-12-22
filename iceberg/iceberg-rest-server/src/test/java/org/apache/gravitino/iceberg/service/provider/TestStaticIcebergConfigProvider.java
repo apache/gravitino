@@ -24,6 +24,7 @@ import java.util.Optional;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper;
+import org.apache.gravitino.storage.GCSProperties;
 import org.apache.iceberg.hive.HiveCatalog;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.jdbc.JdbcCatalog;
@@ -33,6 +34,22 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestStaticIcebergConfigProvider {
+
+  @Test
+  void testServerConfiguredGcsImpersonationIsCatalogSpecific() {
+    String key = GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT;
+    String target = "data@example.iam.gserviceaccount.com";
+    try (StaticIcebergConfigProvider provider = new StaticIcebergConfigProvider()) {
+      provider.initialize(Map.of("catalog.sales." + key, target));
+      Assertions.assertEquals(
+          target, provider.getIcebergCatalogConfig("sales").get().getRawString(key));
+      Assertions.assertNull(
+          provider
+              .getIcebergCatalogConfig(IcebergConstants.ICEBERG_REST_DEFAULT_CATALOG)
+              .get()
+              .getRawString(key));
+    }
+  }
 
   @Test
   public void testValidIcebergTableOps() {

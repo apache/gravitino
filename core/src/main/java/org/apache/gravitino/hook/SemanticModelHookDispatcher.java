@@ -20,6 +20,7 @@
 package org.apache.gravitino.hook;
 
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
@@ -99,13 +100,21 @@ public class SemanticModelHookDispatcher implements SemanticModelDispatcher {
 
   @Override
   public SemanticModel loadSemanticModelRevision(
-      NameIdentifier ident, SemanticModelRevisionSelector selector) {
-    return dispatcher.loadSemanticModelRevision(ident, selector);
+      NameIdentifier ident,
+      SemanticModelRevisionSelector selector,
+      Consumer<SemanticModelRevision> checkVisibility) {
+    return dispatcher.loadSemanticModelRevision(ident, selector, checkVisibility);
   }
 
   @Override
   public SemanticModelRevision[] listSemanticModelRevisions(NameIdentifier ident) {
     return dispatcher.listSemanticModelRevisions(ident);
+  }
+
+  @Override
+  public SemanticModel publishSemanticModelRevision(
+      NameIdentifier ident, int revision, String principal) {
+    return dispatcher.publishSemanticModelRevision(ident, revision, principal);
   }
 
   @Override
@@ -115,7 +124,8 @@ public class SemanticModelHookDispatcher implements SemanticModelDispatcher {
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     SemanticModel semanticModel =
         dispatcher.createSemanticModel(ident, comment, definition, properties, sourceUpdate);
@@ -138,8 +148,11 @@ public class SemanticModelHookDispatcher implements SemanticModelDispatcher {
 
   @Override
   public SemanticModelExport exportSemanticModel(
-      NameIdentifier ident, SemanticModelRevisionSelector selector, OssieFormat format) {
-    return dispatcher.exportSemanticModel(ident, selector, format);
+      NameIdentifier ident,
+      SemanticModelRevisionSelector selector,
+      OssieFormat format,
+      Consumer<SemanticModelRevision> checkVisibility) {
+    return dispatcher.exportSemanticModel(ident, selector, format, checkVisibility);
   }
 
   @Override
@@ -148,15 +161,25 @@ public class SemanticModelHookDispatcher implements SemanticModelDispatcher {
       @Nullable Integer expectedRevision,
       SemanticModelSourceUpdate sourceUpdate,
       SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     SemanticModel model =
         dispatcher.alterSemanticModel(ident, expectedRevision, sourceUpdate, changes);
     for (SemanticModelChange change : changes) {
       if (change instanceof SemanticModelChange.RenameSemanticModel) {
+        // A rename may also move the model to another schema in the same catalog.
+        Namespace newNamespace =
+            ((SemanticModelChange.RenameSemanticModel) change)
+                .getNewSchemaName()
+                .map(
+                    schema ->
+                        Namespace.of(
+                            ident.namespace().level(0), ident.namespace().level(1), schema))
+                .orElse(ident.namespace());
         AuthorizationUtils.notifyEntityNameIdMappingChange(ident, Entity.EntityType.SEMANTIC_MODEL);
         AuthorizationUtils.notifyEntityNameIdMappingChange(
-            NameIdentifier.of(ident.namespace(), model.name()), Entity.EntityType.SEMANTIC_MODEL);
+            NameIdentifier.of(newNamespace, model.name()), Entity.EntityType.SEMANTIC_MODEL);
         break;
       }
     }
