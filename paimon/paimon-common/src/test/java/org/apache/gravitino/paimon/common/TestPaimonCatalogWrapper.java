@@ -27,10 +27,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -38,6 +41,7 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -60,6 +64,7 @@ import org.apache.paimon.catalog.CatalogLock;
 import org.apache.paimon.catalog.CatalogLockFactory;
 import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.fs.FileIO;
+import org.apache.paimon.fs.local.LocalFileIO;
 import org.apache.paimon.operation.Lock;
 import org.apache.paimon.options.Options;
 import org.apache.paimon.schema.Schema;
@@ -70,6 +75,7 @@ import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataTypes;
+import org.apache.paimon.utils.BranchManager;
 import org.apache.paimon.utils.SnapshotManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -278,6 +284,42 @@ public class TestPaimonCatalogWrapper {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"filesystem", "jdbc"})
+  void testDatabaseRefreshAcrossWrappers(String backend) throws Exception {
+    Options config =
+        Options.fromMap(
+            Map.of(
+                "catalog-backend",
+                backend,
+                "warehouse",
+                directory.resolve("warehouse").toUri().toString(),
+                "uri",
+                "jdbc:sqlite:" + directory.resolve("db.sqlite"),
+                "jdbc-driver",
+                "org.sqlite.JDBC",
+                "cache-enabled",
+                "true"));
+    try (PaimonCatalogWrapper reader = new PaimonCatalogWrapper("reader", config);
+        PaimonCatalogWrapper writer = new PaimonCatalogWrapper("writer", config)) {
+      writer.createDatabase("db", Map.of("comment", "original"));
+      assertEquals("db", reader.getDatabase("db").name());
+      if ("jdbc".equals(backend)) {
+        writer.alterDatabase("db", List.of(), Map.of("comment", "updated"));
+        assertEquals("updated", reader.getDatabase("db").options().get("comment"));
+      }
+      writer.dropDatabase("db");
+      assertEquals(
+          PaimonCatalogException.Reason.NOT_FOUND,
+          assertThrows(PaimonCatalogException.class, () -> reader.getDatabase("db")).reason());
+      writer.createDatabase("db", Map.of("comment", "new"));
+      assertEquals("db", reader.getDatabase("db").name());
+      if ("jdbc".equals(backend)) {
+        assertEquals("new", reader.getDatabase("db").options().get("comment"));
+      }
+    }
+  }
+
   @Test
   void testInvalidJdbcUriDoesNotFallBackToFilesystem() {
     assertThrows(
@@ -446,6 +488,149 @@ public class TestPaimonCatalogWrapper {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"main", "preview"})
+  void testFastForwardFencesPendingWritesAcrossRestart(String targetName) throws Exception {
+    Identifier main = Identifier.create("db", "t");
+    Identifier target = new Identifier("db", "t", targetName);
+    Identifier source = new Identifier("db", "t", "dev");
+    String oldId;
+    String currentId;
+    try (PaimonCatalogWrapper writer = new PaimonCatalogWrapper("writer", options());
+        PaimonCatalogWrapper ddl = new PaimonCatalogWrapper("ddl", options())) {
+      ddl.createDatabase("db", Map.of());
+      ddl.createTable(main, schema());
+      ddl.createBranch(main, "dev", null);
+      if (!"main".equals(targetName)) {
+        ddl.createBranch(main, targetName, null);
+      }
+      ddl.alterTable(source, List.of(SchemaChange.addColumn("amount", DataTypes.STRING())));
+      oldId = writer.getTable(target).id();
+      assertThrows(PaimonCatalogException.class, () -> ddl.fastForwardBranch(target, "dev"));
+      assertEquals(oldId, writer.getTable(target).id());
+      String sourceId = writer.getTable(source).id();
+      assertTrue(writer.commitTable(source, sourceId, null, snapshot("dev", 1L, 1L)));
+      ddl.fastForwardBranch(target, "dev");
+      currentId = writer.getTable(target).id();
+      assertNotEquals(oldId, currentId);
+      assertEquals(sourceId, writer.getTable(source).id());
+      assertStaleTableId(writer, target, oldId);
+    }
+    try (PaimonCatalogWrapper restarted = new PaimonCatalogWrapper("restart", options())) {
+      assertEquals(currentId, restarted.getTable(target).id());
+      assertStaleTableId(restarted, target, oldId);
+      assertTrue(restarted.commitTable(target, currentId, null, snapshot("fresh", 2L, 1L)));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"conflict", "missing", "intermediate"})
+  void testFastForwardPreservesEveryTargetSchemaId(String history) throws Exception {
+    Identifier main = Identifier.create("db", "t");
+    Identifier target =
+        "intermediate".equals(history) ? new Identifier("db", "t", "preview") : main;
+    Identifier source = new Identifier("db", "t", "dev");
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("test", options())) {
+      wrapper.createDatabase("db", Map.of());
+      wrapper.createTable(main, schema());
+      wrapper.createBranch(main, "dev", null);
+      if (!target.equals(main)) {
+        wrapper.createBranch(main, "preview", null);
+      }
+      wrapper.alterTable(target, List.of(SchemaChange.addColumn("amount", DataTypes.INT())));
+      if (!"missing".equals(history)) {
+        wrapper.alterTable(source, List.of(SchemaChange.addColumn("amount", DataTypes.STRING())));
+      }
+      if ("intermediate".equals(history)) {
+        // Both heads agree again, but a restored checkpoint can still refer to schema 1.
+        for (Identifier branch : List.of(target, source)) {
+          wrapper.alterTable(branch, List.of(SchemaChange.dropColumn("amount")));
+        }
+      }
+      String id = wrapper.getTable(target).id();
+      long sourceSchema = wrapper.getFileTable(source).schema().id();
+      assertTrue(
+          wrapper.commitTable(
+              source, wrapper.getTable(source).id(), null, snapshot("dev", 1L, sourceSchema)));
+      PaimonCatalogException failure =
+          assertThrows(
+              PaimonCatalogException.class, () -> wrapper.fastForwardBranch(target, "dev"));
+      assertEquals(PaimonCatalogException.Reason.CONFLICT, failure.reason());
+      assertTrue(failure.getMessage().contains("schema 1"));
+      assertEquals(id, wrapper.getTable(target).id());
+      assertFalse(wrapper.loadLatestSnapshot(target).isPresent());
+      assertEquals(
+          DataTypes.INT(),
+          wrapper.getFileTable(target).schemaManager().schema(1L).fields().get(1).type());
+    }
+  }
+
+  @Test
+  void testInterruptedIdentityPublicationSurvivesRestartAndRetry() throws Exception {
+    Identifier main = Identifier.create("db", "t");
+    Identifier dev = new Identifier("db", "t", "dev");
+    Path identity = directory.resolve("db.db/t/.rest-uuid");
+    Path staged = identity.resolveSibling(".rest-uuid.next");
+    String oldId;
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("test", options())) {
+      wrapper.createDatabase("db", Map.of());
+      wrapper.createTable(main, schema());
+      wrapper.createBranch(main, "dev", null);
+      assertTrue(wrapper.commitTable(dev, wrapper.getTable(dev).id(), null, snapshot("dev")));
+      oldId = wrapper.getTable(main).id();
+      Files.writeString(identity, oldId);
+      Catalog catalog = mock(Catalog.class);
+      FileStoreTable target = spy(wrapper.getFileTable(main));
+      when(catalog.getTable(main)).thenReturn(target);
+      FileIO io = spy(new LocalFileIO());
+      doThrow(new IOException("Interrupted after deleting the old identity"))
+          .when(io)
+          .rename(argThat(path -> path.getName().equals(".rest-uuid.next")), any());
+      when(target.fileIO()).thenReturn(io);
+      try (PaimonCatalogWrapper interrupted =
+          new PaimonCatalogWrapper("fault", options(), catalog)) {
+        assertThrows(
+            PaimonCatalogException.class, () -> interrupted.fastForwardBranch(main, "dev"));
+      }
+      assertFalse(Files.exists(identity));
+      assertTrue(Files.exists(staged));
+      assertFalse(wrapper.loadLatestSnapshot(main).isPresent());
+    }
+    try (PaimonCatalogWrapper restarted = new PaimonCatalogWrapper("restart", options())) {
+      String recovered = restarted.getTable(main).id();
+      assertEquals(Files.readString(staged), recovered);
+      assertNotEquals(oldId, recovered);
+      assertStaleTableId(restarted, main, oldId);
+      restarted.fastForwardBranch(main, "dev");
+      assertFalse(Files.exists(staged));
+      assertEquals(Files.readString(identity), restarted.getTable(main).id());
+      assertStaleTableId(restarted, main, recovered);
+      assertEquals("dev", restarted.loadLatestSnapshot(main).orElseThrow().commitUser());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {".rest-uuid", ".rest-uuid.next"})
+  void testEmptyIdentityIsReplacedWithoutRevivingInitialUuid(String file) throws Exception {
+    Identifier main = Identifier.create("db", "t");
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("test", options())) {
+      wrapper.createDatabase("db", Map.of());
+      wrapper.createTable(main, schema());
+      String original = wrapper.getTable(main).id();
+      Path identity = directory.resolve("db.db/t/.rest-uuid");
+      Files.createFile(identity.resolveSibling(file));
+      assertStaleTableId(wrapper, main, original);
+      assertStaleTableId(wrapper, main, "");
+      String recovered = wrapper.getTable(main).id();
+      assertFalse(recovered.isBlank());
+      assertNotEquals(original, recovered);
+      assertEquals(recovered, Files.readString(identity));
+      assertFalse(Files.exists(identity.resolveSibling(".rest-uuid.next")));
+      assertStaleTableId(wrapper, main, original);
+      assertTrue(wrapper.commitTable(main, recovered, null, snapshot("fresh")));
+    }
+  }
+
   @Test
   void testCommitRejectsMissingSchemaButAllowsAnExistingOlderSchema() throws Exception {
     Identifier table = Identifier.create("db", "t");
@@ -465,7 +650,7 @@ public class TestPaimonCatalogWrapper {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"drop", "rename", "forward-source", "forward-target", "create"})
+  @ValueSource(strings = {"drop", "rename", "forward-source", "forward-target", "create", "alter"})
   void testBranchMutationWaitsForValidatedCommit(String operation) throws Exception {
     Identifier main = Identifier.create("db", "t");
     Identifier branch = new Identifier("db", "t", "b1");
@@ -477,6 +662,16 @@ public class TestPaimonCatalogWrapper {
       String id = writer.getTable(branch).id();
       String mainId = writer.getTable(main).id();
       switch (operation) {
+        case "alter":
+          checkMutationWaitsForCommit(
+              writer,
+              branch,
+              id,
+              () ->
+                  ddl.alterTable(
+                      branch, List.of(SchemaChange.addColumn("amount", DataTypes.INT()))));
+          assertEquals(1L, writer.getFileTable(branch).schema().id());
+          break;
         case "drop":
           checkMutationWaitsForCommit(writer, branch, id, () -> ddl.dropBranch(main, "b1"));
           assertFalse(ddl.listBranches(main).contains("b1"));
@@ -792,15 +987,163 @@ public class TestPaimonCatalogWrapper {
     }
   }
 
+  @Test
+  void testRegisterTableValidatesLocationAgainstWarehouse() {
+    Catalog catalog = mock(Catalog.class);
+    Options options = Options.fromMap(Map.of("warehouse", "s3://bucket/warehouse"));
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("c", options, catalog)) {
+      Identifier table = Identifier.create("db", "t");
+      for (String invalid :
+          List.of(
+              "",
+              "file:///tmp/t",
+              "s3://bucket/warehouse",
+              "s3://bucket/warehouse/",
+              "s3://other-bucket/warehouse/db/t",
+              "s3://bucket/warehouse_other/db/t",
+              "s3://bucket/warehouse/../escape",
+              "s3://bucket/warehouse/db/t?x=1")) {
+        PaimonCatalogException error =
+            assertThrows(PaimonCatalogException.class, () -> wrapper.registerTable(table, invalid));
+        assertEquals(PaimonCatalogException.Reason.INVALID, error.reason());
+      }
+      verify(catalog, never()).registerTable(any(), any());
+      String valid = "s3://bucket/warehouse/db/t";
+      wrapper.registerTable(table, valid);
+      verify(catalog).registerTable(table, valid);
+    } catch (Exception e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  @Test
+  void testCreateDatabaseAcceptsNullOptions() throws Exception {
+    Catalog catalog = mock(Catalog.class);
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("c", new Options(), catalog)) {
+      wrapper.createDatabase("db", null);
+      verify(catalog).createDatabase("db", false, Collections.emptyMap());
+    }
+  }
+
+  @Test
+  void testBranchAndTagErrorResourcesAreDisambiguated() throws Exception {
+    Catalog catalog = mock(Catalog.class);
+    FileStoreTable table = mock(FileStoreTable.class);
+    BranchManager branches = mock(BranchManager.class);
+    when(catalog.getTable(Identifier.create("db", "t"))).thenReturn(table);
+    when(table.branchManager()).thenReturn(branches);
+    doThrow(new IllegalArgumentException("Branch name 'target' already exists."))
+        .when(branches)
+        .renameBranch("source", "target");
+    doThrow(new IllegalArgumentException("Tag missing_tag doesn't exist."))
+        .when(branches)
+        .createBranch("feature", "missing_tag");
+    doThrow(
+            new IllegalArgumentException(
+                "Cannot create tag because given snapshot #9 doesn't exist."))
+        .when(table)
+        .createTag("tag9", 9L);
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("c", new Options(), catalog)) {
+      PaimonCatalogException renameConflict =
+          assertThrows(
+              PaimonCatalogException.class,
+              () -> wrapper.renameBranch(Identifier.create("db", "t"), "source", "target"));
+      assertEquals(PaimonCatalogException.Reason.ALREADY_EXISTS, renameConflict.reason());
+      assertEquals(PaimonCatalogException.Resource.BRANCH, renameConflict.resource());
+      assertEquals("target", renameConflict.resourceName());
+
+      PaimonCatalogException missingFromTag =
+          assertThrows(
+              PaimonCatalogException.class,
+              () -> wrapper.createBranch(Identifier.create("db", "t"), "feature", "missing_tag"));
+      assertEquals(PaimonCatalogException.Reason.NOT_FOUND, missingFromTag.reason());
+      assertEquals(PaimonCatalogException.Resource.TAG, missingFromTag.resource());
+      assertEquals("missing_tag", missingFromTag.resourceName());
+
+      PaimonCatalogException missingSnapshot =
+          assertThrows(
+              PaimonCatalogException.class,
+              () -> wrapper.createTag(Identifier.create("db", "t"), "tag9", 9L, null));
+      assertEquals(PaimonCatalogException.Reason.NOT_FOUND, missingSnapshot.reason());
+      assertEquals(PaimonCatalogException.Resource.SNAPSHOT, missingSnapshot.resource());
+      assertEquals("9", missingSnapshot.resourceName());
+    }
+  }
+
+  @Test
+  void testReservedTablePropertyThrowsInvalidCatalogException() {
+    Catalog catalog = mock(Catalog.class);
+    Options options = new Options();
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("c", options, catalog)) {
+      Schema schema =
+          new Schema(
+              List.of(new DataField(0, "id", DataTypes.INT())),
+              List.of(),
+              List.of(),
+              Map.of(PaimonCatalogWrapper.TABLE_UUID_OPTION, "spoofed"),
+              null);
+      PaimonCatalogException error =
+          assertThrows(
+              PaimonCatalogException.class,
+              () -> wrapper.createTable(Identifier.create("db", "t"), schema));
+      assertEquals(PaimonCatalogException.Reason.INVALID, error.reason());
+    } catch (Exception e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  @Test
+  void testCommitTableSucceedsWhenLatestHintFails(@TempDir Path warehouse) throws Exception {
+    FileStoreTable table = mock(FileStoreTable.class);
+    Catalog catalog = mock(Catalog.class);
+    SnapshotManager snapshots = mock(SnapshotManager.class);
+    SchemaManager schemas = mock(SchemaManager.class);
+    FileIO fileIO = mock(FileIO.class);
+    org.apache.paimon.fs.Path snapshotPath = new org.apache.paimon.fs.Path("snapshot-1");
+    when(catalog.getTable(Identifier.create("db", "t"))).thenReturn(table);
+    when(table.options()).thenReturn(Map.of(PaimonCatalogWrapper.TABLE_UUID_OPTION, "id-1"));
+    when(table.location()).thenReturn(new org.apache.paimon.fs.Path(warehouse.toUri()));
+    when(table.snapshotManager()).thenReturn(snapshots);
+    when(table.schemaManager()).thenReturn(schemas);
+    when(table.fileIO()).thenReturn(fileIO);
+    when(table.catalogEnvironment()).thenReturn(CatalogEnvironment.empty());
+    when(snapshots.latestSnapshot()).thenReturn(null);
+    when(snapshots.snapshotPath(1L)).thenReturn(snapshotPath);
+    when(schemas.schemaExists(0L)).thenReturn(true);
+    when(fileIO.exists(snapshotPath)).thenReturn(false);
+    when(fileIO.tryToWriteAtomic(eq(snapshotPath), any())).thenReturn(true);
+    doThrow(new IOException("hint write failed")).when(snapshots).commitLatestHint(1L);
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("c", new Options(), catalog)) {
+      assertTrue(wrapper.commitTable(Identifier.create("db", "t"), "id-1", null, snapshot("w")));
+    }
+  }
+
+  @Test
+  void testLoadSnapshotFallsBackToNumericTagName() throws Exception {
+    try (PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper("c", options())) {
+      wrapper.createDatabase("db", Map.of());
+      Identifier table = Identifier.create("db", "numeric_tag");
+      wrapper.createTable(table, schema());
+      String id = wrapper.getTable(table).id();
+      assertTrue(wrapper.commitTable(table, id, null, snapshot("writer")));
+      wrapper.createTag(table, "20261218", 1L, null);
+      assertEquals(1L, wrapper.loadSnapshot(table, "20261218").id());
+    }
+  }
+
   private static Schema schema() {
     return new Schema(
         List.of(new DataField(0, "id", DataTypes.INT())), List.of(), List.of(), Map.of(), null);
   }
 
   private static Snapshot snapshot(String writer) {
+    return snapshot(writer, 1L, 0L);
+  }
+
+  private static Snapshot snapshot(String writer, long id, long schemaId) {
     return new Snapshot(
-        1L,
-        0L,
+        id,
+        schemaId,
         "base",
         0L,
         "delta",

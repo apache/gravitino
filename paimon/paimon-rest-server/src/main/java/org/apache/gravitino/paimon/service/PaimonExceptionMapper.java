@@ -24,6 +24,7 @@ import javax.ws.rs.core.Response;
 import javax.ws.rs.ext.ExceptionMapper;
 import javax.ws.rs.ext.Provider;
 import org.apache.gravitino.exceptions.NotInUseException;
+import org.apache.gravitino.exceptions.UnauthorizedException;
 import org.apache.gravitino.paimon.common.PaimonCatalogException;
 import org.apache.paimon.rest.RESTApi;
 import org.apache.paimon.rest.exceptions.AlreadyExistsException;
@@ -75,9 +76,11 @@ public class PaimonExceptionMapper implements ExceptionMapper<Exception> {
       return new ErrorResponse(e.resourceType(), e.resourceName(), e.getMessage(), 409);
     } else if (exception instanceof NotInUseException) {
       return error(exception, 409);
-    } else if (exception instanceof NotAuthorizedException) {
+    } else if (exception instanceof NotAuthorizedException
+        || exception instanceof UnauthorizedException) {
       return error(exception, 401);
-    } else if (exception instanceof ForbiddenException) {
+    } else if (exception instanceof ForbiddenException
+        || exception instanceof org.apache.gravitino.exceptions.ForbiddenException) {
       return error(exception, 403);
     } else if (exception instanceof NotImplementedException
         || exception instanceof UnsupportedOperationException) {

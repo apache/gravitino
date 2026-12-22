@@ -21,6 +21,8 @@ package org.apache.gravitino.paimon.service;
 import java.util.List;
 import javax.ws.rs.NotFoundException;
 import javax.ws.rs.core.Response;
+import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.UnauthorizedException;
 import org.apache.paimon.rest.RESTApi;
 import org.apache.paimon.rest.exceptions.BadRequestException;
 import org.apache.paimon.rest.exceptions.NotImplementedException;
@@ -75,5 +77,16 @@ public class TestPaimonExceptionMapper {
   void testMalformedJsonWithPercentReturnsBadRequest() {
     Assertions.assertThrows(
         BadRequestException.class, () -> PaimonRESTUtils.fromJson("{\"%s\":", ErrorResponse.class));
+  }
+
+  @Test
+  void testGravitinoAuthExceptionsMapToExpectedStatuses() throws Exception {
+    try (Response unauthorized =
+            new PaimonExceptionMapper().toResponse(new UnauthorizedException("unauth"));
+        Response forbidden =
+            new PaimonExceptionMapper().toResponse(new ForbiddenException("denied"))) {
+      Assertions.assertEquals(401, unauthorized.getStatus());
+      Assertions.assertEquals(403, forbidden.getStatus());
+    }
   }
 }

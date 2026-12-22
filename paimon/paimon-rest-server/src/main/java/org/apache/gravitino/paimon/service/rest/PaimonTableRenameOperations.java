@@ -52,6 +52,7 @@ import org.apache.paimon.rest.exceptions.BadRequestException;
 import org.apache.paimon.rest.exceptions.NotImplementedException;
 import org.apache.paimon.rest.requests.RenameTableRequest;
 import org.apache.paimon.rest.responses.ListTablesGloballyResponse;
+import org.apache.paimon.utils.BranchManager;
 
 /** Catalog-wide table endpoints of the Paimon REST protocol: global table listing and rename. */
 @Path("/v1/{prefix:([^/]*/)?}tables")
@@ -85,22 +86,37 @@ public class PaimonTableRenameOperations {
   public Response renameTable(
       @Encoded @PathParam("prefix") @DefaultValue("") String rawPrefix, String body) {
     RenameTableRequest request = PaimonRESTUtils.fromJson(body, RenameTableRequest.class);
-    if (request.getSource() == null || request.getDestination() == null) {
-      throw new BadRequestException("Source and destination table identifiers must not be null.");
+    Identifier source = request.getSource();
+    Identifier destination = request.getDestination();
+    if (!hasDatabaseAndTableName(source) || !hasDatabaseAndTableName(destination)) {
+      throw new BadRequestException(
+          "Source and destination table identifiers must specify database and table names.");
+    }
+    if (!BranchManager.isMainBranch(source.getBranchNameOrDefault())
+        || !BranchManager.isMainBranch(destination.getBranchNameOrDefault())) {
+      throw new BadRequestException(
+          "Renaming branch-qualified table identifiers is not supported.");
     }
     catalogs.requireTable(
         catalogName(rawPrefix),
-        request.getSource(),
+        source,
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    if (!Objects.equals(
-        request.getSource().getDatabaseName(), request.getDestination().getDatabaseName())) {
+    if (!Objects.equals(source.getDatabaseName(), destination.getDatabaseName())) {
       catalogs.requireSchema(
           catalogName(rawPrefix),
-          request.getDestination().getDatabaseName(),
+          destination.getDatabaseName(),
           AuthorizationExpressionConstants.CREATE_TABLE_AUTHORIZATION_EXPRESSION);
     }
-    catalogs.renameTable(catalogName(rawPrefix), request.getSource(), request.getDestination());
+    catalogs.renameTable(catalogName(rawPrefix), source, destination);
     return Response.ok().build();
+  }
+
+  private static boolean hasDatabaseAndTableName(Identifier identifier) {
+    return identifier != null
+        && identifier.getDatabaseName() != null
+        && !identifier.getDatabaseName().trim().isEmpty()
+        && identifier.getObjectName() != null
+        && !identifier.getObjectName().trim().isEmpty();
   }
 
   /**

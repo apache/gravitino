@@ -22,6 +22,8 @@ import com.google.common.util.concurrent.Striped;
 import java.io.Closeable;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -44,6 +46,7 @@ import org.apache.gravitino.paimon.common.PaimonCatalogException.Resource;
 import org.apache.paimon.CoreOptions;
 import org.apache.paimon.Snapshot;
 import org.apache.paimon.catalog.AbstractCatalog;
+import org.apache.paimon.catalog.CachingCatalog;
 import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.catalog.CatalogContext;
 import org.apache.paimon.catalog.CatalogFactory;
@@ -57,7 +60,11 @@ import org.apache.paimon.catalog.PropertyChange;
 import org.apache.paimon.fs.FileIO;
 import org.apache.paimon.fs.FileStatus;
 import org.apache.paimon.fs.Path;
+import org.apache.paimon.manifest.FileEntry;
+import org.apache.paimon.manifest.FileKind;
 import org.apache.paimon.manifest.ManifestEntry;
+import org.apache.paimon.manifest.ManifestFile;
+import org.apache.paimon.manifest.ManifestFileMeta;
 import org.apache.paimon.operation.Lock;
 import org.apache.paimon.options.CatalogOptions;
 import org.apache.paimon.options.Options;
@@ -82,12 +89,13 @@ import org.slf4j.LoggerFactory;
  * Wraps a Paimon {@link Catalog} (filesystem, JDBC or Hive backend) and adapts it to the Paimon
  * REST catalog protocol.
  *
- * <p>Table metadata (schema, options, uuid) is persisted by the wrapped catalog; the uuid is kept
- * as a table option ({@link #TABLE_UUID_OPTION}) so it stays stable across server restarts. Data
- * file IO and snapshot files live on the table location under the warehouse. Snapshot writes run
- * under the backend's table lock and return {@code false} when the snapshot already exists so the
- * client can regenerate and retry. Tables created outside REST persist their identity in a file
- * under the table location, so deleting and recreating the table also replaces its identity.
+ * <p>The wrapped catalog persists table metadata. The initial main UUID of a REST-created table is
+ * stored in {@link #TABLE_UUID_OPTION}. A fast-forward replaces the target writer identity in a
+ * file under the target branch directory before replacing its schema history. Data file IO and
+ * snapshot files live on the table location under the warehouse. Snapshot writes run under the
+ * backend's table lock and return {@code false} when the snapshot already exists so the client can
+ * regenerate and retry. Tables created outside REST persist their identity in a file under the
+ * table location, so deleting and recreating the table also replaces its identity.
  */
 public class PaimonCatalogWrapper implements Closeable {
 
@@ -108,6 +116,7 @@ public class PaimonCatalogWrapper implements Closeable {
 
   private static final String PATH_OPTION = "path";
   private static final String TABLE_UUID_FILE = ".rest-uuid";
+  private static final String WRITER_SUFFIX_OPTION = "rest.writer-suffix";
 
   private static final String EARLIEST_SNAPSHOT = "EARLIEST";
   private static final String LATEST_SNAPSHOT = "LATEST";
@@ -175,9 +184,9 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param name the database name
    * @param options the database options
    */
-  public void createDatabase(String name, Map<String, String> options) {
+  public void createDatabase(String name, @Nullable Map<String, String> options) {
     try {
-      catalog.createDatabase(name, false, options);
+      catalog.createDatabase(name, false, options == null ? Collections.emptyMap() : options);
     } catch (Catalog.DatabaseAlreadyExistException e) {
       throw PaimonCatalogException.alreadyExists(
           Resource.DATABASE, name, "Database %s already exists.", name);
@@ -192,7 +201,11 @@ public class PaimonCatalogWrapper implements Closeable {
    */
   public Database getDatabase(String name) {
     try {
-      return catalog.getDatabase(name);
+      // Other principals and the Gravitino connector have their own catalog instances.
+      // Bypass only the database cache, which has no explicit invalidation API.
+      Catalog backend =
+          catalog instanceof CachingCatalog ? ((CachingCatalog) catalog).wrapped() : catalog;
+      return backend.getDatabase(name);
     } catch (Catalog.DatabaseNotExistException e) {
       throw databaseNotExist(name);
     }
@@ -234,7 +247,7 @@ public class PaimonCatalogWrapper implements Closeable {
   public AlterDatabaseResult alterDatabase(
       String name, @Nullable List<String> removals, @Nullable Map<String, String> updates) {
     try {
-      Database database = catalog.getDatabase(name);
+      Database database = getDatabase(name);
       Map<String, String> current = database.options();
       List<String> removed =
           removals == null
@@ -348,6 +361,7 @@ public class PaimonCatalogWrapper implements Closeable {
     Map<String, String> options = new HashMap<>(schema.options());
     // A branch-qualified load sets the reader's branch. A new table always starts on main.
     options.remove(CoreOptions.BRANCH.key());
+    restoreDataFilePrefix(options);
     options.keySet().forEach(PaimonCatalogWrapper::validateMutableProperty);
     options.put(TABLE_UUID_OPTION, UUID.randomUUID().toString());
     Schema withUuid =
@@ -379,10 +393,7 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return the table and its identity
    */
   public LoadedTable getTable(Identifier identifier) {
-    java.util.concurrent.locks.Lock lifecycle =
-        TABLE_LIFECYCLE.get(baseTable(identifier)).readLock();
-    lifecycle.lock();
-    try {
+    try (TableRead ignored = new TableRead(identifier)) {
       FileStoreTable table = getFileTable(identifier);
       String uuid = loadTableUuid(identifier, table);
       if (uuid != null) {
@@ -397,8 +408,14 @@ public class PaimonCatalogWrapper implements Closeable {
             String existing = loadTableUuid(identifier, current);
             if (existing == null) {
               Path uuidPath = identityPath(identifier, current);
-              current.fileIO().tryToWriteAtomic(uuidPath, UUID.randomUUID().toString());
-              existing = current.fileIO().readFileUtf8(uuidPath);
+              FileIO io = current.fileIO();
+              if (io.exists(uuidPath) || io.exists(stagedIdentity(uuidPath))) {
+                // Repair an empty identity under the snapshot lock. Never revive rest.uuid.
+                rotateTableUuid(io, uuidPath);
+              } else {
+                io.tryToWriteAtomic(uuidPath, UUID.randomUUID().toString());
+              }
+              existing = io.readFileUtf8(uuidPath);
             }
             return new LoadedTable(current, existing);
           });
@@ -406,10 +423,10 @@ public class PaimonCatalogWrapper implements Closeable {
       throw e;
     } catch (Exception e) {
       throw PaimonCatalogException.failure(
+          e,
           "Failed to initialize identity of table %s: %s",
-          identifier.getFullName(), e.getMessage());
-    } finally {
-      lifecycle.unlock();
+          identifier.getFullName(),
+          errorMessage(e));
     }
   }
 
@@ -501,7 +518,10 @@ public class PaimonCatalogWrapper implements Closeable {
    * @return true when the snapshot was committed
    */
   public boolean commitTable(
-      Identifier identifier, String tableId, @Nullable String baseSnapshotUuid, Snapshot snapshot) {
+      Identifier identifier,
+      @Nullable String tableId,
+      @Nullable String baseSnapshotUuid,
+      Snapshot snapshot) {
     FileStoreTable table = getFileTable(identifier);
     try {
       return withTableLock(
@@ -512,7 +532,21 @@ public class PaimonCatalogWrapper implements Closeable {
             // catalog since the request arrived. Never commit using cached metadata or identity.
             FileStoreTable current = getFileTable(identifier);
             if (tableId == null || !tableId.equals(loadTableUuid(identifier, current))) {
-              throw tableNotExist(identifier);
+              // Paimon 2.1 switchToBranch copies the source UUID. Accepting a main UUID here
+              // would also authorize a pending write from a dropped and recreated branch.
+              if (tableId != null
+                  && !isMain(identifier)
+                  && tableId.equals(loadTableUuid(baseTable(identifier), current))) {
+                throw PaimonCatalogException.invalid(
+                    "Reload %s by its branch-qualified identifier before writing. "
+                        + "switchToBranch retains the main table ID.",
+                    identifier.getFullName());
+              }
+              throw PaimonCatalogException.notFound(
+                  Resource.TABLE,
+                  identifier.getObjectName(),
+                  "The writer identity for %s is missing or stale. Reload the target before writing.",
+                  identifier.getFullName());
             }
             SnapshotManager manager = current.snapshotManager();
             Snapshot latest = manager.latestSnapshot();
@@ -523,6 +557,7 @@ public class PaimonCatalogWrapper implements Closeable {
                     && (latest == null || !baseSnapshotUuid.equals(latest.uuid())))) {
               return false;
             }
+            validateDataFiles(current, tableId, latest, snapshot);
             Path snapshotPath = manager.snapshotPath(snapshot.id());
             FileIO fileIO = current.fileIO();
             // Object-store rename is not necessarily atomic. The existence check and snapshot
@@ -531,15 +566,27 @@ public class PaimonCatalogWrapper implements Closeable {
                 || !fileIO.tryToWriteAtomic(snapshotPath, snapshot.toJson())) {
               return false;
             }
-            manager.commitLatestHint(snapshot.id());
+            try {
+              manager.commitLatestHint(snapshot.id());
+            } catch (IOException e) {
+              // The snapshot file is already durable and visible; the LATEST hint is advisory.
+              LOG.warn(
+                  "Snapshot {} committed to table {}, but failed to update LATEST hint",
+                  snapshot.id(),
+                  identifier.getFullName(),
+                  e);
+            }
             return true;
           });
     } catch (PaimonCatalogException e) {
       throw e;
     } catch (Exception e) {
       throw PaimonCatalogException.failure(
+          e,
           "Failed to commit snapshot %s to table %s: %s",
-          snapshot.id(), identifier.getFullName(), e.getMessage() == null ? "" : e.getMessage());
+          snapshot.id(),
+          identifier.getFullName(),
+          errorMessage(e));
     }
   }
 
@@ -595,20 +642,19 @@ public class PaimonCatalogWrapper implements Closeable {
       FileStoreTable table = getFileTable(identifier);
       SnapshotManager snapshotManager = table.snapshotManager();
       Snapshot snapshot;
-      try {
-        if (EARLIEST_SNAPSHOT.equalsIgnoreCase(version)) {
-          snapshot = snapshotManager.earliestSnapshot();
-        } else if (LATEST_SNAPSHOT.equalsIgnoreCase(version)) {
-          snapshot = snapshotManager.latestSnapshot();
-        } else {
-          try {
-            snapshot = snapshotManager.tryGetSnapshot(Long.parseLong(version));
-          } catch (NumberFormatException e) {
-            snapshot = table.tagManager().get(version).map(Tag::trimToSnapshot).orElse(null);
-          }
+      if (EARLIEST_SNAPSHOT.equalsIgnoreCase(version)) {
+        snapshot = snapshotManager.earliestSnapshot();
+      } else if (LATEST_SNAPSHOT.equalsIgnoreCase(version)) {
+        snapshot = snapshotManager.latestSnapshot();
+      } else {
+        try {
+          snapshot = snapshotManager.tryGetSnapshot(Long.parseLong(version));
+        } catch (NumberFormatException | FileNotFoundException e) {
+          snapshot = null;
         }
-      } catch (FileNotFoundException e) {
-        throw snapshotNotExist(identifier, version);
+        if (snapshot == null) {
+          snapshot = table.tagManager().get(version).map(Tag::trimToSnapshot).orElse(null);
+        }
       }
       if (snapshot == null) {
         throw snapshotNotExist(identifier, version);
@@ -633,8 +679,10 @@ public class PaimonCatalogWrapper implements Closeable {
         return snapshots;
       } catch (IOException e) {
         throw PaimonCatalogException.failure(
+            e,
             "Failed to list snapshots of table %s: %s",
-            identifier.getFullName(), e.getMessage() == null ? "" : e.getMessage());
+            identifier.getFullName(),
+            errorMessage(e));
       }
     }
   }
@@ -668,6 +716,9 @@ public class PaimonCatalogWrapper implements Closeable {
     } catch (PaimonCatalogException e) {
       throw e;
     } catch (Exception e) {
+      if (fromTag != null && isNotExistMessage(e) && messageContains(e, "tag")) {
+        throw mapBranchTagException(e, Resource.TAG, fromTag);
+      }
       throw mapBranchTagException(e, Resource.BRANCH, branch);
     }
   }
@@ -706,6 +757,9 @@ public class PaimonCatalogWrapper implements Closeable {
     } catch (PaimonCatalogException e) {
       throw e;
     } catch (Exception e) {
+      if (isAlreadyExistsMessage(e)) {
+        throw mapBranchTagException(e, Resource.BRANCH, toBranch);
+      }
       throw mapBranchTagException(e, Resource.BRANCH, branch);
     }
   }
@@ -730,6 +784,8 @@ public class PaimonCatalogWrapper implements Closeable {
         throw PaimonCatalogException.invalid("Branch %s has no snapshot to fast-forward.", branch);
       }
       validateFastForwardSchemas(target.schemaManager(), branch);
+      // Fence pending writers before touching history, even if the native copy fails midway.
+      rotateTableUuid(target.fileIO(), identityPath(identifier, target));
       new PaimonFastForward(target.fileIO(), target.location())
           .run(
               identifier.getBranchNameOrDefault(),
@@ -841,6 +897,10 @@ public class PaimonCatalogWrapper implements Closeable {
       } catch (PaimonCatalogException e) {
         throw e;
       } catch (Exception e) {
+        if (isNotExistMessage(e) && messageContains(e, "snapshot")) {
+          String missingSnapshot = snapshotId == null ? "latest" : String.valueOf(snapshotId);
+          throw mapBranchTagException(e, Resource.SNAPSHOT, missingSnapshot);
+        }
         throw mapBranchTagException(e, Resource.TAG, tagName);
       }
     }
@@ -921,11 +981,8 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param path the table location path
    */
   public void registerTable(Identifier identifier, String path) {
-    try {
-      catalog.getDatabase(identifier.getDatabaseName());
-    } catch (Catalog.DatabaseNotExistException e) {
-      throw databaseNotExist(identifier.getDatabaseName());
-    }
+    validateTableLocation(path);
+    getDatabase(identifier.getDatabaseName());
     try (TableMutation ignored = new TableMutation(identifier)) {
       recoverFastForward(identifier);
       catalog.registerTable(identifier, path);
@@ -991,9 +1048,100 @@ public class PaimonCatalogWrapper implements Closeable {
       throw PaimonCatalogException.invalid(
           "Select a branch with the table identifier, not a table property.");
     }
-    if (TABLE_UUID_OPTION.equals(key)) {
-      throw new IllegalArgumentException("Table identity property is reserved: " + key);
+    if (TABLE_UUID_OPTION.equals(key) || WRITER_SUFFIX_OPTION.equals(key)) {
+      throw PaimonCatalogException.invalid("Table identity property is reserved: %s", key);
     }
+  }
+
+  private void validateTableLocation(String path) {
+    if (path == null || path.trim().isEmpty()) {
+      throw PaimonCatalogException.invalid("Table location path must not be blank.");
+    }
+    String warehouse = catalogOptions.get(CatalogOptions.WAREHOUSE);
+    if (warehouse == null || warehouse.trim().isEmpty()) {
+      throw PaimonCatalogException.unsupported(
+          "External table registration requires a configured catalog warehouse.");
+    }
+    URI locationUri = parseLocationUri(path, "table location");
+    URI warehouseUri = parseLocationUri(warehouse, "catalog warehouse");
+    if (locationUri.getQuery() != null || locationUri.getFragment() != null) {
+      throw PaimonCatalogException.invalid(
+          "Table location must not contain query parameters or fragments: %s", path);
+    }
+    String locationScheme = normalizeScheme(locationUri);
+    String warehouseScheme = normalizeScheme(warehouseUri);
+    if (!warehouseScheme.equals(locationScheme)) {
+      throw PaimonCatalogException.invalid(
+          "Table location scheme must match the catalog warehouse.");
+    }
+    String locationAuthority = normalizeAuthority(locationUri, locationScheme);
+    String warehouseAuthority = normalizeAuthority(warehouseUri, warehouseScheme);
+    if (!warehouseAuthority.equals(locationAuthority)) {
+      throw PaimonCatalogException.invalid(
+          "Table location authority must match the catalog warehouse.");
+    }
+    String rawPath = locationUri.getPath();
+    String warehousePath = warehouseUri.getPath();
+    if (rawPath == null || warehousePath == null || hasParentTraversal(rawPath)) {
+      throw PaimonCatalogException.invalid("Invalid table location path: %s", path);
+    }
+    String normalizedLocation = locationUri.normalize().getPath();
+    String normalizedWarehouse = warehouseUri.normalize().getPath();
+    String warehousePrefix =
+        normalizedWarehouse.endsWith("/") ? normalizedWarehouse : normalizedWarehouse + "/";
+    if (normalizedLocation.equals(warehousePrefix)
+        || !normalizedLocation.startsWith(warehousePrefix)) {
+      throw PaimonCatalogException.invalid(
+          "Table location must be within the catalog warehouse directory.");
+    }
+  }
+
+  private static URI parseLocationUri(String raw, String label) {
+    try {
+      return new URI(raw);
+    } catch (URISyntaxException e) {
+      throw PaimonCatalogException.invalid("Invalid %s URI: %s", label, raw);
+    }
+  }
+
+  private static String normalizeScheme(URI uri) {
+    return uri.getScheme() == null ? "file" : uri.getScheme().toLowerCase(Locale.ROOT);
+  }
+
+  private static String normalizeAuthority(URI uri, String scheme) {
+    String authority = uri.getAuthority();
+    if (authority == null) {
+      return "";
+    }
+    return "file".equals(scheme) && authority.isEmpty() ? "" : authority.toLowerCase(Locale.ROOT);
+  }
+
+  private static boolean hasParentTraversal(String path) {
+    for (String segment : path.split("/")) {
+      if ("..".equals(segment)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static String errorMessage(Throwable error) {
+    return error.getMessage() == null ? "" : error.getMessage();
+  }
+
+  private static boolean messageContains(Throwable error, String needle) {
+    return errorMessage(error).toLowerCase(Locale.ROOT).contains(needle);
+  }
+
+  private static boolean isAlreadyExistsMessage(Throwable error) {
+    return messageContains(error, "already exists");
+  }
+
+  private static boolean isNotExistMessage(Throwable error) {
+    String lowered = errorMessage(error).toLowerCase(Locale.ROOT);
+    return lowered.contains("not exist")
+        || lowered.contains("doesn't exist")
+        || lowered.contains("does not exist");
   }
 
   private Catalog backend() {
@@ -1087,6 +1235,104 @@ public class PaimonCatalogWrapper implements Closeable {
     return BranchManager.isMainBranch(identifier.getBranchNameOrDefault());
   }
 
+  private static void restoreDataFilePrefix(Map<String, String> options) {
+    // A copied REST schema includes the writer suffix. Never infer it from a UUID-shaped user
+    // prefix, and keep a replacement prefix supplied by the caller.
+    String suffix = options.remove(WRITER_SUFFIX_OPTION);
+    String key = CoreOptions.DATA_FILE_PREFIX.key();
+    String prefix = options.get(key);
+    if (suffix != null && !suffix.isEmpty() && prefix != null && prefix.endsWith(suffix)) {
+      options.put(key, prefix.substring(0, prefix.length() - suffix.length()));
+    }
+  }
+
+  private static String dataFilePrefix(FileStoreTable table, String id) {
+    String prefix =
+        table
+            .options()
+            .getOrDefault(
+                CoreOptions.DATA_FILE_PREFIX.key(), CoreOptions.DATA_FILE_PREFIX.defaultValue());
+    return prefix + writerSuffix(id);
+  }
+
+  private static String writerSuffix(String id) {
+    return id + "-";
+  }
+
+  private static void validateDataFiles(
+      FileStoreTable table, String id, @Nullable Snapshot latest, Snapshot snapshot) {
+    // A restored committer can submit old files with a freshly loaded table UUID. The file
+    // prefix identifies the table or branch that prepared the files before the checkpoint.
+    if (Long.valueOf(0).equals(snapshot.deltaManifestListSize())
+        && snapshot.deltaRecordCount() == 0
+        && snapshot.totalRecordCount() == 0) {
+      return;
+    }
+    String prefix = dataFilePrefix(table, id);
+    ManifestFile files = table.store().manifestFileFactory().create();
+    boolean compaction = snapshot.commitKind() == Snapshot.CommitKind.COMPACT;
+    Map<String, ManifestEntry> promotions = new HashMap<>();
+    Set<FileEntry.Identifier> removed = new HashSet<>();
+    for (ManifestFileMeta manifest :
+        table.store().manifestListFactory().create().readDeltaManifests(snapshot)) {
+      for (ManifestEntry entry : files.read(manifest.fileName())) {
+        if (entry.fileName().startsWith(prefix)) {
+          continue;
+        }
+        if (entry.kind() == FileKind.DELETE) {
+          if (compaction) {
+            removed.add(entry.identifier());
+          }
+          continue;
+        }
+        if (!compaction || entry.level() <= 0 || promotions.containsKey(entry.fileName())) {
+          throw staleDataFile();
+        }
+        promotions.put(entry.fileName(), entry);
+      }
+    }
+    if (promotions.isEmpty()) {
+      return;
+    }
+    if (latest == null || removed.isEmpty()) {
+      throw staleDataFile();
+    }
+    validatePromotions(table, latest, promotions, removed);
+  }
+
+  // Compaction can promote an existing file to a higher level without rewriting it. Only accept
+  // that exact file if the same commit removes its old level from the current snapshot.
+  private static void validatePromotions(
+      FileStoreTable table,
+      Snapshot latest,
+      Map<String, ManifestEntry> promotions,
+      Set<FileEntry.Identifier> removed) {
+    for (ManifestEntry live :
+        table
+            .store()
+            .newScan()
+            .withSnapshot(latest)
+            .withDataFileNameFilter(promotions::containsKey)
+            .plan()
+            .files()) {
+      ManifestEntry promoted = promotions.get(live.fileName());
+      if (promoted != null
+          && removed.contains(live.identifier())
+          && live.level() < promoted.level()
+          && live.upgrade(promoted.level()).equals(promoted)) {
+        promotions.remove(live.fileName());
+      }
+    }
+    if (!promotions.isEmpty()) {
+      throw staleDataFile();
+    }
+  }
+
+  private static PaimonCatalogException staleDataFile() {
+    return PaimonCatalogException.conflict(
+        "Data file does not belong to the current table or branch. Reload the target and prepare the write again.");
+  }
+
   private static void validateFastForwardSchemas(SchemaManager target, String branch) {
     // A restored Flink committer can reload the new UUID and submit files written with any
     // earlier schema ID. Removing a version would also allow that ID to be reused later.
@@ -1116,28 +1362,51 @@ public class PaimonCatalogWrapper implements Closeable {
         TABLE_UUID_FILE);
   }
 
+  private static Path stagedIdentity(Path path) {
+    return new Path(path.getParent(), TABLE_UUID_FILE + ".next");
+  }
+
+  private static void rotateTableUuid(FileIO io, Path path) throws IOException {
+    Path staged = stagedIdentity(path);
+    if (io.exists(staged)) {
+      // A previous attempt may already have exposed this UUID to a writer. Finish that
+      // publication before generating a distinct identity for this fast-forward.
+      publishTableUuid(io, path, staged);
+    }
+    if (!io.tryToWriteAtomic(staged, UUID.randomUUID().toString())) {
+      throw new IOException("Could not stage a new table identity at " + staged);
+    }
+    publishTableUuid(io, path, staged);
+  }
+
+  private static void publishTableUuid(FileIO io, Path path, Path staged) throws IOException {
+    // FileIO.rename need not replace an existing destination. The staged file remains
+    // authoritative across an interruption between deleting the old file and renaming.
+    if ((io.exists(path) && !io.delete(path, false)) || !io.rename(staged, path)) {
+      throw new IOException("Could not publish the new table identity at " + path);
+    }
+  }
+
   @Nullable
   private String loadTableUuid(Identifier identifier, FileStoreTable table) throws IOException {
-    // Branch schemas inherit the main table's options, including rest.uuid.
-    String uuid = isMain(identifier) ? table.options().get(TABLE_UUID_OPTION) : null;
-    if (uuid == null) {
-      Path uuidPath = identityPath(identifier, table);
-      if (table.fileIO().exists(uuidPath)) {
-        uuid = table.fileIO().readFileUtf8(uuidPath);
-      }
+    // A fast-forward replaces the target's writer identity without changing schema options.
+    // The file takes precedence over the initial rest.uuid copied from main into branch schemas.
+    Path path = identityPath(identifier, table);
+    FileIO io = table.fileIO();
+    Path staged = stagedIdentity(path);
+    if (io.exists(staged)) {
+      path = staged;
+    } else if (!io.exists(path)) {
+      return isMain(identifier) ? table.options().get(TABLE_UUID_OPTION) : null;
     }
-    return uuid;
+    String uuid = io.readFileUtf8(path);
+    return uuid.isBlank() ? null : uuid;
   }
 
   private <T> T withTableLock(Identifier identifier, FileStoreTable table, Callable<T> action)
       throws Exception {
-    java.util.concurrent.locks.Lock lifecycle =
-        TABLE_LIFECYCLE.get(baseTable(identifier)).readLock();
-    lifecycle.lock();
-    try {
+    try (TableRead ignored = new TableRead(identifier)) {
       return withSnapshotLock(identifier, table, action);
-    } finally {
-      lifecycle.unlock();
     }
   }
 
@@ -1232,7 +1501,7 @@ public class PaimonCatalogWrapper implements Closeable {
       throw e;
     } catch (Exception e) {
       throw PaimonCatalogException.failure(
-          "Failed to roll back table %s: %s", identifier.getFullName(), e.getMessage());
+          e, "Failed to roll back table %s: %s", identifier.getFullName(), errorMessage(e));
     }
   }
 
@@ -1333,15 +1602,12 @@ public class PaimonCatalogWrapper implements Closeable {
    */
   private RuntimeException mapBranchTagException(
       Exception e, Resource resourceType, @Nullable String resourceName) {
-    String message = e.getMessage() == null ? "" : e.getMessage();
-    String lowered = message.toLowerCase(Locale.ROOT);
-    if (lowered.contains("already exists")) {
+    String message = errorMessage(e);
+    if (isAlreadyExistsMessage(e)) {
       return PaimonCatalogException.alreadyExists(
           resourceType, resourceName, e, "Resource %s already exists.", resourceName);
     }
-    if (lowered.contains("not exist")
-        || lowered.contains("doesn't exist")
-        || lowered.contains("does not exist")) {
+    if (isNotExistMessage(e)) {
       return PaimonCatalogException.notFound(
           resourceType, resourceName, e, "Resource %s does not exist.", resourceName);
     }
@@ -1371,6 +1637,23 @@ public class PaimonCatalogWrapper implements Closeable {
      */
     public String id() {
       return id;
+    }
+
+    /**
+     * @return the data file prefix for the current table or branch
+     */
+    public String dataFilePrefix() {
+      return PaimonCatalogWrapper.dataFilePrefix(table, id);
+    }
+
+    /**
+     * Adds the current writer prefix and its removable suffix to a REST schema.
+     *
+     * @param options the response's copy of the table options
+     */
+    public void applyWriterOptions(Map<String, String> options) {
+      options.put(CoreOptions.DATA_FILE_PREFIX.key(), dataFilePrefix());
+      options.put(WRITER_SUFFIX_OPTION, writerSuffix(id));
     }
   }
 

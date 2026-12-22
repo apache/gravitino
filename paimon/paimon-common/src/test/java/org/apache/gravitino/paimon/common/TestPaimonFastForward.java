@@ -20,6 +20,7 @@ package org.apache.gravitino.paimon.common;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -77,6 +78,7 @@ class TestPaimonFastForward {
   void testInterruptedCopyRollsBackAndAllowsRetry(String branch) throws Exception {
     Identifier target = new Identifier("db", "events", branch);
     try (PaimonCatalogWrapper reader = setup(target)) {
+      String oldId = reader.getTable(target).id();
       FileIO io = spy(new LocalFileIO());
       doThrow(new IOException("Failed to copy snapshots"))
           .when(io)
@@ -85,6 +87,7 @@ class TestPaimonFastForward {
         assertThrows(PaimonCatalogException.class, () -> ddl.fastForwardBranch(target, "dev"));
       }
       assertFalse(Files.exists(directory.resolve("db.db/events/.rest-forward")));
+      assertNotEquals(oldId, reader.getTable(target).id());
       assertOriginal(reader, target);
       reader.fastForwardBranch(target, "dev");
       assertEquals("new", reader.loadLatestSnapshot(target).orElseThrow().commitUser());

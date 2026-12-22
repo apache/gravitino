@@ -206,6 +206,16 @@ public class TestPaimonRuntimeDependencies {
         List<URL> definitions = Collections.list(loader.getResources(resource));
         Assertions.assertEquals(1, definitions.size(), definitions::toString);
       }
+      Assertions.assertTrue(
+          Collections.list(loader.getResources("org/slf4j/impl/StaticLoggerBinder.class"))
+              .isEmpty(),
+          "Legacy SLF4J 1.7 binding must not be on the runtime classpath");
+      Assertions.assertTrue(
+          Collections.list(loader.getResources("org/junit/Assert.class")).isEmpty(),
+          "JUnit must not be on the runtime classpath");
+      Assertions.assertTrue(
+          Collections.list(loader.getResources("org/hamcrest/Matcher.class")).isEmpty(),
+          "Hamcrest must not be on the runtime classpath");
       Class<?> zstd = loader.loadClass("com.github.luben.zstd.Zstd");
       String source = zstd.getProtectionDomain().getCodeSource().getLocation().getPath();
       Assertions.assertTrue(

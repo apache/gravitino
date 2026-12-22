@@ -57,7 +57,8 @@ dependencies {
   implementation(libs.hadoop3.client.runtime)
 
   runtimeOnly(libs.paimonRest.hive.catalog) {
-    // The metastore client shares the Hadoop 3 client API and the host server's Servlet API.
+    // The metastore client shares the Hadoop 3 client API, Log4j 2/SLF4J 2 and the
+    // host server's Servlet API, and pulls test-only JUnit/Hamcrest artifacts transitively.
     exclude(group = "org.apache.hadoop")
     exclude(group = "org.apache.paimon", module = "paimon-format")
     exclude(group = "org.eclipse.jetty.aggregate")
@@ -65,6 +66,11 @@ dependencies {
     exclude(group = "org.mortbay.jetty")
     exclude(group = "org.apache.tomcat.embed", module = "tomcat-embed-core")
     exclude(group = "javax.servlet")
+    exclude(group = "org.apache.logging.log4j", module = "log4j-slf4j-impl")
+    exclude(group = "org.apache.logging.log4j", module = "log4j-web")
+    exclude(group = "ch.qos.logback")
+    exclude(group = "junit", module = "junit")
+    exclude(group = "org.hamcrest", module = "hamcrest-core")
     // The AWS SDK supplies Netty 4.1 for the integrated service.
     exclude(group = "io.netty", module = "netty-all")
     exclude(group = "io.netty", module = "netty")
@@ -91,7 +97,8 @@ val verifyBundledJtsLicense by tasks.registering {
   inputs.file(commonJar)
   inputs.file(jtsLicense)
   doLast {
-    val licensePath = "META-INF/licenses/org.apache.paimon/paimon-format/2.1.0/LICENSE.jts-edl"
+    val licensePath =
+      "META-INF/licenses/org.apache.paimon/paimon-format/${libs.versions.paimonRest.get()}/LICENSE.jts-edl"
     ZipFile(commonJar.get().asFile).use { jar ->
       checkNotNull(jar.getEntry("org/apache/paimon/shade/org/locationtech/jts/geom/Geometry.class")) { "Missing bundled JTS class" }
       val entry = checkNotNull(jar.getEntry(licensePath)) { "Missing bundled JTS license in paimon-common JAR" }
@@ -100,7 +107,8 @@ val verifyBundledJtsLicense by tasks.registering {
       check(text.contains("Eclipse Distribution License - v 1.0")) { "Missing EDL license text" }
       check(text.contains("Copyright (c) 2003, Open Source Geospatial Foundation.")) { "Missing OSGeo attribution" }
       check(text.contains("Redistributions in binary form must reproduce")) { "Missing license conditions" }
-      val inventory = jar.getInputStream(jar.getEntry("META-INF/LICENSE")).bufferedReader().use { it.readText() }
+      val licenseEntry = checkNotNull(jar.getEntry("META-INF/LICENSE")) { "Missing META-INF/LICENSE in paimon-common JAR" }
+      val inventory = jar.getInputStream(licenseEntry).bufferedReader().use { it.readText() }
       check(inventory.contains(licensePath)) { "JAR license inventory does not reference the JTS license" }
       check(inventory.contains("JTS 1.20.0 (EDL-1.0 selected)")) { "JAR license inventory does not identify JTS" }
     }

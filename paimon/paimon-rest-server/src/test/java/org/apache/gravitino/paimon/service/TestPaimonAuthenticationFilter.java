@@ -45,6 +45,7 @@ import javax.servlet.http.HttpServletResponse;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.auth.AuthConstants;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.server.ServerConfig;
 import org.apache.gravitino.server.authentication.OAuthConfig;
 import org.apache.gravitino.server.authentication.ServerAuthenticator;
@@ -236,6 +237,40 @@ public class TestPaimonAuthenticationFilter {
     filter.doFilter(request, response, chain);
 
     verify(chain).doFilter(request, response);
+
+    for (String nonProbe : new String[] {"/paimon/health/extra", "/paimon/health/../v1/config"}) {
+      HttpServletRequest probe = mock(HttpServletRequest.class);
+      HttpServletResponse rejected = mock(HttpServletResponse.class);
+      when(probe.getRequestURI()).thenReturn(nonProbe);
+      when(rejected.getWriter()).thenReturn(new PrintWriter(new StringWriter(), true));
+      filter.doFilter(probe, rejected, chain);
+      verify(rejected).setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+      verify(chain, never()).doFilter(probe, rejected);
+    }
+  }
+
+  @Test
+  public void testBearerSchemeIsCaseInsensitiveAndForbiddenReturns403() throws Exception {
+    PaimonAuthenticationFilter filter = new PaimonAuthenticationFilter("secret");
+    HttpServletRequest request = mock(HttpServletRequest.class);
+    HttpServletResponse response = mock(HttpServletResponse.class);
+    FilterChain chain = mock(FilterChain.class);
+    when(request.getHeader("Authorization")).thenReturn("bearer secret");
+    filter.doFilter(request, response, chain);
+    verify(chain).doFilter(request, response);
+
+    HttpServletResponse forbidden = mock(HttpServletResponse.class);
+    StringWriter body = new StringWriter();
+    when(forbidden.getWriter()).thenReturn(new PrintWriter(body, true));
+    doAnswer(
+            invocation -> {
+              throw new ForbiddenException("denied");
+            })
+        .when(chain)
+        .doFilter(request, forbidden);
+    filter.doFilter(request, forbidden, chain);
+    verify(forbidden).setStatus(HttpServletResponse.SC_FORBIDDEN);
+    Assertions.assertTrue(body.toString().contains("\"code\":403"));
   }
 
   /** Verifies that token collisions are rejected without exposing the secret in the error. */

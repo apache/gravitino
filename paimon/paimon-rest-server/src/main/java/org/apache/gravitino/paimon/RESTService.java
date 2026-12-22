@@ -77,6 +77,8 @@ public class RESTService implements GravitinoAuxiliaryService {
 
   private JettyServer server;
   private PaimonCatalogWrapperManager catalogWrapperManager;
+  private MetricsSystem metricsSystem;
+  private HttpServerMetricsSource httpServerMetricsSource;
 
   private void initServer(
       PaimonConfig paimonConfig, boolean auxiliary, boolean authorizationEnabled) {
@@ -120,9 +122,9 @@ public class RESTService implements GravitinoAuxiliaryService {
           }
         });
 
-    MetricsSystem metricsSystem = GravitinoEnv.getInstance().metricsSystem();
+    this.metricsSystem = GravitinoEnv.getInstance().metricsSystem();
     if (metricsSystem != null) {
-      HttpServerMetricsSource httpServerMetricsSource =
+      this.httpServerMetricsSource =
           new HttpServerMetricsSource(MetricsSource.PAIMON_REST_SERVER_METRIC_NAME, config, server);
       metricsSystem.register(httpServerMetricsSource);
     } else {
@@ -132,9 +134,9 @@ public class RESTService implements GravitinoAuxiliaryService {
     Servlet servlet = new ServletContainer(config);
     server.addServlet(servlet, PAIMON_SPEC);
     EventBus eventBus = eventBusOrNull();
+    ClientAddressResolver addressResolver = serverConfig.getClientAddressResolver();
+    server.addFilter(new RequestContextFilter(eventBus, addressResolver), PAIMON_SPEC);
     if (eventBus != null) {
-      ClientAddressResolver addressResolver = serverConfig.getClientAddressResolver();
-      server.addFilter(new RequestContextFilter(eventBus, addressResolver), PAIMON_SPEC);
       server.addFilter(
           new HttpAuditFilter(
               eventBus,
@@ -206,6 +208,10 @@ public class RESTService implements GravitinoAuxiliaryService {
         LOG.info("Paimon REST service stopped");
       }
     } finally {
+      if (metricsSystem != null && httpServerMetricsSource != null) {
+        metricsSystem.unregister(httpServerMetricsSource);
+        httpServerMetricsSource = null;
+      }
       if (catalogWrapperManager != null) {
         catalogWrapperManager.close();
       }

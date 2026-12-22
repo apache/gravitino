@@ -70,6 +70,8 @@ public class PaimonConfig extends Config implements OverwriteDefaultConfig {
   /** Prefix of per-principal bearer token entries: {@code token.<principal> = <token>}. */
   public static final String TOKEN_PRINCIPAL_PREFIX = "token.";
 
+  private static final String RESERVED_SHARED_PRINCIPAL = "shared";
+
   /** Configuration entry for additional JAX-RS resource packages. */
   public static final ConfigEntry<List<String>> REST_API_EXTENSION_PACKAGES =
       new ConfigBuilder(PAIMON_REST_EXTENSION_PACKAGES)
@@ -107,9 +109,22 @@ public class PaimonConfig extends Config implements OverwriteDefaultConfig {
     getAllConfig()
         .forEach(
             (key, value) -> {
-              if (key.startsWith(TOKEN_PRINCIPAL_PREFIX)
-                  && key.length() > TOKEN_PRINCIPAL_PREFIX.length()) {
-                tokens.put(key.substring(TOKEN_PRINCIPAL_PREFIX.length()), value);
+              if (key.startsWith(TOKEN_PRINCIPAL_PREFIX)) {
+                String principal = key.substring(TOKEN_PRINCIPAL_PREFIX.length()).trim();
+                if (principal.isEmpty()) {
+                  throw new IllegalArgumentException(
+                      "Per-principal bearer token key must specify a non-blank principal name");
+                }
+                if (RESERVED_SHARED_PRINCIPAL.equals(principal)) {
+                  throw new IllegalArgumentException(
+                      "Per-principal bearer token name 'shared' is reserved");
+                }
+                if (tokens.containsKey(principal)) {
+                  throw new IllegalArgumentException(
+                      "Duplicate per-principal bearer token configured for principal: "
+                          + principal);
+                }
+                tokens.put(principal, value);
               }
             });
     return tokens;

@@ -19,6 +19,7 @@
 package org.apache.gravitino.paimon.common;
 
 import com.google.common.collect.ImmutableMap;
+import java.sql.Driver;
 import java.util.HashMap;
 import java.util.Map;
 import org.apache.paimon.options.Options;
@@ -78,13 +79,26 @@ public final class PaimonCatalogOptions {
         });
     String driver = options.remove("jdbc-driver");
     if (driver != null) {
-      try {
-        Class.forName(driver);
-      } catch (ClassNotFoundException e) {
-        throw new IllegalArgumentException("Could not load JDBC driver " + driver, e);
-      }
+      loadJdbcDriver(driver);
     }
     return Options.fromMap(options);
+  }
+
+  private static void loadJdbcDriver(String driver) {
+    ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
+    if (classLoader == null) {
+      classLoader = PaimonCatalogOptions.class.getClassLoader();
+    }
+    try {
+      Class<?> driverClass = Class.forName(driver, false, classLoader);
+      if (!Driver.class.isAssignableFrom(driverClass)) {
+        throw new IllegalArgumentException(
+            "JDBC driver class must implement java.sql.Driver: " + driver);
+      }
+      Class.forName(driver, true, classLoader);
+    } catch (ClassNotFoundException | LinkageError e) {
+      throw new IllegalArgumentException("Could not load JDBC driver " + driver, e);
+    }
   }
 
   private static void translateAlias(Map<String, String> options, String alias, String nativeKey) {

@@ -19,10 +19,15 @@
 package org.apache.gravitino.paimon.service;
 
 import com.google.common.collect.ImmutableMap;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.HashMap;
 import java.util.Map;
+import org.apache.gravitino.config.ConfigEntry;
 import org.apache.gravitino.paimon.service.provider.PaimonConfigProvider;
 import org.apache.gravitino.paimon.service.provider.PaimonConfigProviderFactory;
 import org.apache.gravitino.paimon.service.provider.StaticPaimonConfigProvider;
+import org.apache.gravitino.server.web.JettyServerConfig;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -75,6 +80,69 @@ public class TestPaimonConfigProvider {
     Assertions.assertEquals("jdbc", salesConfig.get("catalog-backend"));
     Assertions.assertEquals("/tmp/sales", salesConfig.get("warehouse"));
     Assertions.assertTrue(provider.getCatalogConfig("unknown").isEmpty());
+    provider.close();
+  }
+
+  @Test
+  public void testStaticProviderFiltersServiceOnlyKeysFromDefaultCatalog() throws Exception {
+    PaimonConfigProvider provider =
+        PaimonConfigProviderFactory.create(
+            ImmutableMap.<String, String>builder()
+                .put("catalog-backend", "filesystem")
+                .put("warehouse", "/tmp/default")
+                .put("token", "shared-secret")
+                .put("token.alice", "alice-secret")
+                .put("gravitino-oauth2.credential", "client:secret")
+                .put("extension-packages", "com.example.ext")
+                .put("catalog-config-provider", "static-config-provider")
+                .put("catalog-cache-ttl-ms", "5000")
+                .put("keyStorePassword", "store-secret")
+                .put("httpPort", "9002")
+                .build());
+
+    Map<String, String> defaultConfig =
+        provider
+            .getCatalogConfig(PaimonCatalogWrapperManager.DEFAULT_CATALOG_NAME)
+            .orElseThrow()
+            .properties();
+    Assertions.assertEquals("filesystem", defaultConfig.get("catalog-backend"));
+    Assertions.assertEquals("/tmp/default", defaultConfig.get("warehouse"));
+    for (String key :
+        new String[] {
+          "token",
+          "token.alice",
+          "gravitino-oauth2.credential",
+          "extension-packages",
+          "catalog-config-provider",
+          "catalog-cache-ttl-ms",
+          "keyStorePassword",
+          "httpPort"
+        }) {
+      Assertions.assertFalse(defaultConfig.containsKey(key), "Should strip " + key);
+    }
+    provider.close();
+  }
+
+  @Test
+  public void testStaticProviderFiltersAllJettyServerConfigKeys() throws Exception {
+    Map<String, String> properties = new HashMap<>();
+    properties.put("catalog-backend", "filesystem");
+    properties.put("warehouse", "/tmp/default");
+    for (Field field : JettyServerConfig.class.getDeclaredFields()) {
+      if (Modifier.isStatic(field.getModifiers())
+          && ConfigEntry.class.isAssignableFrom(field.getType())) {
+        ConfigEntry<?> entry = (ConfigEntry<?>) field.get(null);
+        properties.put(entry.getKey(), "dummy");
+      }
+    }
+    PaimonConfigProvider provider = PaimonConfigProviderFactory.create(properties);
+    Map<String, String> defaultConfig =
+        provider
+            .getCatalogConfig(PaimonCatalogWrapperManager.DEFAULT_CATALOG_NAME)
+            .orElseThrow()
+            .properties();
+    Assertions.assertEquals(
+        Map.of("catalog-backend", "filesystem", "warehouse", "/tmp/default"), defaultConfig);
     provider.close();
   }
 }
