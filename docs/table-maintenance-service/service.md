@@ -152,7 +152,7 @@ The job reads two bags that were snapshotted at enqueue time:
 - `gravitinoAuth` becomes `updater_options`, including `gravitino_uri` and `metalake`. `metalake` always comes from the policy namespace.
 - `ircAuth` becomes Iceberg REST catalog properties under `spark.sql.catalog.<catalog>.*`.
 
-Spark catalog `type`, `uri`, and `warehouse` must be set in policy `jobOptions` (`catalog_type` / `type`, `catalog_uri` / `uri`, `warehouse_location` / `warehouse`) or in `gravitino.maintenance.ircAuth.*`. TMS does not derive these three values from Gravitino catalog metadata. Schedule and submit fail closed when any of them is missing.
+Spark catalog `type`, `uri`, and `warehouse` must be set in policy `jobOptions` (`catalog_type` / `type`, `catalog_uri` / `uri`, `warehouse_location` / `warehouse`) or in `gravitino.maintenance.ircAuth.*`. TMS does not derive these three values from Gravitino catalog metadata. Cron and commit enqueue, and later submit, fail closed when any of them is missing.
 
 On Kubernetes, leave `spark_master` empty. See [Built-in jobs](../k8s-job-executor.md#built-in-jobs).
 
@@ -242,7 +242,7 @@ Without the listener, time triggers still run. Commit-triggered maintenance does
 2. TMS loads the nearest policies with `commitTrigger` set to `true`, in order: compaction, manifest rewrite, then snapshot expiry.
 3. A policy still inside `minIntervalMs` is dropped from the chain.
 4. If the effective `gravitinoAuth` or `ircAuth` bags disagree across the remaining policies, the chain is not submitted.
-5. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy.
+5. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy. The job needs the same Spark catalog `type`, `uri`, and `warehouse` settings as the cron path.
 
 ## Related
 

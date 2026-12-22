@@ -83,7 +83,7 @@ class TestMaintenanceJobConfBuilder {
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
 
-    MaintenanceJobConfBuilder.ScheduleConf built =
+    MaintenanceJobConfBuilder.JobConfParts built =
         new MaintenanceJobConfBuilder(config).build(policy, "iceberg");
     Map<String, String> conf = built.asMap();
 
@@ -309,7 +309,7 @@ class TestMaintenanceJobConfBuilder {
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
 
-    MaintenanceJobConfBuilder.ScheduleConf built =
+    MaintenanceJobConfBuilder.JobConfParts built =
         new MaintenanceJobConfBuilder(config).build(policy, "iceberg");
     Map<String, String> conf = built.asMap();
 

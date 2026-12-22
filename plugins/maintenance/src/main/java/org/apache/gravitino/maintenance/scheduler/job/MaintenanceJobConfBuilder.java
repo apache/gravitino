@@ -48,8 +48,8 @@ import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyExecutionSpec;
 
 /**
- * Builds schedule-time configuration for TMS Iceberg maintenance: per-task procedure {@code
- * parameters} plus shared {@code updater_options} / {@code spark_conf}.
+ * Builds job configuration for TMS Iceberg maintenance cron-job and commit-job rows: per-task
+ * procedure {@code parameters} plus shared {@code updater_options} / {@code spark_conf}.
  *
  * <p>Policy {@code jobOptions} (including overlay from {@code gravitino.maintenance.ircAuth.*})
  * keep short IRC keys such as {@code rest.auth.type}; those are expanded to {@code
@@ -62,14 +62,14 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
  * soft-slot {@code action_id} onto {@code tasks[]} right before submit.
  *
  * <p>Spark catalog {@code type}, {@code uri}, and {@code warehouse} are required. TMS does not
- * derive them from Gravitino catalog metadata. Missing values fail closed at schedule snapshot and
- * again after conf-key resolution.
+ * derive them from Gravitino catalog metadata. Missing values fail closed when a cron-job or
+ * commit-job spec is built, and again after conf-key resolution at submit.
  */
 public final class MaintenanceJobConfBuilder {
 
   private static final String SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog.";
 
-  /** Procedure / CALL flags for schedule {@code Task.parameters} (later {@code tasks[].params}). */
+  /** Procedure / CALL flags for {@code Task.parameters} (later {@code tasks[].params}). */
   private static final Set<String> PROCEDURE_PARAMETER_KEYS =
       ImmutableSet.of(
           "strategy",
@@ -95,14 +95,14 @@ public final class MaintenanceJobConfBuilder {
   }
 
   /**
-   * Schedule-time parts for one policy: procedure {@code parameters}, shared updater options, and
-   * nested spark conf.
+   * Job conf parts for one policy: procedure {@code parameters}, shared updater options, and nested
+   * spark conf. Used when enqueueing both cron-job and commit-job rows.
    *
    * @param policy effective maintenance policy
    * @param catalogName Spark catalog alias for IRC property scoping
-   * @return schedule conf parts (factory adds catalog/table identity onto parameters)
+   * @return job conf parts (factory adds catalog/table identity onto parameters)
    */
-  public ScheduleConf build(PolicyEntity policy, String catalogName) {
+  public JobConfParts build(PolicyEntity policy, String catalogName) {
     PolicyContent content = policy.content();
     PolicyExecutionSpec spec = executionSpec(content);
     Map<String, String> jobOptions =
@@ -160,7 +160,7 @@ public final class MaintenanceJobConfBuilder {
     String updaterJson = writeJson(updaterOptions, "updater_options");
     String sparkConfJson =
         sparkConf.isEmpty() ? null : writeJson(new TreeMap<>(sparkConf), "spark_conf");
-    return new ScheduleConf(parameters, updaterJson, sparkConfJson);
+    return new JobConfParts(parameters, updaterJson, sparkConfJson);
   }
 
   private static void ensureIcebergCatalogImpl(Map<String, String> sparkConf, String catalogName) {
@@ -232,15 +232,15 @@ public final class MaintenanceJobConfBuilder {
   }
 
   /**
-   * Expands {@code gravitino.maintenance.*} conf-key references in a schedule snapshot into live
-   * values from {@code gravitino.conf}. Call immediately before {@code runJob}.
+   * Expands {@code gravitino.maintenance.*} conf-key references in cron-job or commit-job {@code
+   * jobConf} into live values from {@code gravitino.conf}. Call immediately before {@code runJob}.
    *
-   * @param scheduleJobConf jobConf from submit projection / {@code task_data}
+   * @param jobConf unresolved jobConf from {@code task_data} / submit projection
    * @return new map with secrets and URIs resolved
    */
-  public Map<String, String> resolveForSubmit(Map<String, String> scheduleJobConf) {
+  public Map<String, String> resolveForSubmit(Map<String, String> jobConf) {
     Map<String, String> resolved = new LinkedHashMap<>();
-    for (Map.Entry<String, String> entry : scheduleJobConf.entrySet()) {
+    for (Map.Entry<String, String> entry : jobConf.entrySet()) {
       String key = entry.getKey();
       String value = entry.getValue();
       if (key == null || value == null) {
@@ -472,13 +472,13 @@ public final class MaintenanceJobConfBuilder {
     }
   }
 
-  /** Schedule-time output of {@link #build}. */
-  public static final class ScheduleConf {
+  /** Job conf parts produced by {@link #build} for cron-job and commit-job enqueue. */
+  public static final class JobConfParts {
     private final Map<String, String> parameters;
     private final String updaterOptions;
     @Nullable private final String sparkConf;
 
-    ScheduleConf(
+    JobConfParts(
         Map<String, String> parameters, String updaterOptions, @Nullable String sparkConf) {
       this.parameters = Map.copyOf(Preconditions.checkNotNull(parameters, "parameters"));
       this.updaterOptions = Preconditions.checkNotNull(updaterOptions, "updaterOptions");
