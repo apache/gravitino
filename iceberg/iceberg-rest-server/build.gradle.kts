@@ -80,6 +80,7 @@ dependencies {
   implementation(libs.commons.dbcp2)
   implementation(libs.commons.lang3)
   implementation(libs.concurrent.trees)
+  implementation(libs.google.auth.cab)
   implementation(libs.guava)
   implementation(libs.jackson.annotations)
   implementation(libs.jackson.databind)
