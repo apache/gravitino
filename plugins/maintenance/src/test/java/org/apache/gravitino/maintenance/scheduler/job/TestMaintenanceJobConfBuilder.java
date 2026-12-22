@@ -117,7 +117,8 @@ class TestMaintenanceJobConfBuilder {
             .contains("\"gravitino_uri\":\"gravitino.maintenance.gravitinoAuth.uri\""));
     Assertions.assertFalse(conf.get("updater_options").contains(GRAVITINO_URI));
 
-    Map<String, String> resolved = new MaintenanceJobConfBuilder(config).resolveForSubmit(conf);
+    Map<String, String> resolved =
+        new MaintenanceJobConfBuilder(config).resolveForSubmit(withCatalogTask(conf));
     Assertions.assertTrue(
         resolved.get("updater_options").contains("\"gravitino_uri\":\"" + GRAVITINO_URI + "\""));
     Assertions.assertTrue(
@@ -459,7 +460,8 @@ class TestMaintenanceJobConfBuilder {
     Assertions.assertTrue(
         conf.get("spark_conf")
             .contains("\"spark.sql.catalog.iceberg.type\":\"gravitino.maintenance.ircAuth.type\""));
-    Map<String, String> resolved = new MaintenanceJobConfBuilder(config).resolveForSubmit(conf);
+    Map<String, String> resolved =
+        new MaintenanceJobConfBuilder(config).resolveForSubmit(withCatalogTask(conf));
     Assertions.assertTrue(
         resolved.get("spark_conf").contains("\"spark.sql.catalog.iceberg.type\":\"rest\""));
     Assertions.assertTrue(
@@ -474,7 +476,7 @@ class TestMaintenanceJobConfBuilder {
   void testResolveForSubmitRejectsBlankCatalogUri() {
     Config config = configWithUri();
     Map<String, String> jobConf = new LinkedHashMap<>();
-    jobConf.put("catalog_name", "iceberg");
+    jobConf.put(MaintenanceJobTemplates.TASKS_KEY, "[{\"params\":{\"catalog_name\":\"iceberg\"}}]");
     jobConf.put(
         "spark_conf",
         "{\"spark.sql.catalog.iceberg.type\":\"rest\","
@@ -486,6 +488,12 @@ class TestMaintenanceJobConfBuilder {
             IllegalArgumentException.class,
             () -> new MaintenanceJobConfBuilder(config).resolveForSubmit(jobConf));
     Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.uri"));
+  }
+
+  private static Map<String, String> withCatalogTask(Map<String, String> conf) {
+    Map<String, String> jobConf = new LinkedHashMap<>(conf);
+    jobConf.put(MaintenanceJobTemplates.TASKS_KEY, "[{\"params\":{\"catalog_name\":\"iceberg\"}}]");
+    return jobConf;
   }
 
   private static Map<String, String> catalogJobOptions() {

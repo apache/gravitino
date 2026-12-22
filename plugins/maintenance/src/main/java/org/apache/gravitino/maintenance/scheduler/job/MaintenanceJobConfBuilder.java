@@ -28,7 +28,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -185,9 +184,13 @@ public final class MaintenanceJobConfBuilder {
         catalogName != null && !catalogName.trim().isEmpty(), "catalogName is blank");
     String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
     List<String> missing = new ArrayList<>();
-    addIfBlank(missing, sparkConf, catalogPrefix + ".type");
-    addIfBlank(missing, sparkConf, catalogPrefix + ".uri");
-    addIfBlank(missing, sparkConf, catalogPrefix + ".warehouse");
+    for (String suffix : List.of("type", "uri", "warehouse")) {
+      String sparkKey = catalogPrefix + "." + suffix;
+      String value = sparkConf.get(sparkKey);
+      if (value == null || value.trim().isEmpty()) {
+        missing.add(sparkKey);
+      }
+    }
     if (!missing.isEmpty()) {
       throw new IllegalArgumentException(
           String.join(", ", missing)
@@ -195,84 +198,6 @@ public final class MaintenanceJobConfBuilder {
               + " (or catalog_type/catalog_uri/warehouse_location) or"
               + " gravitino.maintenance.ircAuth.type / uri / warehouse");
     }
-  }
-
-  private static void addIfBlank(
-      List<String> missing, Map<String, String> sparkConf, String sparkKey) {
-    String value = sparkConf.get(sparkKey);
-    if (value == null || value.trim().isEmpty()) {
-      missing.add(sparkKey);
-    }
-  }
-
-  private static void requireResolvedIcebergCatalogSettings(Map<String, String> resolved) {
-    Map<String, String> sparkConf = Map.of();
-    String sparkConfJson = resolved.get("spark_conf");
-    if (sparkConfJson != null && !sparkConfJson.trim().isEmpty()) {
-      sparkConf = IcebergSparkConfigUtils.parseFlatJsonMap(sparkConfJson, "spark_conf");
-    }
-    Set<String> catalogNames = catalogNamesFromJobConf(resolved, sparkConf);
-    if (catalogNames.isEmpty()) {
-      throw new IllegalArgumentException(
-          "spark.sql.catalog.<catalog>.type, uri, and warehouse are required for Spark submit;"
-              + " catalog_name is missing from the job conf");
-    }
-    for (String catalogName : catalogNames) {
-      requireIcebergCatalogSettings(sparkConf, catalogName);
-    }
-  }
-
-  private static Set<String> catalogNamesFromJobConf(
-      Map<String, String> resolved, Map<String, String> sparkConf) {
-    Set<String> catalogNames = new LinkedHashSet<>();
-    String tasksJson = resolved.get(MaintenanceJobTemplates.TASKS_KEY);
-    if (tasksJson != null && !tasksJson.isBlank()) {
-      try {
-        JsonNode root = JsonUtils.anyFieldMapper().readTree(tasksJson);
-        if (root != null && root.isArray()) {
-          for (JsonNode task : root) {
-            if (task == null || !task.isObject()) {
-              continue;
-            }
-            JsonNode params = task.get(MaintenanceJobTemplates.PARAMS_KEY);
-            if (params == null || !params.isObject()) {
-              continue;
-            }
-            JsonNode catalogNode = params.get("catalog_name");
-            if (catalogNode != null && catalogNode.isTextual() && !catalogNode.asText().isBlank()) {
-              catalogNames.add(catalogNode.asText());
-            }
-          }
-        }
-      } catch (IOException e) {
-        throw new IllegalArgumentException(
-            "Failed to read catalog_name from " + MaintenanceJobTemplates.TASKS_KEY, e);
-      }
-    }
-    String catalogName = resolved.get("catalog_name");
-    if (catalogName != null && !catalogName.isBlank()) {
-      catalogNames.add(catalogName);
-    }
-    if (catalogNames.isEmpty()) {
-      catalogNames.addAll(catalogNamesFromSparkConf(sparkConf));
-    }
-    return catalogNames;
-  }
-
-  private static Set<String> catalogNamesFromSparkConf(Map<String, String> sparkConf) {
-    Set<String> catalogNames = new LinkedHashSet<>();
-    for (String key : sparkConf.keySet()) {
-      if (key == null || !key.startsWith(SPARK_SQL_CATALOG_PREFIX)) {
-        continue;
-      }
-      String rest = key.substring(SPARK_SQL_CATALOG_PREFIX.length());
-      if (rest.isEmpty()) {
-        continue;
-      }
-      int dot = rest.indexOf('.');
-      catalogNames.add(dot < 0 ? rest : rest.substring(0, dot));
-    }
-    return catalogNames;
   }
 
   /**
@@ -299,7 +224,35 @@ public final class MaintenanceJobConfBuilder {
         resolved.put(key, MaintenanceAuthConfigs.resolveConfigReference(gravitinoConfig, value));
       }
     }
-    requireResolvedIcebergCatalogSettings(resolved);
+    Map<String, String> sparkConf = Map.of();
+    String sparkConfJson = resolved.get("spark_conf");
+    if (sparkConfJson != null && !sparkConfJson.trim().isEmpty()) {
+      sparkConf = IcebergSparkConfigUtils.parseFlatJsonMap(sparkConfJson, "spark_conf");
+    }
+    String tasksJson = resolved.get(MaintenanceJobTemplates.TASKS_KEY);
+    Preconditions.checkArgument(
+        tasksJson != null && !tasksJson.isBlank(),
+        "jobConf.%s is required",
+        MaintenanceJobTemplates.TASKS_KEY);
+    String catalogName;
+    try {
+      JsonNode root = JsonUtils.anyFieldMapper().readTree(tasksJson);
+      Preconditions.checkArgument(
+          root != null && root.isArray() && root.size() > 0,
+          "jobConf.%s must be a non-empty JSON array",
+          MaintenanceJobTemplates.TASKS_KEY);
+      JsonNode params = root.get(0).get(MaintenanceJobTemplates.PARAMS_KEY);
+      JsonNode catalogNode =
+          params == null || !params.isObject() ? null : params.get("catalog_name");
+      Preconditions.checkArgument(
+          catalogNode != null && catalogNode.isTextual() && !catalogNode.asText().isBlank(),
+          "tasks[0].params.catalog_name is required");
+      catalogName = catalogNode.asText();
+    } catch (IOException e) {
+      throw new IllegalArgumentException(
+          "Failed to read catalog_name from " + MaintenanceJobTemplates.TASKS_KEY, e);
+    }
+    requireIcebergCatalogSettings(sparkConf, catalogName);
     return resolved;
   }
 
