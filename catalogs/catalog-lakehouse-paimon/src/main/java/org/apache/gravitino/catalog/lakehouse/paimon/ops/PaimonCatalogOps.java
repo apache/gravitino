@@ -114,11 +114,19 @@ public class PaimonCatalogOps implements AutoCloseable {
   }
 
   public List<String> listViews(String databaseName) throws DatabaseNotExistException {
-    return catalog.listViews(databaseName);
+    try {
+      return catalog.listViews(databaseName);
+    } catch (UnsupportedOperationException e) {
+      throw unsupportedViewOperation("listing views in database", databaseName, e);
+    }
   }
 
   public View loadView(String viewName) throws ViewNotExistException {
-    return catalog.getView(viewIdentifier(viewName));
+    try {
+      return catalog.getView(viewIdentifier(viewName));
+    } catch (UnsupportedOperationException e) {
+      throw unsupportedViewOperation("loading view", viewName, e);
+    }
   }
 
   public void createView(String viewName, View view)
@@ -126,12 +134,7 @@ public class PaimonCatalogOps implements AutoCloseable {
     try {
       catalog.createView(viewIdentifier(viewName), view, false);
     } catch (UnsupportedOperationException e) {
-      if (StringUtils.isNotBlank(e.getMessage())) {
-        throw e;
-      }
-      throw new UnsupportedOperationException(
-          String.format("Paimon backend '%s' does not support creating view %s", backend, viewName),
-          e);
+      throw unsupportedViewOperation("creating view", viewName, e);
     }
   }
 
@@ -141,16 +144,35 @@ public class PaimonCatalogOps implements AutoCloseable {
     } catch (DialectAlreadyExistException | DialectNotExistException e) {
       throw new IllegalArgumentException(
           String.format("Cannot alter view %s: %s", viewName, e.getMessage()), e);
+    } catch (UnsupportedOperationException e) {
+      throw unsupportedViewOperation("altering view", viewName, e);
     }
   }
 
   public void renameView(String fromViewName, String toViewName)
       throws ViewNotExistException, ViewAlreadyExistException {
-    catalog.renameView(viewIdentifier(fromViewName), viewIdentifier(toViewName), false);
+    try {
+      catalog.renameView(viewIdentifier(fromViewName), viewIdentifier(toViewName), false);
+    } catch (UnsupportedOperationException e) {
+      throw unsupportedViewOperation("renaming view", fromViewName, e);
+    }
   }
 
   public void dropView(String viewName) throws ViewNotExistException {
-    catalog.dropView(viewIdentifier(viewName), false);
+    try {
+      catalog.dropView(viewIdentifier(viewName), false);
+    } catch (UnsupportedOperationException e) {
+      throw unsupportedViewOperation("dropping view", viewName, e);
+    }
+  }
+
+  private UnsupportedOperationException unsupportedViewOperation(
+      String action, String target, UnsupportedOperationException e) {
+    if (StringUtils.isNotBlank(e.getMessage())) {
+      return e;
+    }
+    return new UnsupportedOperationException(
+        String.format("Paimon backend '%s' does not support %s %s", backend, action, target), e);
   }
 
   private Identifier tableIdentifier(String tableName) {

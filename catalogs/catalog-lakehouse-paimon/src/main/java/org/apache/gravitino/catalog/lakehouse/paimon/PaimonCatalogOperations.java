@@ -691,7 +691,7 @@ public class PaimonCatalogOperations
       throw new NoSuchTableException(e, NO_SUCH_TABLE_EXCEPTION, paimonNameIdentifier);
     } catch (Catalog.ColumnNotExistException e) {
       throw new NoSuchColumnException(e, NO_SUCH_COLUMN_EXCEPTION, paimonNameIdentifier);
-    } catch (UnsupportedOperationException e) {
+    } catch (UnsupportedOperationException | IllegalArgumentException e) {
       throw e;
     } catch (Exception e) {
       throw new RuntimeException(e);

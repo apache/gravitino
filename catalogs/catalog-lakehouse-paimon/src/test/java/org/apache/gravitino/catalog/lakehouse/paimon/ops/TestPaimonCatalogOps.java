@@ -85,6 +85,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Tests for {@link org.apache.gravitino.catalog.lakehouse.paimon.ops.PaimonCatalogOps}. */
@@ -185,12 +186,22 @@ public class TestPaimonCatalogOps {
             ImmutableMap.of(),
             "comment",
             Maps.newHashMap());
+    assertFilesystemViewUnsupported(
+        () -> paimonCatalogOps.createView(VIEW_IDENTIFIER.toString(), view), VIEW);
+    assertFilesystemViewUnsupported(
+        () -> paimonCatalogOps.alterView(VIEW_IDENTIFIER.toString(), List.of()), VIEW);
+    assertFilesystemViewUnsupported(
+        () -> paimonCatalogOps.renameView(VIEW_IDENTIFIER.toString(), DATABASE + ".renamed_view"),
+        VIEW);
+    assertFilesystemViewUnsupported(
+        () -> paimonCatalogOps.dropView(VIEW_IDENTIFIER.toString()), VIEW);
+  }
+
+  private static void assertFilesystemViewUnsupported(Executable action, String expectedTarget) {
     UnsupportedOperationException error =
-        Assertions.assertThrows(
-            UnsupportedOperationException.class,
-            () -> paimonCatalogOps.createView(VIEW_IDENTIFIER.toString(), view));
-    Assertions.assertTrue(error.getMessage().contains("filesystem"));
-    Assertions.assertTrue(error.getMessage().contains(VIEW));
+        Assertions.assertThrows(UnsupportedOperationException.class, action);
+    Assertions.assertTrue(error.getMessage().contains("filesystem"), error.getMessage());
+    Assertions.assertTrue(error.getMessage().contains(expectedTarget), error.getMessage());
   }
 
   @Test
