@@ -123,6 +123,58 @@ public class TestPostgreSqlTableOperationsSqlGeneration {
   }
 
   @Test
+  void testComputedColumnHasNoWriteDefault() throws SQLException {
+    TestablePostgreSqlTableOperations operations =
+        new TestablePostgreSqlTableOperations(new PostgreSqlColumnDefaultValueConverter());
+    ResultSet row = mock(ResultSet.class);
+    when(row.getString("TABLE_NAME")).thenReturn("t");
+    when(row.getString("TABLE_SCHEM")).thenReturn("s");
+    when(row.getString("COLUMN_NAME")).thenReturn("computed");
+    when(row.getString("TYPE_NAME")).thenReturn("int4");
+    when(row.getString("IS_GENERATEDCOLUMN")).thenReturn("YES", "NO");
+    when(row.getString("COLUMN_DEF")).thenReturn("(a * 2)");
+    JdbcColumn computed = operations.getColumnBuilder(row, "s", "t").build();
+    Assertions.assertTrue(computed.generated());
+    Assertions.assertEquals(JdbcColumn.DEFAULT_VALUE_NOT_SET, computed.defaultValue());
+    JdbcColumn ordinary = operations.getColumnBuilder(row, "s", "t").build();
+    Assertions.assertFalse(ordinary.generated());
+    Assertions.assertNotEquals(JdbcColumn.DEFAULT_VALUE_NOT_SET, ordinary.defaultValue());
+  }
+
+  @Test
+  void testInvalidAutoIncrementNamesColumnAndType() {
+    TestablePostgreSqlTableOperations operations = new TestablePostgreSqlTableOperations();
+    JdbcColumn column =
+        JdbcColumn.builder()
+            .withName("bad")
+            .withType(Types.StringType.get())
+            .withNullable(false)
+            .withAutoIncrement(true)
+            .build();
+    IllegalArgumentException create =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> operations.createTableSql("t", new JdbcColumn[] {column}));
+    Assertions.assertTrue(create.getMessage().contains("column bad of type string"));
+    IllegalArgumentException alter =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                operations.alterTableSql(
+                    "t",
+                    TableChange.addColumn(
+                        new String[] {"bad"},
+                        Types.DecimalType.of(10, 2),
+                        null,
+                        null,
+                        false,
+                        true)));
+    Assertions.assertTrue(
+        alter.getMessage().contains("column bad of type decimal(10,2)"), alter.getMessage());
+    Assertions.assertTrue(alter.getMessage().contains("integer types"));
+  }
+
+  @Test
   void testQuotedTableAndColumnNamesCannotEscapeIdentifiers() {
     TestablePostgreSqlTableOperations ops = new TestablePostgreSqlTableOperations();
     String name = "t\"; DROP TABLE victim; --";

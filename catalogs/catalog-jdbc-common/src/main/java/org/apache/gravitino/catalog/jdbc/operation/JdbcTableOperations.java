@@ -888,12 +888,16 @@ public abstract class JdbcTableOperations implements TableOperation {
     String comment = column.getString("REMARKS");
     boolean nullable = column.getBoolean("NULLABLE");
 
-    String columnDef = column.getString("COLUMN_DEF");
-    boolean isExpression = "YES".equals(column.getString("IS_GENERATEDCOLUMN"));
+    // Drivers can return the generation expression in COLUMN_DEF. It is never a write default.
+    boolean generated = "YES".equalsIgnoreCase(column.getString("IS_GENERATEDCOLUMN"));
     Expression defaultValue =
-        columnDefaultValueConverter.toGravitino(typeBean, columnDef, isExpression, nullable);
+        generated
+            ? Column.DEFAULT_VALUE_NOT_SET
+            : columnDefaultValueConverter.toGravitino(
+                typeBean, column.getString("COLUMN_DEF"), false, nullable);
 
     return JdbcColumn.builder()
+        .withGenerated(generated)
         .withName(column.getString("COLUMN_NAME"))
         .withType(typeConverter.toGravitino(typeBean))
         .withComment(StringUtils.isEmpty(comment) ? null : comment)

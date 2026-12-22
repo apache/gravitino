@@ -293,6 +293,7 @@ public class DTOConverters {
         .withComment(column.comment())
         .withNullable(column.nullable())
         .withAutoIncrement(column.autoIncrement())
+        .withGenerated(column.generated())
         .withDefaultValue(
             (column.defaultValue() == null
                     || column.defaultValue().equals(Column.DEFAULT_VALUE_NOT_SET))

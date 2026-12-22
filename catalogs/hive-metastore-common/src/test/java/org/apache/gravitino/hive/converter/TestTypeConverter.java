@@ -53,6 +53,33 @@ public class TestTypeConverter {
   private static final String USER_DEFINED_TYPE = "user-defined";
 
   @Test
+  void testInvalidHiveTypesAreBadArguments() {
+    for (int length : new int[] {0, 256}) {
+      IllegalArgumentException error =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () -> CONVERTER.fromGravitino(Types.FixedCharType.of(length)));
+      Assertions.assertTrue(error.getMessage().contains("[1, 255]"));
+    }
+    for (int length : new int[] {0, 65536}) {
+      IllegalArgumentException error =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () -> CONVERTER.fromGravitino(Types.VarCharType.of(length)));
+      Assertions.assertTrue(error.getMessage().contains("[1, 65535]"));
+    }
+    for (String invalid : Arrays.asList("char(-1)", "varchar(-1)", "decimal(-1,0)")) {
+      IllegalArgumentException error =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () -> CONVERTER.fromGravitino(Types.UnparsedType.of(invalid)));
+      Assertions.assertTrue(error.getMessage().contains(invalid));
+    }
+    testConverter("char(255)");
+    testConverter("varchar(65535)");
+  }
+
+  @Test
   public void testTypeConverter() {
     testConverter(BOOLEAN_TYPE_NAME);
     testConverter(TINYINT_TYPE_NAME);
@@ -87,16 +114,16 @@ public class TestTypeConverter {
                     getPrimitiveTypeInfo(STRING_TYPE_NAME), getPrimitiveTypeInfo(INT_TYPE_NAME)))
             .getTypeName());
     Assertions.assertThrows(
-        UnsupportedOperationException.class,
+        IllegalArgumentException.class,
         () -> CONVERTER.fromGravitino(Types.ExternalType.of(USER_DEFINED_TYPE)));
   }
 
   @Test
   public void testTimestampWithTimeZoneThrowsException() {
     Types.TimestampType timestampWithTimeZone = Types.TimestampType.withTimeZone();
-    UnsupportedOperationException exception =
+    IllegalArgumentException exception =
         Assertions.assertThrows(
-            UnsupportedOperationException.class,
+            IllegalArgumentException.class,
             () -> HiveDataTypeConverter.CONVERTER.fromGravitino(timestampWithTimeZone));
     Assertions.assertEquals(
         "Unsupported conversion: Please use the TIMESTAMP WITHOUT TIMEZONE type. TIMESTAMP WITH TIMEZONE type is not supported by Hive.",
