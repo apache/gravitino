@@ -1244,7 +1244,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
   // Compare local paths and file URIs consistently. Remote storage aliases remain the
   // location provider's responsibility.
   private static String locationKey(String location) {
-    if (location.startsWith("file:")) {
+    if (location.regionMatches(true, 0, "file:", 0, 5)) {
       return Path.of(URI.create(location)).normalize().toString();
     }
     if (location.contains("://")) {
@@ -1284,6 +1284,11 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
           ident);
     }
     if (!register && !isDeclaredOnly(properties)) {
+      if (columns != null) {
+        for (Column column : columns) {
+          ColumnEntity.validateCommentForWrite(column.name(), column.comment());
+        }
+      }
       Map<String, String> storage =
           LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
       WriteDatasetBuilder builder = prepareDataset(location, columns, storage);

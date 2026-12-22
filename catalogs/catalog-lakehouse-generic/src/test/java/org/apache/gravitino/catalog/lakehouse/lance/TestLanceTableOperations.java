@@ -640,7 +640,7 @@ public class TestLanceTableOperations {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"same", "slash", "uri", "commit", "success"})
+  @ValueSource(strings = {"same", "slash", "uri", "upper-uri", "commit", "success"})
   void testDeclaredTableOverwriteIsIsolatedUntilCommit(String scenario) throws Exception {
     NameIdentifier ident = NameIdentifier.of("schema", "declared_orders");
     String declared = tempDir.resolve("declared_orders").toString();
@@ -649,6 +649,8 @@ public class TestLanceTableOperations {
           case "same" -> declared;
           case "slash" -> declared + "/";
           case "uri" -> Path.of(declared).toUri().toString();
+          case "upper-uri" ->
+              "FILE:" + Path.of(declared).toUri().toString().substring("file:".length());
           default -> tempDir.resolve("replacement").toString();
         };
     TableEntity before =
@@ -716,6 +718,46 @@ public class TestLanceTableOperations {
       Assertions.assertSame(before, stored.get());
     }
     Assertions.assertFalse(Files.exists(Path.of(declared)));
+  }
+
+  @Test
+  void testOverwriteRejectsInvalidColumnCommentBeforeDatasetWrite() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "orders");
+    String source = tempDir.resolve("orders_comment_src").toString();
+    String target = tempDir.resolve("orders_comment_dst").toString();
+    TableEntity before =
+        tableEntity(
+            ident,
+            List.of(),
+            Map.of(Table.PROPERTY_TABLE_FORMAT, "lance", Table.PROPERTY_LOCATION, source));
+    AtomicReference<TableEntity> stored = new AtomicReference<>(before);
+    stubMutableTable(ident, stored);
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            PrincipalUtils.doAs(
+                new UserPrincipal("writer"),
+                () ->
+                    lanceTableOps.createTable(
+                        ident,
+                        new Column[] {Column.of("id", Types.IntegerType.get(), "bad\0comment")},
+                        null,
+                        Map.of(
+                            Table.PROPERTY_TABLE_FORMAT,
+                            "lance",
+                            Table.PROPERTY_LOCATION,
+                            target,
+                            LANCE_CREATION_MODE,
+                            "OVERWRITE"),
+                        new Transform[0],
+                        null,
+                        new SortOrder[0],
+                        new Index[0])));
+    verify(lanceTableOps, never()).writeDataset(anyString(), any());
+    verify(store, never()).update(any(), any(), any(), any());
+    Assertions.assertFalse(Files.exists(Path.of(target)));
+    Assertions.assertSame(before, stored.get());
   }
 
   @ParameterizedTest
