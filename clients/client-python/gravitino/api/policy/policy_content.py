@@ -471,6 +471,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     SCORE_EXPR_KEY: ClassVar[str] = "score-expr"
     MIN_DATA_FILE_MSE_KEY: ClassVar[str] = "minDataFileMse"
     MIN_DELETE_FILE_NUMBER_KEY: ClassVar[str] = "minDeleteFileNumber"
+    MIN_INPUT_FILES_KEY: ClassVar[str] = "minInputFiles"
     DATA_FILE_MSE_WEIGHT_KEY: ClassVar[str] = "dataFileMseWeight"
     DELETE_FILE_NUMBER_WEIGHT_KEY: ClassVar[str] = "deleteFileNumberWeight"
     MAX_PARTITION_NUM_KEY: ClassVar[str] = "max-partition-num"
@@ -478,15 +479,18 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     REWRITE_STRATEGY_SORT: ClassVar[str] = "sort"
     DATA_FILE_MSE_METRIC: ClassVar[str] = "custom-data-file-mse"
     DELETE_FILE_NUMBER_METRIC: ClassVar[str] = "custom-delete-file-number"
+    FILE_NUMBER_METRIC: ClassVar[str] = "custom-file-number"
 
     DEFAULT_MIN_DATA_FILE_MSE: ClassVar[int] = 405323966463344
     DEFAULT_MIN_DELETE_FILE_NUMBER: ClassVar[int] = 1
+    DEFAULT_MIN_INPUT_FILES: ClassVar[int] = 5
     DEFAULT_DATA_FILE_MSE_WEIGHT: ClassVar[int] = 1
     DEFAULT_DELETE_FILE_NUMBER_WEIGHT: ClassVar[int] = 100
     DEFAULT_MAX_PARTITION_NUM: ClassVar[int] = 50
     DEFAULT_REWRITE_STRATEGY: ClassVar[str] = REWRITE_STRATEGY_BINPACK
     DEFAULT_SORT_ORDER: ClassVar[str] = ""
     DELETE_FILE_THRESHOLD_OPTION: ClassVar[str] = "delete-file-threshold"
+    MIN_INPUT_FILES_OPTION: ClassVar[str] = "min-input-files"
     DEFAULT_DELETE_FILE_THRESHOLD: ClassVar[str] = "1"
     # Align with Java: rewrite deletes that triggered the policy instead of
     # falling through to Iceberg's procedure default.
@@ -537,10 +541,15 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     }
 
     TRIGGER_EXPR: ClassVar[str] = (
-        DATA_FILE_MSE_METRIC
+        "("
+        + DATA_FILE_MSE_METRIC
         + " >= "
         + MIN_DATA_FILE_MSE_KEY
-        + " || "
+        + " && "
+        + FILE_NUMBER_METRIC
+        + " >= "
+        + MIN_INPUT_FILES_KEY
+        + ") || "
         + DELETE_FILE_NUMBER_METRIC
         + " >= "
         + MIN_DELETE_FILE_NUMBER_KEY
@@ -578,6 +587,8 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             if min_delete_file_number is not None
             else self.DEFAULT_MIN_DELETE_FILE_NUMBER
         )
+        self._rewrite_options = self._normalize_rewrite_options(rewrite_options)
+        self._min_input_files = self._resolve_min_input_files(self._rewrite_options)
         self._data_file_mse_weight = (
             data_file_mse_weight
             if data_file_mse_weight is not None
@@ -601,7 +612,6 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         self._sort_order = (
             sort_order.strip() if sort_order is not None else self.DEFAULT_SORT_ORDER
         )
-        self._rewrite_options = self._normalize_rewrite_options(rewrite_options)
 
     @classmethod
     def _normalize_rewrite_options(
@@ -622,11 +632,25 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         )
         return options
 
+    @classmethod
+    def _resolve_min_input_files(cls, rewrite_options: dict[str, str]) -> int:
+        raw = rewrite_options.get(cls.MIN_INPUT_FILES_OPTION)
+        if raw is None or raw.strip() == "":
+            return cls.DEFAULT_MIN_INPUT_FILES
+        try:
+            return int(raw.strip())
+        except ValueError:
+            # Invalid values are rejected later by validate().
+            return cls.DEFAULT_MIN_INPUT_FILES
+
     def min_data_file_mse(self) -> int:
         return self._min_data_file_mse
 
     def min_delete_file_number(self) -> int:
         return self._min_delete_file_number
+
+    def min_input_files(self) -> int:
+        return self._min_input_files
 
     def data_file_mse_weight(self) -> int:
         return self._data_file_mse_weight
@@ -661,6 +685,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         rules: dict[str, object] = {
             self.MIN_DATA_FILE_MSE_KEY: self._min_data_file_mse,
             self.MIN_DELETE_FILE_NUMBER_KEY: self._min_delete_file_number,
+            self.MIN_INPUT_FILES_KEY: self._min_input_files,
             self.DATA_FILE_MSE_WEIGHT_KEY: self._data_file_mse_weight,
             self.DELETE_FILE_NUMBER_WEIGHT_KEY: self._delete_file_number_weight,
             self.MAX_PARTITION_NUM_KEY: self._max_partition_num,
@@ -681,6 +706,8 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             raise IllegalArgumentException("minDataFileMse must be >= 0")
         if self._min_delete_file_number < 0:
             raise IllegalArgumentException("minDeleteFileNumber must be >= 0")
+        if self._min_input_files <= 0:
+            raise IllegalArgumentException("minInputFiles must be > 0")
         if self._data_file_mse_weight < 0:
             raise IllegalArgumentException("dataFileMseWeight must be >= 0")
         if self._delete_file_number_weight < 0:
@@ -895,7 +922,9 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         if self._location is not None:
             rules[self.JOB_OPTIONS_PREFIX + self.LOCATION_KEY] = self._location
         if self._prefix_listing is not None:
-            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = self._prefix_listing
+            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = (
+                self._prefix_listing
+            )
         return rules
 
     @staticmethod

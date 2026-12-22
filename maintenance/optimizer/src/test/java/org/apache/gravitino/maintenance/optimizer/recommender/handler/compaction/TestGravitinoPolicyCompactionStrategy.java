@@ -73,7 +73,8 @@ class TestGravitinoPolicyCompactionStrategy {
     List<StatisticEntry<?>> tableStatistics =
         List.of(
             new StatisticEntryImpl("custom-data-file-mse", StatisticValues.longValue(3000L)),
-            new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)));
+            new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)),
+            new StatisticEntryImpl("custom-file-number", StatisticValues.longValue(4L)));
 
     StrategyHandlerContext context =
         StrategyHandlerContext.builder(tableId, strategy)
@@ -129,7 +130,8 @@ class TestGravitinoPolicyCompactionStrategy {
     List<StatisticEntry<?>> tableStatistics =
         List.of(
             new StatisticEntryImpl("custom-data-file-mse", StatisticValues.longValue(3000L)),
-            new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)));
+            new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)),
+            new StatisticEntryImpl("custom-file-number", StatisticValues.longValue(5L)));
 
     StrategyHandlerContext context =
         StrategyHandlerContext.builder(tableId, strategy)

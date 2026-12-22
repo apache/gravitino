@@ -168,6 +168,7 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         content = PolicyContents.iceberg_data_compaction()
         self.assertEqual(405323966463344, content.min_data_file_mse())
         self.assertEqual(1, content.min_delete_file_number())
+        self.assertEqual(5, content.min_input_files())
         self.assertEqual(1, content.data_file_mse_weight())
         self.assertEqual(100, content.delete_file_number_weight())
         self.assertEqual(50, content.max_partition_num())
@@ -195,6 +196,10 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         self.assertEqual(
             IcebergDataCompactionContent.TRIGGER_EXPR, rules["trigger-expr"]
         )
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_MIN_INPUT_FILES,
+            rules["minInputFiles"],
+        )
         self.assertEqual(IcebergDataCompactionContent.SCORE_EXPR, rules["score-expr"])
         self.assertEqual("binpack", rules["rewriteStrategy"])
         self.assertEqual("123", rules["job.options.target-file-size-bytes"])
@@ -210,6 +215,13 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             },
             content.supported_object_types(),
         )
+
+    def test_min_input_files_follows_rewrite_option(self) -> None:
+        content = PolicyContents.iceberg_data_compaction(
+            rewrite_options={"min-input-files": "4"}
+        )
+        self.assertEqual(4, content.min_input_files())
+        self.assertEqual(4, content.rules()["minInputFiles"])
 
     def test_preserves_explicit_delete_file_threshold(self) -> None:
         content = PolicyContents.iceberg_data_compaction(

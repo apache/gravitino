@@ -59,7 +59,8 @@ Derived properties:
 
 Derived rules:
 
-- `trigger-expr=custom-data-file-mse >= minDataFileMse || custom-delete-file-number >= minDeleteFileNumber`
+- `trigger-expr=(custom-data-file-mse >= minDataFileMse && custom-file-number >= minInputFiles) || custom-delete-file-number >= minDeleteFileNumber`
+- `minInputFiles=<min-input-files or 5>`
 - `score-expr=custom-data-file-mse * dataFileMseWeight + custom-delete-file-number * deleteFileNumberWeight`
 - `max-partition-num=<maxPartitionNum>`
 - `rewriteStrategy=<rewriteStrategy>`
@@ -87,6 +88,11 @@ Default values use:
 ### Trigger Behavior
 
 The trigger expression uses `>=`.
+
+The MSE branch also requires `custom-file-number >= minInputFiles`.
+`minInputFiles` defaults to 5, matching Iceberg `rewrite_data_files`.
+When `rewriteOptions` sets `min-input-files`, that value is used instead.
+Tables that already compacted below this file count stay out of the MSE trigger, so later cycles skip a no-op rewrite.
 
 - Set `minDeleteFileNumber = 1` to trigger when at least one delete file exists.
 - Set `minDeleteFileNumber > 1` to reduce compaction frequency for delete files.

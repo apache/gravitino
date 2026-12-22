@@ -47,6 +47,10 @@ public class TestPolicyContents {
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
         content.rules().get("minDeleteFileNumber"));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_MIN_INPUT_FILES, content.minInputFiles());
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_MIN_INPUT_FILES, content.rules().get("minInputFiles"));
     Assertions.assertEquals(1L, content.rules().get("dataFileMseWeight"));
     Assertions.assertEquals(100L, content.rules().get("deleteFileNumberWeight"));
     Assertions.assertEquals(50L, content.rules().get("max-partition-num"));
@@ -100,11 +104,13 @@ public class TestPolicyContents {
         "builtin-iceberg-rewrite-data-files", content.properties().get("job.template-name"));
     Assertions.assertEquals(1000L, content.rules().get("minDataFileMse"));
     Assertions.assertEquals(1L, content.rules().get("minDeleteFileNumber"));
+    Assertions.assertEquals(1L, content.rules().get("minInputFiles"));
     Assertions.assertEquals(1L, content.rules().get("dataFileMseWeight"));
     Assertions.assertEquals(100L, content.rules().get("deleteFileNumberWeight"));
     Assertions.assertEquals(50L, content.rules().get("max-partition-num"));
     Assertions.assertEquals(
-        "custom-data-file-mse >= minDataFileMse || custom-delete-file-number >= minDeleteFileNumber",
+        "(custom-data-file-mse >= minDataFileMse && custom-file-number >= minInputFiles)"
+            + " || custom-delete-file-number >= minDeleteFileNumber",
         content.rules().get("trigger-expr"));
     Assertions.assertEquals(
         "custom-data-file-mse * dataFileMseWeight"
@@ -153,6 +159,7 @@ public class TestPolicyContents {
     Assertions.assertEquals("sort", content.rules().get("rewriteStrategy"));
     Assertions.assertEquals("zorder(c1,c2)", content.rules().get("sortOrder"));
     Assertions.assertEquals("5", content.rules().get("job.options.min-input-files"));
+    Assertions.assertEquals(5L, content.rules().get("minInputFiles"));
     Assertions.assertDoesNotThrow(content::validate);
   }
 

@@ -207,9 +207,9 @@ instead of the local `file:///` samples.
 
 Policy-driven compaction also needs statistics. Submit `builtin-iceberg-update-stats` (see
 [Update Statistics](./optimizer-cli-reference.md#update-statistics)), wait for it to finish, and
-confirm `custom-data-file-mse` and `custom-delete-file-number` on the table. For a secured server,
-put Gravitino client auth short names in `updater_options` and set REST `warehouse_location` to
-the catalog name as in the shared prerequisites.
+confirm `custom-data-file-mse`, `custom-file-number`, and `custom-delete-file-number` on the
+table. For a secured server, put Gravitino client auth short names in `updater_options` and set
+REST `warehouse_location` to the catalog name as in the shared prerequisites.
 
 Shared CLI submitter settings used by policy-driven runs (and as a pattern for `jobSubmitterConfig`
 keys mirrored into direct `jobConf`):

@@ -70,7 +70,8 @@ final class MaintenanceTriggerGate {
             metricsJson,
             "Compaction recommend skip: metrics JSON missing compaction fields",
             IcebergDataCompactionContent.DATA_FILE_MSE_METRIC,
-            IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC);
+            IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC,
+            IcebergDataCompactionContent.FILE_NUMBER_METRIC);
       case ICEBERG_REWRITE_MANIFESTS:
         return evaluateTrigger(
             policyType,

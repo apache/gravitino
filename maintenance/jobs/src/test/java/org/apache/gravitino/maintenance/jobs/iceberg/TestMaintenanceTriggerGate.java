@@ -51,16 +51,35 @@ public class TestMaintenanceTriggerGate {
     rules.put("minDataFileMse", 10);
     String mse = IcebergDataCompactionContent.DATA_FILE_MSE_METRIC;
     String dels = IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC;
+    String files = IcebergDataCompactionContent.FILE_NUMBER_METRIC;
     assertFalse(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION,
             rules,
-            "{\"" + mse + "\":5,\"" + dels + "\":0}"));
+            "{\"" + mse + "\":5,\"" + dels + "\":0,\"" + files + "\":5}"));
     assertTrue(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION,
             rules,
-            "{\"" + mse + "\":11,\"" + dels + "\":0}"));
+            "{\"" + mse + "\":11,\"" + dels + "\":0,\"" + files + "\":5}"));
+  }
+
+  @Test
+  public void testDefaultCompactionRequiresMinInputFiles() {
+    String mse = IcebergDataCompactionContent.DATA_FILE_MSE_METRIC;
+    String dels = IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC;
+    String files = IcebergDataCompactionContent.FILE_NUMBER_METRIC;
+    String highMse = String.valueOf(IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE);
+    assertFalse(
+        MaintenanceTriggerGate.shouldMaintain(
+            Policy.BuiltInType.ICEBERG_COMPACTION,
+            new HashMap<>(),
+            "{\"" + mse + "\":" + highMse + ",\"" + dels + "\":0,\"" + files + "\":1}"));
+    assertTrue(
+        MaintenanceTriggerGate.shouldMaintain(
+            Policy.BuiltInType.ICEBERG_COMPACTION,
+            new HashMap<>(),
+            "{\"" + mse + "\":" + highMse + ",\"" + dels + "\":0,\"" + files + "\":5}"));
   }
 
   @Test
@@ -112,7 +131,9 @@ public class TestMaintenanceTriggerGate {
             + IcebergDataCompactionContent.DATA_FILE_MSE_METRIC
             + "\":15,\""
             + IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC
-            + "\":2}";
+            + "\":2,\""
+            + IcebergDataCompactionContent.FILE_NUMBER_METRIC
+            + "\":5}";
     assertFalse(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION, rules, metrics));
