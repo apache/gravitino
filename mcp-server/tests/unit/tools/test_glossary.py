@@ -351,6 +351,37 @@ class TestGlossary(unittest.IsolatedAsyncioTestCase):
                 ],
             )
 
+    async def test_view_and_output_bindings(self):
+        term = _term("Revenue", ("Revenue", "NAME"))
+        term["bindings"] = [
+            _binding("implemented_by", "view", "dw.sales.summary", **fields)
+            for fields in ({}, {"viewColumn": "net.usd"}, {"viewColumn": "net"})
+        ]
+        view = {
+            "kind": "IMPLEMENTED_BY",
+            "type": "VIEW",
+            "catalog": "dw",
+            "schema": "sales",
+            "name": "summary",
+        }
+        expected = [
+            view,
+            dict(view, column="net.usd"),
+            dict(view, column="net"),
+        ]
+        self._ok(terms=[term])
+        self._ok(bindings=term["bindings"])
+        async with Client(self.mcp) as client:
+            preview = await _call(
+                client, "resolve_business_term", words=["Revenue"]
+            )
+            match = preview["results"][0]["matches"][0]
+            self.assertEqual(match["bindings"], expected)
+            bindings = await _call(
+                client, "list_metadata_by_term", term="Revenue"
+            )
+            self.assertEqual(bindings, expected)
+
     async def test_reverse_lookup(self):
         async with Client(self.mcp) as client:
             for object_type in (
@@ -360,7 +391,7 @@ class TestGlossary(unittest.IsolatedAsyncioTestCase):
                 "FILESET",
                 "COLUMN",
             ):
-                children = object_type in ("table", "SEMANTIC_MODEL")
+                children = object_type in ("table", "view", "SEMANTIC_MODEL")
                 payload = {
                     "terms": [],
                     "children": (

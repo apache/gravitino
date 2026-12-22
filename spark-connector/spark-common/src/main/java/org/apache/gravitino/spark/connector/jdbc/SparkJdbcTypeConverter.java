@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.spark.connector.jdbc;
 
+import java.util.regex.Pattern;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.spark.connector.SparkTypeConverter;
@@ -30,6 +31,8 @@ import org.slf4j.LoggerFactory;
 public class SparkJdbcTypeConverter extends SparkTypeConverter {
 
   private static final Logger LOG = LoggerFactory.getLogger(SparkJdbcTypeConverter.class);
+  // MySQL-compatible catalogs retain BINARY(n) as an external type to preserve its DDL width.
+  private static final Pattern NATIVE_BINARY = Pattern.compile("(?i)binary\\([0-9]+\\)");
 
   private final boolean useTimestampNtz;
 
@@ -57,12 +60,14 @@ public class SparkJdbcTypeConverter extends SparkTypeConverter {
       // Spark's JDBC dialects reject VarcharType, so widen it to StringType.
       return DataTypes.StringType;
     } else if (gravitinoType instanceof Types.ExternalType) {
+      String catalogString = ((Types.ExternalType) gravitinoType).catalogString();
+      if (NATIVE_BINARY.matcher(catalogString).matches()) {
+        return DataTypes.BinaryType;
+      }
       // An external type carries a source type that Gravitino cannot represent, such as an
       // unconstrained PostgreSQL numeric. Reading it as a string keeps an unmapped type from
       // failing the type conversion of the whole table.
-      LOG.warn(
-          "Reading type {} as a string, Gravitino cannot represent it",
-          ((Types.ExternalType) gravitinoType).catalogString());
+      LOG.warn("Reading type {} as a string, Gravitino cannot represent it", catalogString);
       return DataTypes.StringType;
     } else if (gravitinoType instanceof Types.TimestampType && !useTimestampNtz) {
       // Both timestamp flavors map to TimestampType, never TimestampNTZType: the MySQL dialect only

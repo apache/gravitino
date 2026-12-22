@@ -233,6 +233,7 @@ public class ErrorHandlers {
   public static Consumer<ErrorResponse> roleErrorHandler() {
     return RoleErrorHandler.INSTANCE;
   }
+
   /**
    * Creates an error handler specific to permission operations.
    *
@@ -1680,6 +1681,9 @@ public class ErrorHandlers {
               .getSimpleName()
               .equals(errorResponse.getType())) {
             throw new NoSuchSemanticModelException(errorMessage);
+          }
+          if (NoSuchTermException.class.getSimpleName().equals(errorResponse.getType())) {
+            throw new NoSuchTermException("%s", errorMessage);
           }
           if (NoSuchSemanticModelRevisionException.class
               .getSimpleName()

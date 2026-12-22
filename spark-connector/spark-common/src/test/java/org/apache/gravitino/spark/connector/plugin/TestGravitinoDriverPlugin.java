@@ -302,6 +302,7 @@ public class TestGravitinoDriverPlugin {
 
     assertEquals(AUTHZ_EXTENSION, sparkConf.get(StaticSQLConf.SPARK_SESSION_EXTENSIONS().key()));
   }
+
   /**
    * Paimon publishes no paimon-spark artifact for every Spark version and Scala version this
    * connector supports, so some builds bind no Paimon catalog. Registering the Paimon session

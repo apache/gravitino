@@ -76,6 +76,7 @@ final class TermRelations {
   private final long root;
   private final Map<RelationType, Set<Long>> original = new EnumMap<>(RelationType.class);
   private final Map<RelationType, Set<Long>> proposed = new EnumMap<>(RelationType.class);
+  private boolean replacementAssigned;
 
   TermRelations(long lake, long root, boolean creating) {
     this.lake = lake;
@@ -91,7 +92,10 @@ final class TermRelations {
     Preconditions.checkArgument(root != target, "A term cannot reference itself");
     Set<Long> targets = proposed.get(edit.type());
     if (edit.add()) {
-      if (edit.type() == RelationType.REPLACED_BY) targets.clear();
+      if (edit.setsReplacement()) {
+        targets.clear();
+        replacementAssigned = true;
+      }
       targets.add(target);
     } else {
       targets.remove(target);
@@ -115,13 +119,36 @@ final class TermRelations {
     return Iterables.getOnlyElement(proposed.get(RelationType.REPLACED_BY), null);
   }
 
+  void clearReplacement() {
+    proposed.get(RelationType.REPLACED_BY).clear();
+  }
+
+  void endDeprecation() {
+    Long target = replacement();
+    if (target == null) return;
+    Preconditions.checkArgument(!replacementAssigned, "A replacement requires a deprecated source");
+    clearReplacement();
+  }
+
+  void validateRetainedAssignment(GlossaryTerm.Status status, @Nullable Long previous) {
+    Long target = replacement();
+    if (replacementAssigned
+        && target != null
+        && (target.equals(previous) || original.get(RelationType.REPLACED_BY).contains(target))) {
+      // A repeat assignment can target a successor that has since been deprecated.
+      EDGES.validateProposedEdge(lake, root, target, RelationType.REPLACED_BY, status);
+    }
+  }
+
   void replace(Snapshot snapshot) {
     replace(RelationType.BROADER, snapshot.broader());
     replace(RelationType.RELATED, snapshot.related());
     replace(RelationType.CONTAINS, snapshot.contains());
     replace(
         RelationType.REPLACED_BY,
-        snapshot.replacedBy() == null ? Set.of() : Set.of(snapshot.replacedBy()));
+        snapshot.effectiveReplacement() == null
+            ? Set.of()
+            : Set.of(snapshot.effectiveReplacement()));
   }
 
   private void replace(RelationType type, Set<Long> targets) {

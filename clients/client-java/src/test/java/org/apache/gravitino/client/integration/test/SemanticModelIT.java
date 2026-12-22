@@ -1181,7 +1181,7 @@ public class SemanticModelIT extends BaseIT {
         metalake.createTag(
             "data_domain",
             null,
-            Collections.emptyMap(),
+            Collections.singletonMap(Tag.PROPERTY_MULTI_VALUE, "true"),
             TagValueConstraint.ofAllowedValues("finance", "risk"));
     TagValue[] finance = {TagValue.of(tag.name(), "finance")};
     TagValue[] risk = {TagValue.of(tag.name(), "risk")};

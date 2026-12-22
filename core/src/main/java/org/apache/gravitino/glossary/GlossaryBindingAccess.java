@@ -135,8 +135,8 @@ final class GlossaryBindingAccess {
       case FILESET -> canReadLeaf(lake, ident, effective, Name.READ_FILESET, Name.WRITE_FILESET);
       case TOPIC -> canReadLeaf(lake, ident, effective, Name.CONSUME_TOPIC, Name.PRODUCE_TOPIC);
       case MODEL -> canReadLeaf(lake, ident, effective, Name.USE_MODEL);
-      case SEMANTIC_MODEL -> canReadLeaf(
-          lake, ident, effective, Name.USE_SEMANTIC_MODEL, Name.MODIFY_SEMANTIC_MODEL);
+      case SEMANTIC_MODEL ->
+          canReadLeaf(lake, ident, effective, Name.USE_SEMANTIC_MODEL, Name.MODIFY_SEMANTIC_MODEL);
       default -> false;
     };
   }

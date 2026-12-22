@@ -40,10 +40,13 @@ public class DlfSecretKeyCredential implements Credential {
 
   /** DLF secret-key credential type. */
   public static final String DLF_SECRET_KEY_CREDENTIAL_TYPE = "dlf-secret-key";
+
   /** DLF access key ID. */
   public static final String GRAVITINO_DLF_ACCESS_KEY_ID = "dlf-access-key-id";
+
   /** DLF access key secret. */
   public static final String GRAVITINO_DLF_ACCESS_KEY_SECRET = "dlf-access-key-secret";
+
   /** Optional DLF security token. */
   public static final String GRAVITINO_DLF_SECURITY_TOKEN = "dlf-security-token";
 

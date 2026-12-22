@@ -132,7 +132,9 @@ public interface SupportsDomainOperations {
    */
   void insertDomainWithNewBackingTag(
       DomainEntity domain, TagEntity backingTag, Consumer<LockedDomainState> check)
-      throws IOException, EntityAlreadyExistsException, NoSuchEntityException,
+      throws IOException,
+          EntityAlreadyExistsException,
+          NoSuchEntityException,
           TagAlreadyExistsException;
 
   /**

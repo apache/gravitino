@@ -103,6 +103,7 @@ class TestBoundedConnectionDriver {
       void finish() throws IOException {
         end(false);
       }
+
       /** {@inheritDoc} */
       @Override
       protected void implCloseChannel() {

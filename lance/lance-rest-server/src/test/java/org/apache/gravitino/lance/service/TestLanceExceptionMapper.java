@@ -119,6 +119,7 @@ public class TestLanceExceptionMapper extends JerseyTest {
             "table", new WebApplicationException("request rejected", original));
       }
     }
+
     /**
      * Requires a numeric path value so Jersey exercises path conversion failures.
      *

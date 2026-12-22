@@ -72,6 +72,9 @@ dependencies {
 
   testImplementation(platform("org.junit:junit-bom:5.9.1"))
   testImplementation("org.junit.jupiter:junit-jupiter")
+  // TestFailureRecorder implements the launcher's listener API; Gradle provides the launcher at
+  // runtime in every module that runs JUnit 5 tests.
+  testImplementation("org.junit.platform:junit-platform-launcher")
 }
 
 tasks.test {

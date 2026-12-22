@@ -69,6 +69,14 @@ You could start Gravitino MCP server by Docker image, `docker run -p 8000:8000 -
 
 Gravitino MCP server supports the following tools, and you could export tool by tag.
 
+Every tool declares MCP tool annotations so that clients can decide which calls need the user's confirmation:
+
+- Read tools set `readOnlyHint: true`.
+- Tools that only add something, such as `create_*`, `register_model`, `link_model_version` and `associate_*`, set `readOnlyHint: false` and `destructiveHint: false`.
+- Tools that delete, replace, disable or undo something, such as `drop_*`, `delete_*`, `alter_*`, `disassociate_*`, `set_catalog_in_use` and `cancel_job`, set `readOnlyHint: false` and `destructiveHint: true`. So does `run_job`, because the job it starts can change data outside Gravitino.
+
+These annotations are hints for MCP clients and do not enforce authorization. Requests to Gravitino remain subject to the server's configured authorization policies.
+
 | Tool name                           | Description                                                                    | Tag              |
 |-------------------------------------|--------------------------------------------------------------------------------|------------------|
 | `list_metalakes`                    | Retrieve the metalakes the caller can access.                                  | `metalake`       |
@@ -282,9 +290,12 @@ domains to disambiguate multiple matches, or ask the user. Ask what an unmatched
 phrase means. Verify terms discovered through generic metadata tools with
 `get_term` before using their definitions.
 
-For a column binding, pass its `catalog`, `schema` and `name` to
+For a table column binding, pass its `catalog`, `schema` and `name` to
 `get_table_metadata_details` as `catalog_name`, `schema_name` and `table_name`.
-The `column` field identifies the column in that table. For a metric, use
+The `column` field identifies the column in that table. For a `VIEW` binding,
+pass the same coordinates to `load_view` as `catalog_name`, `schema_name` and
+`view_name`. A direct view binding omits `column`. An output binding includes
+the exact `column` name, even when it contains dots. For a metric, use
 `load_semantic_model` with `catalog_name`, `schema_name` and `semantic_model_name`,
 then find `metric` in the model definition. Pass the same `metalake` to each
 tool. Follow-up reads enforce their own privileges.
@@ -298,8 +309,8 @@ exceeds the limit, narrow the query.
 
 Use `list_terms` to browse definitions by domain or name fragment,
 `get_term_hierarchy` to walk ancestors or descendants, and `list_terms_for_metadata`
-to look up definitions for an object. Tables include column terms and semantic
-models include metric terms.
+to look up definitions for an object. Tables and views include column terms.
+Semantic models include metric terms.
 
 ### Knowledge Base Articles (read-only)
 
