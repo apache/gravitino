@@ -51,6 +51,7 @@ public class GravitinoCatalogManager {
   private static final String MULTIPLE_MANAGERS =
       "Multiple GravitinoCatalogManagers are registered. A catalog created outside a Gravitino "
           + "catalog store cannot choose one of them.";
+
   /** Guards {@link #MANAGERS} and the hold counts of the registered managers. */
   private static final Object LOCK = new Object();
 
@@ -62,11 +63,19 @@ public class GravitinoCatalogManager {
   private final GravitinoAdminClient gravitinoClient;
 
   private final ManagerKey key;
+
   /**
-   * The number of holds on this manager that have not been released. Read and written with {@link
+   * The number of holds on this manager that have not been released while it is registered. The
+   * last release unregisters the manager and leaves the count at one. Read and written with {@link
    * #LOCK} held.
    */
   private int holders;
+
+  /**
+   * The number of {@link #holders} that {@link #create} took and {@link #close} has not released.
+   * Read and written with {@link #LOCK} held.
+   */
+  private int publicHolders;
 
   private GravitinoCatalogManager(ManagerKey key) {
     this.key = key;
@@ -144,7 +153,12 @@ public class GravitinoCatalogManager {
    */
   public static GravitinoCatalogManager create(
       String gravitinoUri, String metalakeName, Map<String, String> gravitinoClientConfig) {
-    return acquire(CatalogManagerSettings.of(gravitinoUri, metalakeName, gravitinoClientConfig));
+    GravitinoCatalogManager manager =
+        acquire(CatalogManagerSettings.of(gravitinoUri, metalakeName, gravitinoClientConfig));
+    synchronized (LOCK) {
+      manager.publicHolders++;
+    }
+    return manager;
   }
 
   /**
@@ -167,28 +181,19 @@ public class GravitinoCatalogManager {
   /**
    * Close GravitinoCatalogManager.
    *
-   * <p>Each call releases one hold that {@link #create} took on the manager. The Gravitino client
-   * is closed with the last hold, and from then on the manager can not be used any more. A call on
-   * a manager whose client is closed does nothing.
+   * <p>Each call releases one hold that {@link #create} took on the manager, whichever caller took
+   * it. The Gravitino client is closed with the last hold, and from then on the manager can not be
+   * used any more. When no {@link #create} hold is unreleased, the call does nothing, so it never
+   * releases a hold of a catalog store or a catalog.
    */
   public void close() {
     synchronized (LOCK) {
-      // A manager is unregistered only when its last hold was released. A call on such a manager
-      // has nothing left to release, even if another manager is registered for the same key.
-      if (MANAGERS.get(key) != this) {
+      if (publicHolders == 0) {
         return;
       }
-      if (holders > 1) {
-        holders--;
-        return;
-      }
-      isClosed = true;
-      try {
-        gravitinoClient.close();
-      } finally {
-        MANAGERS.remove(key);
-      }
+      publicHolders--;
     }
+    release();
   }
 
   /**
@@ -307,7 +312,7 @@ public class GravitinoCatalogManager {
       built.gravitinoClient.close();
     } catch (RuntimeException | Error failure) {
       try {
-        registered.close();
+        registered.release();
       } catch (RuntimeException | Error cleanupFailure) {
         if (cleanupFailure != failure) {
           failure.addSuppressed(cleanupFailure);
@@ -316,6 +321,25 @@ public class GravitinoCatalogManager {
       throw failure;
     }
     return registered;
+  }
+
+  /** Releases one hold on this manager, closing its client with the last one. */
+  void release() {
+    synchronized (LOCK) {
+      // A manager is unregistered only when its last hold was released. A call on such a manager
+      // has nothing left to release, even if another manager is registered for the same key.
+      if (MANAGERS.get(key) != this) {
+        return;
+      }
+      if (holders > 1) {
+        holders--;
+        return;
+      }
+      isClosed = true;
+      MANAGERS.remove(key);
+    }
+    // Outside the lock, so that a slow close does not hold up the acquisitions of other sessions.
+    gravitinoClient.close();
   }
 
   /**
@@ -327,7 +351,8 @@ public class GravitinoCatalogManager {
    *     or null if it was created outside a Gravitino catalog store
    * @param previousBinding the configuration the catalog was bound to before it was closed
    * @return the hold, or null if no manager serves the catalog and it is not required
-   * @throws IllegalStateException if a manager is required and none or several serve the catalog
+   * @throws IllegalStateException if a manager is required and none or several serve the catalog,
+   *     or if the catalog was bound before and no manager is registered for that configuration
    */
   @Nullable
   static CatalogManagerHold retainRegistered(
@@ -381,9 +406,8 @@ public class GravitinoCatalogManager {
     }
   }
 
-  @Nullable
   ConfigurationBinding configurationBinding() {
-    return key == null ? null : key.binding;
+    return key.binding;
   }
 
   boolean isClosed() {
@@ -432,7 +456,7 @@ public class GravitinoCatalogManager {
 
   /**
    * Returns the registered manager whose configuration matches. If several match, which happens
-   * when they differ only in the Hadoop identity, returns the one of the caller's identity. Must be
+   * when they differ only in the Kerberos login, returns the one of the caller's login. Must be
    * called with {@link #LOCK} held.
    */
   @Nullable

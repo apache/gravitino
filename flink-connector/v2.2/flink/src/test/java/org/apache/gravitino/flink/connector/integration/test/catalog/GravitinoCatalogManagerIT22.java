@@ -62,6 +62,10 @@ public class GravitinoCatalogManagerIT22 extends GravitinoCatalogManagerIT {
     } finally {
       closeSession(working);
     }
+    // The failed session took no hold, so closing the working session unregistered the manager.
+    IllegalStateException unregistered =
+        assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    assertEquals("GravitinoCatalogManager has not created yet", unregistered.getMessage());
 
     SessionHandle reconfigured =
         openSession(Map.of("table.catalog-store.gravitino.gravitino.metalake", newMetalake));

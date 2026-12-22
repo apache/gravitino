@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.common.collect.ImmutableMap;
 import org.apache.flink.configuration.Configuration;
@@ -80,7 +81,12 @@ public class TestCatalogManagerSettings {
     configuration.setString("table.catalog-store.kind", "gravitino");
     configuration.setString(PREFIX + "uri", "http://127.0.0.1:8090");
 
-    assertThrows(IllegalArgumentException.class, () -> fromSession(configuration));
+    IllegalArgumentException rejected =
+        assertThrows(IllegalArgumentException.class, () -> fromSession(configuration));
+    assertTrue(
+        rejected.getMessage().contains("gravitino.uri")
+            && rejected.getMessage().contains("gravitino.metalake"),
+        rejected::getMessage);
   }
 
   @Test

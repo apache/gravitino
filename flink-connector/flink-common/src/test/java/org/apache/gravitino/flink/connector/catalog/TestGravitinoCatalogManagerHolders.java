@@ -62,6 +62,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -73,7 +74,9 @@ import org.apache.flink.table.api.config.TableConfigOptions;
 import org.apache.flink.table.api.internal.TableEnvironmentImpl;
 import org.apache.flink.table.catalog.AbstractCatalog;
 import org.apache.flink.table.catalog.CatalogDescriptor;
+import org.apache.flink.table.catalog.CatalogManager;
 import org.apache.flink.table.catalog.CatalogStore;
+import org.apache.flink.table.catalog.CatalogStoreHolder;
 import org.apache.flink.table.catalog.CommonCatalogOptions;
 import org.apache.flink.table.catalog.GenericInMemoryCatalog;
 import org.apache.flink.table.catalog.listener.CatalogModificationListenerFactory;
@@ -130,7 +133,7 @@ public class TestGravitinoCatalogManagerHolders {
       if (registered.isEmpty()) {
         return;
       }
-      registered.forEach(GravitinoCatalogManager::close);
+      registered.forEach(GravitinoCatalogManager::release);
     }
   }
 
@@ -167,20 +170,22 @@ public class TestGravitinoCatalogManagerHolders {
 
   @Test
   void testFailedMetalakeLookupClosesTheClientAndAllowsRetry() {
-    String missingMetalake = "missing_metalake";
     NoSuchMetalakeException missing = new NoSuchMetalakeException("Metalake is missing");
     try (MockedConstruction<GravitinoAdminClient> construction =
         mockConstruction(
             GravitinoAdminClient.class,
             (client, context) -> {
               stub(client, context);
-              when(client.loadMetalake(missingMetalake)).thenThrow(missing);
+              // Only the first client fails, so the retry uses the same settings and key.
+              if (context.getCount() == 1) {
+                when(client.loadMetalake(METALAKE)).thenThrow(missing);
+              }
             })) {
       assertSame(
           missing,
           assertThrows(
               NoSuchMetalakeException.class,
-              () -> GravitinoCatalogManager.create(URI, missingMetalake, config("alice"))));
+              () -> GravitinoCatalogManager.create(URI, METALAKE, config("alice"))));
       verify(construction.constructed().get(0)).close();
       assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
 
@@ -304,15 +309,16 @@ public class TestGravitinoCatalogManagerHolders {
 
   @Test
   @SuppressWarnings("deprecation")
-  void testDirectlyRegisteredCatalogUsesItsStoreManagerWithAListener() {
+  void testDirectlyRegisteredCatalogKeepsTheManagerItOpenedWithWhenAnotherOpens() {
     try (MockedConstruction<GravitinoAdminClient> ignored =
         mockConstruction(
             GravitinoAdminClient.class, TestGravitinoCatalogManagerHolders::stubCatalog)) {
       TableEnvironmentImpl environment = environmentWithListener("alice");
       try {
         BaseCatalog catalog = catalogWith(new GenericInMemoryCatalog("detached", "default"));
+        // Registering opens the catalog, and the open binds the only manager. No request has
+        // reached the catalog yet, so a lazy bind cannot stand in for it.
         environment.registerCatalog("detached", catalog);
-        assertEquals(List.of("original_schema"), catalog.listDatabases());
 
         // Another metalake gets its own manager, and the catalog keeps the one it bound to.
         TableEnvironmentImpl other = environmentWithListener("alice", OTHER_METALAKE);
@@ -733,24 +739,30 @@ public class TestGravitinoCatalogManagerHolders {
   }
 
   @Test
-  void testConcurrentClosesOfOneFactoryReleaseOneHold() throws Exception {
+  void testConcurrentClosesOfOneHoldReleaseItOnce() throws Exception {
     try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
-      GravitinoCatalogStoreFactory first = openFactory("alice");
+      Object owner = new Object();
+      CatalogManagerHold first =
+          CatalogManagerHold.acquire(
+              owner, CatalogManagerSettings.of(URI, METALAKE, config("alice")));
       GravitinoCatalogStoreFactory second = openFactory("alice");
       GravitinoAdminClient client = construction.constructed().get(0);
+      assertEquals(1, construction.constructed().size());
       FutureTask<Void> firstClose = new FutureTask<>(first::close, null);
       FutureTask<Void> secondClose = new FutureTask<>(first::close, null);
       Thread firstCloser = new Thread(firstClose);
       Thread secondCloser = new Thread(secondClose);
 
+      // Both closes run at once. While the manager lock is held, the one that removed the hold
+      // ends up waiting for it, and the other returns, so the manager sees a single release.
       synchronized (lockOfManager()) {
         firstCloser.start();
         secondCloser.start();
-        awaitBlocked(firstCloser);
-        awaitBlocked(secondCloser);
+        awaitOneBlockedAndOneDone(firstCloser, secondCloser);
       }
       firstClose.get(30, TimeUnit.SECONDS);
       secondClose.get(30, TimeUnit.SECONDS);
+      CatalogManagerHold.keepAlive(owner);
 
       assertEquals(Sets.newHashSet("catalog"), second.createCatalogStore().listCatalogs());
       verify(client, never()).close();
@@ -765,10 +777,16 @@ public class TestGravitinoCatalogManagerHolders {
       GravitinoCatalogManager first =
           GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
       first.close();
-      GravitinoCatalogManager second = GravitinoCatalogManager.create(URI, METALAKE, config("bob"));
+      // Same settings, so the newer manager is registered under the key of the unregistered one.
+      GravitinoCatalogManager second =
+          GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
+      assertNotSame(first, second);
       GravitinoAdminClient clientOfSecond = construction.constructed().get(1);
 
       first.close();
+      // A stale internal release, as from a hold of the first manager, finds another manager
+      // under its key and does nothing.
+      first.release();
 
       // The second manager is held once, by its own create call, and that hold is still there.
       assertSame(second, GravitinoCatalogManager.get());
@@ -861,7 +879,7 @@ public class TestGravitinoCatalogManagerHolders {
   }
 
   @Test
-  void testCatalogFromAFactoryUsesTheManagerOfItsSessionStore() {
+  void testCatalogWithSessionStoreSettingsUsesTheManagerOfThoseSettings() {
     try (MockedConstruction<GravitinoAdminClient> ignored =
         mockConstruction(
             GravitinoAdminClient.class, TestGravitinoCatalogManagerHolders::stubCatalog)) {
@@ -915,56 +933,125 @@ public class TestGravitinoCatalogManagerHolders {
 
   @Test
   void testCatalogOfAStoreChoosesTheManagerOfTheCallersHadoopUser() {
+    // Both directions, so that the choice cannot come from the iteration order of the registry.
+    assertCatalogUsesTheManagerOf("first_user", 0);
+    assertCatalogUsesTheManagerOf("second_user", 1);
+  }
+
+  @Test
+  void testAHoldBoundWhileReopeningIsReleasedOnClose() {
     try (MockedConstruction<GravitinoAdminClient> construction =
         mockConstruction(
             GravitinoAdminClient.class, TestGravitinoCatalogManagerHolders::stubCatalog)) {
-      GravitinoCatalogManager first = createAsHadoopUser("first_user");
-      GravitinoCatalogManager second = createAsHadoopUser("second_user");
+      AtomicReference<GravitinoCatalogManager> manager = new AtomicReference<>();
+      AtomicBoolean reopening = new AtomicBoolean(false);
+      GenericInMemoryCatalog nativeCatalog = new GenericInMemoryCatalog("detached", "default");
       BaseCatalog catalog =
-          BaseCatalog.withManagerBinding(
-              catalogWith(new GenericInMemoryCatalog("detached", "default")),
-              CatalogManagerBinding.fromSettings(
-                  CatalogManagerSettings.of(URI, METALAKE, Collections.emptyMap())));
-      try {
-        UserGroupInformation.createRemoteUser("second_user")
-            .doAs(
-                (PrivilegedAction<Void>)
-                    () -> {
-                      catalog.open();
-                      return null;
-                    });
-        catalog.listDatabases();
-        GravitinoMetalake metalakeOfFirst =
-            construction.constructed().get(0).loadMetalake(METALAKE);
-        GravitinoMetalake metalakeOfSecond =
-            construction.constructed().get(1).loadMetalake(METALAKE);
-        verify(metalakeOfSecond).loadCatalog("detached");
-        verify(metalakeOfFirst, never()).loadCatalog("detached");
-      } finally {
-        catalog.close();
-        first.close();
-        second.close();
-      }
+          new BaseCatalog("detached", Map.of(), "default", null, null) {
+            @Override
+            protected AbstractCatalog realCatalog() {
+              return nativeCatalog;
+            }
+
+            @Override
+            protected void openCatalog() {
+              super.openCatalog();
+              if (reopening.get()) {
+                // A manager is registered after open() looked for one, and the native open
+                // reaches the Gravitino catalog.
+                manager.set(GravitinoCatalogManager.create(URI, METALAKE, config("alice")));
+                catalog();
+              }
+            }
+
+            @Override
+            protected CatalogCompat catalogCompat() {
+              return null;
+            }
+          };
+      // No manager is registered at the first open, so the catalog holds none.
+      catalog.open();
+      reopening.set(true);
+      catalog.open();
+      catalog.close();
+      manager.get().close();
+
+      // The hold that the reopen took was released with the catalog.
+      assertEquals(1, closedClients(construction.constructed()));
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
     }
   }
 
   @Test
-  void testGetReportsTheManagerAsClosedWhileItsClientIsClosed() {
+  void testCatalogCloseKeepsTheNativeFailureWhenReleasingTheHoldFails() {
+    try (MockedConstruction<GravitinoAdminClient> construction =
+        mockConstruction(
+            GravitinoAdminClient.class, TestGravitinoCatalogManagerHolders::stubCatalog)) {
+      GravitinoCatalogManager manager =
+          GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
+      GravitinoAdminClient client = construction.constructed().get(0);
+      AbstractCatalog nativeCatalog = mock(AbstractCatalog.class);
+      IllegalStateException nativeFailure = new IllegalStateException("native close failed");
+      doThrow(nativeFailure).when(nativeCatalog).close();
+      BaseCatalog catalog = catalogWith(nativeCatalog);
+      catalog.open();
+      // The catalog now holds the last hold, so its release closes the client.
+      manager.close();
+      IllegalStateException clientFailure = new IllegalStateException("client close failed");
+      doThrow(clientFailure).when(client).close();
+
+      IllegalStateException thrown = assertThrows(IllegalStateException.class, catalog::close);
+
+      assertSame(nativeFailure, thrown);
+      assertEquals(List.of(clientFailure), List.of(thrown.getSuppressed()));
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testClosingAManagerFromGetDoesNotReleaseTheHoldOfAStore() {
+    try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
+      GravitinoCatalogStoreFactory factory = openFactory("alice");
+      try {
+        GravitinoCatalogManager.get().close();
+        GravitinoCatalogManager.get().close();
+
+        assertEquals(0, closedClients(construction.constructed()));
+        assertEquals(Sets.newHashSet("catalog"), factory.createCatalogStore().listCatalogs());
+      } finally {
+        factory.close();
+      }
+      assertEquals(1, closedClients(construction.constructed()));
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testTheClientIsClosedAfterTheManagerIsUnregisteredAndOutsideTheLock() {
     try (MockedConstruction<GravitinoAdminClient> construction = clients()) {
       GravitinoCatalogManager manager =
           GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
       GravitinoAdminClient client = construction.constructed().get(0);
-      // The last close call marks the manager as closed before it closes the client, and
-      // unregisters the manager afterwards. Recorded, not asserted, while the client is closed:
-      // an exception from here would keep the manager registered for the next tests.
-      List<String> messagesOfGet = new ArrayList<>();
+      // While the client is closed, another thread looks the manager up. Recorded, not asserted,
+      // in the answer: an exception from there would keep the manager registered for later tests.
+      List<String> messagesOfGet = Collections.synchronizedList(new ArrayList<>());
       doAnswer(
               invocation -> {
+                FutureTask<String> lookup =
+                    new FutureTask<>(
+                        () -> {
+                          try {
+                            GravitinoCatalogManager.get();
+                            return "no exception";
+                          } catch (IllegalStateException e) {
+                            return e.getMessage();
+                          }
+                        });
+                new Thread(lookup).start();
                 try {
-                  GravitinoCatalogManager.get();
-                  messagesOfGet.add("no exception");
-                } catch (IllegalStateException e) {
-                  messagesOfGet.add(e.getMessage());
+                  messagesOfGet.add(lookup.get(10, TimeUnit.SECONDS));
+                } catch (TimeoutException e) {
+                  messagesOfGet.add("blocked");
                 }
                 return null;
               })
@@ -973,9 +1060,9 @@ public class TestGravitinoCatalogManagerHolders {
 
       manager.close();
 
-      // While the client was being closed, get reported the manager as closed.
+      // The other thread was not blocked, and found no manager.
       assertEquals(
-          Collections.singletonList("GravitinoCatalogManager is already closed"), messagesOfGet);
+          Collections.singletonList("GravitinoCatalogManager has not created yet"), messagesOfGet);
       // After the close call, no manager is registered.
       IllegalStateException unregistered =
           assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
@@ -1078,6 +1165,58 @@ public class TestGravitinoCatalogManagerHolders {
       } finally {
         original.getCatalogManager().close();
         other.getCatalogManager().close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testDescriptorLookupDoesNotBindACatalogOfAnotherEnvironment() {
+    String sharedCatalog = "shared_catalog";
+    try (MockedConstruction<GravitinoAdminClient> ignored =
+        mockConstruction(
+            GravitinoAdminClient.class,
+            (client, context) -> stubSharedStoreCatalog(client, sharedCatalog))) {
+      TableEnvironmentImpl original = tableEnvironmentFor("alice", METALAKE);
+      TableEnvironmentImpl other = tableEnvironmentFor("alice", OTHER_METALAKE);
+      TableEnvironmentImpl inMemory = inMemoryStoreTableEnvironment();
+      try {
+        assertCatalogOfInMemoryEnvironmentIsUnbound(original, inMemory, sharedCatalog, true);
+      } finally {
+        inMemory.getCatalogManager().close();
+        original.getCatalogManager().close();
+        other.getCatalogManager().close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  @Test
+  void testDescriptorLookupOfASuppliedStoreDoesNotBindACatalogOfAnotherEnvironment() {
+    String sharedCatalog = "shared_catalog";
+    try (MockedConstruction<GravitinoAdminClient> ignored =
+        mockConstruction(
+            GravitinoAdminClient.class,
+            (client, context) -> stubSharedStoreCatalog(client, sharedCatalog))) {
+      GravitinoCatalogManager originalManager =
+          GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
+      GravitinoCatalogManager otherManager =
+          GravitinoCatalogManager.create(URI, OTHER_METALAKE, config("alice"));
+      TableEnvironmentImpl original =
+          (TableEnvironmentImpl)
+              TableEnvironment.create(
+                  EnvironmentSettings.newInstance()
+                      .inBatchMode()
+                      .withCatalogStore(new GravitinoCatalogStore(originalManager))
+                      .build());
+      TableEnvironmentImpl inMemory = inMemoryStoreTableEnvironment();
+      try {
+        assertCatalogOfInMemoryEnvironmentIsUnbound(original, inMemory, sharedCatalog, false);
+      } finally {
+        inMemory.getCatalogManager().close();
+        original.getCatalogManager().close();
+        originalManager.close();
+        otherManager.close();
       }
       assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
     }
@@ -1202,23 +1341,54 @@ public class TestGravitinoCatalogManagerHolders {
         }
 
         // Closing the store from another thread still invalidates this thread's pending binding.
-        assertTrue(factory.createCatalogStore().getCatalog(sharedCatalog).isPresent());
-        Thread closer = new Thread(factory::close);
-        closer.start();
-        closer.join(TimeUnit.SECONDS.toMillis(10));
-        assertFalse(closer.isAlive());
+        // Another factory keeps the manager open, so only the store's release rejects it.
+        GravitinoCatalogStoreFactory keepsManagerOpen = openFactory("alice", METALAKE);
+        try {
+          assertTrue(factory.createCatalogStore().getCatalog(sharedCatalog).isPresent());
+          Thread closer = new Thread(factory::close);
+          closer.start();
+          closer.join(TimeUnit.SECONDS.toMillis(10));
+          assertFalse(closer.isAlive());
 
-        CatalogFactory.Context afterCloseContext =
-            new FactoryUtil.DefaultCatalogContext(
-                sharedCatalog,
-                Collections.emptyMap(),
-                new Configuration(),
-                getClass().getClassLoader());
-        assertNull(CatalogManagerBinding.fromCatalogContext(afterCloseContext));
+          CatalogFactory.Context afterCloseContext =
+              new FactoryUtil.DefaultCatalogContext(
+                  sharedCatalog,
+                  Collections.emptyMap(),
+                  new Configuration(),
+                  getClass().getClassLoader());
+          assertNull(CatalogManagerBinding.fromCatalogContext(afterCloseContext));
+        } finally {
+          keepsManagerOpen.close();
+        }
       } finally {
         factory.close();
       }
     }
+  }
+
+  @Test
+  void testALeftoverPendingBindingDoesNotKeepTheClientConfiguration() {
+    Object store = new Object();
+    CatalogManagerBinding binding =
+        CatalogManagerBinding.fromSettings(
+            CatalogManagerSettings.of(URI, METALAKE, config("alice")));
+    WeakReference<CatalogManagerBinding> collected = new WeakReference<>(binding);
+    CatalogManagerBinding.recordPendingStoreBinding(
+        store, new AtomicBoolean(false), getClass().getClassLoader(), "leftover", binding, null);
+    binding = null;
+
+    // Nothing consumes the binding, as after DESCRIBE CATALOG. Once the store no longer refers
+    // to the binding, the thread must not keep it, and with it the client credentials.
+    await()
+        .atMost(Duration.ofSeconds(30))
+        .pollInterval(Duration.ofMillis(100))
+        .until(
+            () -> {
+              System.gc();
+              return collected.get() == null;
+            });
+    assertTrue(CatalogManagerBinding.hasPendingStoreBinding(store, "leftover"));
+    CatalogManagerHold.keepAlive(store);
   }
 
   @Test
@@ -1238,7 +1408,11 @@ public class TestGravitinoCatalogManagerHolders {
                 (PrivilegedAction<Void>)
                     () -> {
                       bobCatalog.open();
-                      assertThrows(IllegalStateException.class, bobCatalog::listDatabases);
+                      IllegalStateException unbound =
+                          assertThrows(IllegalStateException.class, bobCatalog::listDatabases);
+                      assertTrue(
+                          unbound.getMessage().contains("No GravitinoCatalogManager is registered"),
+                          unbound::getMessage);
                       return null;
                     });
       } finally {
@@ -1472,12 +1646,16 @@ public class TestGravitinoCatalogManagerHolders {
         mockConstruction(
             GravitinoAdminClient.class,
             (client, context) -> stubSharedStoreCatalog(client, sharedCatalog))) {
+      // This hold keeps the manager open, so only the store's own close can reject its binding.
       GravitinoCatalogManager manager =
           GravitinoCatalogManager.create(URI, METALAKE, config("alice"));
-      GravitinoCatalogStore directStore = new GravitinoCatalogStore(manager);
+      GravitinoCatalogStoreFactory factory = openFactory("alice");
       try {
-        assertTrue(directStore.getCatalog(sharedCatalog).isPresent());
-        directStore.close();
+        GravitinoCatalogStore factoryStore = (GravitinoCatalogStore) factory.createCatalogStore();
+        assertTrue(factoryStore.getCatalog(sharedCatalog).isPresent());
+        assertTrue(CatalogManagerBinding.hasPendingStoreBinding(factoryStore, sharedCatalog));
+        // Closed directly on this thread, without closing its factory.
+        factoryStore.close();
 
         CatalogFactory.Context context =
             new FactoryUtil.DefaultCatalogContext(
@@ -1488,6 +1666,7 @@ public class TestGravitinoCatalogManagerHolders {
         assertNull(CatalogManagerBinding.fromCatalogContext(context));
 
         // Direct close on a store constructed with an external manager must not close the manager.
+        new GravitinoCatalogStore(manager).close();
         assertSame(manager, GravitinoCatalogManager.get());
 
         // Failed open after catalog() populated loadedCatalog must clear loadedCatalog.
@@ -1513,6 +1692,7 @@ public class TestGravitinoCatalogManagerHolders {
         assertThrows(IllegalStateException.class, failingCatalog::open);
         assertNull(loadedCatalogOf(failingCatalog));
       } finally {
+        factory.close();
         manager.close();
       }
       assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
@@ -1573,12 +1753,14 @@ public class TestGravitinoCatalogManagerHolders {
         descriptorOptions.put(JdbcPropertiesConstants.FLINK_DRIVER, "com.mysql.cj.jdbc.Driver");
         descriptorOptions.put(
             JdbcPropertiesConstants.FLINK_JDBC_URL, "jdbc:mysql://localhost:3306");
+        // Kept reachable through the factory call, as a store keeps its own binding.
+        CatalogManagerBinding storeBinding = CatalogManagerBinding.forManager(originalManager);
         CatalogManagerBinding.recordPendingStoreBinding(
             originalFactory.createCatalogStore(),
             new AtomicBoolean(false),
             getClass().getClassLoader(),
             jdbcCatalog,
-            CatalogManagerBinding.forManager(originalManager),
+            storeBinding,
             descriptorOptions);
 
         Map<String, String> factoryOptions = new HashMap<>(descriptorOptions);
@@ -1624,6 +1806,7 @@ public class TestGravitinoCatalogManagerHolders {
             };
 
         BaseCatalog created = (BaseCatalog) jdbcFactory.createCatalog(mutatedContext);
+        CatalogManagerHold.keepAlive(storeBinding);
         try {
           created.open();
           assertEquals(List.of("original_schema"), created.listDatabases());
@@ -1856,14 +2039,24 @@ public class TestGravitinoCatalogManagerHolders {
     }
   }
 
-  private static void awaitBlocked(Thread thread) throws InterruptedException {
+  /**
+   * Waits until one thread has finished and the other is blocked. The blocked state is checked on
+   * consecutive polls, because a thread can block briefly on another monitor on its way.
+   */
+  private static void awaitOneBlockedAndOneDone(Thread first, Thread second)
+      throws InterruptedException {
     long started = System.nanoTime();
-    while (thread.getState() != Thread.State.BLOCKED
-        && thread.isAlive()
-        && System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10)) {
+    int stablePolls = 0;
+    while (stablePolls < 50 && System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10)) {
+      Set<Thread.State> states = Sets.newHashSet(first.getState(), second.getState());
+      boolean settled =
+          states.equals(Sets.newHashSet(Thread.State.BLOCKED, Thread.State.TERMINATED));
+      stablePolls = settled ? stablePolls + 1 : 0;
       Thread.sleep(1);
     }
-    assertEquals(Thread.State.BLOCKED, thread.getState());
+    assertEquals(
+        Sets.newHashSet(Thread.State.BLOCKED, Thread.State.TERMINATED),
+        Sets.newHashSet(first.getState(), second.getState()));
   }
 
   private static Map<String, String> config(String username) {
@@ -1956,6 +2149,92 @@ public class TestGravitinoCatalogManagerHolders {
                 .inBatchMode()
                 .withConfiguration(factoryConfiguration(username, metalake))
                 .build());
+  }
+
+  /**
+   * Opens a catalog with a settings-only binding as the given Hadoop user while managers of
+   * "first_user" and "second_user" are registered, and verifies that its requests reach the manager
+   * built at the given index.
+   */
+  private static void assertCatalogUsesTheManagerOf(String hadoopUser, int expectedIndex) {
+    try (MockedConstruction<GravitinoAdminClient> construction =
+        mockConstruction(
+            GravitinoAdminClient.class, TestGravitinoCatalogManagerHolders::stubCatalog)) {
+      GravitinoCatalogManager first = createAsHadoopUser("first_user");
+      GravitinoCatalogManager second = createAsHadoopUser("second_user");
+      BaseCatalog catalog =
+          BaseCatalog.withManagerBinding(
+              catalogWith(new GenericInMemoryCatalog("detached", "default")),
+              CatalogManagerBinding.fromSettings(
+                  CatalogManagerSettings.of(URI, METALAKE, Collections.emptyMap())));
+      try {
+        UserGroupInformation.createRemoteUser(hadoopUser)
+            .doAs(
+                (PrivilegedAction<Void>)
+                    () -> {
+                      catalog.open();
+                      return null;
+                    });
+        catalog.listDatabases();
+        GravitinoMetalake expected =
+            construction.constructed().get(expectedIndex).loadMetalake(METALAKE);
+        GravitinoMetalake other =
+            construction.constructed().get(1 - expectedIndex).loadMetalake(METALAKE);
+        verify(expected).loadCatalog("detached");
+        verify(other, never()).loadCatalog("detached");
+      } finally {
+        catalog.close();
+        first.close();
+        second.close();
+      }
+      assertThrows(IllegalStateException.class, GravitinoCatalogManager::get);
+    }
+  }
+
+  private static TableEnvironmentImpl inMemoryStoreTableEnvironment() {
+    return (TableEnvironmentImpl)
+        TableEnvironment.create(EnvironmentSettings.newInstance().inBatchMode().build());
+  }
+
+  /**
+   * Reads the descriptor of a catalog from the store of a Gravitino-backed environment without
+   * loading the catalog, as {@code SHOW CREATE CATALOG} does, and then creates a catalog with the
+   * same options in an environment that uses Flink's in-memory store. That catalog must not receive
+   * the manager of the Gravitino-backed environment while several managers are registered.
+   */
+  private static void assertCatalogOfInMemoryEnvironmentIsUnbound(
+      TableEnvironmentImpl gravitinoBacked,
+      TableEnvironmentImpl inMemory,
+      String catalogName,
+      boolean storeHandsOffBinding) {
+    CatalogStore gravitinoStore = catalogStoreOf(gravitinoBacked);
+    CatalogDescriptor descriptor = gravitinoStore.getCatalog(catalogName).orElseThrow();
+    // A store built with the public constructor knows no session, so it hands off no binding.
+    assertEquals(
+        storeHandsOffBinding,
+        CatalogManagerBinding.hasPendingStoreBinding(gravitinoStore, catalogName));
+
+    // The catalog fails to open or to serve a request; it never reaches the other client.
+    IllegalStateException unbound =
+        assertThrows(
+            IllegalStateException.class,
+            () -> {
+              inMemory.createCatalog(
+                  catalogName, CatalogDescriptor.of(catalogName, descriptor.getConfiguration()));
+              inMemory.getCatalog(catalogName).orElseThrow().listDatabases();
+            });
+    assertTrue(unbound.getMessage().contains(MULTIPLE), unbound.getMessage());
+  }
+
+  /** Returns the catalog store of an environment. Flink 1.19 has no public accessor for it. */
+  private static CatalogStore catalogStoreOf(TableEnvironmentImpl environment) {
+    try {
+      Field field = CatalogManager.class.getDeclaredField("catalogStoreHolder");
+      field.setAccessible(true);
+      return ((CatalogStoreHolder) field.get(environment.getCatalogManager())).catalogStore();
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException("CatalogManager has no catalogStoreHolder field", e);
+    }
   }
 
   private static TableEnvironmentImpl tableEnvironmentAsHadoopUser(String username) {

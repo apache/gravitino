@@ -189,7 +189,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
         openingHold = bindManager(false);
       }
       openCatalog();
-      if (newHold) {
+      // Without an opening hold, a reopen can bind a hold while the native catalog opens.
+      if (newHold && openingHold != null) {
         managerHold = openingHold;
         openingHold = null;
       }
@@ -222,12 +223,19 @@ public abstract class BaseCatalog extends AbstractCatalog {
   public synchronized void close() throws CatalogException {
     try {
       closeCatalog();
-    } finally {
-      closed = true;
-      opened = false;
-      loadedCatalog = null;
-      releaseManagerHold();
+    } catch (RuntimeException | Error failure) {
+      markClosed();
+      try {
+        releaseManagerHold();
+      } catch (RuntimeException | Error cleanupFailure) {
+        if (cleanupFailure != failure) {
+          failure.addSuppressed(cleanupFailure);
+        }
+      }
+      throw failure;
     }
+    markClosed();
+    releaseManagerHold();
   }
 
   /** Opens the native catalog while this catalog holds its Gravitino manager, if registered. */
@@ -1478,6 +1486,12 @@ public abstract class BaseCatalog extends AbstractCatalog {
       managerBinding = hold.manager().configurationBinding();
     }
     return hold;
+  }
+
+  private void markClosed() {
+    closed = true;
+    opened = false;
+    loadedCatalog = null;
   }
 
   private void releaseManagerHold() {

@@ -241,12 +241,14 @@ class TestGravitinoIcebergCatalogFactory {
     descriptorOptions.put(
         CommonCatalogOptions.CATALOG_TYPE.key(), GravitinoIcebergCatalogFactoryOptions.IDENTIFIER);
     Object store = new Object();
+    // Kept reachable through the factory call, as a store keeps its own binding.
+    CatalogManagerBinding storeBinding = CatalogManagerBinding.fromSettings(storeSettings);
     CatalogManagerBinding.recordPendingStoreBinding(
         store,
         new AtomicBoolean(false),
         getClass().getClassLoader(),
         "iceberg_cat",
-        CatalogManagerBinding.fromSettings(storeSettings),
+        storeBinding,
         descriptorOptions);
 
     // Mutate session configuration to point to metalake_b and bob.
@@ -266,6 +268,7 @@ class TestGravitinoIcebergCatalogFactory {
       capturingFactory.createCatalog(context);
     } finally {
       CatalogManagerHold.keepAlive(store);
+      CatalogManagerHold.keepAlive(storeBinding);
       CatalogManagerBinding.clearPendingStoreBinding();
     }
 

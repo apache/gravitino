@@ -62,28 +62,6 @@ public final class CatalogManagerHold extends FinalizablePhantomReference<Object
   }
 
   /**
-   * Tracks a hold already acquired on the manager. Releases the hold if registration fails.
-   *
-   * @param owner object that needs the manager while reachable
-   * @param manager manager on which the caller already acquired a hold
-   * @return the hold that the caller can close explicitly
-   */
-  static CatalogManagerHold track(Object owner, GravitinoCatalogManager manager) {
-    try {
-      return register(owner, manager);
-    } catch (RuntimeException | Error failure) {
-      try {
-        manager.close();
-      } catch (RuntimeException | Error cleanupFailure) {
-        if (cleanupFailure != failure) {
-          failure.addSuppressed(cleanupFailure);
-        }
-      }
-      throw failure;
-    }
-  }
-
-  /**
    * Keeps an owner reachable through the end of an operation that uses its manager.
    *
    * @param owner object that holds the manager
@@ -106,7 +84,7 @@ public final class CatalogManagerHold extends FinalizablePhantomReference<Object
     try {
       closeIdleQueue();
     } finally {
-      manager.close();
+      manager.release();
     }
   }
 
@@ -123,6 +101,28 @@ public final class CatalogManagerHold extends FinalizablePhantomReference<Object
    */
   public GravitinoCatalogManager manager() {
     return manager;
+  }
+
+  /**
+   * Tracks a hold already acquired on the manager. Releases the hold if registration fails.
+   *
+   * @param owner object that needs the manager while reachable
+   * @param manager manager on which the caller already acquired a hold
+   * @return the hold that the caller can close explicitly
+   */
+  static CatalogManagerHold track(Object owner, GravitinoCatalogManager manager) {
+    try {
+      return register(owner, manager);
+    } catch (RuntimeException | Error failure) {
+      try {
+        manager.release();
+      } catch (RuntimeException | Error cleanupFailure) {
+        if (cleanupFailure != failure) {
+          failure.addSuppressed(cleanupFailure);
+        }
+      }
+      throw failure;
+    }
   }
 
   private static FinalizableReferenceQueue createQueue() {

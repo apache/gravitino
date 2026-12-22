@@ -60,10 +60,18 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
   @Nullable private final WeakReference<ClassLoader> sessionClassLoader;
   private final AtomicBoolean released = new AtomicBoolean(false);
 
+  /**
+   * Creates a store backed by the given manager. Such a store does not know the session that uses
+   * it, so it does not pass its manager to the catalogs it supplies. They select a manager from the
+   * Gravitino catalog store options of the session configuration, or use the only registered
+   * manager if the session configuration has none.
+   *
+   * @param catalogManager the catalog manager that serves the store
+   */
   public GravitinoCatalogStore(GravitinoCatalogManager catalogManager) {
     this.gravitinoCatalogManager = catalogManager;
     this.managerHold = null;
-    this.managerBinding = CatalogManagerBinding.forManager(catalogManager);
+    this.managerBinding = null;
     this.sessionClassLoader = null;
   }
 
@@ -88,27 +96,11 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     }
   }
 
-  /** Releases the manager hold that this store acquired, if any. Later calls do nothing. */
-  void releaseManager() {
-    released.set(true);
-    CatalogManagerBinding.clearPendingStoreBinding(this);
-    if (managerHold != null) {
-      managerHold.close();
-    }
-  }
-
-  /**
-   * Records a pending store binding for the given catalog name without expected descriptor options.
-   * Used by {@link GravitinoSessionCatalogStore} when {@code ALTER CATALOG} converts a session
-   * catalog into a Gravitino-managed catalog.
-   */
-  void recordPendingBindingForCatalog(String catalogName) {
-    recordPendingBinding(catalogName, null);
-  }
-
   @Override
   public void storeCatalog(String catalogName, CatalogDescriptor descriptor)
       throws CatalogException {
+    // Flink 1.20 stores the descriptor between contains() and creating the catalog, so the
+    // binding that contains() recorded is handed on to that catalog factory call.
     boolean fromPriorContains = CatalogManagerBinding.hasPendingStoreBinding(this, catalogName);
     CatalogManagerBinding.clearPendingStoreBinding();
     Configuration configuration = descriptor.getConfiguration();
@@ -223,6 +215,24 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     return CatalogDescriptor.of(catalogName, configuration);
   }
 
+  /** Releases the manager hold that this store acquired, if any. Later calls do nothing. */
+  void releaseManager() {
+    released.set(true);
+    CatalogManagerBinding.clearPendingStoreBinding(this);
+    if (managerHold != null) {
+      managerHold.close();
+    }
+  }
+
+  /**
+   * Records a pending store binding for the given catalog name without expected descriptor options.
+   * Used by {@link GravitinoSessionCatalogStore} when {@code ALTER CATALOG} converts a session
+   * catalog into a Gravitino-managed catalog.
+   */
+  void recordPendingBindingForCatalog(String catalogName) {
+    recordPendingBinding(catalogName, null);
+  }
+
   private BaseCatalogFactory getCatalogFactory(Map<String, String> configuration) {
     String catalogType = configuration.get(CommonCatalogOptions.CATALOG_TYPE.key());
     Preconditions.checkArgument(
@@ -328,8 +338,10 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
 
   private void recordPendingBinding(
       String catalogName, @Nullable Map<String, String> descriptorOptions) {
-    if (managerBinding != null && !released.get()) {
-      ClassLoader classLoader = sessionClassLoader == null ? null : sessionClassLoader.get();
+    // Without the session class loader, a catalog factory call of another session could take the
+    // binding, so a store built with the public constructor hands none off.
+    ClassLoader classLoader = sessionClassLoader == null ? null : sessionClassLoader.get();
+    if (managerBinding != null && classLoader != null && !released.get()) {
       CatalogManagerBinding.recordPendingStoreBinding(
           this, released, classLoader, catalogName, managerBinding, descriptorOptions);
     }

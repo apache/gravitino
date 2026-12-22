@@ -221,12 +221,6 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
     }
   }
 
-  /** Clears the Gravitino catalog name recorded on the current thread. Used by tests only. */
-  @VisibleForTesting
-  static void clearShadowedGravitinoCatalog() {
-    SHADOWED_GRAVITINO_CATALOG.remove();
-  }
-
   @Override
   public void close() throws CatalogException {
     clearOwnedThreadLocals();
@@ -435,6 +429,12 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
       CatalogManagerBinding.clearPendingStoreBinding();
     }
     return false;
+  }
+
+  /** Clears the Gravitino catalog name recorded on the current thread. Used by tests only. */
+  @VisibleForTesting
+  static void clearShadowedGravitinoCatalog() {
+    SHADOWED_GRAVITINO_CATALOG.remove();
   }
 
   private boolean consumeMemoryCatalogLookup(String catalogName) {

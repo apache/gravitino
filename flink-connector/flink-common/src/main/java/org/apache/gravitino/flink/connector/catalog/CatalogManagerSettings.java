@@ -106,14 +106,6 @@ public final class CatalogManagerSettings {
     return fromStoreOptions(Configuration.fromMap(storeOptions));
   }
 
-  static boolean isGravitinoCatalogStore(@Nullable ReadableConfig sessionConfiguration) {
-    if (sessionConfiguration == null) {
-      return false;
-    }
-    Configuration configuration = Configuration.fromMap(sessionConfiguration.toMap());
-    return GRAVITINO.equals(configuration.get(CommonCatalogOptions.TABLE_CATALOG_STORE_KIND));
-  }
-
   /**
    * Returns the settings of the Gravitino catalog store of the session that creates a catalog.
    *
@@ -132,14 +124,6 @@ public final class CatalogManagerSettings {
    */
   public Map<String, String> clientConfig() {
     return clientConfig;
-  }
-
-  String uri() {
-    return uri;
-  }
-
-  String metalake() {
-    return metalake;
   }
 
   @Override
@@ -164,6 +148,22 @@ public final class CatalogManagerSettings {
   @Override
   public String toString() {
     return "CatalogManagerSettings{metalake='" + metalake + "'}";
+  }
+
+  static boolean isGravitinoCatalogStore(@Nullable ReadableConfig sessionConfiguration) {
+    if (sessionConfiguration == null) {
+      return false;
+    }
+    Configuration configuration = Configuration.fromMap(sessionConfiguration.toMap());
+    return GRAVITINO.equals(configuration.get(CommonCatalogOptions.TABLE_CATALOG_STORE_KIND));
+  }
+
+  String uri() {
+    return uri;
+  }
+
+  String metalake() {
+    return metalake;
   }
 
   private static Map<String, String> clientConfig(ReadableConfig storeOptions) {
