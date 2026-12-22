@@ -26,21 +26,14 @@ import org.apache.gravitino.authorization.MetadataObjectChange;
  */
 interface MetadataAuthorizationPlugin {
   /**
-   * After updating a metadata object in Gravitino, this method is called to update the role in the
-   * underlying system. <br>
+   * Updates permissions in the underlying system. Catalog removal runs after drop validation and
+   * before Gravitino deletes the catalog. Return true if cleanup succeeded or the privileges are
+   * already absent. A false or null result or an exception aborts the drop. A later plugin or the
+   * local delete may still fail, so a retry can repeat the same removal.
    *
    * @param changes metadata object changes apply to the role.
    * @return True if the update operation is successful; False if the update operation fails.
    * @throws RuntimeException If update role encounters storage issues.
    */
   Boolean onMetadataUpdated(MetadataObjectChange... changes) throws RuntimeException;
-
-  /**
-   * Whether dropping a Hive catalog requires resolving its warehouse before changing privileges.
-   *
-   * @return true for plugins that manage catalog paths
-   */
-  default boolean requiresCatalogLocation() {
-    return false;
-  }
 }

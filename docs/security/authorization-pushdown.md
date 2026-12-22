@@ -18,6 +18,18 @@ Gravitino resolves which catalog holds the object being granted on, hands the op
 
 Once a catalog is configured, grants are made through the ordinary [authorization REST API](https://gravitino.apache.org/docs/latest/api/rest/grant-role-to-user). No separate pushdown call exists.
 
+## Dropping catalogs
+
+A catalog drop checks whether deletion is allowed before requesting permission cleanup.
+If a plugin fails, Gravitino keeps the catalog. Fix the reported problem and retry the drop.
+A retry can repeat an earlier plugin's cleanup. A forced metalake drop also runs each catalog's
+cleanup and emits its drop events. Catalogs already dropped stay deleted. Retry the force drop
+if another client added a catalog during cleanup.
+
+If setting the owner or applying grants fails during creation, Gravitino tries to drop the new
+catalog. If cleanup also fails, check whether the catalog still exists and retry the drop after
+restoring the plugin before creating it again.
+
 ## Ranger
 
 The Ranger provider covers two Ranger service types. `HadoopSQL` governs schemas, tables, and columns for the Hive, Iceberg, and Paimon catalogs. `HDFS` governs paths, which is what a fileset catalog needs. A catalog selects one of them with `authorization.ranger.service.type`.

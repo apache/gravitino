@@ -97,16 +97,10 @@ public class ChainedAuthorizationPlugin implements AuthorizationPlugin {
     }
   }
 
-  /** {@inheritDoc} */
-  @Override
-  public boolean requiresCatalogLocation() {
-    return plugins.stream().anyMatch(AuthorizationPlugin::requiresCatalogLocation);
-  }
-
   @Override
   public Boolean onMetadataUpdated(MetadataObjectChange... changes)
       throws AuthorizationPluginException {
-    return chainedAction(plugin -> Boolean.TRUE.equals(plugin.onMetadataUpdated(changes)));
+    return chainedAction(plugin -> plugin.onMetadataUpdated(changes));
   }
 
   @Override

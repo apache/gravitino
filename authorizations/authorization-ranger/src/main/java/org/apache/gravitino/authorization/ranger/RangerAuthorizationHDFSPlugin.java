@@ -295,10 +295,10 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
       removeSchemaMetadataObject(authzMetadataObject);
     } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.TABLE) {
       removeTableMetadataObject(authzMetadataObject);
-    } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.FILESET
-        || authzMetadataObject.metadataObjectType() == MetadataObject.Type.CATALOG) {
+    } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.FILESET) {
       removePolicyByMetadataObject(authzMetadataObject);
-    } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.METALAKE) {
+    } else if (authzMetadataObject.metadataObjectType() == MetadataObject.Type.METALAKE
+        || authzMetadataObject.metadataObjectType() == MetadataObject.Type.CATALOG) {
       // Do nothing
     } else {
       throw new IllegalArgumentException(
@@ -687,12 +687,6 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
           authzMetadataObjects.add(pathBaseMetadataObject);
         });
     return authzMetadataObjects;
-  }
-
-  /** {@inheritDoc} */
-  @Override
-  public boolean requiresCatalogLocation() {
-    return true;
   }
 
   @Override

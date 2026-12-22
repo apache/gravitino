@@ -51,8 +51,6 @@ import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.authorization.MetadataObjectChange;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.CatalogNormalizeDispatcher;
-import org.apache.gravitino.catalog.CatalogTestUtils;
-import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.apache.gravitino.exceptions.MetalakeAlreadyExistsException;
@@ -563,63 +561,81 @@ public class TestMetalakeManager {
 
   @Test
   void testForceDropDispatchesCleanupBeforeDeleteAndCanRetry() throws Exception {
-    CatalogManager catalogs = Mockito.mock(CatalogManager.class);
-    Object previous = FieldUtils.readField(GravitinoEnv.getInstance(), "catalogManager", true);
-    FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", catalogs, true);
+    Config catalogConfig = new Config(false) {};
+    catalogConfig.set(Configs.CATALOG_LOAD_ISOLATED, false);
     try (InMemoryEntityStore store = new InMemoryEntityStore()) {
-      store.initialize(config);
-      NameIdentifier parent = NameIdentifier.of("drop_retry");
-      NameIdentifier child = NameIdentifier.of(parent.name(), "warehouse");
-      EventBus bus = Mockito.mock(EventBus.class);
-      MetalakeManager manager =
-          new MetalakeManager(
-              store,
-              new RandomIdGenerator(),
-              new CatalogEventDispatcher(
-                  bus, new CatalogNormalizeDispatcher(new CatalogHookDispatcher(catalogs))));
-      BaseCatalog<?> catalog = Mockito.mock(BaseCatalog.class);
-      AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
-      CatalogTestUtils.mockDoWithCatalog(catalogs, catalog);
-      Mockito.when(catalog.name()).thenReturn(child.name());
-      Mockito.when(catalog.getAuthorizationPlugin()).thenReturn(plugin);
-      Mockito.when(catalogs.catalogExists(child))
-          .thenAnswer(call -> store.exists(child, EntityType.CATALOG));
-      Mockito.when(catalogs.dropCatalog(child, true))
-          .thenAnswer(call -> store.delete(child, EntityType.CATALOG, true));
-      Set<String> grants = new HashSet<>(Set.of(child.name()));
-      Mockito.when(plugin.onMetadataUpdated(Mockito.any(MetadataObjectChange[].class)))
-          .thenReturn(false)
-          .thenAnswer(
-              call -> {
-                MetadataObjectChange.RemoveMetadataObject removal = call.getArgument(0);
-                return grants.remove(removal.metadataObject().name());
-              });
-      manager.createMetalake(parent, "original", Map.of());
-      store.put(childCatalog(child, 101L), false);
-      manager.disableMetalake(parent);
-      AuthorizationPluginException error =
-          Assertions.assertThrows(
-              AuthorizationPluginException.class, () -> manager.dropMetalake(parent, true));
-      Assertions.assertTrue(error.getMessage().contains(child.name()));
-      Assertions.assertTrue(store.exists(child, EntityType.CATALOG));
-      Assertions.assertFalse(MetalakeManager.metalakeInUse(store, parent));
-      Mockito.verify(catalogs, Mockito.never()).dropCatalog(child, true);
-      Mockito.verify(bus, Mockito.never()).dispatchEvent(Mockito.any(DropCatalogEvent.class));
+      store.initialize(catalogConfig);
+      try (CatalogManager catalogs =
+          new CatalogManager(
+              catalogConfig, store, new RandomIdGenerator(), new SecretManager(catalogConfig))) {
+        Object previous = FieldUtils.readField(GravitinoEnv.getInstance(), "catalogManager", true);
+        FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", catalogs, true);
+        try {
+          NameIdentifier parent = NameIdentifier.of("drop_retry");
+          NameIdentifier child = NameIdentifier.of(parent.name(), "warehouse");
+          EventBus bus = Mockito.mock(EventBus.class);
+          MetalakeManager manager =
+              new MetalakeManager(
+                  store,
+                  new RandomIdGenerator(),
+                  new CatalogEventDispatcher(
+                      bus, new CatalogNormalizeDispatcher(new CatalogHookDispatcher(catalogs))));
+          AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
+          Set<String> grants = new HashSet<>(Set.of(child.name()));
+          Mockito.when(plugin.onMetadataUpdated(Mockito.any(MetadataObjectChange[].class)))
+              .thenReturn(false)
+              .thenAnswer(
+                  call -> {
+                    MetadataObjectChange.RemoveMetadataObject removal = call.getArgument(0);
+                    return grants.remove(removal.metadataObject().name());
+                  });
+          manager.createMetalake(parent, "original", Map.of());
+          catalogs.createCatalog(
+              child,
+              Catalog.Type.RELATIONAL,
+              "test",
+              "comment",
+              ImmutableMap.of(
+                  "provider", "test", "key1", "value1", "key2", "value2", "key5-1", "value3"));
+          manager.disableMetalake(parent);
+          // Enabling the metalake invalidates its catalog wrappers. Install the test plugin on the
+          // fresh wrapper each time the dispatcher enters a drop.
+          Mockito.doAnswer(
+                  call -> {
+                    catalogs.doWithCatalog(
+                        child,
+                        catalog -> {
+                          FieldUtils.writeField(catalog, "authorizationPlugin", plugin, true);
+                          return null;
+                        });
+                    return null;
+                  })
+              .when(bus)
+              .dispatchEvent(Mockito.any(DropCatalogPreEvent.class));
+          AuthorizationPluginException error =
+              Assertions.assertThrows(
+                  AuthorizationPluginException.class, () -> manager.dropMetalake(parent, true));
+          Assertions.assertTrue(error.getMessage().contains(child.name()));
+          Assertions.assertTrue(store.exists(child, EntityType.CATALOG));
+          Assertions.assertFalse(MetalakeManager.metalakeInUse(store, parent));
+          Mockito.verify(bus, Mockito.never()).dispatchEvent(Mockito.any(DropCatalogEvent.class));
 
-      Assertions.assertTrue(manager.dropMetalake(parent, true));
-      InOrder ordered = Mockito.inOrder(bus, plugin, catalogs);
-      ordered.verify(bus).dispatchEvent(Mockito.any(DropCatalogPreEvent.class));
-      ordered.verify(plugin).onMetadataUpdated(Mockito.any(MetadataObjectChange[].class));
-      ordered.verify(bus).dispatchEvent(Mockito.any(DropCatalogFailureEvent.class));
-      ordered.verify(bus).dispatchEvent(Mockito.any(DropCatalogPreEvent.class));
-      ordered.verify(plugin).onMetadataUpdated(Mockito.any(MetadataObjectChange[].class));
-      ordered.verify(catalogs).dropCatalog(child, true);
-      ordered.verify(bus).dispatchEvent(Mockito.any(DropCatalogEvent.class));
-      manager.createMetalake(parent, "replacement", Map.of());
-      store.put(childCatalog(child, 102L), false);
-      Assertions.assertFalse(grants.contains(child.name()));
-    } finally {
-      FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", previous, true);
+          Assertions.assertTrue(manager.dropMetalake(parent, true));
+          InOrder ordered = Mockito.inOrder(bus, plugin);
+          ordered.verify(bus).dispatchEvent(Mockito.any(DropCatalogPreEvent.class));
+          ordered.verify(plugin).onMetadataUpdated(Mockito.any(MetadataObjectChange[].class));
+          ordered.verify(bus).dispatchEvent(Mockito.any(DropCatalogFailureEvent.class));
+          ordered.verify(bus).dispatchEvent(Mockito.any(DropCatalogPreEvent.class));
+          ordered.verify(plugin).onMetadataUpdated(Mockito.any(MetadataObjectChange[].class));
+
+          ordered.verify(bus).dispatchEvent(Mockito.any(DropCatalogEvent.class));
+          manager.createMetalake(parent, "replacement", Map.of());
+          store.put(childCatalog(child, 102L), false);
+          Assertions.assertFalse(grants.contains(child.name()));
+        } finally {
+          FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", previous, true);
+        }
+      }
     }
   }
 

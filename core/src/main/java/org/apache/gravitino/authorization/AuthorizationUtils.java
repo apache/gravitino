@@ -402,41 +402,6 @@ public class AuthorizationUtils {
   }
 
   /**
-   * Removes catalog privileges while the catalog lease keeps its authorization plugin open.
-   *
-   * @param catalogIdent the catalog being dropped
-   * @throws AuthorizationPluginException if required locations or cleanup cannot be confirmed
-   */
-  public static void removeCatalogPrivileges(NameIdentifier catalogIdent) {
-    CatalogManager manager = GravitinoEnv.getInstance().catalogManager();
-    ClassLoader serverLoader = Thread.currentThread().getContextClassLoader();
-    manager.doWithCatalog(
-        catalogIdent,
-        catalog -> {
-          AuthorizationPlugin plugin = catalog.getAuthorizationPlugin();
-          if (plugin != null) {
-            boolean requiresLocation =
-                plugin.requiresCatalogLocation() && "hive".equals(catalog.provider());
-            // Keep the lease, but use the server loader for store reads and other catalogs.
-            Thread thread = Thread.currentThread();
-            ClassLoader connectorLoader = thread.getContextClassLoader();
-            List<String> locations;
-            try {
-              thread.setContextClassLoader(serverLoader);
-              locations =
-                  requiresLocation
-                      ? exclusiveWarehouseLocations(manager, catalogIdent, catalog.name())
-                      : getMetadataObjectLocation(catalogIdent, Entity.EntityType.CATALOG);
-            } finally {
-              thread.setContextClassLoader(connectorLoader);
-            }
-            removeCatalogPrivileges(plugin, catalog.name(), locations);
-          }
-          return null;
-        });
-  }
-
-  /**
    * Removes catalog privileges for locations already resolved by the caller.
    *
    * @param catalogIdent the identifier used to load the catalog
@@ -449,43 +414,25 @@ public class AuthorizationUtils {
         catalogIdent);
   }
 
-  private static void removeCatalogPrivileges(
+  /**
+   * Runs removal on the plugin of the leased catalog before deleting its metadata.
+   *
+   * @param plugin the live plugin
+   * @param name the catalog name
+   * @param locations the resolved storage locations
+   */
+  public static void removeCatalogPrivileges(
       AuthorizationPlugin plugin, String name, List<String> locations) {
     MetadataObject object = MetadataObjects.of(null, name, MetadataObject.Type.CATALOG);
-    if (!Boolean.TRUE.equals(
-        plugin.onMetadataUpdated(MetadataObjectChange.remove(object, locations)))) {
+    Boolean removed;
+    try {
+      removed = plugin.onMetadataUpdated(MetadataObjectChange.remove(object, locations));
+    } catch (RuntimeException e) {
+      throw new AuthorizationPluginException(e, "Failed to remove privileges for catalog %s", name);
+    }
+    if (!Boolean.TRUE.equals(removed)) {
       throw new AuthorizationPluginException("Failed to remove privileges for catalog %s", name);
     }
-  }
-
-  private static List<String> exclusiveWarehouseLocations(
-      CatalogManager manager, NameIdentifier ident, String name) {
-    String metalake = ident.namespace().level(0);
-    try {
-      String location = requireWarehouse(metalake, name);
-      // A shared warehouse has one path policy. Leave it in place until the last catalog drops.
-      for (Catalog other : manager.listCatalogsInfo(ident.namespace(), false)) {
-        if (!other.name().equals(name)
-            && "hive".equals(other.provider())
-            && StringUtils.stripEnd(location, "/")
-                .equals(StringUtils.stripEnd(requireWarehouse(metalake, other.name()), "/"))) {
-          return Collections.emptyList();
-        }
-      }
-      return Collections.singletonList(location);
-    } catch (RuntimeException e) {
-      throw new AuthorizationPluginException(
-          e, "Cannot determine warehouse ownership before dropping catalog %s", ident);
-    }
-  }
-
-  private static String requireWarehouse(String metalake, String name) {
-    String location = getHiveDefaultLocation(metalake, name);
-    if (StringUtils.isBlank(location)) {
-      throw new AuthorizationPluginException(
-          "Missing warehouse location for catalog %s.%s", metalake, name);
-    }
-    return location;
   }
 
   public static void authorizationPluginRenamePrivileges(

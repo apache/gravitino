@@ -29,7 +29,7 @@ import org.mockito.Mockito;
 class TestChainedAuthorizationPlugin {
 
   @Test
-  void testLocationRequirementAndFailedCleanupPropagate() throws Exception {
+  void testFailedCleanupPropagates() throws Exception {
     ChainedAuthorizationPlugin chain =
         Mockito.mock(ChainedAuthorizationPlugin.class, Mockito.CALLS_REAL_METHODS);
     AuthorizationPlugin first = Mockito.mock(AuthorizationPlugin.class);
@@ -37,13 +37,10 @@ class TestChainedAuthorizationPlugin {
     Field plugins = ChainedAuthorizationPlugin.class.getDeclaredField("plugins");
     plugins.setAccessible(true);
     plugins.set(chain, List.of(first, second));
-    Assertions.assertFalse(chain.requiresCatalogLocation());
-    Mockito.when(second.requiresCatalogLocation()).thenReturn(true);
-    Assertions.assertTrue(chain.requiresCatalogLocation());
     MetadataObjectChange removal = Mockito.mock(MetadataObjectChange.class);
     Mockito.when(first.onMetadataUpdated(removal)).thenReturn(true);
     Mockito.when(second.onMetadataUpdated(removal)).thenReturn(null, false, true);
-    Assertions.assertFalse(chain.onMetadataUpdated(removal));
+    Assertions.assertThrows(NullPointerException.class, () -> chain.onMetadataUpdated(removal));
     Assertions.assertFalse(chain.onMetadataUpdated(removal));
     Assertions.assertTrue(chain.onMetadataUpdated(removal));
   }

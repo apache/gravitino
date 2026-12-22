@@ -135,7 +135,10 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
       try {
         dispatcher.dropCatalog(ident, true);
       } catch (Exception rollbackException) {
-        LOG.warn("Failed to roll back the catalog during the post hook", rollbackException);
+        LOG.warn(
+            "Failed to roll back catalog {}. Check whether it still exists and retry the drop after restoring the plugin.",
+            ident,
+            rollbackException);
         postHookException.addSuppressed(rollbackException);
       }
       throw postHookException;
@@ -169,15 +172,6 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
   @Override
   public boolean dropCatalog(NameIdentifier ident, boolean force)
       throws NonEmptyEntityException, CatalogInUseException {
-    if (!dispatcher.catalogExists(ident)) {
-      return false;
-    }
-
-    AuthorizationUtils.removeCatalogPrivileges(ident);
-
-    // We should call the authorization plugin before dropping the catalog, because the dropping
-    // catalog will close the authorization plugin. Child schema/fileset write-through secrets are
-    // cleaned in CatalogManager.dropCatalog / FilesetCatalogOperations.dropSchema.
     return dispatcher.dropCatalog(ident, force);
   }
 
