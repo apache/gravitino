@@ -486,6 +486,7 @@ enumerating reachable files) is already deleted. Any other failure goes back to
 | All files deleted (or already gone)        | `state='SUCCEEDED'`                                                                   |
 | Failure, `attempts < max-attempts`         | `attempts++`, set `last_error`, back to `PENDING`, `heartbeat_at=0`; re-claimed later |
 | Failure, `attempts` reaches `max-attempts` | `attempts++`, set `last_error` → `FAILED` (gave up retrying)                          |
+| Graceful shutdown during cleanup           | Return owned jobs to `PENDING` after deletion stops, preserving `attempts` and `last_error` |
 | Worker killed mid-job                      | `RUNNING` row's heartbeat goes stale; another worker reclaims; deletes are idempotent |
 
 **After `SUCCEEDED`.** The files are gone, so the tombstone lifts at once:
@@ -518,11 +519,13 @@ model — no separate mechanism:
    set and re-deletes; already-gone files raise `NotFoundException`, counted
    as success. A crash costs only duplicated work, never corruption.
 
-In multi-replica deployments this is seamless. The one rough edge is a
-single-replica restart: the crashed node's jobs sit idle until their
-heartbeat ages past `heartbeatTimeout` before the rebooted process reclaims
-them. We keep `heartbeatTimeout` modest so the resume delay is small; with no
-owner column there is nothing extra to sweep on boot.
+During graceful shutdown, the manager waits for workers, file deletions, and
+heartbeat updates to stop. It returns each unfinished job to `PENDING` only
+if the row is still `RUNNING` and its heartbeat matches the manager's last
+token. Another worker can claim it on the next poll. The table name stays
+reserved throughout the handoff. If the process crashes, a thread fails to
+stop in time, or the store is unavailable, recovery still depends on
+`heartbeatTimeout`.
 
 ### 5.7 Name reuse during purge
 
