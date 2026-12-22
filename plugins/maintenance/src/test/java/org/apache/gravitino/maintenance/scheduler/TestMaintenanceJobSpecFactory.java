@@ -89,6 +89,9 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":202"));
     Assertions.assertFalse(tasksJson.contains("\"action_id\""));
     Assertions.assertTrue(tasksJson.contains("system_iceberg_compaction"));
+    Assertions.assertTrue(tasksJson.contains("\"options\""));
+    Assertions.assertTrue(
+        tasksJson.contains(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
     Assertions.assertTrue(perTable.containsKey("updater_options"));
     Assertions.assertFalse(perTable.containsKey("catalog_name"));
     Assertions.assertFalse(perTable.containsKey("spark_executor_memory"));
@@ -161,6 +164,11 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertFalse(json.contains("\"version\""));
     Assertions.assertTrue(json.contains("\"tasks\""));
     Assertions.assertTrue(json.contains("\"parameters\""));
+    Assertions.assertFalse(json.contains("\"rewriteOptions\""));
+    Assertions.assertTrue(json.contains("\"options\""));
+    Object restoredOptions = restored.getTasks().get(0).getParameters().get("options");
+    Assertions.assertTrue(restoredOptions instanceof Map);
+    Assertions.assertFalse(((Map<?, ?>) restoredOptions).isEmpty());
     Assertions.assertTrue(json.contains("updater_options"));
     Assertions.assertTrue(json.contains("spark_conf"));
   }

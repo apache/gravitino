@@ -83,21 +83,18 @@ class TestMaintenanceJobConfBuilder {
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
 
-    MaintenanceJobConfBuilder.JobConfParts built =
+    MaintenanceJobConfBuilder.PolicyConf built =
         new MaintenanceJobConfBuilder(config).build(policy, "iceberg");
     Map<String, String> conf = built.asMap();
 
     Assertions.assertEquals("sort", conf.get("strategy"));
     Assertions.assertEquals("id ASC NULLS LAST", conf.get("sort_order"));
-    Assertions.assertTrue(conf.get("options").contains("min-input-files"));
-    Assertions.assertTrue(
-        conf.get("options")
-            .contains(
-                "\""
-                    + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
-                    + "\":\""
-                    + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
-                    + "\""));
+    Assertions.assertFalse(conf.containsKey("options"));
+    Map<String, String> options = optionsMap(built);
+    Assertions.assertEquals("4", options.get("min-input-files"));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+        options.get(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
     Assertions.assertNull(conf.get("where_clause"));
     Assertions.assertFalse(conf.containsKey("catalog_type"));
     Assertions.assertTrue(
@@ -175,14 +172,10 @@ class TestMaintenanceJobConfBuilder {
         conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.type\":\"rest\""));
     Assertions.assertFalse(
         conf.get("spark_conf").contains("spark.sql.catalog.iceberg.spark.executor.memory"));
-    Assertions.assertTrue(
-        conf.get("options")
-            .contains(
-                "\""
-                    + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
-                    + "\":\""
-                    + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
-                    + "\""));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+        optionsMap(new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg"))
+            .get(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
   }
 
   @Test
@@ -309,7 +302,7 @@ class TestMaintenanceJobConfBuilder {
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
 
-    MaintenanceJobConfBuilder.JobConfParts built =
+    MaintenanceJobConfBuilder.PolicyConf built =
         new MaintenanceJobConfBuilder(config).build(policy, "iceberg");
     Map<String, String> conf = built.asMap();
 
@@ -488,6 +481,13 @@ class TestMaintenanceJobConfBuilder {
             IllegalArgumentException.class,
             () -> new MaintenanceJobConfBuilder(config).resolveForSubmit(jobConf));
     Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.uri"));
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, String> optionsMap(MaintenanceJobConfBuilder.PolicyConf built) {
+    Object options = built.parameters().get("options");
+    Assertions.assertTrue(options instanceof Map);
+    return (Map<String, String>) options;
   }
 
   private static Map<String, String> withCatalogTask(Map<String, String> conf) {

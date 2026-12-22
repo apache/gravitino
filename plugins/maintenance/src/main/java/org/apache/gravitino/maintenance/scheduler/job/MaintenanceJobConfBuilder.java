@@ -95,14 +95,14 @@ public final class MaintenanceJobConfBuilder {
   }
 
   /**
-   * Job conf parts for one policy: procedure {@code parameters}, shared updater options, and nested
-   * spark conf. Used when enqueueing both cron-job and commit-job rows.
+   * Per-policy conf: procedure {@code parameters} (including compaction {@code options}), shared
+   * updater options, and nested spark conf. Used when enqueueing both cron-job and commit-job rows.
    *
    * @param policy effective maintenance policy
    * @param catalogName Spark catalog alias for IRC property scoping
-   * @return job conf parts (factory adds catalog/table identity onto parameters)
+   * @return per-policy conf (factory adds catalog/table identity onto parameters)
    */
-  public JobConfParts build(PolicyEntity policy, String catalogName) {
+  public PolicyConf build(PolicyEntity policy, String catalogName) {
     PolicyContent content = policy.content();
     PolicyExecutionSpec spec = executionSpec(content);
     Map<String, String> jobOptions =
@@ -115,7 +115,7 @@ public final class MaintenanceJobConfBuilder {
                 spec.updaterOptions(),
                 MaintenanceAuthConfigs.loadGravitinoAuthAsConfigKeys(gravitinoConfig)));
 
-    Map<String, String> parameters = new LinkedHashMap<>();
+    Map<String, String> scalarParameters = new LinkedHashMap<>();
     Map<String, String> sparkConf = new LinkedHashMap<>();
 
     String existingSparkConfJson = jobOptions.get("spark_conf");
@@ -136,15 +136,23 @@ public final class MaintenanceJobConfBuilder {
       if (IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY.equals(key)) {
         long days = parsePositiveDays(value, IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY);
         IcebergSnapshotExpirationContent.validateOlderThanDays(days);
-        parameters.put("older_than", Long.toString(days));
+        scalarParameters.put("older_than", Long.toString(days));
         continue;
       }
-      routeJobOption(parameters, sparkConf, catalogName, key, value);
+      routeJobOption(scalarParameters, sparkConf, catalogName, key, value);
     }
     // Same priority as update-stats: flat jobOptions win over nested spark_conf.
     IcebergSparkConfigUtils.overlayFlatResourceAndCatalogKeys(sparkConf, jobOptions, catalogName);
 
-    putTypedProcedureParams(parameters, content);
+    putTypedProcedureParams(scalarParameters, content);
+    Map<String, Object> parameters = new LinkedHashMap<>(scalarParameters);
+    if (content instanceof IcebergDataCompactionContent) {
+      Map<String, String> rewriteOptions =
+          ((IcebergDataCompactionContent) content).rewriteOptions();
+      if (!rewriteOptions.isEmpty()) {
+        parameters.put("options", Map.copyOf(rewriteOptions));
+      }
+    }
     ensureIcebergCatalogImpl(sparkConf, catalogName);
     requireIcebergCatalogSettings(sparkConf, catalogName);
 
@@ -160,7 +168,7 @@ public final class MaintenanceJobConfBuilder {
     String updaterJson = writeJson(updaterOptions, "updater_options");
     String sparkConfJson =
         sparkConf.isEmpty() ? null : writeJson(new TreeMap<>(sparkConf), "spark_conf");
-    return new JobConfParts(parameters, updaterJson, sparkConfJson);
+    return new PolicyConf(parameters, updaterJson, sparkConfJson);
   }
 
   private static void ensureIcebergCatalogImpl(Map<String, String> sparkConf, String catalogName) {
@@ -403,9 +411,6 @@ public final class MaintenanceJobConfBuilder {
       if (compaction.sortOrder() != null && !compaction.sortOrder().isEmpty()) {
         parameters.put("sort_order", compaction.sortOrder());
       }
-      if (!compaction.rewriteOptions().isEmpty()) {
-        parameters.put("options", writeJson(new TreeMap<>(compaction.rewriteOptions()), "options"));
-      }
       return;
     }
     if (content instanceof IcebergRewriteManifestsContent) {
@@ -472,23 +477,24 @@ public final class MaintenanceJobConfBuilder {
     }
   }
 
-  /** Job conf parts produced by {@link #build} for cron-job and commit-job enqueue. */
-  public static final class JobConfParts {
-    private final Map<String, String> parameters;
+  /**
+   * Per-policy job configuration produced by {@link #build} for cron-job and commit-job enqueue.
+   */
+  public static final class PolicyConf {
+    private final Map<String, Object> parameters;
     private final String updaterOptions;
     @Nullable private final String sparkConf;
 
-    JobConfParts(
-        Map<String, String> parameters, String updaterOptions, @Nullable String sparkConf) {
+    PolicyConf(Map<String, Object> parameters, String updaterOptions, @Nullable String sparkConf) {
       this.parameters = Map.copyOf(Preconditions.checkNotNull(parameters, "parameters"));
       this.updaterOptions = Preconditions.checkNotNull(updaterOptions, "updaterOptions");
       this.sparkConf = sparkConf;
     }
 
     /**
-     * @return job parameters
+     * @return job parameters; compaction {@code options} is a nested string map
      */
-    public Map<String, String> parameters() {
+    public Map<String, Object> parameters() {
       return parameters;
     }
 
@@ -513,7 +519,12 @@ public final class MaintenanceJobConfBuilder {
      * @return parameters, updater options and Spark conf merged into one map
      */
     public Map<String, String> asMap() {
-      Map<String, String> out = new LinkedHashMap<>(parameters);
+      Map<String, String> out = new LinkedHashMap<>();
+      for (Map.Entry<String, Object> entry : parameters.entrySet()) {
+        if (entry.getValue() instanceof String) {
+          out.put(entry.getKey(), (String) entry.getValue());
+        }
+      }
       out.put(MaintenanceJobTemplates.UPDATER_OPTIONS_JOB_CONF_KEY, updaterOptions);
       if (sparkConf != null && !sparkConf.isBlank()) {
         out.put("spark_conf", sparkConf);

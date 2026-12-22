@@ -39,10 +39,10 @@ import org.apache.gravitino.policy.Policy;
  * {@code commit-job} rows.
  *
  * <p>Shape stays close to Iceberg update-stats {@code runJob} conf: each {@link Task} carries TMS
- * routing fields plus a flat {@code parameters} map (old template placeholders). Shared {@code
- * updater_options} and {@code spark_conf} sit at the top as JSON object strings. Submit applies
- * soft-slot {@code actionId} values onto tasks, then builds a {@code tasks[]} wire jobConf for
- * {@code runJob}.
+ * routing fields plus a {@code parameters} map (procedure placeholders; compaction {@code options}
+ * is a nested map). Shared {@code updater_options} and {@code spark_conf} sit at the top as JSON
+ * object strings. Submit applies soft-slot {@code actionId} values onto tasks, then builds a {@code
+ * tasks[]} wire jobConf for {@code runJob}.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public final class MaintenanceJobSpec {
@@ -214,7 +214,7 @@ public final class MaintenanceJobSpec {
      */
     @Nullable private Long minIntervalMs;
 
-    private Map<String, String> parameters = new LinkedHashMap<>();
+    private Map<String, Object> parameters = new LinkedHashMap<>();
 
     /** Jackson constructor. */
     public Task() {}
@@ -224,14 +224,14 @@ public final class MaintenanceJobSpec {
      * @param policyId policy entity id
      * @param policyType {@link org.apache.gravitino.policy.Policy.BuiltInType#policyType()}
      * @param actionId soft-slot action id when known; null at schedule
-     * @param parameters flat template placeholders (old builtin jobConf keys)
+     * @param parameters procedure placeholders; compaction {@code options} may be a nested map
      */
     public Task(
         long tableId,
         long policyId,
         String policyType,
         @Nullable Long actionId,
-        Map<String, String> parameters) {
+        Map<String, ?> parameters) {
       this(tableId, policyId, policyType, actionId, parameters, null);
     }
 
@@ -240,7 +240,7 @@ public final class MaintenanceJobSpec {
      * @param policyId policy entity id
      * @param policyType {@link org.apache.gravitino.policy.Policy.BuiltInType#policyType()}
      * @param actionId soft-slot action id when known; null at schedule
-     * @param parameters flat template placeholders (old builtin jobConf keys)
+     * @param parameters procedure placeholders; compaction {@code options} may be a nested map
      * @param minIntervalMs schedule-time effective cooldown; null when unknown
      */
     public Task(
@@ -248,7 +248,7 @@ public final class MaintenanceJobSpec {
         long policyId,
         String policyType,
         @Nullable Long actionId,
-        Map<String, String> parameters,
+        Map<String, ?> parameters,
         @Nullable Long minIntervalMs) {
       Preconditions.checkArgument(tableId > 0, "tableId must be positive");
       Preconditions.checkArgument(policyId > 0, "policyId must be positive");
@@ -256,7 +256,7 @@ public final class MaintenanceJobSpec {
       this.policyId = policyId;
       this.policyType = Preconditions.checkNotNull(policyType, "policyType");
       this.actionId = actionId;
-      this.parameters = new LinkedHashMap<>(Preconditions.checkNotNull(parameters, "parameters"));
+      this.parameters = copyParameters(parameters);
       this.minIntervalMs = minIntervalMs;
     }
 
@@ -333,18 +333,17 @@ public final class MaintenanceJobSpec {
     }
 
     /**
-     * @return flat template placeholders
+     * @return procedure placeholders; compaction {@code options} may be a nested map
      */
-    public Map<String, String> getParameters() {
+    public Map<String, Object> getParameters() {
       return parameters;
     }
 
     /**
-     * @param parameters flat template placeholders
+     * @param parameters procedure placeholders; compaction {@code options} may be a nested map
      */
-    public void setParameters(Map<String, String> parameters) {
-      this.parameters =
-          parameters == null ? new LinkedHashMap<>() : new LinkedHashMap<>(parameters);
+    public void setParameters(Map<String, ?> parameters) {
+      this.parameters = copyParameters(parameters);
     }
 
     /**
@@ -353,7 +352,7 @@ public final class MaintenanceJobSpec {
     @JsonIgnore
     @Nullable
     public String catalogName() {
-      return blankToNull(parameters == null ? null : parameters.get("catalog_name"));
+      return blankToNull(stringParameter("catalog_name"));
     }
 
     /**
@@ -362,7 +361,7 @@ public final class MaintenanceJobSpec {
     @JsonIgnore
     @Nullable
     public String tableIdentifier() {
-      return blankToNull(parameters == null ? null : parameters.get("table_identifier"));
+      return blankToNull(stringParameter("table_identifier"));
     }
 
     @JsonIgnore
@@ -396,6 +395,23 @@ public final class MaintenanceJobSpec {
     @Override
     public int hashCode() {
       return Objects.hash(tableId, actionId, policyId, policyType, minIntervalMs, parameters);
+    }
+
+    @Nullable
+    private String stringParameter(String key) {
+      if (parameters == null) {
+        return null;
+      }
+      Object value = parameters.get(key);
+      return value == null ? null : String.valueOf(value);
+    }
+
+    private static Map<String, Object> copyParameters(@Nullable Map<String, ?> parameters) {
+      Map<String, Object> copy = new LinkedHashMap<>();
+      if (parameters != null) {
+        copy.putAll(parameters);
+      }
+      return copy;
     }
 
     private static @Nullable String blankToNull(@Nullable String value) {

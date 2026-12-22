@@ -113,7 +113,7 @@ public final class MaintenanceJobSpecFactory {
             MaintenanceJobTemplates.isIcebergMaintenance(policy.policyType()),
             "unsupported policy type %s",
             policy.policyType());
-        MaintenanceJobConfBuilder.JobConfParts built = jobConfBuilder.build(policy, catalogName);
+        MaintenanceJobConfBuilder.PolicyConf built = jobConfBuilder.build(policy, catalogName);
         if (firstPolicy) {
           updaterOptions = built.updaterOptions();
           if (built.sparkConf() != null && !built.sparkConf().isBlank()) {
@@ -124,7 +124,7 @@ public final class MaintenanceJobSpecFactory {
         } else {
           mergeSparkConfMaps(sparkConf, built.sparkConf());
         }
-        Map<String, String> parameters = new LinkedHashMap<>(built.parameters());
+        Map<String, Object> parameters = new LinkedHashMap<>(built.parameters());
         parameters.put("catalog_name", table.catalogName());
         parameters.put("table_identifier", table.tableIdentifier());
         Long minIntervalMs =
@@ -248,27 +248,36 @@ public final class MaintenanceJobSpecFactory {
       Map<String, String> params = new LinkedHashMap<>();
       params.put("catalog_name", catalogName);
       params.put("table_identifier", tableIdentifier);
-      Map<String, String> parameters = task.getParameters();
+      Map<String, Object> parameters = task.getParameters();
       if (parameters != null) {
-        for (Map.Entry<String, String> entry : parameters.entrySet()) {
+        for (Map.Entry<String, Object> entry : parameters.entrySet()) {
           String key = entry.getKey();
-          String value = entry.getValue();
+          Object value = entry.getValue();
           // rules stay on the wire task object, not inside params.
           if (key == null
               || "catalog_name".equals(key)
               || "table_identifier".equals(key)
+              || "options".equals(key)
               || MaintenanceJobTemplates.RULES_KEY.equals(key)
-              || value == null
-              || value.isBlank()) {
+              || value == null) {
             continue;
           }
-          params.put(key, value);
+          String text = String.valueOf(value);
+          if (text.isBlank()) {
+            continue;
+          }
+          params.put(key, text);
         }
+      }
+      String optionsJson = optionsJson(parameters);
+      if (optionsJson != null) {
+        params.put("options", optionsJson);
       }
 
       Map<String, Object> rules = Map.of();
       if (parameters != null && task.getPolicyType() != null) {
-        String raw = parameters.get(MaintenanceJobTemplates.RULES_KEY);
+        Object rawValue = parameters.get(MaintenanceJobTemplates.RULES_KEY);
+        String raw = rawValue == null ? null : String.valueOf(rawValue);
         if (raw != null && !raw.trim().isEmpty()) {
           Map<String, Object> typed = parseRulesByType(raw).get(task.getPolicyType());
           if (typed != null && !typed.isEmpty()) {
@@ -304,6 +313,42 @@ public final class MaintenanceJobSpecFactory {
     jobConf.put(
         MaintenanceJobTemplates.TASKS_KEY, writeJson(wireTasks, MaintenanceJobTemplates.TASKS_KEY));
     return jobConf;
+  }
+
+  /**
+   * Spark {@code parseTasks} stringifies every param value, so compaction {@code options} must
+   * travel as a JSON object string on the wire. Schedule-time {@code parameters.options} is a
+   * nested map; legacy rows may still store the JSON string.
+   */
+  @Nullable
+  private static String optionsJson(@Nullable Map<String, Object> parameters) {
+    if (parameters == null) {
+      return null;
+    }
+    Object value = parameters.get("options");
+    if (value == null) {
+      return null;
+    }
+    if (value instanceof Map) {
+      Map<?, ?> options = (Map<?, ?>) value;
+      if (options.isEmpty()) {
+        return null;
+      }
+      Map<String, String> stringOptions = new TreeMap<>();
+      for (Map.Entry<?, ?> entry : options.entrySet()) {
+        if (entry.getKey() == null || entry.getValue() == null) {
+          continue;
+        }
+        String text = String.valueOf(entry.getValue());
+        if (text.isBlank()) {
+          continue;
+        }
+        stringOptions.put(String.valueOf(entry.getKey()), text);
+      }
+      return stringOptions.isEmpty() ? null : writeJson(stringOptions, "options");
+    }
+    String text = String.valueOf(value);
+    return text.isBlank() ? null : text;
   }
 
   private static String writeJson(Object value, String field) {
