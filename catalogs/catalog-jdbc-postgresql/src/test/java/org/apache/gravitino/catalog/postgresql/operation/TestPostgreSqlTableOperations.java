@@ -936,6 +936,30 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
   }
 
   @Test
+  void testListPartitionedTableAndItsPartition() throws SQLException {
+    String schema = "partition_listing";
+    try (Connection connection = DATA_SOURCE.getConnection()) {
+      JdbcConnectorUtils.executeUpdate(connection, "CREATE SCHEMA " + schema);
+      try {
+        JdbcConnectorUtils.executeUpdate(
+            connection, "CREATE TABLE partition_listing.events (id int) PARTITION BY RANGE (id)");
+        JdbcConnectorUtils.executeUpdate(
+            connection,
+            "CREATE TABLE partition_listing.events_1 PARTITION OF partition_listing.events FOR VALUES FROM (0) TO (10)");
+        JdbcConnectorUtils.executeUpdate(
+            connection,
+            "CREATE VIEW partition_listing.event_view AS SELECT * FROM partition_listing.events");
+        List<String> names = TABLE_OPERATIONS.listTables(schema);
+        Assertions.assertEquals(2, names.size());
+        Assertions.assertTrue(names.containsAll(List.of("events", "events_1")), names.toString());
+        Assertions.assertNotNull(TABLE_OPERATIONS.load(schema, "events"));
+      } finally {
+        JdbcConnectorUtils.executeUpdate(connection, "DROP SCHEMA " + schema + " CASCADE");
+      }
+    }
+  }
+
+  @Test
   void testListTablesEscapesSchemaPattern() throws SQLException {
     String schema = "list\\schema_%";
     String neighbor = "listXschema_neighbor";
